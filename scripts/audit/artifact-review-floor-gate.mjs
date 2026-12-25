@@ -89,8 +89,10 @@
 // BASELINE. Shrink-only, exactly like the sibling artifact ratchets: the live
 // floor set must EQUAL the committed baseline (a new floor type fails; a stale
 // entry fails and must be deleted), and the committed baseline may only shrink
-// against the base branch. So the gate "lands immediately as no new fallbacks"
-// and can only ever "finish at none". The one admitted exception is a
+// against the base branch (against the merge base when the base moved and the
+// change does not touch the baseline: lib/floor-base-guard.mjs). So the gate
+// "lands immediately as no new fallbacks" and can only ever "finish at none".
+// The one admitted exception is a
 // DECLARED one-for-one rename (the baseline's `renames` list, cinatra#4366):
 // the old id stands on the base floor and leaves, the new id keeps its package
 // and form, so the count cannot grow (see `readDeclaredRenames`).
@@ -111,6 +113,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -277,10 +280,17 @@ export function declaredFormMimes(accepts, dashboardMime) {
 // Discovery — the shipped registry the review path resolves through.
 // ---------------------------------------------------------------------------
 
-/** The bundled-scan layout `registerArtifactExtensions` walks: a pack dir named
- * `*-artifact` / `*-artifacts`, at the root or under a vendor dir. */
-export function isArtifactExtensionDirName(name) {
-  return name.endsWith("-artifact") || name.endsWith("-artifacts");
+/** Every package the tree carries ON DISK, by the name its manifest declares,
+ * whatever its kind. The completeness check compares the pinned locks against
+ * this set: a pinned pack whose lock entry declares no kind can only be checked
+ * for presence, because an absent pack has no manifest to read its kind from. */
+export function discoverPackNames(root) {
+  const names = new Set();
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
+    if (typeof pkg?.name === "string") names.add(pkg.name);
+  }
+  return names;
 }
 
 /** Every artifact-pack DIRECTORY the tree carries, by package name — including a
@@ -288,21 +298,29 @@ export function isArtifactExtensionDirName(name) {
  * This is what the completeness check compares the pinned locks against. */
 export function discoverArtifactPackNames(root) {
   const names = new Set();
-  for (const dir of artifactPackDirs(root)) {
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    try {
-      const name = JSON.parse(readFileSync(manifestPath, "utf8"))?.name;
-      if (typeof name === "string") names.add(name);
-    } catch {
-      throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
-    }
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
+    if (pkg?.cinatra?.kind !== "artifact") continue;
+    if (typeof pkg.name === "string") names.add(pkg.name);
   }
   return names;
 }
 
-function artifactPackDirs(root) {
+function readPackManifest(dir) {
+  const manifestPath = join(dir, "package.json");
+  try {
+    return JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
+  }
+}
+
+/** The bundled-scan layout `registerArtifactExtensions` walks: a package dir
+ * (one holding a `package.json`) at the root, or under a vendor dir (one holding
+ * none). The kind is read from the manifest, never from the dir's name. */
+function packageDirs(root) {
   if (!existsSync(root)) return [];
+  const isPackageDir = (dir) => existsSync(join(dir, "package.json"));
   const dirs = [];
   const scan = (dir) => {
     let entries;
@@ -312,27 +330,20 @@ function artifactPackDirs(root) {
       return;
     }
     for (const e of entries) {
-      if (e.isDirectory() && isArtifactExtensionDirName(e.name)) dirs.push(join(dir, e.name));
+      if (e.isDirectory() && isPackageDir(join(dir, e.name))) dirs.push(join(dir, e.name));
     }
   };
   scan(root);
   for (const e of readdirSync(root, { withFileTypes: true })) {
-    if (e.isDirectory() && !isArtifactExtensionDirName(e.name)) scan(join(root, e.name));
+    if (e.isDirectory() && !isPackageDir(join(root, e.name))) scan(join(root, e.name));
   }
   return dirs;
 }
 
 export function discoverArtifactPacks(root) {
   const packs = [];
-  for (const dir of artifactPackDirs(root)) {
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    let pkg;
-    try {
-      pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
-    } catch {
-      throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
-    }
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
     if (pkg?.cinatra?.kind !== "artifact") continue;
     const artifact = pkg.cinatra.artifact;
     // A manifest declaring no `objectTypes` mints NO type (the bridge's no-op
@@ -460,8 +471,12 @@ export function classifyDeclaredTypes(input) {
  * scan is not enough: a tree missing one companion repo would simply not see
  * that pack's types, and a floor type it introduces would be reported by
  * neither `added` nor `stale`. The expected set is the union of the two
- * committed clone-back locks, narrowed to the artifact-pack naming convention
- * the bridge's own scan uses.
+ * committed clone-back locks. The kind is never read from the ending of a name
+ * (cinatra#5466): an entry that declares a kind (`kind`) is expected only when
+ * it declares `artifact`; an entry that declares none is expected too, because
+ * an absent pack has no manifest to read its kind from. Such an entry is
+ * checked for presence on disk (`discoverPackNames`), whatever its kind: this is
+ * the stated limit of the check, and it fails closed.
  */
 export function expectedArtifactPackNames(repoRoot) {
   const names = new Set();
@@ -479,7 +494,7 @@ export function expectedArtifactPackNames(repoRoot) {
     for (const entry of lock?.packages ?? []) {
       const name = entry?.packageName;
       if (typeof name !== "string") continue;
-      if (isArtifactExtensionDirName(name)) names.add(name);
+      if (entry.kind === undefined || entry.kind === "artifact") names.add(name);
     }
   }
   if (!sawLock) throw new InfraError("no clone-back lock found — cannot verify the fleet is fully materialized");
@@ -581,34 +596,24 @@ export function baselineGrowth(committed, base, live = null) {
 
 /**
  * The base branch's baseline, or `null` when the path genuinely does not exist
- * there (this gate's own first landing). FAIL CLOSED otherwise: an unresolvable
- * ref, an unreadable blob or invalid JSON is an InfraError, never a silently
- * skipped monotonic guard.
+ * there (this gate's own first landing). When the base moved after the change
+ * branched off and the change left the baseline file as it was, the copy is the
+ * merge base's (`floorComparisonBase`). FAIL CLOSED otherwise: an unresolvable
+ * ref, an unreadable blob, invalid JSON or JSON that holds no `floorTypes` list
+ * is an InfraError, never a silently skipped monotonic guard.
  */
 export function readBaseBaseline(repoRoot, baseRef, relPath) {
-  const git = (args) =>
-    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   try {
-    git(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]);
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
   } catch {
     throw new InfraError(`base ref '${baseRef}' does not resolve — cannot check the shrink-only guard`);
   }
-  try {
-    git(["cat-file", "-e", `${baseRef}:${relPath}`]);
-  } catch {
-    return null; // genuinely absent on the base branch: first landing.
-  }
-  let text;
-  try {
-    text = git(["show", `${baseRef}:${relPath}`]);
-  } catch {
-    throw new InfraError(`could not read ${relPath} at '${baseRef}'`);
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new InfraError(`the baseline at '${baseRef}' is not valid JSON`);
-  }
+  const base = readBaseFloor(repoRoot, floorComparisonBase(repoRoot, baseRef, relPath), relPath, { arrayAt: "floorTypes" });
+  if (base.problem !== undefined) throw new InfraError(base.problem);
+  return base.value ?? null; // absent on the base branch: first landing.
 }
 
 // ---------------------------------------------------------------------------
@@ -650,11 +655,11 @@ export function main(argv = process.argv.slice(2)) {
     if (!argv.includes("--allow-partial-fleet")) {
       const missing = missingArtifactPacks(
         expectedArtifactPackNames(repoRoot),
-        discoverArtifactPackNames(extensionsRoot),
+        discoverPackNames(extensionsRoot),
       );
       if (missing.length > 0) {
         throw new InfraError(
-          `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned artifact pack(s) are absent ` +
+          `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned pack(s) are absent ` +
             `(${missing.join(", ")}). A partial fleet hides the floor types those packs declare; ` +
             `run the clone-extensions step (node scripts/ci/sync-dev-extensions.mjs --pinned) first.`,
         );

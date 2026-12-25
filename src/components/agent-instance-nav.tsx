@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Tabs, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import { buildAgentPackageBasePath } from "@/lib/agent-url";
 
 export type AgentInstanceNavProps = {

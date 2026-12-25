@@ -67,6 +67,7 @@ const SENT_EMAIL_TYPE = "@cinatra-ai/email:sent-email";
 const ORG = "org-1983-write-actor";
 const OWNER = "user-owner-1983";
 const CONNECTOR = "gmailish";
+const PROVIDER_PACKAGE = "@example/mail-provider";
 
 function ownerReadActor(): ActorContext {
   // The reconcile vantage: the run owner reads back their own sent-email rows
@@ -189,7 +190,7 @@ describe.skipIf(!HAS_REAL_DB)(
           internetMessageId: `<${providerMessageId}@mail>`,
           sentAt: "2026-07-22T10:00:00.000Z",
         },
-        routing: { connectorId: CONNECTOR, orgId: ORG, userId: OWNER },
+        routing: { connectorId: CONNECTOR, providerPackageName: PROVIDER_PACKAGE, orgId: ORG, userId: OWNER },
         correlation: { campaignId: "camp-1983" },
       });
 
@@ -212,6 +213,7 @@ describe.skipIf(!HAS_REAL_DB)(
       expect(raw.rows[0].owner_id).toBe(OWNER);
       expect(raw.rows[0].data.campaignId).toBe("camp-1983");
       expect(raw.rows[0].data.connectorId).toBe(CONNECTOR);
+      expect(raw.rows[0].data.providerPackageName).toBe(PROVIDER_PACKAGE);
 
       // (b) Readable back by an org-scoped list/get for that org (the reconcile
       //     vantage) — the REAL objects_list handler, not a raw query.
@@ -222,6 +224,8 @@ describe.skipIf(!HAS_REAL_DB)(
       );
       expect(match, "the sent-email record must be readable back org-scoped").toBeTruthy();
       expect(match!.data!.campaignId).toBe("camp-1983");
+      // cinatra#5121: the package of the provider that sent survives the round trip.
+      expect(match!.data!.providerPackageName).toBe(PROVIDER_PACKAGE);
     });
 
     it("a genuinely org-less send persists NO row (AC3)", async () => {

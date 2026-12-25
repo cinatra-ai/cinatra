@@ -47,8 +47,9 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // `responseText` is the STRUCTURALLY-DISTINCT typed envelope the decision core
 // built (an approve envelope stamps `approved:true`; a reject envelope carries
 // NO `approved` key and `review.decision === "rejected"`). The worker forwards
-// that text verbatim as the WayFlow resume message, so a reject can never travel
-// the approve wire.
+// that text as the WayFlow resume message, every field unchanged, so a reject can
+// never travel the approve wire. It adds one part, `review.artifacts`: the decision
+// on each artifact of the review step (cinatra#6846, declared-review-decisions.ts).
 // ---------------------------------------------------------------------------
 
 import {
@@ -86,6 +87,7 @@ import {
   declaredReviewFamilyState,
   isDeclaredReviewTaskId,
 } from "@/lib/artifacts/artifact-review-target";
+import { withReviewedArtifacts } from "@/lib/artifacts/artifact-review-rejection";
 import { isAutoReviewTaskId, isRepairSuccessorTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { laterDeclaredPause } from "./declared-review-pause";
 
@@ -576,7 +578,12 @@ async function deliverWayflowResume(
       const { written } = await updateAgentRunA2ATaskId(run.id, taskId, { pauseClaimToken: pause.token });
       if (!written) return null;
     }
-    // Deliver the typed decision verbatim as the WayFlow resume message. Dynamic
+    // cinatra#6846: the stored answer names one artifact; the flow also gets the
+    // decision on each artifact of the step. The reviews are settled here (the family
+    // check above), so a re-send reads the same.
+    const { readReviewedArtifacts } = await import("./declared-review-decisions");
+    const answerText = withReviewedArtifacts(responseText, await readReviewedArtifacts({ runId: run.id, reviewTaskId }));
+    // Deliver the typed decision as the WayFlow resume message. Dynamic
     // import mirrors review-task-actions.ts (circular-dep avoidance:
     // agents ← @cinatra-ai/a2a ← mcp-server ← agent-builder).
     const { createExternalA2AClient } = await import("@cinatra-ai/a2a");
@@ -588,7 +595,7 @@ async function deliverWayflowResume(
     // #1193 resume carrier: mint this leg's per-run credential and persist its hash
     // BEFORE the blocking sendTask, then carry the RAW token in the A2A message
     // METADATA. Metadata is required here rather than the text: this path delivers
-    // the typed decision VERBATIM by contract, so the text cannot be wrapped.
+    // the typed decision by contract, so the text cannot be wrapped.
     //
     // Rotation is ADDITIVE (agent_run_tokens keeps earlier legs valid), which
     // matters most on THIS path — delivery is at-least-once by design, so a lease
@@ -599,7 +606,7 @@ async function deliverWayflowResume(
     // cinatra#4150 (A5): the hold read again under the claim and before the send. A
     // decision parked after the first read above refuses the send.
     if (recheckHold) await recheckPublishHoldUnderClaim(run.id);
-    return { client: preWireClient, resumeMetadata: metadata };
+    return { client: preWireClient, resumeMetadata: metadata, answerText };
   };
   let ready: Awaited<ReturnType<typeof preWire>>;
   try {
@@ -621,10 +628,12 @@ async function deliverWayflowResume(
     // cleared it: nothing to give back, nothing moved.
     return deferIntent(gateId, leaseToken, run.id, "lost the pause claim before its fence");
   }
-  const { client, resumeMetadata } = ready;
+  const { client, resumeMetadata, answerText } = ready;
 
   // THE FENCE: the claim of the run, under the live pause claim and this intent's
-  // lease, bound to the gate read above.
+  // lease, bound to the gate read above. It starts a leg of the run's execution
+  // (cinatra#5995: its number, for the record of its end below).
+  let leg: number | undefined;
   try {
     await transitionRunStatus(
       run.id,
@@ -634,6 +643,7 @@ async function deliverWayflowResume(
         pauseFence: { token: pause.token, generation: pause.generation },
         resumeIntentLease: { gateId, leaseToken },
         resumeGate: { ...gate, onParkCleared: refuseParkedRunClaim },
+        onLegStarted: (n: number) => { leg = n; },
       },
       authority,
     );
@@ -702,7 +712,7 @@ async function deliverWayflowResume(
           // redelivery cases.
           messageId: `artifact-review-resume-${gateId}`,
           contextId: run.a2aContextId,
-          parts: [{ kind: "text", text: responseText }],
+          parts: [{ kind: "text", text: answerText }],
         },
         configuration: { acceptedOutputModes: ["text"] },
       });
@@ -739,9 +749,32 @@ async function deliverWayflowResume(
     // scope — it grounds the transition on the system dispatch mint (`authority`
     // above), scoped to the run's org (the human approval already happened when the
     // intent row was written).
-    await handleWayflowTaskState({ runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate });
+    let notApplied = false;
+    let receiptNotStored = false;
+    await handleWayflowTaskState({
+      runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate,
+      onAnswerNotApplied: () => { notApplied = true; },
+      onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+    });
     if ((await settle()) !== null) return "retryable";
-    return finishDelivery(gateId, leaseToken, run.id, `DELIVERED ${kind} resume (resultState=${task.status?.state})`);
+    const outcome = await finishDelivery(gateId, leaseToken, run.id, `DELIVERED ${kind} resume (resultState=${task.status?.state})`);
+    // cinatra#5995: the end of this leg, recorded by the rule of the other resume roads (execution.ts
+    // `handleResumedLegTaskState`): the leg before it had recorded its end, and the answer was applied, its receipt
+    // stored, in a final state. Here it is recorded only AFTER this intent was marked done under this delivery's own
+    // lease token. That mark proves the answer was taken exactly once: a replay of the recorded task (the delivery's
+    // and the exhausted-claim settle's) runs only under a lease a later claim stamped with a new token, so a mark with
+    // this token means no replay has started, and a done intent is never leased again. A delivery that lost its lease
+    // (a replay may overlap its handler), a replay, and a re-send record nothing.
+    if (
+      outcome === "delivered" && leg !== undefined && pause.previousLegEnded === true && !notApplied && !receiptNotStored
+    ) {
+      const { taskStateEndsExecutionLeg } = await import("./run-status");
+      if (taskStateEndsExecutionLeg(task.status?.state)) {
+        const { recordExecutionLegEnded } = await import("./run-transition");
+        await recordExecutionLegEnded({ runId: run.id, orgId: run.orgId, leg }, authority);
+      }
+    }
+    return outcome;
   } finally {
     await settle();
   }
@@ -1159,9 +1192,10 @@ async function releaseRunForResolvedAutoGate(gateId: string): Promise<void> {
  * decided (cinatra#3007).
  *
  * The decision path above covers a human approve/reject, because those commit a
- * resume intent. Two decisions do NOT: an EXPIRY auto-resolves an optional gate
- * with a bare CAS and mints no intent, and a crash between the CAS and the
- * release leaves a decided gate with a parked run behind it. This pass is what
+ * resume intent. Two cases do NOT: a gate an earlier version's expiry resolved
+ * with a bare CAS minted no intent (cinatra#6437 removed that expiry; such rows
+ * remain), and a crash between the CAS and the release leaves a decided gate
+ * with a parked run behind it. This pass is what
  * makes the release total — the same durable-drain posture the outbox itself has.
  */
 const PRODUCED_REVIEW_RELEASE_LIMIT = 50;
@@ -1344,7 +1378,7 @@ export async function sweepArtifactReviewResumeIntents(opts?: {
     }
   }
   // The decision-driven release above reaches every approve/reject; this reaches
-  // the two decisions that mint no intent (an expiry, and a crash after the CAS).
+  // the two cases that mint no intent (an earlier version's expiry, and a crash after the CAS).
   // Its OWN bound, not the intent batch's: an intent delivery is a WayFlow resume
   // and is deliberately small, while a release is one guarded CAS, and the
   // candidate query returns only runs that are actually releasable.
@@ -1352,14 +1386,27 @@ export async function sweepArtifactReviewResumeIntents(opts?: {
   return summary;
 }
 
-/** cinatra#4150: one pass of the publish-decision expiry on this unfenced ~30-second loop, under
- *  the loop's system dispatch authority: due decisions close and their runs stop; unmade stops finish. */
-export async function sweepExpiredPublishDecisionsOnce(): Promise<void> {
-  const { sweepExpiredPublishDecisions } = await import("./publish-decision-actions");
-  const s = await sweepExpiredPublishDecisions({ authorityFor: mintAgentRunExecutionAuthority });
-  if (s.due + s.stopped + s.failed > 0) {
+/** cinatra#4150: one pass of the publish-decision sweep on this unfenced ~30-second loop, under the loop's system
+ *  dispatch authority: open decisions of ended runs close; unmade stops finish. No decision ends because of its age
+ *  (cinatra#6437). */
+export async function sweepPublishDecisionsOnce(): Promise<void> {
+  const { sweepPublishDecisions } = await import("./publish-decision-actions");
+  const s = await sweepPublishDecisions({ authorityFor: mintAgentRunExecutionAuthority });
+  if (s.ended + s.stopped + s.failed > 0) {
     console.log(
-      `[publish-decision-expiry] due=${s.due} expired=${s.expired} run_ended=${s.runEnded} lost=${s.lost} failed=${s.failed} stopped=${s.stopped}`,
+      `[publish-decision-sweep] ended=${s.ended} run_ended=${s.runEnded} lost=${s.lost} failed=${s.failed} stopped=${s.stopped}`,
+    );
+  }
+}
+
+/** cinatra#5983: one pass of the dead-sender sweep on this unfenced ~30-second loop, under the loop's system dispatch
+ *  authority: a run whose sender of a person's answer died leaves `running` (run-dead-sender-sweep.ts). */
+export async function sweepDeadSendersOnce(): Promise<void> {
+  const { sweepDeadSenders } = await import("./run-dead-sender-sweep");
+  const s = await sweepDeadSenders({ authorityFor: mintAgentRunExecutionAuthority });
+  if (s.swept > 0) {
+    console.log(
+      `[dead-sender-sweep] swept=${s.swept} failed=${s.failed} handed_final=${s.handedFinal} alive=${s.alive} gone=${s.gone} errors=${s.errors}`,
     );
   }
 }

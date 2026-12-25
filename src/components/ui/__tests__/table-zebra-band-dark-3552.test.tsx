@@ -48,6 +48,12 @@
 // fails loudly when a prefix is absent, carried more than once, or qualified
 // by anything but the dark variant.
 //
+// THE RETRO STYLESHEET (cinatra#5902). `table.tsx` is the stock shadcn file,
+// and its body holds no band class. The retro pack draws the band from two
+// rules of packages/design/src/retro.css. `retroBandClasses` below reads the
+// two rules and writes them as the two band utilities, so each reader takes
+// the same input as before.
+//
 //   pnpm exec vitest run \
 //     src/components/ui/__tests__/table-zebra-band-dark-3552.test.tsx --maxWorkers=2
 
@@ -71,20 +77,23 @@ import {
   type Rgba,
 } from "@/lib/color-contrast";
 
+import { RETRO_DARK, RETRO_RULES, retroRemap } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 // ---------------------------------------------------------------------------
 // The stylesheets, parsed as structure rather than searched as text.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../app/globals.css"),
-  "utf8",
-);
-const TOKENS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../../packages/design/src/tokens.css"),
-  "utf8",
-);
+const REPO = path.resolve(__dirname, "../../../..");
+const TOKENS_CSS = readFileSync(path.join(REPO, "packages/design/src/tokens.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  TOKENS_CSS,
+  readFileSync(path.join(REPO, "packages/design/src/theme.css"), "utf8"),
+  readFileSync(path.join(REPO, "src/app/globals.css"), "utf8"),
+].join("\n");
 
 type Rule = { selector: string; body: string };
 
@@ -158,7 +167,7 @@ const PALETTE = {
 } as const;
 type Palette = keyof typeof PALETTE;
 
-/** The portable mirror the app ships to other surfaces. */
+/** The token source alone, as the package ships it to other surfaces. */
 const TOKENS_ROOT = blockOf(TOKENS_RULES, ":root", "tokens.css");
 const TOKENS_PALETTE = {
   light: blockOf(TOKENS_RULES, ".cinatra", "tokens.css"),
@@ -298,6 +307,36 @@ function cascadeBand(className: string, palette: Palette): Utility {
   return { token: name!, alpha: mod === undefined ? null : Number(mod) };
 }
 
+/** The band of the retro pack on a rendered `TableBody`, written as the two
+ *  band utilities that the primitive held before it became the stock file.
+ *  The retro stylesheet draws the band from two REMAP rules on the stock class
+ *  of the body, and each rule ends at the even rows. A rule must hold one flat
+ *  `background-color` with one token and nothing else. `retroRemap` fails when
+ *  a rule is absent. It finds the dark rule only with the dark qualifier after
+ *  the class, outside `:where()`, so the qualifier counts in the cascade. The
+ *  dark rule must also come after the light one. */
+function retroBandClasses(body: HTMLElement): string {
+  const stock = "[&_tr:last-child]:border-0";
+  const classes = body.className.split(/\s+/);
+  expect(classes, "the body holds the stock class that the retro band rules match").toContain(stock);
+  expect(
+    classes.filter((c) => c.includes("nth-child(even)")),
+    "the stock body holds no band class of its own",
+  ).toEqual([]);
+  const rule = (state: string): string => retroRemap("table-body", stock, `${state} tr:nth-child(even)`);
+  const utility = (declarations: string): string => {
+    const m = /^background-color: var\(--([a-z0-9-]+)\);$/.exec(declarations);
+    expect(m, `a retro band rule is not one flat token colour: ${declarations}`).not.toBeNull();
+    return `${BAND_VARIANT}bg-${m![1]}`;
+  };
+  const order = RETRO_RULES.map((r) => r.declarations);
+  expect(
+    order.indexOf(rule(RETRO_DARK)),
+    "the dark band rule comes after the light one",
+  ).toBeGreaterThan(order.indexOf(rule("")));
+  return `${utility(rule(""))} ${DARK_PREFIX}${utility(rule(RETRO_DARK))}`;
+}
+
 /** The table body the product paints, mounted from the primitive itself so the
  *  class this file reads is the class the Skills directory renders. */
 function tableBody(): HTMLElement {
@@ -324,7 +363,7 @@ function paintedBand(
   palette: Palette,
   sheet: Sheet = "host",
 ): { band: Rgba; ground: Rgba; util: Utility } {
-  const util = cascadeBand(tableBody().className, palette);
+  const util = cascadeBand(retroBandClasses(tableBody()), palette);
   const tokens = SHEETS[sheet].palette[palette];
   const ground = colour(resolve(tokens, "--background", sheet));
   const ink = {
@@ -387,7 +426,7 @@ describe("the alternate-row band in the DARK palette", () => {
   });
 
   it("draws a DARK band: below the palette's own --surface-muted step and above the un-banded ground", () => {
-    expect(bandUtilities(tableBody().className).dark.token).toBe("surface");
+    expect(bandUtilities(retroBandClasses(tableBody())).dark.token).toBe("surface");
     const { band, ground } = paintedBand("dark");
     const surfaceMuted = relativeLuminance(
       colour(resolve(PALETTE.dark, "--surface-muted")),
@@ -449,10 +488,10 @@ describe("the alternate-row band in the DARK palette", () => {
 // ---------------------------------------------------------------------------
 describe("the alternate-row band in the LIGHT palette", () => {
   it("keeps the fabric stripe literal in every light block of both token layers (media placeholders)", () => {
+    // `:root` declares no colour since cinatra#5613; the retro light block is
+    // the one light declaration in each layer.
     for (const [where, tokens] of [
-      ["globals.css :root", ROOT_TOKENS],
       ["globals.css .cinatra", PALETTE.light],
-      ["tokens.css :root", TOKENS_ROOT],
       ["tokens.css .cinatra", TOKENS_PALETTE.light],
     ] as const) {
       expect(tokens.get("--stripe-light")?.toLowerCase(), where).toBe("#e3e8ee");
@@ -479,16 +518,18 @@ describe("the alternate-row band in the LIGHT palette", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 3. THE UTILITIES THE SHARED PRIMITIVE CARRIES (cinatra#4286).
+// 3. THE BAND THE RETRO STYLESHEET DRAWS ON THE SHARED PRIMITIVE (cinatra#4286).
 // ---------------------------------------------------------------------------
-describe("the utilities the shared primitive carries", () => {
+describe("the band the retro stylesheet draws on the shared primitive", () => {
   it("names one flat surface token per palette, with no opacity", () => {
-    const utils = bandUtilities(tableBody().className);
+    const utils = bandUtilities(retroBandClasses(tableBody()));
     expect(utils.light).toEqual({ token: "surface-muted", alpha: null });
     expect(utils.dark).toEqual({ token: "surface", alpha: null });
   });
 
   it("registers both surface tokens as colour utilities, so each class emits a real rule", () => {
+    // A retro rule names its token directly. The registration holds that the
+    // utility name in `retroBandClasses` reads that same token.
     expect(THEME.get("--color-surface-muted")).toBe("var(--surface-muted)");
     expect(THEME.get("--color-surface")).toBe("var(--surface)");
   });

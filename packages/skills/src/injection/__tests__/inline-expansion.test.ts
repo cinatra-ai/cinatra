@@ -14,7 +14,7 @@ import {
   type InlineExpansionUnit,
   DEFAULT_INLINE_SKILL_BUDGET_BYTES,
   PROVIDER_SKILL_DELIVERY_MECHANISM,
-  UnknownSkillDeliveryMechanismError,
+  DEFAULT_SKILL_DELIVERY_MECHANISM,
   isInlineSkillMechanism,
   resolveInlineSkillBudgetBytes,
   resolveSkillDeliveryMechanism,
@@ -203,21 +203,15 @@ describe("planInlineExpansion", () => {
 });
 
 describe("provider -> mechanism map", () => {
-  it("declares one mechanism per provider", () => {
-    expect(PROVIDER_SKILL_DELIVERY_MECHANISM).toEqual({
-      openai: "tool-mount",
-      gemini: "inline",
-      anthropic: "container",
-    });
-    expect(resolveSkillDeliveryMechanism("openai")).toBe("tool-mount");
-    expect(isInlineSkillMechanism("gemini")).toBe(true);
+  it("keeps only the container entry provider-keyed (cinatra#5112, cinatra#5117)", () => {
+    expect(PROVIDER_SKILL_DELIVERY_MECHANISM).toEqual({ anthropic: "container" });
     expect(isInlineSkillMechanism("anthropic")).toBe(false);
   });
 
-  it("fails CLOSED for a provider with no declared mechanism", () => {
-    expect(() => resolveSkillDeliveryMechanism("brand-new")).toThrow(
-      UnknownSkillDeliveryMechanismError,
-    );
+  it("a provider with no declaration and no entry takes the inline transport", () => {
+    expect(DEFAULT_SKILL_DELIVERY_MECHANISM).toBe("inline");
+    expect(resolveSkillDeliveryMechanism("brand-new")).toBe("inline");
+    expect(isInlineSkillMechanism("brand-new")).toBe(true);
   });
 
   it("the budget is 200,000 bytes and deployment-configurable", () => {

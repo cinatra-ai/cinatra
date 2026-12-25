@@ -1,7 +1,6 @@
 // Provider-agnostic PM (project-management) CONTRACT (types only) — lives in
-// the SDK so PM provider extensions (plane-connector today; linear/jira later)
-// and the host PM bridge share the contract WITHOUT importing each other by
-// name.
+// the SDK so PM provider extensions and the host PM bridge share the contract
+// WITHOUT importing each other by name.
 //
 // Every PM provider package implements `PmConnector`. The host bridge
 // (src/lib/pm-integration-providers.ts) resolves the registered provider and
@@ -16,9 +15,9 @@ export type PmConnectorId = string;
 
 /**
  * cinatra-shaped trigger snapshot the host pushes to the PM provider. The
- * provider maps this to its own work-item shape (Plane: a work item under
- * /workspaces/{slug}/projects/{project_id}/work-items/ with start_date /
- * target_date — NEVER due_date, which Plane REST silently drops).
+ * provider maps this to its own work-item shape (for example a work item
+ * with a start date and a target date; a provider whose API silently drops a
+ * field must write the field it keeps).
  *
  * Only the schedule-DEFINING trigger is mirrored, never the recurring child
  * runs it spawns — so the natural key is the top-level `runId`.
@@ -30,7 +29,7 @@ export type PmTriggerTask = {
   triggerType: string;
   /** The next/exact fire instant as an ISO-8601 string, or null. cinatra stays
    *  authoritative for the exact instant; the provider reconciles at day
-   *  granularity (Plane target_date is a calendar date). */
+   *  granularity (a provider's target date is often a calendar date). */
   scheduledAt?: string | null;
   /** The cron expression for recurring triggers, or null. */
   cronExpression?: string | null;
@@ -47,9 +46,9 @@ export type PmTriggerTask = {
  * in the pm-link table so a later update/delete addresses the same work item.
  */
 export type PmTaskRef = {
-  /** The provider's stable work-item id (Plane work_item.id). */
+  /** The provider's stable work-item id. */
   externalTaskId: string;
-  /** The provider id that owns this task (e.g. "plane"). */
+  /** The provider id that owns this task (e.g. "acme-pm"). */
   providerId: PmConnectorId;
 };
 
@@ -61,8 +60,8 @@ export type PmTaskRef = {
  * This is the inbound dual of `PmTriggerTask` (the outbound mirror): it carries
  * ONLY the fields the host diffs against the local trigger row to decide
  * delete / refresh / pause / proceed. The provider maps its own work-item shape
- * BACK to these provider-agnostic fields (Plane: `is_paused`/state, the cron
- * stamped on the item, and `target_date`/`start_date` → `scheduledAt`).
+ * BACK to these provider-agnostic fields (for example its paused flag or state,
+ * the cron stamped on the item, and its target/start date → `scheduledAt`).
  *
  * A `null` return from `readTriggerTask` (NOT a `PmTaskState` with empty fields)
  * is the explicit "the upstream task was DELETED" signal — the host tears the
@@ -87,7 +86,7 @@ export type PmTaskState = {
  * host resolves it lazily through the SDK registry's external resolver.
  */
 export interface PmConnector {
-  /** Stable provider id, e.g. "plane". */
+  /** Stable provider id, e.g. "acme-pm". */
   providerId: string;
 
   /**
@@ -103,8 +102,8 @@ export interface PmConnector {
    * first push STILL creates the upstream item; on the next sync the host
    * passes `existingTaskId: null` again, and a blind-create provider would
    * orphan the first item (a permanent duplicate the host can never address).
-   * So the provider stamps `runId` onto the item it creates (Plane: a stable
-   * external/sequence marker or a custom field) and, on a null-id upsert, looks
+   * So the provider stamps `runId` onto the item it creates (for example a
+   * stable external marker or a custom field) and, on a null-id upsert, looks
    * an existing item up by that marker first, updating it when found. Returns
    * the resolved task ref (the item's real id) the host persists in the
    * pm-link row, re-establishing the link even after a lost first push.

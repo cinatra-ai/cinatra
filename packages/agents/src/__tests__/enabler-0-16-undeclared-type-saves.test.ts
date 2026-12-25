@@ -29,7 +29,7 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
         save: {
           component_type: "ApiNode",
           id: "save",
-          url: "/api/agents/passthrough",
+          url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
           data: { tool: "objects_save", typeHint: typeId },
           inputs: [],
         },
@@ -99,7 +99,7 @@ describe("0.16 — the definer comes from the registration when a resolver names
         save: {
           component_type: "ApiNode",
           id: "save",
-          url: "/api/agents/passthrough",
+          url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
           data: { tool: "objects_save", typeHint: typeId },
           inputs: [],
         },

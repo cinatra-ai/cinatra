@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseSchemaConfig } from "@/lib/extension-schema-config";
 import { SchemaConfigConnectorSetup } from "@/components/extensions/schema-config-connector-setup";
+import { retroAdditive, retroRemap } from "@/components/ui/__tests__/retro-stylesheet-rules";
 
 // The renderer reads the app router so a successful action can refresh the
 // page's SERVER half (the Sharing tab node the host composes from the live
@@ -356,7 +357,15 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
 
 // Resolved from the vitest root (the repository root): the module URL of a
 // transformed test file is not a file URL.
-const GLOBALS = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The palette as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 /** The last value a palette block of globals.css declares for a custom property. */
 function tokenIn(selector: string, name: string): string {
@@ -398,8 +407,11 @@ async function openDisconnectConfirm() {
 describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II draws it (cinatra#3297)", () => {
   it('"on the --paper ground": the dialog stands on the page ground in both palettes', async () => {
     const { dialog } = await openDisconnectConfirm();
-    expect(classesOf(dialog)).toContain("bg-background");
-    expect(classesOf(dialog)).not.toContain("bg-popover");
+    // The alert dialog is the stock file: the panel holds the stock class
+    // `bg-popover`, and the retro stylesheet gives that class the page ground.
+    expect(classesOf(dialog)).toContain("bg-popover");
+    expect(classesOf(dialog)).not.toContain("bg-background");
+    expect(retroRemap("alert-dialog-content", "bg-popover")).toBe("background-color: var(--background);");
     // The drawing's --paper is #f1f1ed, the app's --background in the light
     // palette; the page itself is painted with --background in both palettes.
     expect(tokenIn(".cinatra", "--background")).toBe("#f1f1ed");
@@ -411,19 +423,29 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     const { dialog } = await openDisconnectConfirm();
     const tokens = classesOf(dialog);
     for (const token of [
-      "border",
-      "border-line",
       "rounded-[10px]",
       "p-[16px_18px_15px]",
-      "max-w-[min(400px,calc(100%-2rem))]",
-      "sm:max-w-[400px]",
+      "data-[size=default]:max-w-[min(400px,calc(100%-2rem))]",
+      "data-[size=default]:sm:max-w-[400px]",
       "shadow-[0_24px_60px_rgba(21,33,58,0.34)]",
     ]) {
       expect(tokens, `the box carries ${token}`).toContain(token);
     }
-    for (const token of ["rounded-lg", "p-6", "max-w-[calc(100%-2rem)]", "sm:max-w-lg", "shadow-lg"]) {
-      expect(tokens, `the shared box's ${token} gives way`).not.toContain(token);
+    // The stock classes of the same properties give way, so no retro rule
+    // for one of them matches this box.
+    for (const token of [
+      "rounded-[min(var(--radius-4xl),24px)]",
+      "p-6",
+      "data-[size=default]:max-w-xs",
+      "data-[size=default]:sm:max-w-md",
+      "shadow-xl",
+    ]) {
+      expect(tokens, `the stock box's ${token} gives way`).not.toContain(token);
     }
+    // The stock panel holds no border. The retro stylesheet draws the
+    // hairline on the panel.
+    expect(tokens.filter((token) => /^border(-|$)/.test(token))).toEqual([]);
+    expect(retroAdditive("alert-dialog-content")).toContain("border: 1px solid var(--line);");
   });
 
   it('"padding-bottom: 9px; border-bottom: 1px solid var(--line-strong); margin-bottom: 10px": the strong hairline sits under the title, between the title and the description', async () => {
@@ -456,8 +478,10 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
       expect(tokens, `the shared row's ${token} gives way`).not.toContain(token);
     }
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Cancel", "Disconnect"]);
-    // The row's 16px above the text is the box's own 16px grid gap.
-    expect(classesOf(dialog)).toEqual(expect.arrayContaining(["grid", "gap-4"]));
+    // The row's 16px above the text is the box's own grid gap: the stock
+    // gap class, which the retro stylesheet sets to 16px.
+    expect(classesOf(dialog)).toEqual(expect.arrayContaining(["grid", "gap-6"]));
+    expect(retroRemap("alert-dialog-content", "gap-6")).toBe("gap: calc(var(--spacing) * 4);");
   });
 
   it('"a Cancel outline": the surface ground under the strong hairline border, ink text, in both palettes', async () => {
@@ -469,7 +493,9 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     for (const token of ["bg-background", "border-border", "dark:bg-input-fill/30", "dark:border-input"]) {
       expect(tokens, `the shared outline's ${token} gives way`).not.toContain(token);
     }
-    expect(tokenIn(".cinatra", "--surface")).toBe("#f7f7f3");
+    // `--card` holds the value; `--surface` reads it.
+    expect(tokenIn(".cinatra", "--surface")).toBe("var(--card)");
+    expect(tokenIn(".cinatra", "--card")).toBe("#f7f7f3");
   });
 
   it('"beside the red Disconnect confirm (same unplug icon)": the red on its tint, a border of the red at 24%, a 14px unplug', async () => {
@@ -500,7 +526,7 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     expect(titleTokens).not.toContain("font-semibold");
     expect(classesOf(description)).toEqual(expect.arrayContaining(["text-muted-foreground", "leading-[1.55]"]));
     expect(tokenIn(".cinatra", "--foreground")).toBe("#15213a");
-    expect(tokenIn(".cinatra", "--muted")).toBe("#5a6477");
+    expect(tokenIn(".cinatra", "--muted-foreground")).toBe("#5a6477");
   });
 
   it("keeps the drawing's copy word for word", async () => {

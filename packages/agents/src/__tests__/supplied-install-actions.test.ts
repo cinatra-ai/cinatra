@@ -22,6 +22,7 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 vi.mock("@/lib/auth-session", () => authState);
@@ -63,6 +64,7 @@ const store = vi.hoisted(() => ({
   readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     store.readInstalledExtensionByIdentity(...(a as [])),
 }));

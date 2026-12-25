@@ -9,8 +9,9 @@ import "server-only";
 // and the extension repos' publish gate vendors — so a non-conforming extension
 // is refused with THE SAME verdict text wherever it is met:
 //
-//   - a `kind:"skill"` extension must ship EXACTLY ONE Anthropic-schema bundle,
-//     carry the singular `-skill` package name, and its SKILL.md router must
+//   - a `kind:"skill"` extension (its manifest's `cinatra.kind`) must ship
+//     EXACTLY ONE Anthropic-schema bundle, carry a well-formed scoped package
+//     name of any ending, and its SKILL.md router must
 //     validate (schema, directory-name ≡ frontmatter name, router length, the
 //     ONE-HOP reference lint, and the upload size boundary);
 //   - a NON-skill extension must contain NO `SKILL.md` at ANY path outside the

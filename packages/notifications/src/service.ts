@@ -8,7 +8,6 @@ import { randomUUID } from "crypto";
 // duplicate avoids the `@/` boundary violation needed by agent creation
 // progress links.
 import { buildAgentInstancePath } from "./agent-run-href";
-
 import type {
   NotificationInput,
   NotificationKind,
@@ -945,6 +944,38 @@ export async function deleteHoldNotificationForUserAsync(args: {
   return true;
 }
 
+/**
+ * cinatra#6437 — the hold-scoped delete for a hold whose run is GONE (a deleted
+ * run): there is no initiator left to address the row by, so it is addressed by
+ * the run's per-run key and the park id the hold wrote into its metadata alone.
+ * The park id is unique to one hold and no other writer sets it, so the
+ * narrowing #2835 exists for is kept: a hold still only ever deletes its own row.
+ *
+ * Same boolean as `deleteHoldNotificationForUserAsync`: `true` only after the
+ * statement COMMITTED (matched or not); a rejected query propagates to the
+ * caller, which leaves the park its obligation for the next sweep.
+ */
+export async function deleteHoldNotificationByParkAsync(args: {
+  dedupeKey: string;
+  holdParkId: string;
+}): Promise<boolean> {
+  if (!args.dedupeKey || !args.holdParkId) return false;
+  const { host, runAsync } = requireAsyncRunner();
+  host.ensurePostgresSchema();
+  await runAsync({
+    connectionString: host.getPostgresConnectionString(),
+    queries: [
+      {
+        text: `DELETE FROM ${schemaQualified("notifications")}
+          WHERE dedupe_key = $1
+            AND metadata -> 'runAwaitingHuman' ->> 'holdParkId' = $2`,
+        values: [args.dedupeKey, args.holdParkId],
+      },
+    ],
+  });
+  return true;
+}
+
 export function markAllNotificationsReadForUser(userId: string): void {
   if (!userId) return;
   const host = getNotificationsHostAdapters();
@@ -1069,28 +1100,46 @@ export function markNotificationsReadThroughForUser(args: {
 //     caller-controlled — see callers).
 // ---------------------------------------------------------------------------
 
+// A reviewer agent that declares `cinatra.newAgentReview` reports its own
+// milestone while it runs: its lane id in snake case, then `_running`
+// (cinatra#5378). Core keeps no title per reviewer; the title of such a
+// milestone is read off its id.
 export type AgentCreationProgressMilestone =
   | "queued"
   | "syncing_skills"
-  | "planner_running"
-  | "code_review_running"
-  | "security_review_running"
+  // A declared reviewer lane while it runs.
+  | `${string}_running`
   | "validating"
   | "writing_files"
   | "review_started"
   | "review_done";
 
-const MILESTONE_TITLES: Record<AgentCreationProgressMilestone, string> = {
+const FIXED_MILESTONE_TITLES: Record<string, string> = {
   queued: "Queued",
   syncing_skills: "Syncing skills",
-  planner_running: "Planner running",
-  code_review_running: "Code review running",
-  security_review_running: "Security review running",
   validating: "Validating",
   writing_files: "Writing files",
   review_started: "Review started",
   review_done: "Review done",
 };
+
+/**
+ * The notification title of a milestone: the fixed title of a core step, or
+ * the id of a `<lane>_running` milestone with its underscores read as spaces
+ * and its first letter in capitals ("code_review_running" gives "Code review
+ * running"). Any other id is shown as it is.
+ */
+export function agentCreationProgressTitle(
+  milestone: AgentCreationProgressMilestone,
+): string {
+  const fixed = FIXED_MILESTONE_TITLES[milestone];
+  if (fixed) return fixed;
+  if (milestone.endsWith("_running")) {
+    const words = milestone.replace(/_/g, " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return milestone;
+}
 
 export type EmitAgentCreationProgressArgs = {
   recipient: NotificationRecipient;
@@ -1108,7 +1157,7 @@ export async function emitAgentCreationProgress(
   return createNotificationForRecipient(
     args.recipient,
     {
-      title: MILESTONE_TITLES[args.milestone] ?? args.milestone,
+      title: agentCreationProgressTitle(args.milestone),
       body: args.body ?? "",
       kind: "info",
       href,

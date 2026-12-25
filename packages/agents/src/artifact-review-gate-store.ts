@@ -95,7 +95,9 @@ import {
   sameDeclaredReviewPlan,
   type DeclaredReviewPlan,
   reviewTargetKey,
+  MAX_REVIEW_TARGETS,
   type ArtifactReviewTarget,
+  type ReviewAnswerEntry,
 } from "@/lib/artifacts/artifact-review-target";
 import type {
   GatePinnedOutcome,
@@ -223,7 +225,11 @@ export async function emitArtifactReviewGate(input: {
    *  gate of an unknown attempt continues as one). A missing gate, or one of another run, stamps -1. Wins over
    *  runGeneration. */
   successorOfGateId?: string;
-}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan): Promise<EmitReviewGateResult> {
+  /** cinatra#5983: a gate reached in a sender's reply is written only while the run still holds that sender's token,
+   *  checked under the run row's share lock in the gate's own transaction; a lost token writes nothing and throws
+   *  SendFenceLostError. */
+  sendFence?: import("./run-status").SendFence;
+}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan, answerOrder?: readonly ReviewAnswerEntry[]): Promise<EmitReviewGateResult> {
   const normalized = normalizeReviewTargets(input.targets);
   if (!normalized.ok) {
     throw new ArtifactReviewGateError("invalid-targets", normalized.error);
@@ -237,7 +243,8 @@ export async function emitArtifactReviewGate(input: {
         reviewTargetKey(pinned[0]) !== reviewTargetKey(leg.targets[0])) {
       throw new ArtifactReviewGateError("invalid-targets", "The declared review plan does not bind this exact gate.");
     }
-    Object.assign(pinned[0], { declaredReviewPlan: canonical });
+    // cinatra#6846: a waived artifact opens no gate, so the step's own gates record what the answer states.
+    Object.assign(pinned[0], { declaredReviewPlan: canonical, ...(answerOrder ? { answerOrder } : {}) });
   }
   // Only NEW gates must be singleton. An exact replay of a grandfathered gate
   // is a read, not a mint: keep its original pins, status and decision untouched.
@@ -265,6 +272,10 @@ export async function emitArtifactReviewGate(input: {
   // that read (and seen there), or this transaction reads the call's claim after the lock and refuses.
   return executor.transaction(async (tx) => {
     await tx.execute(sql`select 1 from ${agentRuns} where ${agentRuns.id} = ${input.runId} for key share`);
+    if (input.sendFence) {
+      const { lockSendFenceInTx } = await import("./run-send-fence");
+      await lockSendFenceInTx(tx as unknown as typeof db, input.runId, input.sendFence, `the review gate ${input.reviewTaskId}`);
+    }
     const gateId = randomUUID();
     const [inserted] = await tx
       .insert(artifactReviewGates)
@@ -355,14 +366,24 @@ async function publishCallInFlight(tx: GateStoreExecutor, runId: string): Promis
 
 /** All required singleton rows become visible together. A later refusal or
  * crash rolls back the earlier inserts using the store's existing transaction.
- * Replays cannot change a previously frozen plan or accept a different revision. */
+ * Replays cannot change a previously frozen plan or accept a different revision,
+ * and the answer order stays the one recorded when the rows were inserted. */
 export async function emitDeclaredReviewGateFamily(input: {
   runId: string; orgId: string; reviewTaskId: string; targets: unknown;
   /** cinatra#4762: the raising attempt's reset generation; every leg carries it (see emitArtifactReviewGate). */
   runGeneration?: number | null;
+  /** cinatra#5983: every leg carries the sender's token (see emitArtifactReviewGate). */
+  sendFence?: import("./run-status").SendFence;
+  /** cinatra#6846: what the step's answer states, when a review of the step is waived; every leg records it. */
+  answerOrder?: readonly ReviewAnswerEntry[];
 }): Promise<void> {
   const plan = declaredReviewPlan(input);
   if (!plan) throw new ArtifactReviewGateError("invalid-targets", "The declared review set cannot form exact singleton legs.");
+  // Beside the waived artifacts the answer states exactly the plan's legs, in their order.
+  const reviewed = input.answerOrder?.filter((entry) => !entry.waived).map(reviewTargetKey);
+  if (reviewed && JSON.stringify(reviewed) !== JSON.stringify(plan.legs.map((leg) => reviewTargetKey(leg.targets[0])))) {
+    throw new ArtifactReviewGateError("invalid-targets", "The answer order does not name the reviews of this step.");
+  }
   await db.transaction(async tx => {
     // Read before any insert; extra or mismatched historical slots cannot be
     // reinterpreted as the current pause's exact required membership.
@@ -378,7 +399,7 @@ export async function emitDeclaredReviewGateFamily(input: {
       }
     }
     for (const leg of plan.legs) {
-      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan);
+      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan, input.answerOrder);
     }
   });
 }
@@ -565,6 +586,60 @@ export async function listReviewGatesForRun(runId: string, executor: GateStoreEx
     createdAt: row.createdAt,
     createdAtMicros: row.createdAtMicros,
     runGeneration: row.runGeneration,
+  }));
+}
+
+/** cinatra#5649 — one review of a revision, as the publish fence reads it (personApproved and the settled outcome). */
+export type ReviewOfRevision = {
+  status: string;
+  disposition: string | null;
+  fingerprint: string | null;
+  resolvedBy: string | null;
+};
+
+/**
+ * cinatra#5649 — the reviews of exactly these revisions in ONE organization, in any run of it: for each target, every
+ * gate of `orgId` whose pinned set names that artifact at that revision. A gate of another organization, or one that
+ * pins another revision of the same artifact (an edit makes a new revision), is never one of them. The database narrows
+ * by organization and by containment of the pair; each row is then checked again here, pair for pair, so only an exact
+ * match counts. At most MAX_REVIEW_TARGETS targets are read at once (the caller's list is already bounded); an empty
+ * list reads nothing. A plain read; authorization is the caller's job, as for listReviewGatesForRun.
+ */
+export async function listReviewsOfRevisionsInOrg(
+  input: { orgId: string; targets: readonly ArtifactReviewTarget[] },
+  executor: GateStoreExecutor = db,
+): Promise<Array<ArtifactReviewTarget & { reviews: ReviewOfRevision[] }>> {
+  const { orgId } = input;
+  const targets = [...new Map(input.targets.map((t) => [reviewTargetKey(t), t] as const)).values()];
+  if (typeof orgId !== "string" || orgId.length === 0 || targets.length === 0) return [];
+  if (targets.length > MAX_REVIEW_TARGETS) throw new Error("too many revisions to read their reviews at once");
+  const contains = targets.map((t) =>
+    sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: t.artifactId, representationRevisionId: t.representationRevisionId }])}::jsonb`);
+  const rows = await executor
+    .select({
+      orgId: artifactReviewGates.orgId,
+      status: artifactReviewGates.status,
+      pinnedTargets: artifactReviewGates.pinnedTargets,
+      disposition: artifactReviewGates.disposition,
+      fingerprint: artifactReviewGates.fingerprint,
+      resolvedBy: artifactReviewGates.resolvedBy,
+    })
+    .from(artifactReviewGates)
+    .where(and(eq(artifactReviewGates.orgId, orgId), or(...contains)));
+  return targets.map((t) => ({
+    artifactId: t.artifactId,
+    representationRevisionId: t.representationRevisionId,
+    reviews: rows
+      .filter((row) => row.orgId === orgId && Array.isArray(row.pinnedTargets) &&
+        (row.pinnedTargets as unknown[]).some((p) => typeof p === "object" && p !== null &&
+          (p as PinnedReviewTargetRow).artifactId === t.artifactId &&
+          (p as PinnedReviewTargetRow).representationRevisionId === t.representationRevisionId))
+      .map((row) => ({
+        status: row.status,
+        disposition: row.disposition ?? null,
+        fingerprint: row.fingerprint ?? null,
+        resolvedBy: row.resolvedBy ?? null,
+      })),
   }));
 }
 

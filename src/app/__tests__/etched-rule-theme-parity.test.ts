@@ -21,16 +21,17 @@ const PARITY_TOLERANCE = 1.5;
 /** The floor a mark that carries meaning but is not text may never fall under. */
 const NON_TEXT_FLOOR = 3;
 
+/** The one token source (cinatra#4726); src/app/globals.css imports it and
+ *  declares no palette of its own. */
 const SOURCES = {
-  "src/app/globals.css": readFileSync(
-    path.join(process.cwd(), "src/app/globals.css"),
-    "utf8",
-  ),
   "packages/design/src/tokens.css": readFileSync(
     path.join(process.cwd(), "packages/design/src/tokens.css"),
     "utf8",
   ),
 } as const;
+
+/** The host stylesheet, read where an APPLICATION rule is inspected. */
+const HOST_CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
 
 /** The declaration body of a top-level block, by its selector. */
 function block(css: string, selector: string): string {
@@ -81,7 +82,7 @@ describe("`--line-strong` has a dark value", () => {
     });
 
     it(`${label}: it resolves to a different parsed value under dark than under light`, () => {
-      const light = parseCssColor(resolve(css, ":root", "--line-strong"));
+      const light = parseCssColor(resolve(css, ".cinatra", "--line-strong"));
       const dark = parseCssColor(resolve(css, ".dark", "--line-strong"));
       expect(light, "the light --line-strong must parse").not.toBeNull();
       expect(dark, "the dark --line-strong must parse").not.toBeNull();
@@ -115,8 +116,8 @@ describe("the etched rule is visible in dark", () => {
     for (const ground of GROUND_TOKENS) {
       it(`${label}: on ${ground}, the dark reading holds parity with the light one`, () => {
         const lightRatio = contrastAgainst(
-          resolve(css, ":root", "--line-strong"),
-          resolve(css, ":root", ground),
+          resolve(css, ".cinatra", "--line-strong"),
+          resolve(css, ".cinatra", ground),
         );
         const darkRatio = contrastAgainst(
           resolve(css, ".dark", "--line-strong"),
@@ -137,21 +138,101 @@ describe("the etched rule is visible in dark", () => {
   }
 });
 
-describe("the fix is the token, never a second divider style", () => {
-  it("`.divider-etched` still paints the drawing's paired 1px lines with a 5px gap", () => {
-    const css = SOURCES["src/app/globals.css"];
-    const start = css.indexOf(".divider-etched {");
-    expect(start, "the etched-rule utility must still exist").toBeGreaterThan(-1);
-    const body = css.slice(start, css.indexOf("}", start));
-    expect(body).toContain("height: 7px");
-    for (const stop of ["var(--line-strong) 0", "var(--line-strong) 1px", "var(--line-strong) 6px", "var(--line-strong) 7px"]) {
-      expect(body, `the etched rule must paint ${stop}`).toContain(stop);
+/** The retro stylesheet: its PACK rule sets the divider of the retro pack. */
+const RETRO_CSS = readFileSync(path.join(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(
+  /\/\*[\s\S]*?\*\//g,
+  "",
+);
+/** The utilities of the design package: the same divider rules as the host. */
+const UTILITIES_CSS = readFileSync(path.join(process.cwd(), "packages/design/src/utilities.css"), "utf8");
+
+/** The body of the first rule whose selector is exactly `selector`, comments stripped. */
+function ruleBody(css: string, selector: string): string {
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const start = stripped.indexOf(`${selector} {`);
+  if (start === -1) throw new Error(`no \`${selector}\` rule`);
+  return stripped.slice(start + selector.length + 2, stripped.indexOf("}", start)).replace(/\s+/g, " ");
+}
+
+describe("the divider structure is a token that the pack sets (cinatra#5875)", () => {
+  // The stock hairline of the default pack (`divider-style: hairline`) is the
+  // fallback of each token; under `divider-style: etched` (the retro pack) a
+  // style query sets the three tokens on the divider.
+  const READS = [
+    "height: var(--divider-size, 1px)",
+    "background-color: var(--divider-ground, var(--line))",
+    "background-image: var(--divider-image, none)",
+  ];
+
+  for (const [label, css] of [
+    ["src/app/globals.css", HOST_CSS],
+    ["packages/design/src/utilities.css", UTILITIES_CSS],
+  ] as const) {
+    for (const selector of [".divider-etched", ".divider-etched-after::after"]) {
+      it(`${label}: \`${selector}\` reads the divider tokens, with the stock hairline as the fallback`, () => {
+        const body = ruleBody(css, selector);
+        for (const read of READS) expect(body, `${selector} must read ${read}`).toContain(read);
+        expect(body, `${selector} draws no etched line of its own`).not.toContain("line-strong");
+      });
     }
-    expect(body).toContain("transparent 1px");
-    expect(body).toContain("transparent 6px");
+
+    it(`${label}: no divider rule names a pack`, () => {
+      const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+      const selectors = [...stripped.matchAll(/([^{}]+)\{/g)].map((m) => m[1]!.trim());
+      const named = selectors.filter((selector) => selector.includes("divider") && selector.includes("data-theme"));
+      expect(named, `${label} tests the pack name on a divider`).toEqual([]);
+    });
+  }
+
+  for (const [label, css] of [
+    ["src/app/globals.css", HOST_CSS],
+    ["packages/design/src/utilities.css", UTILITIES_CSS],
+  ] as const) {
+    it(`${label}: \`divider-style: etched\` sets the drawing's paired 1px lines with a 5px gap, 7px high, on no ground`, () => {
+      // The structure key of the token source (cinatra#5875), read through a
+      // style query: no selector names a pack.
+      const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+      const etched =
+        /@container style\(--divider-style: etched\)\s*\{\s*\.divider-etched,\s*\.divider-etched-after::after\s*\{([^}]*)\}/
+          .exec(stripped)?.[1]
+          ?.replace(/\s+/g, " ") ?? "";
+      expect(etched, `${label} must hold the etched divider under its style query`).not.toBe("");
+      expect(etched).toContain("--divider-size: 7px;");
+      expect(etched).toContain("--divider-ground: transparent;");
+      const image = /--divider-image:\s*([^;]+);/.exec(etched)?.[1] ?? "";
+      expect(image.startsWith("linear-gradient(to bottom,"), "the etched divider is a gradient from the top").toBe(true);
+      for (const stop of ["var(--line-strong) 0", "var(--line-strong) 1px", "transparent 1px", "transparent 6px", "var(--line-strong) 6px", "var(--line-strong) 7px"]) {
+        expect(image, `the etched divider must paint ${stop}`).toContain(stop);
+      }
+    });
+  }
+
+  it("the token source declares `divider-style` per pack and mode: etched in retro, hairline in the default pack", () => {
+    const tokens = SOURCES["packages/design/src/tokens.css"].replace(/\/\*[\s\S]*?\*\//g, "");
+    const structure = [...tokens.matchAll(/([^{}]+)\{([^{}]*--divider-style:[^{}]*)\}/g)].map((m) => ({
+      selector: m[1]!.trim().replace(/\s+/g, " "),
+      style: /--divider-style:\s*([a-z]+);/.exec(m[2]!)?.[1],
+    }));
+    const expected: Record<string, string> = {
+      ':root[data-theme="retro"]:not([data-mode="dark"])': "etched",
+      ':root[data-theme="retro"][data-mode="dark"]': "etched",
+      ':root:not([data-theme="retro"]):not([data-mode="dark"])': "hairline",
+      ':root:not([data-theme="retro"])[data-mode="dark"]': "hairline",
+    };
+    for (const [first, style] of Object.entries(expected)) {
+      const found = structure.filter((block) => block.selector.startsWith(`${first},`));
+      expect(found.map((block) => block.style), first).toEqual([style]);
+    }
+    // The PACK rule of the retro stylesheet holds no divider value.
+    const pack = /\[data-theme="retro"\]\s*\{([^}]*)\}/.exec(RETRO_CSS)?.[1] ?? "";
+    expect(pack, "the PACK rule of the retro stylesheet must exist").not.toBe("");
+    expect(pack).not.toContain("--divider-");
   });
 
   it("no palette introduces a divider token beside the section rule", () => {
+    // The divider tokens are structure, not colour: the palette blocks of the
+    // token source do not declare them, so no operator override reaches them.
+    // `--divider-style` lives in the structure blocks (cinatra#5875).
     for (const [label, css] of Object.entries(SOURCES)) {
       for (const selector of [":root", ".cinatra", ".dark"]) {
         const names = [...declarations(block(css, selector)).keys()];
@@ -180,7 +261,7 @@ describe("the section rule is the palette's own ink, never a neutral", () => {
    * at, and it also breaks the identity the light palette states.
    */
   for (const [label, css] of Object.entries(SOURCES)) {
-    for (const selector of [":root", ".dark"] as const) {
+    for (const selector of [".cinatra", ".dark"] as const) {
       it(`${label} ${selector}: the section rule is the palette's own ink token`, () => {
         const rule = parseCssColor(resolve(css, selector, "--line-strong"));
         const ink = parseCssColor(resolve(css, selector, "--foreground"));

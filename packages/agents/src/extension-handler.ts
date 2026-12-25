@@ -17,6 +17,7 @@ import {
   upsertSkill,
   parseFrontmatter,
   deleteAgentSkillsForSlugs,
+  readSkillsCatalog,
   // Agent install/update/uninstall hooks keep skill matches in sync.
   enqueueInlineForAgent,
   cleanupForAgent,
@@ -71,6 +72,8 @@ async function registerSkillsFromPackage(
   version: string | undefined,
   anchorOrgId: string | null,
 ): Promise<void> {
+  // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+  // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
   const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
   const payload = await resolveFinalizedStorePayload({
     packageName,
@@ -126,11 +129,63 @@ async function upsertSkillsFromDir(skillsDir: string, packageName: string): Prom
   }
 }
 
+type RegisteredSkill = Awaited<ReturnType<typeof readSkillsCatalog>>["skills"][number];
+
+/** The agent skills registered for `packageName`, as the catalog holds them. */
+async function readRegisteredSkills(packageName: string): Promise<RegisteredSkill[]> {
+  const slug = slugify(packageName);
+  return (await readSkillsCatalog()).skills.filter(
+    (skill) =>
+      skill.level === "agent" &&
+      (skill.id.startsWith(`custom:${slug}:`) || skill.packageSlug === slug),
+  );
+}
+
+/**
+ * Put the skills of `packageName` back to `before` after a failed install over
+ * an installed agent (cinatra#5567): skills the attempt added go, skills it
+ * rewrote get their text back. Rows are rewritten in place, so their access
+ * settings stay. Best effort: the caller reports the failure that led here.
+ */
+async function restoreRegisteredSkills(
+  packageName: string,
+  before: readonly RegisteredSkill[],
+): Promise<void> {
+  try {
+    await deleteAgentSkillsForSlugs([slugify(packageName)], before.map((skill) => skill.id));
+    const now = new Map((await readRegisteredSkills(packageName)).map((skill) => [skill.id, skill]));
+    for (const skill of before) {
+      const current = now.get(skill.id);
+      if (
+        current?.content === skill.content &&
+        current.name === skill.name &&
+        current.description === skill.description
+      ) {
+        continue;
+      }
+      await upsertSkill({
+        type: "agent",
+        packageName,
+        agentId: skill.agentId,
+        name: skill.name,
+        description: skill.description,
+        content: skill.content,
+        skillId: skill.id,
+        prefillText: skill.prefillText,
+        extensionRegistered: skill.isCustom === false,
+      });
+    }
+  } catch (err) {
+    console.error("[agent-extension-handler] Putting the previous skills back failed:", err);
+  }
+}
+
 /**
  * Install the full dep tree, then register skills for the root package.
- * On skill-registration failure, compensate by deleting the root template
- * (dep templates may be pre-existing upserts from prior installs — deleting
- * them would destroy unrelated installs).
+ * Over an installed agent a failure leaves that agent as it was (cinatra#5567).
+ * On a first install a skill-registration failure is compensated by deleting the
+ * root template (dep templates may be pre-existing upserts from prior installs —
+ * deleting them would destroy unrelated installs).
  *
  * PluginDependencyCycleError from installAgentPackageWithDependencies
  * propagates without any rollback — no template was created.
@@ -261,7 +316,22 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
     throw e;
   }
 
-  const result = sagaOwnsFanout || suppliedBytes
+  // cinatra#5567: read before anything is written. Over an installed agent, of
+  // this or another version, the skills are registered while the installer can
+  // still put the previous version back, so a failure leaves that agent.
+  const registeredBefore = await readAgentTemplateByPackageName(ref.packageName);
+  const skillsBefore = registeredBefore ? await readRegisteredSkills(ref.packageName) : [];
+  let skillsTouched = false;
+  const overInstalled = registeredBefore
+    ? {
+        whileReversible: async () => {
+          skillsTouched = true;
+          await registerSkillsFromPackage(ref.packageName, ref.version, anchorOrgId);
+        },
+      }
+    : {};
+
+  const installPackage = async () => sagaOwnsFanout || suppliedBytes
     ? await (async () => {
         const single = await installAgentFromPackage(
           {
@@ -278,6 +348,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
               rootAnchor: resolveInstallRowAnchor(actor.orgId ?? null, rowOwnership ?? null),
               provenance: suppliedProvenance,
             } } : {}),
+            ...overInstalled,
           },
           config,
         );
@@ -302,10 +373,27 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
           ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
           ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
           requireStorePayloadForRoot: true,
+          ...overInstalled,
         },
         config,
       );
 
+  if (registeredBefore) {
+    try {
+      return await installPackage();
+    } catch (err) {
+      // The installer put the files and the template back; the skills are this
+      // handler's. The reload lets the runtime read what is in place again.
+      if (skillsTouched) {
+        await restoreRegisteredSkills(ref.packageName, skillsBefore);
+        const { triggerReloadAfterRollback } = await import("./extension-handler-rollback");
+        await triggerReloadAfterRollback();
+      }
+      throw err;
+    }
+  }
+
+  const result = await installPackage();
   try {
     await registerSkillsFromPackage(ref.packageName, ref.version, anchorOrgId);
   } catch (skillErr) {
@@ -378,7 +466,8 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
  *      OAS compilation, DB sync, and recursive dep installs via @cinatra-ai/registries.
  *   2. Re-extracts the ROOT package to scan tempDir/skills/ for SKILL.md files.
  *   3. Calls upsertSkill for each skill found via parseFrontmatter.
- *   4. On skill-registration failure: compensating deleteAgentTemplate(rootTemplateId).
+ *   4. On skill-registration failure: compensating deleteAgentTemplate(rootTemplateId)
+ *      for a first install; over an installed agent, the previous version is put back.
  *
  * Uninstall:
  *   1. Looks up agent_templates row by packageName; no-ops if absent.

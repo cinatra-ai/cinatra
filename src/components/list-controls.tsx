@@ -11,18 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent, BoundedSelectContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   getListConfigCookieName,
   getListViewCookieName,
@@ -376,13 +370,13 @@ export function ListControls({
               <SelectTrigger size="sm" className="w-auto">
                 <SelectValue placeholder={filter.label} />
               </SelectTrigger>
-              <SelectContent>
+              <BoundedSelectContent>
                 {filter.options.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
                 ))}
-              </SelectContent>
+              </BoundedSelectContent>
             </Select>
           ))}
           <Select value={sortValue} onValueChange={(value) => replaceUrl({ sortValue: value })}>
@@ -390,13 +384,13 @@ export function ListControls({
               <SlidersHorizontal className="size-3.5 shrink-0" />
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               {sortOptions.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
                   {option.label}
                 </SelectItem>
               ))}
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
         </div>
 
@@ -406,7 +400,7 @@ export function ListControls({
               <SlidersHorizontal className="size-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
+          <BoundedDropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
             <DropdownMenuItem onClick={() => replaceUrl({ direction: "asc" })}>
               <ArrowUpAZ />
               <span className="flex-1">Ascending</span>
@@ -444,7 +438,7 @@ export function ListControls({
               <Columns3Cog />
               <span className="flex-1">Columns</span>
             </DropdownMenuItem>
-          </DropdownMenuContent>
+          </BoundedDropdownMenuContent>
         </DropdownMenu>
       </div>
 
@@ -483,7 +477,7 @@ export function ListControls({
                         {availableColumnsBySection.length > 0 ? (
                           availableColumnsBySection.map((section) => (
                             <div key={section.key}>
-                              <p className="mb-2 text-[10px] font-semibold uppercase tracking-kicker text-muted-foreground">
+                              <p className="mb-2 text-badge-xs font-semibold uppercase tracking-kicker text-muted-foreground">
                                 {section.label}
                               </p>
                               <div className="grid gap-2">

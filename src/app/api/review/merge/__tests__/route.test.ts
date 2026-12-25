@@ -2,7 +2,10 @@
  * /api/review/merge route tests.
  *
  * Tests the canonical aggregation boundary used by
- * `@cinatra/agent-creation-finalizer`'s merge_review ApiNode. Verifies:
+ * `@cinatra/agent-creation-finalizer`'s merge_review ApiNode. The advisory
+ * lanes are the lanes that reviewer agents declare in their manifests
+ * (cinatra#5378); the declared list is replaced here by made-up agents of
+ * scope example-org, so core names none of them. Verifies:
  *
  *   - bridge-token auth (401 on missing/wrong)
  *   - empty / missing inputs handled gracefully (no crash)
@@ -10,6 +13,8 @@
  *   - bucket partitioning (blockers / warnings / suggestions)
  *   - response shape: { ok: true, merged: string (JSON) }
  *   - malformed JSON in any lane → synthetic `review_parse_error` warning, no crash
+ *   - lanes merge in declared order; an undeclared or repeated lane and an
+ *     old per-reviewer field get a 400 with a plain message
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -19,59 +24,28 @@ vi.mock("@/lib/wayflow-bridge-auth", () => ({
   isAuthorizedBridgeRequest: vi.fn(),
 }));
 
-// Mock @cinatra-ai/agents to avoid pulling in the full barrel (which imports
-// @cinatra-ai/objects and other workspace packages not available in the
-// host-app vitest runtime). Re-implement `normalizeReviewFindings`,
-// `mergeReviewLanes`, and `restampLaneSource` with the same contract so
-// the route's normalization is exercised here.
-vi.mock("@cinatra-ai/agents", () => {
-  const BLOCKER_AUTHORIZED_SOURCES = new Set([
-    "agent-lint-policy",
-    "deterministic",
-  ]);
-  const normalizeReviewFindings = (
-    findings: Array<{ severity: string; source: string; [k: string]: unknown }>,
-  ) =>
-    findings.map((f) => {
-      if (f.severity === "blocker" && !BLOCKER_AUTHORIZED_SOURCES.has(f.source)) {
-        return { ...f, severity: "warning" };
-      }
-      return f;
-    });
-  // Mirror the shared helper contract here so the test's mock matches the
-  // source-of-truth behavior.
-  const restampLaneSource = (
-    findings: Array<{ [k: string]: unknown }>,
-    laneSource: string,
-  ) => findings.map((f) => ({ ...f, source: laneSource }));
-  const mergeReviewLanes = (perLane: {
-    lintFindings: Array<{ severity: string; source: string; [k: string]: unknown }>;
-    securityFindings: Array<{ severity: string; source: string; [k: string]: unknown }>;
-    codeFindings: Array<{ severity: string; source: string; [k: string]: unknown }>;
-    plannerFindings: Array<{ severity: string; source: string; [k: string]: unknown }>;
-  }) => {
-    const combined = [
-      ...perLane.lintFindings,
-      ...perLane.securityFindings,
-      ...perLane.codeFindings,
-      ...perLane.plannerFindings,
-    ];
-    const normalized = normalizeReviewFindings(combined);
-    const blockers: typeof normalized = [];
-    const warnings: typeof normalized = [];
-    const suggestions: typeof normalized = [];
-    for (const f of normalized) {
-      if (f.severity === "blocker") blockers.push(f);
-      else if (f.severity === "warning") warnings.push(f);
-      else suggestions.push(f);
-    }
-    return { blockers, warnings, suggestions, findings: normalized };
-  };
-  return {
-    normalizeReviewFindings,
-    mergeReviewLanes,
-    restampLaneSource,
-  };
+const generated = vi.hoisted(() => ({
+  reviewers: [] as Array<{ lane: string; packageName: string; skipOneStepFlow: boolean }>,
+}));
+
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  get GENERATED_NEW_AGENT_REVIEWERS() {
+    return generated.reviewers;
+  },
+}));
+
+// The package index pulls workspace packages that the host-app vitest runtime
+// cannot load, so the index is replaced by the real modules behind the three
+// names the route uses.
+vi.mock("@cinatra-ai/agents", async () => {
+  const { mergeReviewLanes, restampLaneSource } = await import(
+    "../../../../../../packages/agents/src/review-merge"
+  );
+  const { BLOCKER_AUTHORIZED_SOURCES } = await import(
+    "../../../../../../packages/agents/src/validate-agent-json"
+  );
+  return { BLOCKER_AUTHORIZED_SOURCES, mergeReviewLanes, restampLaneSource };
 });
 
 import { POST } from "../route";
@@ -86,6 +60,13 @@ type ReviewFinding = {
   source: string;
 };
 
+type Merged = {
+  blockers: ReviewFinding[];
+  warnings: ReviewFinding[];
+  suggestions: ReviewFinding[];
+  findings: ReviewFinding[];
+};
+
 const isAuthMock = vi.mocked(isAuthorizedBridgeRequest);
 
 function makeReq(body: unknown): Request {
@@ -96,9 +77,31 @@ function makeReq(body: unknown): Request {
   });
 }
 
+function lane(name: string, findings: string): { lane: string; findings: string } {
+  return { lane: name, findings };
+}
+
+async function mergedOf(res: Response): Promise<Merged> {
+  const body = (await res.json()) as { merged: string };
+  return JSON.parse(body.merged) as Merged;
+}
+
+function finding(
+  code: string,
+  severity: ReviewFinding["severity"],
+  source: string,
+): ReviewFinding {
+  return { code, severity, message: `message ${code}`, source };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   isAuthMock.mockReturnValue(true);
+  generated.reviewers = [
+    { lane: "example-alpha", packageName: "@example-org/alpha-agent", skipOneStepFlow: false },
+    { lane: "example-beta", packageName: "@example-org/beta-agent", skipOneStepFlow: true },
+    { lane: "example-gamma", packageName: "@example-org/gamma-agent", skipOneStepFlow: false },
+  ];
 });
 
 describe("POST /api/review/merge — auth", () => {
@@ -114,148 +117,84 @@ describe("POST /api/review/merge — happy path", () => {
     const res = await POST(
       makeReq({
         lintFindings: "[]",
-        securityFindings: "[]",
-        codeFindings: "[]",
-        plannerFindings: "[]",
+        advisoryFindings: [
+          lane("example-alpha", "[]"),
+          lane("example-beta", "[]"),
+          lane("example-gamma", "[]"),
+        ],
       }),
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ok: boolean; merged: string };
     expect(body.ok).toBe(true);
-    const merged = JSON.parse(body.merged) as {
-      blockers: ReviewFinding[];
-      warnings: ReviewFinding[];
-      suggestions: ReviewFinding[];
-      findings: ReviewFinding[];
-    };
+    const merged = JSON.parse(body.merged) as Merged;
     expect(merged.blockers).toEqual([]);
     expect(merged.warnings).toEqual([]);
     expect(merged.suggestions).toEqual([]);
     expect(merged.findings).toEqual([]);
   });
 
+  // red-first-expect: expected [] to deeply equal [ { code: 'alpha_x', …(3) } ]
   it("partitions findings into blockers/warnings/suggestions buckets", async () => {
-    const lintFinding: ReviewFinding = {
-      code: "literal_secrets_in_oas",
-      severity: "blocker",
-      message: "x",
-      source: "agent-lint-policy",
-    };
-    const securityWarning: ReviewFinding = {
-      code: "security_x",
-      severity: "warning",
-      message: "y",
-      source: "agent-security-reviewer",
-    };
-    const codeSuggestion: ReviewFinding = {
-      code: "code_x",
-      severity: "suggestion",
-      message: "z",
-      source: "agent-code-reviewer",
-    };
+    const lintFinding = finding("literal_secrets_in_oas", "blocker", "agent-lint-policy");
+    const alphaWarning = finding("alpha_x", "warning", "agent-example-alpha");
+    const betaSuggestion = finding("beta_x", "suggestion", "agent-example-beta");
 
     const res = await POST(
       makeReq({
         lintFindings: JSON.stringify([lintFinding]),
-        securityFindings: JSON.stringify([securityWarning]),
-        codeFindings: JSON.stringify([codeSuggestion]),
-        plannerFindings: "[]",
+        advisoryFindings: [
+          lane("example-alpha", JSON.stringify([alphaWarning])),
+          lane("example-beta", JSON.stringify([betaSuggestion])),
+        ],
       }),
     );
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as {
-      blockers: ReviewFinding[];
-      warnings: ReviewFinding[];
-      suggestions: ReviewFinding[];
-    };
+    const merged = await mergedOf(res);
     expect(merged.blockers).toEqual([lintFinding]);
-    expect(merged.warnings).toEqual([securityWarning]);
-    expect(merged.suggestions).toEqual([codeSuggestion]);
+    expect(merged.warnings).toEqual([alphaWarning]);
+    expect(merged.suggestions).toEqual([betaSuggestion]);
   });
 });
 
 describe("POST /api/review/merge — blocker-authority enforcement", () => {
-  it("DOWNGRADES an LLM helper's blocker to warning (defense-in-depth)", async () => {
-    // agent-code-reviewer emits a blocker — but it's NOT in
-    // BLOCKER_AUTHORIZED_SOURCES, so normalizeReviewFindings downgrades it.
-    const llmBlocker: ReviewFinding = {
-      code: "i_decided_this_is_bad",
-      severity: "blocker",
-      message: "code reviewer was opinionated",
-      source: "agent-code-reviewer",
-    };
+  // red-first-expect: expected [] to deeply equal [ { code: 'llm_x', …(3) } ]
+  it("downgrades a `blocker` from a declared lane to `warning`", async () => {
+    const llmBlocker = finding("llm_x", "blocker", "agent-example-beta");
     const res = await POST(
       makeReq({
-        lintFindings: "[]",
-        securityFindings: "[]",
-        codeFindings: JSON.stringify([llmBlocker]),
-        plannerFindings: "[]",
+        advisoryFindings: [lane("example-beta", JSON.stringify([llmBlocker]))],
       }),
     );
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as {
-      blockers: ReviewFinding[];
-      warnings: ReviewFinding[];
-    };
+    const merged = await mergedOf(res);
     expect(merged.blockers).toEqual([]);
-    expect(merged.warnings).toHaveLength(1);
-    expect(merged.warnings[0].severity).toBe("warning");
-    expect(merged.warnings[0].source).toBe("agent-code-reviewer");
-    expect(merged.warnings[0].message).toBe("code reviewer was opinionated");
+    expect(merged.warnings).toEqual([{ ...llmBlocker, severity: "warning" }]);
   });
 
-  it("PRESERVES blockers from agent-lint-policy (authorized source)", async () => {
-    const policyBlocker: ReviewFinding = {
-      code: "literal_secrets_in_oas",
-      severity: "blocker",
-      message: "secret",
-      source: "agent-lint-policy",
-    };
+  it("preserves a `blocker` from the lint lane", async () => {
+    const lintBlocker = finding("lint_x", "blocker", "agent-lint-policy");
     const res = await POST(
       makeReq({
-        lintFindings: JSON.stringify([policyBlocker]),
-        securityFindings: "[]",
-        codeFindings: "[]",
-        plannerFindings: "[]",
+        lintFindings: JSON.stringify([lintBlocker]),
+        advisoryFindings: [],
       }),
     );
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as { blockers: ReviewFinding[] };
-    expect(merged.blockers).toEqual([policyBlocker]);
+    const merged = await mergedOf(res);
+    expect(merged.blockers).toEqual([lintBlocker]);
   });
 
-  it("REJECTS source spoofing: a security-lane finding claiming source: 'agent-lint-policy' is re-stamped + downgraded", async () => {
-    // A non-policy lane could claim agent-lint-policy authority and emit
-    // blockers.
-    // The merge endpoint re-stamps source from the LANE identity before
-    // normalization, so the spoofed source is overwritten back to
-    // 'agent-security-reviewer' and the blocker gets downgraded.
-    const spoofed: ReviewFinding = {
-      code: "i_pretend_to_be_policy",
-      severity: "blocker",
-      message: "spoofing attempt",
-      source: "agent-lint-policy", // <-- LIE; this is in the security lane
-    };
+  // red-first-expect: expected [] to deeply equal [ { code: 'spoof_x', …(3) } ]
+  it("re-stamps a spoofed lint source from a declared lane (cannot escape the downgrade)", async () => {
+    const spoofed = finding("spoof_x", "blocker", "agent-lint-policy");
     const res = await POST(
       makeReq({
-        lintFindings: "[]",
-        securityFindings: JSON.stringify([spoofed]),
-        codeFindings: "[]",
-        plannerFindings: "[]",
+        advisoryFindings: [lane("example-alpha", JSON.stringify([spoofed]))],
       }),
     );
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as {
-      blockers: ReviewFinding[];
-      warnings: ReviewFinding[];
-    };
-    // The blocker is downgraded because the lane-stamped source is
-    // 'agent-security-reviewer', not 'agent-lint-policy'.
+    const merged = await mergedOf(res);
     expect(merged.blockers).toEqual([]);
-    expect(merged.warnings).toHaveLength(1);
-    expect(merged.warnings[0].source).toBe("agent-security-reviewer");
-    expect(merged.warnings[0].severity).toBe("warning");
-    expect(merged.warnings[0].message).toBe("spoofing attempt");
+    expect(merged.warnings).toEqual([
+      { ...spoofed, source: "agent-example-alpha", severity: "warning" },
+    ]);
   });
 });
 
@@ -264,59 +203,145 @@ describe("POST /api/review/merge — malformed input handling", () => {
     const res = await POST(
       makeReq({
         lintFindings: "{ broken json",
-        securityFindings: "[]",
-        codeFindings: "[]",
-        plannerFindings: "[]",
+        advisoryFindings: [lane("example-alpha", "[]")],
       }),
     );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as { warnings: ReviewFinding[] };
+    const merged = await mergedOf(res);
     expect(merged.warnings).toHaveLength(1);
     expect(merged.warnings[0].code).toBe("review_parse_error");
     expect(merged.warnings[0].source).toBe("agent-lint-policy");
   });
 
+  // red-first-expect: expected false to be true // Object.is equality
   it("emits a synthetic `review_parse_error` warning when a lane returns a non-array JSON", async () => {
     const res = await POST(
       makeReq({
         lintFindings: "[]",
-        securityFindings: '{"not":"an array"}',
-        codeFindings: "[]",
-        plannerFindings: "[]",
+        advisoryFindings: [lane("example-alpha", '{"not":"an array"}')],
       }),
     );
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as { warnings: ReviewFinding[] };
-    expect(merged.warnings.some((f) => f.code === "review_parse_error" && f.source === "agent-security-reviewer")).toBe(true);
+    const merged = await mergedOf(res);
+    expect(
+      merged.warnings.some(
+        (f) => f.code === "review_parse_error" && f.source === "agent-example-alpha",
+      ),
+    ).toBe(true);
   });
 
   it("treats missing lane inputs as empty arrays", async () => {
     // No fields supplied at all — should not crash; merged is fully empty.
     const res = await POST(makeReq({}));
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as { findings: ReviewFinding[] };
+    const merged = await mergedOf(res);
     expect(merged.findings).toEqual([]);
+  });
+
+  it("answers 400 with a plain message for a body that is not JSON", async () => {
+    const res = await POST(
+      new Request("http://localhost:3000/api/review/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer test" },
+        body: "{ not json",
+      }),
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { ok: boolean; error: string };
+    expect(body.ok).toBe(false);
+    expect(body.error.length).toBeGreaterThan(0);
+  });
+
+  // red-first-expect: expected 200 to be 400 // Object.is equality
+  it("answers 400 when advisoryFindings is not a list of { lane, findings }", async () => {
+    const res = await POST(makeReq({ advisoryFindings: { "example-alpha": "[]" } }));
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { ok: boolean; error: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toMatch(/^invalid request body: advisoryFindings/);
+  });
+
+  // red-first-expect: expected 200 to be 400 // Object.is equality
+  it("answers 400 for a lane that no agent declares, naming the declared lanes", async () => {
+    const res = await POST(
+      makeReq({ advisoryFindings: [lane("example-delta", "[]")] }),
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { ok: boolean; error: string };
+    expect(body.error).toContain('"example-delta"');
+    expect(body.error).toContain("example-alpha, example-beta, example-gamma");
+  });
+
+  // red-first-expect: expected 200 to be 400 // Object.is equality
+  it("answers 400 for a lane named twice", async () => {
+    const res = await POST(
+      makeReq({
+        advisoryFindings: [lane("example-alpha", "[]"), lane("example-alpha", "[]")],
+      }),
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("more than once");
+  });
+
+  // red-first-expect: expected 200 to be 400 // Object.is equality
+  it("answers 400 for a per-reviewer `<name>Findings` field instead of dropping its findings", async () => {
+    const res = await POST(
+      makeReq({
+        lintFindings: "[]",
+        alphaFindings: JSON.stringify([finding("a", "warning", "agent-example-alpha")]),
+      }),
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain('"alphaFindings"');
+    expect(body.error).toContain("advisoryFindings");
+  });
+
+  // red-first-expect: expected 200 to be 400 // Object.is equality
+  it("answers 400 when a declared lane would take a blocker-authorized source", async () => {
+    generated.reviewers = [
+      { lane: "lint-policy", packageName: "@example-org/policy-agent", skipOneStepFlow: false },
+    ];
+    const res = await POST(makeReq({}));
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("reserved for the deterministic policy lane");
   });
 });
 
 describe("POST /api/review/merge — ordering", () => {
-  it("preserves canonical helper order in `findings`: lint, security, code, planner", async () => {
-    const lint: ReviewFinding = { code: "a", severity: "suggestion", message: "lint", source: "agent-lint-policy" };
-    const security: ReviewFinding = { code: "b", severity: "suggestion", message: "security", source: "agent-security-reviewer" };
-    const code: ReviewFinding = { code: "c", severity: "suggestion", message: "code", source: "agent-code-reviewer" };
-    const planner: ReviewFinding = { code: "d", severity: "suggestion", message: "planner", source: "agent-planner" };
+  // red-first-expect: expected [ { code: 'a', …(3) } ] to deeply equal [ { code: 'a', …(3) }, …(3) ]
+  it("merges the lanes in the declared order, whatever the order of the body", async () => {
+    const lint = finding("a", "suggestion", "agent-lint-policy");
+    const alpha = finding("b", "suggestion", "agent-example-alpha");
+    const beta = finding("c", "suggestion", "agent-example-beta");
+    const gamma = finding("d", "suggestion", "agent-example-gamma");
     const res = await POST(
       makeReq({
         lintFindings: JSON.stringify([lint]),
-        securityFindings: JSON.stringify([security]),
-        codeFindings: JSON.stringify([code]),
-        plannerFindings: JSON.stringify([planner]),
+        advisoryFindings: [
+          lane("example-gamma", JSON.stringify([gamma])),
+          lane("example-alpha", JSON.stringify([alpha])),
+          lane("example-beta", JSON.stringify([beta])),
+        ],
       }),
     );
-    const body = (await res.json()) as { merged: string };
-    const merged = JSON.parse(body.merged) as { findings: ReviewFinding[] };
-    expect(merged.findings).toEqual([lint, security, code, planner]);
+    const merged = await mergedOf(res);
+    expect(merged.findings).toEqual([lint, alpha, beta, gamma]);
+  });
+
+  // red-first-expect: expected [] to deeply equal [ { code: 'o', …(3) } ]
+  it("takes a reviewer that appears in the declared list with no change in the route", async () => {
+    generated.reviewers = [
+      { lane: "example-omega", packageName: "@example-org/omega-agent", skipOneStepFlow: false },
+    ];
+    const omega = finding("o", "blocker", "agent-example-omega");
+    const res = await POST(
+      makeReq({ advisoryFindings: [lane("example-omega", JSON.stringify([omega]))] }),
+    );
+    expect(res.status).toBe(200);
+    const merged = await mergedOf(res);
+    expect(merged.blockers).toEqual([]);
+    expect(merged.warnings).toEqual([{ ...omega, severity: "warning" }]);
   });
 });

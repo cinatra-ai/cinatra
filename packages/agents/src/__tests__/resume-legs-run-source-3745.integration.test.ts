@@ -96,6 +96,9 @@ vi.mock("../execution", () => ({
   handleWayflowTaskState: vi.fn(async (input: { fromStatus: string }) => {
     h.handled.push({ fromStatus: input.fromStatus });
   }),
+  handleResumedLegTaskState: vi.fn(async (input: { fromStatus: string }) => {
+    h.handled.push({ fromStatus: input.fromStatus });
+  }),
 }));
 vi.mock("../wayflow-run-token-carrier", async (orig) => {
   const actual = await orig<typeof import("../wayflow-run-token-carrier")>();

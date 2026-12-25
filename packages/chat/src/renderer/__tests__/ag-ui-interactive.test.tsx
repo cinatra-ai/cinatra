@@ -126,6 +126,8 @@ describe("ConversationTurn — RUN_ERROR banner", () => {
     const state = reduceAgUiEvents(ERROR_MIDSTREAM);
     render(<ConversationTurn state={state} renderers={{ renderText: plainText }} />);
     expect(screen.getByRole("alert").textContent).toContain("The model call failed.");
+    expect(screen.getByRole("alert").getAttribute("data-slot")).toBe("alert");
+    expect(screen.getByRole("alert").querySelector('[data-slot="alert-description"]')?.textContent).toBe("The model call failed.");
     expect(screen.queryByRole("status")).toBeNull();
   });
 

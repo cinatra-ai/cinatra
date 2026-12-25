@@ -31,9 +31,17 @@ import { NativeSelect } from "@/components/ui/native-select";
 import type {
   ReviewPolicyActionState,
 } from "@/app/configuration/artifacts/review-policy-actions";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
-const FIELD =
-  "h-9 w-full rounded-md border border-line bg-surface px-2 text-xs text-foreground";
+// The native select draws its own field. The call site gives the width only.
+const FIELD = "w-full";
 
 function SubmitButton({ children }: { children: React.ReactNode }) {
   const { pending } = useFormStatus();
@@ -87,78 +95,69 @@ export function ReviewPolicyEditor({
   return (
     <div className="flex flex-col gap-4" data-testid="review-policy-editor">
       <div className="overflow-hidden rounded-lg border border-line bg-surface-strong">
-        <div className="overflow-x-auto">
-          <table className="w-full border-separate border-spacing-0 text-xs">
-            <thead>
-              <tr>
-                {[
-                  "Checkpoint",
-                  "Artifact type",
-                  "Destination",
-                  "Origin",
-                  "Bound",
-                  "",
-                ].map((h, i) => (
-                  <th
-                    key={h || `col-${i}`}
-                    className="border-b border-line bg-surface px-3.5 py-2.5 text-left font-mono text-badge-2xs font-bold uppercase tracking-kicker text-muted-foreground"
-                  >
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rules.length === 0 ? (
-                <tr>
-                  <td
-                    className="px-3.5 py-6 text-center text-muted-foreground"
-                    colSpan={6}
-                    data-testid="review-policy-empty"
-                  >
-                    This organization expresses no bounds — every checkpoint runs on
-                    the core defaults.
-                  </td>
-                </tr>
-              ) : (
-                rules.map((r, i) => {
-                  const last = i === rules.length - 1;
-                  const cell = `px-3.5 py-3${last ? "" : " border-b border-line"}`;
-                  return (
-                    <tr key={r.id} data-testid="review-policy-row">
-                      <td className={`${cell} font-semibold text-foreground`}>{r.checkpoint}</td>
-                      <td className={`${cell} font-mono text-foreground`}>{r.artifactType}</td>
-                      <td className={`${cell} text-muted-foreground`}>{r.destinationClass}</td>
-                      <td className={`${cell} text-muted-foreground`}>{r.originKind}</td>
-                      <td className={`${cell} font-semibold text-foreground`}>{r.bound}</td>
-                      <td className={cell}>
-                        {canWrite ? (
-                          <form action={runDelete}>
-                            <Input type="hidden" name="checkpoint" value={r.checkpoint} readOnly />
-                            <Input
-                              type="hidden"
-                              name="artifactType"
-                              value={r.artifactType}
-                              readOnly
-                            />
-                            <Input
-                              type="hidden"
-                              name="destinationClass"
-                              value={r.destinationClass}
-                              readOnly
-                            />
-                            <Input type="hidden" name="originKind" value={r.originKind} readOnly />
-                            <RetractButton />
-                          </form>
-                        ) : null}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              {[
+                "Checkpoint",
+                "Artifact type",
+                "Destination",
+                "Origin",
+                "Bound",
+                "",
+              ].map((h, i) => (
+                <TableHead key={h || `col-${i}`}>{h}</TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rules.length === 0 ? (
+              <TableRow>
+                <TableCell
+                  className="py-6 text-center whitespace-normal text-muted-foreground"
+                  colSpan={6}
+                  data-testid="review-policy-empty"
+                >
+                  This organization expresses no bounds — every checkpoint runs on
+                  the core defaults.
+                </TableCell>
+              </TableRow>
+            ) : (
+              rules.map((r) => {
+                return (
+                  <TableRow key={r.id} data-testid="review-policy-row">
+                    <TableCell className="font-semibold text-foreground">{r.checkpoint}</TableCell>
+                    <TableCell className="font-mono text-xs text-foreground">{r.artifactType}</TableCell>
+                    <TableCell className="text-muted-foreground">{r.destinationClass}</TableCell>
+                    <TableCell className="text-muted-foreground">{r.originKind}</TableCell>
+                    <TableCell className="font-semibold text-foreground">{r.bound}</TableCell>
+                    <TableCell>
+                      {canWrite ? (
+                        <form action={runDelete}>
+                          <Input type="hidden" name="checkpoint" value={r.checkpoint} readOnly />
+                          <Input
+                            type="hidden"
+                            name="artifactType"
+                            value={r.artifactType}
+                            readOnly
+                          />
+                          <Input
+                            type="hidden"
+                            name="destinationClass"
+                            value={r.destinationClass}
+                            readOnly
+                          />
+                          <Input type="hidden" name="originKind" value={r.originKind} readOnly />
+                          <RetractButton />
+                        </form>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
+          </TableBody>
+        </Table>
       </div>
 
       {canWrite ? (

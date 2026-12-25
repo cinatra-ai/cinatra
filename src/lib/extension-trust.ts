@@ -9,8 +9,8 @@
 //   2. its tarball integrity was verified (SRI matched the recorded digest);
 //   3. its resolved registry host is in `trustedActivationHosts` — sourced ONLY
 //      from the deployment's `publicRegistryUrl` (the marketplace), NEVER the
-//      instance's own publish target (see extension-trust-config.ts). An
-//      instance-local / private-Verdaccio host is simply absent → denied;
+//      instance's own publish target (see extension-trust-config.ts). This
+//      factor is asked of a package WITHOUT a verified signature (cinatra#5565);
 //   4. EITHER a cryptographic signature verified against a host-trusted key
 //      (`trusted-signed` — the vendor-agnostic root), OR — ONLY when the operator
 //      has explicitly opted in via `allowMarketplaceBootstrapTrust`
@@ -32,10 +32,19 @@
 // registry-road classification can reach it: only the supplied pipeline entry
 // passes it.
 //
+// A VERIFIED SIGNATURE ANSWERS THE ORIGIN (cinatra#5565). For a package whose
+// signature verified against a host-trusted key, the registry address plays NO
+// role: not its host, not whether it parses, not whether the deployment names a
+// marketplace host. The signature covers the bytes, the name and the version, and
+// the key is the operator's own configuration. With no trusted key configured no
+// signature verifies, so an instance without that configuration stays closed. A
+// package without a verified signature is judged by its origin as before.
+//
 // A signed marketplace artifact verified against a host-configured key is NOT
 // untrusted code — the signature is the boundary that lets ANY marketplace vendor
-// activate in-process WITHOUT container isolation. Isolation remains required only
-// for unsigned / non-marketplace / instance-local code, which stays DENIED.
+// activate in-process. There is no sandbox for any vendor (cinatra#5063): the
+// marketplace's review and signature, or the admin's own supply, is the trust
+// boundary. Code that meets neither is DENIED.
 // In prod an UNTRUSTED package is NEVER imported in-process (fail-closed).
 //
 // IMPORT-trust here is DECOUPLED from privileged host capability (ports + DDL):
@@ -99,6 +108,20 @@ export type TrustInput = {
    * privileged capability). Omitted → `false` (fail-closed).
    */
   operatorSuppliedOrigin?: boolean;
+  /**
+   * The instance's OWN local registry (cinatra#6316): its host, the instance's
+   * own package scope, and whether THIS instance recorded publishing exactly
+   * the resolved bytes (name, version, sha512 SRI). A package resolved from that
+   * host, under that scope, whose bytes this instance itself published, answers
+   * the ORIGIN factor without a signature and reaches `trusted-bootstrap`. The
+   * publish record is what makes the admission independent of who else can
+   * publish to the registry (any account can on the shipped one) and of a
+   * public registry it proxies; the scope keeps other names out as well. A host
+   * that is also a trusted activation host (the marketplace) never takes this
+   * road: marketplace packages keep the signature rule. Omitted / null → no
+   * local registry (fail-closed).
+   */
+  instanceLocalRegistry?: { host: string; scope: string; publishedByThisInstance?: boolean } | null;
 };
 
 export type TrustVerdict = {
@@ -120,8 +143,9 @@ function registryHostOf(registryUrl: string | null | undefined): string | null {
 const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", trusted: false, reason });
 
 /**
- * Classify an extension's in-process import trust tier. VENDOR-AGNOSTIC — never
- * reads package scope. Fail-closed: any missing/failed factor → `untrusted`. A
+ * Classify an extension's in-process import trust tier. VENDOR-AGNOSTIC — reads
+ * no vendor's scope; the only scope it compares is the instance's OWN, on the
+ * instance's own local registry (`instanceLocalRegistry`). Fail-closed: any missing/failed factor → `untrusted`. A
  * `persistedTrustDecision === false` is an explicit revocation that overrides
  * everything (incl. a valid signature).
  *
@@ -129,11 +153,13 @@ const untrusted = (reason: string): TrustVerdict => ({ tier: "untrusted", truste
  *   persistedTrustDecision === false                 → untrusted (revoked — wins)
  *   !integrityVerified                               → untrusted
  *   persistedTrustDecision !== true                  → untrusted (before host/sig)
- *   host ∉ trustedActivationHosts && !operatorSuppliedOrigin
- *                                                    → untrusted (config-driven; local host absent → denied)
+ *   signatureVerified !== true && host ∉ trustedActivationHosts
+ *     && !operatorSuppliedOrigin && !instanceLocal   → untrusted (config-driven; local host absent → denied)
  *   signatureVerified === false                      → untrusted (tampered / wrong key)
  *   signatureVerified === true                       → trusted-signed
  *   else && operatorSuppliedOrigin                   → trusted-bootstrap (the supplied road's own standing)
+ *   else && the instance's own registry + own scope + bytes it published
+ *                                                    → trusted-bootstrap (cinatra#6316; never a trusted activation host)
  *   else && allowMarketplaceBootstrapTrust           → trusted-bootstrap (Window-1 parity)
  *   else                                             → untrusted ('signature required')
  */
@@ -160,7 +186,21 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // shortcut past any OTHER factor below.
   const host = registryHostOf(input.registryUrl);
   const operatorSupplied = input.operatorSuppliedOrigin === true;
-  if (!operatorSupplied && (!host || !allow.includes(host))) {
+  const local = input.instanceLocalRegistry ?? null;
+  const instanceLocal =
+    !operatorSupplied &&
+    local !== null &&
+    local.publishedByThisInstance === true &&
+    host !== null &&
+    !allow.includes(host) &&
+    host === local.host.toLowerCase() &&
+    /^@[^/]+$/.test(local.scope) &&
+    input.packageName.startsWith(`${local.scope}/`);
+  const onActivationHost = host !== null && allow.includes(host);
+  // cinatra#5565: a signature verified against a host-trusted key answers the
+  // origin by itself. The registry address plays no role for such a package.
+  const signedByTrustedKey = input.signatureVerified === true;
+  if (!operatorSupplied && !instanceLocal && !signedByTrustedKey && !onActivationHost) {
     return untrusted(
       `registry ${host ?? "(unknown)"} is not a trusted activation host (${allow.join(", ") || "none configured"})`,
     );
@@ -176,7 +216,10 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
     return {
       tier: "trusted-signed",
       trusted: true,
-      reason: "verified signature from a trusted activation host (integrity + persisted decision)",
+      reason:
+        operatorSupplied || onActivationHost
+          ? "verified signature from a trusted activation host (integrity + persisted decision)"
+          : "verified signature from a key this host trusts (integrity + persisted decision)",
     };
   }
   // No signature present, and the bytes came from the operator-supplied road: the
@@ -195,6 +238,14 @@ export function classifyExtensionTrust(input: TrustInput): TrustVerdict {
   // from a trusted activation host with verified integrity + a persisted decision
   // may import in-process as `trusted-bootstrap` — but it does NOT receive
   // privileged host capabilities (the caller's capability split enforces that).
+  if (instanceLocal) {
+    return {
+      tier: "trusted-bootstrap",
+      trusted: true,
+      reason:
+        "the instance's own local registry, its own scope, bytes this instance published (integrity + persisted decision; unsigned — no privileged capability)",
+    };
+  }
   if (input.allowMarketplaceBootstrapTrust) {
     return {
       tier: "trusted-bootstrap",
@@ -259,6 +310,10 @@ export class UntrustedInstallRefusedError extends Error {
      *  because a cleanup failed. The two need different operator copy: one is
      *  correct behaviour, the other is leftover state to clear. */
     public readonly dirIsLiveInstall: boolean = false,
+    /** The dir was KEPT deliberately because another installation may use it:
+     *  the store is shared by all organizations (cinatra#6094). Not leftover
+     *  state, so the message never asks anybody to clear it. */
+    public readonly dirIsShared: boolean = false,
   ) {
     super(
       `${operation} of ${packageName}@${packageVersion} was refused before anything was ` +
@@ -268,7 +323,9 @@ export class UntrustedInstallRefusedError extends Error {
           ? `the materialized bytes were removed, `
           : dirIsLiveInstall
             ? `the materialized dir was kept because it is the live install's, `
-            : `the materialized bytes are still on disk and need clearing, `) +
+            : dirIsShared
+              ? `the materialized dir was kept on purpose because another installation may use it, `
+              : `the materialized bytes are still on disk and need clearing, `) +
         `and the version bundled in the image stays in service.`,
     );
     this.name = "UntrustedInstallRefusedError";

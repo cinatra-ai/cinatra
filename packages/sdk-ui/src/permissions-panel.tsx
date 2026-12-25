@@ -34,7 +34,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 
 import { toast } from "./toast";
-import { userAvatarAccent, userInitials } from "./lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "./lib/user-avatar";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import {
@@ -46,6 +46,7 @@ import {
 } from "./ui/command";
 import { Input } from "./ui/input";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover";
+import { overlayCollisionPadding } from "./lib/overlay-collision";
 import { ScrollArea } from "./ui/scroll-area";
 import {
   AlertDialog,
@@ -535,6 +536,7 @@ export function PermissionsPanel({
               </PopoverAnchor>
               <PopoverContent
                 align="start"
+                collisionPadding={overlayCollisionPadding()}
                 sideOffset={4}
                 onOpenAutoFocus={(e) => e.preventDefault()}
                 onInteractOutside={(e) => {
@@ -601,18 +603,15 @@ export function PermissionsPanel({
                     key={c.userId}
                     className="flex items-center gap-3 py-2 border-b border-line last:border-b-0"
                   >
-                    {/* `size-9` is pinned here because this package's Avatar
-                        defaults to `size-8` while the app's defaults to
-                        `size-9`. Stating it keeps the merged class set of
-                        this Avatar's root equal to the one the app's
-                        resource ownership panel draws for its Avatar root
+                    {/* The same classes as the Avatar root of the app's
+                        resource ownership panel
                         (src/components/resource-ownership-panel.tsx;
                         src/components/ui/__tests__/avatar-corners-4294.test.tsx
-                        pins it). */}
-                    <Avatar className="size-9 h-8 w-8">
+                        holds that the two class sets are equal). */}
+                    <Avatar className="h-8 w-8">
                       <AvatarImage src={c.image ?? undefined} alt={c.name} />
                       <AvatarFallback
-                        accent={userAvatarAccent({ id: c.userId, accentColor: c.accentColor })}
+                        {...avatarAccentProps(userAvatarAccent({ id: c.userId, accentColor: c.accentColor }))}
                       >
                         {userInitials(c)}
                       </AvatarFallback>

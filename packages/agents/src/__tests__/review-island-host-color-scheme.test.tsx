@@ -202,6 +202,26 @@ describe("the island is addressed in the palette its HOST is painting", () => {
       expect(schemeOf(await islandSrcOn(host)), `unpainted host ${host}`).toBeNull();
     }
   });
+
+  // Mode and theme are two axes (cinatra#4727): the app's provider now writes
+  // the resolved mode as `data-mode` on the root and the legacy class follows
+  // it. The card reads the mode first, so a root that declares a mode and no
+  // class names the same palette; a root with both agrees with itself.
+  it("reads the MODE attribute first — a root with `data-mode` and no class names its palette", async () => {
+    paintHost("none");
+    document.documentElement.setAttribute("data-mode", "dark");
+    try {
+      for (const host of HOSTS) {
+        expect(schemeOf(await islandSrcOn(host)), `data-mode host ${host}`).toBe("dark");
+      }
+      document.documentElement.setAttribute("data-mode", "light");
+      for (const host of HOSTS) {
+        expect(schemeOf(await islandSrcOn(host)), `data-mode host ${host}`).toBe("light");
+      }
+    } finally {
+      document.documentElement.removeAttribute("data-mode");
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

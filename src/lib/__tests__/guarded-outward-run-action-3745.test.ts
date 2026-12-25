@@ -111,6 +111,7 @@ vi.mock(import("@/lib/extension-migration-host"), async (importOriginal) => {
 });
 
 vi.mock("@cinatra-ai/agents/store", () => ({
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,
@@ -125,8 +126,7 @@ const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", s
 const REASON = "outward_effect_requires_recorded_decision";
 // The outward-effect tools that decide for a person, grant access or run an organization-wide job.
 const NEVER_ADMITTED = ["agent_run_resume", "approvals_decide", "agent_creation_request_decide",
-  "permissions_members_invite", "email_outreach_system_jobs_initial_send_run",
-  "email_outreach_system_process_due_follow_ups"];
+  "permissions_members_invite"];
 
 const source = (stepId = "step-1") => ({
   contextId: "ctx-1", stepId, executionAttemptId: "attempt-1",

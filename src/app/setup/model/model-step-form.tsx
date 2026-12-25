@@ -36,6 +36,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import { toast } from "@/lib/cinatra-toast";
 import type { SetupModelStepResult } from "@/app/setup/model/readiness-state";
 
@@ -92,13 +93,9 @@ export function SetupModelStepForm({
     <form action={formAction} className={className} data-testid={testId}>
       {children}
       {state && !state.ok ? (
-        <p
-          role="alert"
-          data-testid="setup-model-step-error"
-          className="text-sm font-medium text-destructive"
-        >
+        <FieldError data-testid="setup-model-step-error">
           {state.sanitizedMessage}
-        </p>
+        </FieldError>
       ) : null}
       <ContinueButton />
     </form>

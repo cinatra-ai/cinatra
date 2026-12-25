@@ -25,12 +25,13 @@
  *
  *   DECLARED    agent / skill / artifact — each paints ITS OWN glyph, 24×24,
  *               computed `object-fit: contain`, actually decoded.
- *   CONTROL     agent with no declared logo — the kind emblem, unchanged.
+ *   CONTROL     agent with no declared logo — the first letter of its name
+ *               (cinatra#4517), in the type of each theme.
  *   GATE-ALLOW  connector whose package basename DERIVES a brand-mapped slug —
  *               still gets its brand mark.
  *   GATE-DENY   skill whose basename likewise derives a mapped slug — must NOT
- *               borrow it (the cinatra#1325 connector-only gate), falls to its
- *               own kind emblem.
+ *               borrow it (the cinatra#1325 connector-only gate), shows the
+ *               first letter of its own name.
  *
  * SCOPE — the DECLARED cells are the three kinds #2469 newly admitted. The
  * connector kind is deliberately NOT a declared-logo cell here: a connector
@@ -56,6 +57,11 @@ import {
   SEEDED_GRID_CARDS,
   SEEDED_SKILL_LOGO_DATA_URI,
 } from "../../../src/app/design-fixtures/conformance/seed-data";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 /** The seeded card whose package basename derives the given mapped slug. */
 function seedByBasename(basename: string) {
@@ -123,8 +129,9 @@ for (const { displayName, kind, uri } of DECLARED) {
     await expect
       .poll(() => img.evaluate((el) => getComputedStyle(el).objectFit))
       .toBe("contain");
-    // The kind emblem must NOT also be painted — the logo REPLACED it.
+    // No kind glyph and no letter beside it — the logo takes the tile alone.
     await expect(cardTile.locator("svg")).toHaveCount(0);
+    await expect(cardTile).toHaveText("");
 
     // It actually DECODED. Without this, a rejected payload would still pass
     // every assertion above while the tile rendered blank. `decode()` REJECTS
@@ -163,13 +170,80 @@ for (const { displayName, kind, uri } of DECLARED) {
 }
 
 // ---------------------------------------------------------------------------
-// CONTROL — no declared logo: the kind emblem, unchanged.
+// CONTROL — no declared logo: the first letter of the name (cinatra#4517).
 // ---------------------------------------------------------------------------
-test("absent-logo control: a card with no declared logo still renders its kind emblem", async ({
+/**
+ * Which mark a tile actually PAINTS. A mark that is in the document but hidden (by
+ * itself or by a parent), without a size, or outside the tile is "hidden-…"; a
+ * picture must also have decoded.
+ */
+async function paintedMark(cardTile: Locator): Promise<string> {
+  await cardTile.scrollIntoViewIfNeeded();
+  return cardTile.evaluate(async (el) => {
+    const mark = el.querySelector('img, svg, [data-slot="extension-card-letter"]');
+    if (!mark) return "empty";
+    const name = mark instanceof HTMLImageElement ? "img" : mark instanceof SVGElement ? "svg" : "letter";
+    const outer = el.getBoundingClientRect();
+    const box = mark.getBoundingClientRect();
+    const shown =
+      mark.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) &&
+      box.width > 0 &&
+      box.height > 0 &&
+      box.left >= outer.left - 1 &&
+      box.right <= outer.right + 1 &&
+      box.top >= outer.top - 1 &&
+      box.bottom <= outer.bottom + 1;
+    if (!shown) return `hidden-${name}`;
+    if (mark instanceof HTMLImageElement) {
+      try {
+        await mark.decode();
+      } catch {
+        return "broken-img";
+      }
+      return mark.naturalWidth > 0 ? "img" : "broken-img";
+    }
+    return name === "letter" && !mark.textContent?.trim() ? "empty" : name;
+  });
+}
+
+async function expectLetterTile(
+  cardTile: Locator,
+  displayName: string,
+  type: { fontSize: string; fontWeight: string; fontStyle: string },
+) {
+  // No hosted-image tier and no kind glyph: the letter, never a blank tile and
+  // never a broken <img>.
+  await expect(cardTile.locator("img, svg")).toHaveCount(0);
+  const letter = cardTile.locator('[data-slot="extension-card-letter"]');
+  await expect(letter).toHaveText(displayName[0].toUpperCase());
+  // PAINTED, not only in the document: it is shown, and its box has a size and
+  // lies inside the tile.
+  expect(await paintedMark(cardTile)).toBe("letter");
+  // The type of the avatar tile scaled to 46px, in the colour of the tile.
+  for (const [property, value] of Object.entries({
+    "font-size": type.fontSize,
+    "font-weight": type.fontWeight,
+    "font-style": type.fontStyle,
+  })) {
+    await expect(letter).toHaveCSS(property, value);
+  }
+  const colourOf = (node: Locator) => node.evaluate((el) => getComputedStyle(el).color);
+  expect(await colourOf(letter)).toBe(await colourOf(cardTile));
+  const tileBox = await boxOf(cardTile);
+  expect(Math.round(tileBox.width)).toBe(TILE_PX);
+  expect(Math.round(tileBox.height)).toBe(TILE_PX);
+}
+
+/** The retro letter: italic 800, 21px (design §I.2). */
+const RETRO_LETTER = { fontSize: "21px", fontWeight: "800", fontStyle: "italic" };
+/** The default theme's letter: upright 600, 20px (design §I.2). */
+const NEUTRAL_LETTER = { fontSize: "20px", fontWeight: "600", fontStyle: "normal" };
+
+test("absent-logo control: a card with no declared logo shows the first letter of its name", async ({
   page,
 }, testInfo) => {
   // The control card: no declared logo AND no brand-mapped basename, so nothing
-  // above the kind emblem can resolve.
+  // above the letter can resolve.
   const gateBasenames = new Set([
     SEEDED_BRAND_GATE_CONNECTOR_BASENAME,
     SEEDED_BRAND_GATE_NON_CONNECTOR_BASENAME,
@@ -183,10 +257,7 @@ test("absent-logo control: a card with no declared logo still renders its kind e
 
   const cardTile = tile(page, control!.displayName);
   await expect(cardTile).toBeVisible();
-  // No hosted-image tier at all — straight to the emblem node, never a blank
-  // tile and never a broken <img>.
-  await expect(cardTile.locator("img")).toHaveCount(0);
-  await expect(cardTile.locator("svg.lucide-bot")).toHaveCount(1);
+  await expectLetterTile(cardTile, control!.displayName, RETRO_LETTER);
 
   await testInfo.attach("absent-logo-control-card", {
     body: await card(page, control!.displayName).screenshot(),
@@ -227,8 +298,8 @@ test("connector brand gate DENIES a non-connector whose basename derives a mappe
   await expect(cardTile.locator("img")).toHaveCount(0);
   // It must NOT borrow a connector brand mark…
   await expect(cardTile.locator("svg title")).toHaveCount(0);
-  // …it falls through to its own kind emblem.
-  await expect(cardTile.locator("svg.lucide-sparkles")).toHaveCount(1);
+  // …it shows the first letter of its own name.
+  await expectLetterTile(cardTile, seed.displayName, RETRO_LETTER);
 
   await testInfo.attach("brand-gate-deny-skill-card", {
     body: await card(page, seed.displayName).screenshot(),
@@ -249,32 +320,37 @@ test("all four proof cells render together on the seeded grid", async ({ page },
     SEEDED_GRID_CARDS.length,
   );
   // Every tile resolved to a mark that is actually PAINTED — an `<img>` that
-  // decoded, or an inline emblem/brand `<svg>`. A bare `children.length > 0`
+  // decoded, an inline brand `<svg>`, or the letter of the name. A bare `children.length > 0`
   // would accept a broken `<img>`, which is precisely what the attached
   // screenshot must not be able to hide.
   const tiles = grid.locator('[data-slot="extension-card-icon"]');
   await expect(tiles).toHaveCount(SEEDED_GRID_CARDS.length);
   for (let i = 0; i < SEEDED_GRID_CARDS.length; i += 1) {
-    const t = tiles.nth(i);
-    await t.scrollIntoViewIfNeeded();
-    const painted = await t.evaluate(async (el) => {
-      const img = el.querySelector("img");
-      if (img) {
-        try {
-          await (img as HTMLImageElement).decode();
-        } catch {
-          return "broken-img";
-        }
-        return (img as HTMLImageElement).naturalWidth > 0 ? "decoded-img" : "broken-img";
-      }
-      return el.querySelector("svg") ? "svg" : "empty";
-    });
-    expect(painted, `tile ${i} must paint a mark`).not.toBe("broken-img");
-    expect(painted, `tile ${i} must paint a mark`).not.toBe("empty");
+    expect(await paintedMark(tiles.nth(i)), `tile ${i} must paint a mark`).toMatch(/^(img|svg|letter)$/);
   }
 
   await testInfo.attach("seeded-grid-all-kinds-logo", {
     body: await grid.screenshot(),
     contentType: "image/png",
+  });
+});
+
+// The same rule in the default theme, whose drawing gives the letter its own
+// type (cinatra#4517).
+test.describe("in the default theme", () => {
+  openInPack(test, "neutral");
+
+  test("a card with no declared logo shows the first letter of its name", async ({
+    page,
+  }, testInfo) => {
+    const seed = seedByBasename(SEEDED_BRAND_GATE_NON_CONNECTOR_BASENAME);
+    const cardTile = tile(page, seed.displayName);
+    await expect(cardTile).toBeVisible();
+    await expectLetterTile(cardTile, seed.displayName, NEUTRAL_LETTER);
+
+    await testInfo.attach("absent-logo-default-theme-card", {
+      body: await card(page, seed.displayName).screenshot(),
+      contentType: "image/png",
+    });
   });
 });

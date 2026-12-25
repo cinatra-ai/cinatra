@@ -1,3 +1,4 @@
+// red-first-expect: is not a function
 /**
  * Server-side `package.json#name` rescoping in `agent_source_write_files`.
  *
@@ -117,6 +118,8 @@ afterEach(async () => {
   await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
 });
 
+// cinatra#6316: an agent package carries no SKILL.md, so these requests send a
+// blank skillMd, which the writer accepts and ignores (it writes no SKILL.md).
 function buildRequest(input: { packageSlug: string; packageJson: string; skillMd: string }) {
   return {
     primitiveName: "agent_source_write_files",
@@ -157,7 +160,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@cinatra/foo", version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { written?: boolean; nameNormalized?: { from: string; to: string } };
 
@@ -174,7 +177,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: `@acme/${TEST_SLUG}`, version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { written?: boolean; nameNormalized?: unknown };
 
@@ -191,7 +194,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@acme/wrong-slug", version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -207,7 +210,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "foo", version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -221,7 +224,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string | null; to: string } };
 
@@ -237,7 +240,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@something-else/foo", version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -251,7 +254,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@x/foo", version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -265,7 +268,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify({ name: "@cinatra/foo", version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { nameNormalized?: { from: string; to: string } };
 
@@ -284,7 +287,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
           description: "A test agent",
           cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1" },
         }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     );
     const written = await readWrittenPackageJson(TEST_SLUG);
@@ -301,7 +304,7 @@ describe("agent_source_write_files — package.json#name rescoping", () => {
       buildRequest({
         packageSlug: TEST_SLUG,
         packageJson: JSON.stringify(["not", "an", "object"]),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       }),
     )) as { error?: string };
 
@@ -343,9 +346,9 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
 
     // (a) The oas.json writer's resolver — previously hardcoded "cinatra-ai".
     const mod = (await import("../mcp/handlers")) as unknown as {
-      __resolveAgentJsonPathForWrite: (slug: string) => { dir: string; path: string };
+      __resolveAgentOasPathForWrite: (slug: string) => { dir: string; path: string };
     };
-    const oasTarget = mod.__resolveAgentJsonPathForWrite(SLUG);
+    const oasTarget = mod.__resolveAgentOasPathForWrite(SLUG);
     // oas.json lands at <root>/<vendor>/<slug>/cinatra/oas.json — the vendor/slug
     // root is the dir two levels up from the cinatra/ dir.
     const oasVendorSlugRoot = path.dirname(path.dirname(oasTarget.path));
@@ -358,7 +361,7 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
       input: {
         packageSlug: SLUG,
         packageJson: JSON.stringify({ name: `@${HYPHEN_VENDOR}/${SLUG}`, version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       },
       actor: actor(),
       mode: "deterministic",
@@ -386,9 +389,9 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
     await fs.writeFile(path.join(tmpRoot, SLUG, "agent.json"), "{}", "utf-8");
 
     const mod = (await import("../mcp/handlers")) as unknown as {
-      __resolveAgentJsonPathForWrite: (slug: string) => { dir: string; path: string };
+      __resolveAgentOasPathForWrite: (slug: string) => { dir: string; path: string };
     };
-    const oasTarget = mod.__resolveAgentJsonPathForWrite(SLUG);
+    const oasTarget = mod.__resolveAgentOasPathForWrite(SLUG);
     // OAS now ALWAYS resolves to the canonical <vendor>/<slug>/cinatra/oas.json,
     // NOT the legacy flat <slug>/agent.json — the same root as package.json.
     const oasVendorSlugRoot = path.dirname(path.dirname(oasTarget.path));
@@ -402,7 +405,7 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
       input: {
         packageSlug: SLUG,
         packageJson: JSON.stringify({ name: `@${HYPHEN_VENDOR}/${SLUG}`, version: "0.1.0" }),
-        skillMd: "---\nname: x\n---\nClean.",
+        skillMd: " ",
       },
       actor: actor(),
       mode: "deterministic",
@@ -414,19 +417,19 @@ describe("agent source writers agree on one vendor segment for a hyphenated scop
   it("the write resolver FAILS CLOSED on a traversal slug (cinatra#537 hardening)", async () => {
     mockReadInstanceIdentity.mockReturnValue({ vendorName: HYPHEN_VENDOR });
     const mod = (await import("../mcp/handlers")) as unknown as {
-      __resolveAgentJsonPathForWrite: (slug: string) => unknown;
-      __resolveAgentJsonPathForRead: (slug: string) => unknown;
+      __resolveAgentOasPathForWrite: (slug: string) => unknown;
+      __resolveAgentOasPathForRead: (slug: string) => unknown;
     };
     // A `..` / separator / leading-~ / leading-@ slug must never reach path.join.
-    expect(() => mod.__resolveAgentJsonPathForWrite("..")).toThrow(/unsafe/);
-    expect(() => mod.__resolveAgentJsonPathForWrite("a/b")).toThrow(/unsafe/);
-    expect(() => mod.__resolveAgentJsonPathForWrite("@..")).toThrow(/unsafe/);
-    expect(() => mod.__resolveAgentJsonPathForWrite("@~evil")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("..")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("a/b")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("@..")).toThrow(/unsafe/);
+    expect(() => mod.__resolveAgentOasPathForWrite("@~evil")).toThrow(/unsafe/);
     // The read resolver returns null (no throw) for an unsafe slug — a read miss.
-    expect(mod.__resolveAgentJsonPathForRead("..")).toBeNull();
-    expect(mod.__resolveAgentJsonPathForRead("../../etc")).toBeNull();
-    expect(mod.__resolveAgentJsonPathForRead("@..")).toBeNull();
-    expect(mod.__resolveAgentJsonPathForRead("@~evil")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("..")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("../../etc")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("@..")).toBeNull();
+    expect(mod.__resolveAgentOasPathForRead("@~evil")).toBeNull();
   });
 
   it("resolveInstanceVendorSegment FAILS CLOSED on an unsafe identity-derived vendor", async () => {

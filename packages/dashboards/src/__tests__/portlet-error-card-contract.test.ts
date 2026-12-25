@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 
@@ -14,7 +14,7 @@ import { describe, it, expect } from "vitest";
  *      `CubeClient.load()` throws `new Error(errorData.error)` and the error
  *      card renders `error.message` verbatim.
  *
- *   2. The overflow containment: dashboard-theme.css gives the error card
+ *   2. The overflow containment: dashboard-tokens.css gives the error card
  *      LOCAL overflow (`max-height: 100%; overflow: auto`) via a selector
  *      built from the card's utility classes (`dc:p-4 dc:border
  *      dc:rounded-sm`, direct child of the `dc:flex-1 dc:min-h-0` chart
@@ -68,10 +68,16 @@ function getFrom(sources: Map<string, string>, name: string): string {
 const editModalSources = loadSources(/^DashboardEditModal-.*\.js\.map$/);
 const dataTableSources = loadSources(/^chart-data-table-.*\.js\.map$/);
 
-const THEME_CSS = readFileSync(
+// Every stylesheet of ours the dashboards shell loads, in its order. The clip and
+// the containment sit in the first, which a read-only dashboard loads on its own
+// (cinatra#3092).
+const THEME_CSS = [
+  join(__dirname, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css"),
   join(__dirname, "..", "components", "dashboard-theme.css"),
-  "utf-8",
-);
+]
+  .filter((file) => existsSync(file))
+  .map((file) => readFileSync(file, "utf-8"))
+  .join("\n");
 
 describe("drizzle-cube portlet error-card contract (cinatra#1512)", () => {
   it("CubeClient surfaces the wire `error` field as the thrown Error message", () => {

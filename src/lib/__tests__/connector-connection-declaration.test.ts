@@ -1,0 +1,358 @@
+// cinatra#5317 — the three optional fields a connector declares about its tools
+// and its connection reach core on every road: the manifest generator (a source
+// checkout and the packages built into the image), the install road, the runtime
+// package store and the reader. Every package here is made up. The generator and
+// the install road refuse a wrong value with the same sentence.
+//
+// The tests that hold without the change too (a connector that declares nothing,
+// a sound one, another kind):
+// red-first-pin: the generator carries nothing for a connector that declares none of the fields
+// red-first-pin: the generator does not read the fields of a package of another kind
+// red-first-pin: installs a connector that declares none of the fields
+// red-first-pin: installs a connector that declares all three fields
+// red-first-pin: installs a connector that declares no tools
+// red-first-pin: installs a package of another kind, whose fields are not read
+// red-first-pin: a store record carries no field for a connector that declares none
+//
+// The fourth field, cinatra.connectionKeys (ABI 2.12.0, cinatra#5317 step 4b
+// prepared): accepted and judged on every road, carried, and not read by core yet.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+
+const BUILT_IN = "@made-up/built-in-connector";
+const BUILT_IN_NO_TOOLS = "@made-up/built-in-no-tools-connector";
+const BUILT_IN_WRONG = "@made-up/built-in-wrong-connector";
+
+const inventory = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[] }));
+// The generator refuses a tree without the system extensions, so the made-up package joins the real inventory.
+vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
+  const actual = await importOriginal<{ buildInventory: () => Promise<{ extensions: unknown[] }> }>();
+  return {
+    ...actual,
+    buildInventory: async () => {
+      const real = await actual.buildInventory();
+      return { ...real, extensions: [...real.extensions, ...inventory.extensions] };
+    },
+  };
+});
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {
+    "@made-up/built-in-connector": { mcpPrimitivePrefixes: ["built_in_"], consumesConnectionFrom: "@other-vendor/mail-connector" },
+    "@made-up/built-in-no-tools-connector": { mcpPrimitivePrefixes: [] },
+    "@made-up/built-in-wrong-connector": { mcpPrimitivePrefixes: "built_in_" },
+  },
+}));
+
+import * as generator from "../../../scripts/extensions/generate-extension-manifest.mjs";
+import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import { sriForBytes } from "@/lib/extension-package-store-core";
+import { discoverStoreRecordsV2 } from "@/lib/extension-store-io";
+
+const REPO_ROOT = path.resolve(__dirname, "../../..");
+const NAME = "@made-up/probe-connector";
+const DECLARED = {
+  mcpPrimitivePrefixes: ["probe_", "probe_admin_"],
+  consumesConnectionFrom: "@other-vendor/mail-connector",
+  connectionConfigurationOnly: false,
+};
+
+const KEYS = { connectionKeys: ["probeMail", "probeMailOauth"] };
+
+const WRONG: { what: string; cinatra: Record<string, unknown>; sentence: string }[] = [
+  {
+    what: "connection keys that are not in a list",
+    cinatra: { connectionKeys: "probeMail" },
+    sentence: 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is "probeMail".',
+  },
+  {
+    what: "an empty connection key",
+    cinatra: { connectionKeys: ["probeMail", ""] },
+    sentence: 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is ["probeMail",""].',
+  },
+  {
+    what: "a connection key that is no string",
+    cinatra: { connectionKeys: [7] },
+    sentence: 'cinatra.connectionKeys must be a list of non-empty strings, such as ["exampleMail"]; it is [7].',
+  },
+  {
+    what: "a connection key named twice",
+    cinatra: { connectionKeys: ["probeMail", "probeMail"] },
+    sentence: 'cinatra.connectionKeys must name each key once; it is ["probeMail","probeMail"].',
+  },
+  {
+    what: "a prefix that is not in a list",
+    cinatra: { mcpPrimitivePrefixes: "probe_" },
+    sentence: 'cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is "probe_".',
+  },
+  {
+    what: "an empty prefix",
+    cinatra: { mcpPrimitivePrefixes: ["probe_", ""] },
+    sentence: 'cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is ["probe_",""].',
+  },
+  {
+    what: "a prefix list of null",
+    cinatra: { mcpPrimitivePrefixes: null },
+    sentence: 'cinatra.mcpPrimitivePrefixes must be a list of non-empty strings, such as ["example_"], or [] for a connector without tools; it is null.',
+  },
+  {
+    what: "a connection source without its scope",
+    cinatra: { consumesConnectionFrom: "mail-connector" },
+    sentence: 'cinatra.consumesConnectionFrom must be the full package name of a connector, such as "@example/mail-connector"; it is "mail-connector".',
+  },
+  {
+    what: "itself as the connection source",
+    cinatra: { consumesConnectionFrom: NAME },
+    sentence: `cinatra.consumesConnectionFrom must name another connector; "${NAME}" is this package itself.`,
+  },
+  {
+    what: "a configuration-only flag that is no boolean",
+    cinatra: { connectionConfigurationOnly: "true" },
+    sentence: 'cinatra.connectionConfigurationOnly must be true or false; it is "true".',
+  },
+];
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
+afterEach(() => {
+  inventory.extensions = [];
+  vi.restoreAllMocks();
+});
+
+function manifest(kind: string, cinatra: Record<string, unknown>): string {
+  return JSON.stringify({ name: NAME, version: "1.0.0", cinatra: { kind, ...cinatra } });
+}
+
+function madeUpPackage(kind: string, cinatra: Record<string, unknown>): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "connector-connection-"));
+  roots.push(dir);
+  writeFileSync(path.join(dir, "package.json"), manifest(kind, cinatra));
+  // cinatra#5421: the install runs the manifest rules, which ask a connector for its access declaration.
+  if (kind === "connector") {
+    mkdirSync(path.join(dir, "cinatra"));
+    writeFileSync(path.join(dir, "cinatra", "config.json"), JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }));
+  }
+  return dir;
+}
+
+type GeneratedRecord = { packageName: string; connectorConnectionDeclaration?: unknown };
+
+/** The generator's record of one made-up package on disk. */
+async function generate(kind: string, cinatra: Record<string, unknown>): Promise<GeneratedRecord> {
+  const dir = path.relative(REPO_ROOT, madeUpPackage(kind, cinatra));
+  inventory.extensions = [{ name: NAME, scope: "made-up", kind, version: "1.0.0", dir }];
+  const { records } = (await generator.buildManifest()) as unknown as { records: GeneratedRecord[] };
+  const own = records.filter((r) => r.packageName === NAME);
+  expect(own).toHaveLength(1);
+  return own[0];
+}
+
+/** Install one made-up package; the error, or null, and the durable steps begun. */
+async function install(kind: string, cinatra: Record<string, unknown>) {
+  const storeDir = madeUpPackage(kind, cinatra);
+  const integrity = sriForBytes(Buffer.from("made-up-tarball"));
+  let begun = 0;
+  let error: Error | null = null;
+  try {
+    await installExtensionFromRegistry(
+      { packageName: NAME, version: "1.0.0", orgId: null },
+      {
+        ...makeTestInstallPipelineDeps(),
+        resolveIntegrity: async () => ({ integrity, registryUrl: "https://registry.cinatra.ai" }),
+        materialize: async () => ({ storeDir, digest: "dgst", integrity, contentHash: "ch" }),
+        beginInstallOp: async () => {
+          begun += 1;
+        },
+      },
+    );
+  } catch (err) {
+    error = err as Error;
+  }
+  return { begun, error };
+}
+
+type Reader = (packageName: string, record?: object) => Promise<unknown>;
+
+async function reader(): Promise<Reader> {
+  const readerPath = "@/lib/connector-connection-declaration";
+  const loaded = (await import(/* @vite-ignore */ readerPath).catch(() => ({}))) as Record<string, unknown>;
+  expect(typeof loaded.readDeclaredConnectorConnection, "core has a reader of the declared fields").toBe("function");
+  return loaded.readDeclaredConnectorConnection as Reader;
+}
+
+describe("the manifest generator", () => {
+  it("the generator carries the three declared fields of a connector", async () => {
+    expect((await generate("connector", DECLARED)).connectorConnectionDeclaration).toEqual(DECLARED);
+  });
+
+  it("the generator carries an empty prefix list, which is not the same as no field", async () => {
+    expect((await generate("connector", { mcpPrimitivePrefixes: [] })).connectorConnectionDeclaration).toEqual({ mcpPrimitivePrefixes: [] });
+  });
+
+  it("the generator carries the connection keys a connector declares", async () => {
+    expect((await generate("connector", { ...DECLARED, ...KEYS })).connectorConnectionDeclaration).toEqual({ ...DECLARED, ...KEYS });
+  });
+
+  it("the generator carries nothing for a connector that declares none of the fields", async () => {
+    expect((await generate("connector", {})).connectorConnectionDeclaration).toBeUndefined();
+  });
+
+  it("the generator does not read the fields of a package of another kind", async () => {
+    expect((await generate("skill", { mcpPrimitivePrefixes: "probe_" })).connectorConnectionDeclaration).toBeUndefined();
+  });
+
+  it("the generated map lists only the connectors that declare a field", () => {
+    const emit = (generator as unknown as Record<string, unknown>).emitConnectorConnectionDeclarations;
+    expect(typeof emit).toBe("function");
+    const body = (emit as (records: GeneratedRecord[]) => string)([
+      { packageName: "@made-up/quiet-connector" },
+      { packageName: NAME, connectorConnectionDeclaration: DECLARED },
+    ]);
+    expect(body).toBe(`  ${JSON.stringify(NAME)}: ${JSON.stringify(DECLARED)},\n`);
+    expect((emit as (records: GeneratedRecord[]) => string)([{ packageName: NAME }])).toBe("");
+  });
+});
+
+describe("the install road", () => {
+  it("installs a connector that declares none of the fields", async () => {
+    expect(await install("connector", {})).toEqual({ begun: 1, error: null });
+  });
+
+  it("installs a connector that declares all three fields", async () => {
+    expect(await install("connector", DECLARED)).toEqual({ begun: 1, error: null });
+  });
+
+  it("installs a connector that declares no tools", async () => {
+    expect(await install("connector", { mcpPrimitivePrefixes: [] })).toEqual({ begun: 1, error: null });
+  });
+
+  it("installs a connector that declares its connection keys", async () => {
+    expect(await install("connector", { ...DECLARED, ...KEYS })).toEqual({ begun: 1, error: null });
+  });
+
+  it("installs a package of another kind, whose fields are not read", async () => {
+    // A skill: the manifest rules refuse an artifact that carries a key of another kind (cinatra#5421).
+    expect(await install("skill", { mcpPrimitivePrefixes: "probe_" })).toEqual({ begun: 1, error: null });
+  });
+
+  it("refuses an artifact that carries a field of a connector, by the manifest rules (cinatra#5421)", async () => {
+    const installed = await install("artifact", { mcpPrimitivePrefixes: "probe_" });
+    expect(installed.error?.message ?? "installed").toContain("manifest.artifact-extraneous-keys");
+    expect(installed.begun).toBe(0);
+  });
+});
+
+describe("a wrong value", () => {
+  for (const w of WRONG) {
+    it(`the install road and the generator refuse ${w.what} with the same sentence`, async () => {
+      const installed = await install("connector", w.cinatra);
+      expect(installed.error?.message ?? "installed").toContain(w.sentence);
+      expect(installed.error?.message).toContain(NAME);
+      expect(installed.begun).toBe(0);
+      const generated = await generate("connector", w.cinatra).then(
+        () => "generated",
+        (err: Error) => err.message,
+      );
+      expect(generated).toContain(w.sentence);
+      expect(generated).toContain(NAME);
+    });
+  }
+});
+
+describe("the runtime package store", () => {
+  async function discover(cinatra: Record<string, unknown>) {
+    const root = mkdtempSync(path.join(tmpdir(), "connector-connection-store-"));
+    roots.push(root);
+    const dir = path.join(root, "connector", "@made-up", "probe-connector", "a".repeat(128));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "package.json"), manifest("connector", cinatra));
+    const records = await discoverStoreRecordsV2(root);
+    expect(records.map((r) => r.packageName)).toEqual([NAME]);
+    return records[0] as (typeof records)[number] & { connectorConnectionDeclaration?: unknown };
+  }
+
+  it("a store record carries the declared fields of its own manifest", async () => {
+    expect((await discover(DECLARED)).connectorConnectionDeclaration).toEqual(DECLARED);
+  });
+
+  it("a store record carries the connection keys of its own manifest", async () => {
+    expect((await discover(KEYS)).connectorConnectionDeclaration).toEqual(KEYS);
+  });
+
+  it("the reader does not hand out the connection keys: core does not read them yet", async () => {
+    const read = await reader();
+    expect(await read(NAME, await discover({ ...DECLARED, ...KEYS }))).toEqual({
+      mcpPrimitivePrefixes: ["probe_", "probe_admin_"],
+      consumesConnectionFrom: { packageName: "@other-vendor/mail-connector", connectorKey: "mail-connector" },
+      connectionConfigurationOnly: false,
+    });
+  });
+
+  it("a store record carries no field for a connector that declares none", async () => {
+    expect("connectorConnectionDeclaration" in (await discover({}))).toBe(false);
+  });
+
+  it("the reader reads an installed connector from its store record", async () => {
+    const read = await reader();
+    expect(await read(NAME, await discover(DECLARED))).toEqual({
+      mcpPrimitivePrefixes: ["probe_", "probe_admin_"],
+      consumesConnectionFrom: { packageName: "@other-vendor/mail-connector", connectorKey: "mail-connector" },
+      connectionConfigurationOnly: false,
+    });
+  });
+
+  it("the reader tells an empty prefix list from a field that is not declared", async () => {
+    const read = await reader();
+    expect(await read(NAME, await discover({ mcpPrimitivePrefixes: [] }))).toMatchObject({ mcpPrimitivePrefixes: [] });
+    expect(await read(NAME, await discover({ connectionConfigurationOnly: true }))).toEqual({
+      mcpPrimitivePrefixes: null,
+      consumesConnectionFrom: null,
+      connectionConfigurationOnly: true,
+    });
+  });
+
+  it("the reader hands out a copy of the prefix list, never the list of the record", async () => {
+    const read = await reader();
+    const record = await discover(DECLARED);
+    const handedOut = (await read(NAME, record)) as { mcpPrimitivePrefixes: string[] };
+    handedOut.mcpPrimitivePrefixes.push("added_by_a_caller_");
+    expect(record.connectorConnectionDeclaration).toEqual(DECLARED);
+  });
+});
+
+describe("the reader of a connector built into the image", () => {
+  it("reads the generated map, and the connector key of a package of any scope", async () => {
+    const read = await reader();
+    expect(await read(BUILT_IN)).toEqual({
+      mcpPrimitivePrefixes: ["built_in_"],
+      consumesConnectionFrom: { packageName: "@other-vendor/mail-connector", connectorKey: "mail-connector" },
+      connectionConfigurationOnly: null,
+    });
+    expect(await read("@made-up/unknown-connector")).toBeNull();
+  });
+
+  it("reads an empty prefix list from the generated map as no tools, not as not declared", async () => {
+    const read = await reader();
+    expect(await read(BUILT_IN_NO_TOOLS)).toEqual({
+      mcpPrimitivePrefixes: [],
+      consumesConnectionFrom: null,
+      connectionConfigurationOnly: null,
+    });
+  });
+
+  it("an installed version that declares nothing is not answered by the built-in one", async () => {
+    const read = await reader();
+    expect(await read(BUILT_IN, { packageName: BUILT_IN })).toBeNull();
+  });
+
+  it("a wrong declaration is reported and read as not declared", async () => {
+    const read = await reader();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await read(BUILT_IN_WRONG)).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("cinatra.mcpPrimitivePrefixes must be a list of non-empty strings"));
+  });
+});

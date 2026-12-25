@@ -416,6 +416,69 @@ export function useAnsweredHitlQuestionKey(runId: string): string | null {
   return useSyncExternalStore(register?.subscribe ?? noopSubscribe, read, noAnsweredQuestion);
 }
 
+// ---------------------------------------------------------------------------
+// THE RUN'S STEP SURFACES, TOLD BY THE PANEL THAT HOLDS THE STREAM (cinatra#6267).
+//
+// A paused step that declares a choice publishes its A2UI surface on the run's
+// stream (cinatra#5666), and only the run panel holds that stream. Inside a
+// conversation the step's question is drawn by the conversation's own HITL
+// screen card, a SIBLING of the panel (`runCardOwnsLifecycleCopy`), so the panel
+// hands the run's surfaces here and the card reads them. The card still asks
+// the server whether the run is asking and which step, and draws a surface only
+// for that step (`selectGateSurface`). It carries no credential and no answer,
+// and it authorizes nothing. One relay per conversation, inherited by a nested
+// declaration exactly as the answered-question register is.
+// ---------------------------------------------------------------------------
+
+/** The run's surfaces by surface id, as the run stream hook keeps them. */
+export type RunStepSurfaces = Readonly<Record<string, unknown>>;
+
+export type RunStepSurfacesRelay = {
+  subscribe: (listener: () => void) => () => void;
+  surfacesOf: (runId: string) => RunStepSurfaces | undefined;
+  /** The panel's current surfaces for its run; `undefined` takes them back. */
+  publish: (runId: string, surfaces: RunStepSurfaces | undefined) => void;
+};
+
+export function createRunStepSurfacesRelay(): RunStepSurfacesRelay {
+  const surfaces = new Map<string, RunStepSurfaces>();
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    surfacesOf(runId) {
+      return surfaces.get(runId);
+    },
+    publish(runId, next) {
+      if (typeof runId !== "string" || runId.length === 0) return;
+      if (surfaces.get(runId) === next) return;
+      if (next === undefined) surfaces.delete(runId);
+      else surfaces.set(runId, next);
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const RunStepSurfacesContext = createContext<RunStepSurfacesRelay | null>(null);
+
+/** The conversation's surfaces relay, or `null` outside any host declaration. */
+export function useRunStepSurfacesRelay(): RunStepSurfacesRelay | null {
+  return useContext(RunStepSurfacesContext);
+}
+
+const noRunStepSurfaces = (): RunStepSurfaces | undefined => undefined;
+
+/** The surfaces the conversation's panel holds for this run, or `undefined`. */
+export function useRunStepSurfaces(runId: string): RunStepSurfaces | undefined {
+  const relay = useRunStepSurfacesRelay();
+  const read = useCallback(() => relay?.surfacesOf(runId), [relay, runId]);
+  return useSyncExternalStore(relay?.subscribe ?? noopSubscribe, read, noRunStepSurfaces);
+}
+
 /**
  * The hosts whose identity travels by COOKIE. Every other host must declare a
  * credential, and the provider refuses to mount without one.
@@ -471,6 +534,10 @@ export function LifecycleCardSurfaceProvider({
   const outerAnsweredRegister = useContext(AnsweredHitlQuestionContext);
   const [ownAnsweredRegister] = useState(createAnsweredHitlQuestionRegister);
   const answeredRegister = outerAnsweredRegister ?? ownAnsweredRegister;
+  // The conversation's step surfaces relay (cinatra#6267), inherited the same way.
+  const outerSurfacesRelay = useContext(RunStepSurfacesContext);
+  const [ownSurfacesRelay] = useState(createRunStepSurfacesRelay);
+  const surfacesRelay = outerSurfacesRelay ?? ownSurfacesRelay;
   const cookieHost = COOKIE_SESSION_HOSTS.has(host);
   // A broker declaration is checked for its SHAPE here; whether it holds a
   // widget user token is asked at each request (`lifecycleRequestCredential`),
@@ -504,7 +571,9 @@ export function LifecycleCardSurfaceProvider({
             >
               <LifecycleCardDeclarationRefusedContext.Provider value={!credentialOk}>
                 <AnsweredHitlQuestionContext.Provider value={answeredRegister}>
-                  {children}
+                  <RunStepSurfacesContext.Provider value={surfacesRelay}>
+                    {children}
+                  </RunStepSurfacesContext.Provider>
                 </AnsweredHitlQuestionContext.Provider>
               </LifecycleCardDeclarationRefusedContext.Provider>
             </InsideConversationContext.Provider>
@@ -1386,29 +1455,37 @@ export function useLifecycleCardFrame(): LifecycleCardFrame | null {
 /** The two palettes the app paints in. `light` is the app's `cinatra` palette. */
 export type LifecycleColorScheme = "light" | "dark";
 
-/** The class each palette is painted with — the `.cinatra` / `.dark` token
- *  blocks in `src/app/globals.css`, which is also the attribute the app's theme
- *  provider writes on the document root. */
+/** The root attribute that carries the resolved mode (cinatra#4727): the
+ *  app's theme provider writes `data-mode="light|dark"` on the document root. */
+const MODE_ATTRIBUTE = "data-mode";
+
+/** The legacy class each palette is painted with — the `.cinatra` / `.dark`
+ *  token blocks in the design package. Kept on the root in step with the mode
+ *  until #4728 migrates those blocks; read here as the fallback for a root
+ *  that declares a class and no mode. */
 const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
   light: "cinatra",
   dark: "dark",
 };
 
 /**
- * The palette a document root is painting, read off its class list.
+ * The palette a document root is painting: its `data-mode` first, its legacy
+ * class list when no mode is declared.
  *
- * Pure, and the ONLY rule this mechanism has. The class on the root IS the
- * palette, whoever wrote it — the app's theme provider on every shipped surface,
- * or a host that sets it directly.
+ * Pure, and the ONLY rule this mechanism has. The declaration on the root IS
+ * the palette, whoever wrote it — the app's theme provider on every shipped
+ * surface, or a host that sets it directly.
  *
  * `null` is not "light": it is "this document declares no palette". A card that
  * reads null names nothing downstream, which leaves every consumer exactly where
  * it stood before this mechanism existed.
  */
 export function colorSchemeOfRoot(
-  root: { classList: DOMTokenList } | null | undefined,
+  root: { classList: DOMTokenList; getAttribute(name: string): string | null } | null | undefined,
 ): LifecycleColorScheme | null {
   if (!root) return null;
+  const mode = root.getAttribute(MODE_ATTRIBUTE);
+  if (mode === "dark" || mode === "light") return mode;
   if (root.classList.contains(PALETTE_CLASS.dark)) return "dark";
   if (root.classList.contains(PALETTE_CLASS.light)) return "light";
   return null;
@@ -1421,7 +1498,7 @@ function subscribeToHostPalette(onChange: () => void): () => void {
   const observer = new MutationObserver(onChange);
   observer.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["class"],
+    attributeFilter: [MODE_ATTRIBUTE, "class"],
   });
   return () => observer.disconnect();
 }

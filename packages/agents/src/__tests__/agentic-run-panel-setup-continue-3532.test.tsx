@@ -37,6 +37,7 @@ import {
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { RunPageChrome } from "../run-page-chrome";
 import { fieldRendererRegistry } from "../field-renderer-registry";
+import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import {
@@ -454,7 +455,11 @@ const TICKING_RENDERER_ID = "@cinatra-test/pack-agent:ticking";
 const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:list-picker";
 /** The same, on an `:output` gate, the other mid-run suffix. */
 const OUTPUT_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:output";
-/** The email outreach agent's own list step binding: it declares no `midRunHitl`. */
+/**
+ * The list step binding id the email outreach agent used before its list step became a
+ * declared choice (cinatra#3828): no pinned pack ships it any more, an older version
+ * installed at runtime still declares it, and it declares no `midRunHitl`.
+ */
 const OUTREACH_LIST_PICKER_ID = "@cinatra-ai/email-outreach-agent:list-picker";
 
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
@@ -1079,12 +1084,14 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
     }
   });
 
-  it("draws the email outreach agent's own list step as a mid-run gate, holds it, and lifts every tick into the note", async () => {
-    // THE PREMISE: the build's own binding for the step declares no
-    // `midRunHitl` flag, so only the `:list-picker` suffix can make it mid-run.
-    const shipped = fieldRendererRegistry.list().filter((e) => e.id === OUTREACH_LIST_PICKER_ID);
-    expect(shipped).toHaveLength(1);
-    expect(shipped[0]!.midRunHitl).not.toBe(true);
+  // red-first-expect: to have a length of +0 but got 1
+  it("draws a list step under the outreach agent's former list-picker id as a mid-run gate, holds it, and lifts every tick into the note", async () => {
+    // THE PREMISE: the id carries no manifest `midRunHitl` flag (no pinned pack
+    // ships a binding for it, and the one an older version declared had none),
+    // so only the `:list-picker` suffix can make it mid-run.
+    expect(fieldRendererRegistry.list().filter((e) => e.id === OUTREACH_LIST_PICKER_ID)).toHaveLength(0);
+    expect(hasMidRunHitlBinding(OUTREACH_LIST_PICKER_ID)).toBe(false);
+    expect(classifyMidRunHitl(OUTREACH_LIST_PICKER_ID)).toBe(true);
     // The stand-in takes its place the way an extension-shipped component does,
     // which keeps its own send (`drawsOwnSubmit: true`, the map-first branch).
     fieldRendererRegistry.register({
@@ -1597,5 +1604,100 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
     } finally {
       windowFiles.attachments = null;
     }
+  });
+});
+
+// cinatra#5951: A DRAWING HINT IS NEVER READ FROM A RUN INPUT. A run input named
+// like the hint (an object with a text `type`) is an answer, not an instruction:
+// a question about one of the outer agent's inputs asked after it draws its
+// field and is answered, and a step during the run draws its own screen.
+describe("AgenticRunPanel — a run input named like the drawing hint is no hint (cinatra#5951)", () => {
+  const RUN_INPUT_HINT = { type: "card_list", title: "A run input", items: [{ title: "Not a card" }] };
+  async function setPause(pause: {
+    xRenderer: string;
+    schema: Record<string, unknown>;
+    reviewTaskId: string;
+    fieldName?: string;
+  }) {
+    const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
+    (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+      ...streamResultFor(pause.xRenderer, pause.fieldName ?? "", pause.schema, pause.reviewTaskId),
+      interruptContext: {
+        schema: pause.schema,
+        xRenderer: pause.xRenderer,
+        values: { presentation: RUN_INPUT_HINT, offeringCompanyWebsite: "https://example.com" },
+        reviewTaskId: pause.reviewTaskId,
+        ...(pause.fieldName ? { fieldName: pause.fieldName } : {}),
+      },
+    });
+  }
+
+  it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
+    await setPause({
+      xRenderer: CONTROL_LESS_RENDERER_ID,
+      schema: { type: "string", "x-required": true },
+      reviewTaskId: "setup-run-3532",
+      fieldName: "callToAction",
+    });
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("#field-callToAction")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Not a card");
+    fireEvent.change(document.querySelector("#field-callToAction")!, { target: { value: "Book a call" } });
+    await waitFor(() => expect(productContinue()).not.toBeNull());
+    fireEvent.click(productContinue()!);
+    await waitFor(() =>
+      expect(hitlActions.approveReviewTask).toHaveBeenCalledWith(
+        "setup-run-3532",
+        { callToAction: "Book a call" },
+        "callToAction",
+      ),
+    );
+  });
+
+  it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
+    await setPause({
+      xRenderer: CONTROL_LESS_RENDERER_ID,
+      // A pause the current host wrote: the key is there, null (no hint).
+      schema: { type: "string", "x-gate-drawing-hint": null },
+      reviewTaskId: "wayflow-task-5951",
+    });
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("[id^=field-]")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Not a card");
+  });
+});
+
+// cinatra#5971: A STORED STEP PAUSE WITHOUT THE DRAWING HINT KEY HAS NO HINT.
+// The old key `presentation` in its values is an ordinary value, so the step
+// draws its ordinary screen. Made-up names only.
+describe("AgenticRunPanel — a stored step pause without the drawing hint key (cinatra#5971)", () => {
+  const OLD_HINT = { type: "card_list", title: "Plinth drafts", items: [{ title: "Plinth draft one" }] };
+  async function setOldPause(xRenderer: string) {
+    const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
+    const schema = { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] };
+    (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+      ...streamResultFor(xRenderer, "", schema, "wayflow-task-old-5971"),
+      interruptContext: {
+        schema,
+        xRenderer,
+        values: { presentation: OLD_HINT },
+        reviewTaskId: "wayflow-task-old-5971",
+      },
+    });
+  }
+
+  it("with a registered renderer, draws the renderer's own screen and nothing of the old key", async () => {
+    await setOldPause(CONTROL_LESS_RENDERER_ID);
+    await renderPanel();
+    await waitFor(() => expect(document.querySelector("[id^=field-]")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Plinth draft one");
+    expect(productContinue()).not.toBeNull();
+  });
+
+  it("with an unregistered renderer, says so and draws nothing of the old key", async () => {
+    await setOldPause("@example-org/plinth-agent:unregistered");
+    await renderPanel();
+    await waitFor(() => expect(document.body.textContent).toContain("no renderer configured"));
+    expect(document.body.textContent).not.toContain("Plinth draft one");
   });
 });

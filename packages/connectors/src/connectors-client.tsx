@@ -10,6 +10,9 @@ import { ArrowDownAZ, ArrowLeftRight, ArrowUpAZ, Check, LayoutGrid, Plus, Slider
 // sits BELOW this package in the dependency graph) so the toggle segment, the
 // card badge and the setup surfaces all draw the identical glyph.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
+// The white logo tile (spec app-connectors §I) is ONE component, shared with the
+// setup AI provider step (cinatra#4517); it comes from the same subpath.
+import { ConnectorLogoTile } from "@cinatra-ai/sdk-ui/icons";
 import { ConnectorBadge } from "./connector-badge";
 // Paired-logo brand marks (the bidirectional assistant connectors render a
 // `[brand] ⇄ [Cinatra]` pair, not a single mark). The single-mark map lives in
@@ -17,13 +20,10 @@ import { ConnectorBadge } from "./connector-badge";
 import SiWordpress from "@icons-pack/react-simple-icons/icons/SiWordpress.mjs";
 import SiDrupal from "@icons-pack/react-simple-icons/icons/SiDrupal.mjs";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Toolbar,
   ToolbarGroup,
@@ -106,14 +106,16 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
     <div
       role="img"
       aria-label={`${brand} connects to Cinatra`}
-      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-white px-2.5 text-foreground"
+      data-slot="connector-logo-tile"
+      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-logo-tile px-2.5 text-brand-navy"
     >
       {icon}
-      <ArrowLeftRight className="size-4 text-muted-foreground" aria-hidden="true" />
-      {/* Cinatra mark renders in brand mustard (the app-icon treatment) rather
-          than the default ink. `CinatraLogo` fills with currentColor, so the
-          `text-brand-mustard` token is sufficient and stays scoped to the card. */}
-      <CinatraLogo className="size-5 text-brand-mustard" />
+      {/* The arrow inks the tile's own navy, softened: on the white tile a
+          `text-muted-foreground` arrow would turn light in the dark palette. */}
+      <ArrowLeftRight className="size-4 text-brand-navy/60" aria-hidden="true" />
+      {/* The Cinatra mark is ink only: `CinatraLogo` fills with currentColor,
+          so it takes the tile's own text colour, as the brand icon beside it. */}
+      <CinatraLogo className="size-5" />
     </div>
   );
 }
@@ -218,7 +220,7 @@ export function ConnectorsClient({
               state is the SOLID colour with a white icon + label (replacing
               the prior indigo/primary soft-tint selection). Labels stay
               `font-medium` (not bold) in both states. */}
-          <ToggleGroup
+          <SegmentedToggleGroup
             type="single"
             size="sm"
             value={filterType}
@@ -246,6 +248,7 @@ export function ConnectorsClient({
                 which this system does not use for an idle control. */}
             <ToggleGroupItem
               value="all"
+              data-conformance-id="connector-connection-filter"
               className="rounded-none bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
             >
               <LayoutGrid data-icon="inline-start" aria-hidden="true" />
@@ -265,7 +268,7 @@ export function ConnectorsClient({
               <Unplug data-icon="inline-start" aria-hidden="true" />
               Disconnected
             </ToggleGroupItem>
-          </ToggleGroup>
+          </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
         <ToolbarGroup>
@@ -348,7 +351,7 @@ export function ConnectorsClient({
                 <SlidersHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <BoundedDropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setSort("asc")}>
                 <ArrowUpAZ />
                 <span className="flex-1">Ascending</span>
@@ -359,7 +362,7 @@ export function ConnectorsClient({
                 <span className="flex-1">Descending</span>
                 {sort === "desc" && <Check />}
               </DropdownMenuItem>
-            </DropdownMenuContent>
+            </BoundedDropdownMenuContent>
           </DropdownMenu>
         </ToolbarGroup>
       </Toolbar>
@@ -469,6 +472,7 @@ export function ConnectorsClient({
         // count of zero cards would pass against a panel rendered ABOVE a
         // still-present empty grid.
         data-testid="connectors-grid-list"
+        data-conformance-id="connector-grid"
         className={cn(
           "no-scrollbar grid gap-4 overflow-auto pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
           filteredConnectors.length > 0 && "faded-bottom relative pb-4 md:pb-32",
@@ -493,26 +497,13 @@ export function ConnectorsClient({
                 {paired ? (
                   <PairedConnectorLogo brand={paired.brand} icon={paired.icon} />
                 ) : (
-                  <div className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-white text-foreground">
-                    {connector.logo ? (
-                      // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
-                      // cinatra#1482: `object-contain` makes the aspect-ratio
-                      // contract EXPLICIT rather than relying on the asset's own
-                      // viewBox/preserveAspectRatio — a self-declared logo comes
-                      // from the extension author, so a non-square mark must be
-                      // letterboxed in the 20px box, never stretched to fill it
-                      // (`fill` is the CSS initial value). No-op for the square
-                      // 24×24 glyphs this rollout ships.
-                      <img
-                        src={connector.logo}
-                        alt=""
-                        aria-hidden="true"
-                        className="size-5 object-contain"
-                      />
-                    ) : (
-                      iconForSlug(connector.slug)
-                    )}
-                  </div>
+                  // Spec §I: each connector's real brand logo sits "on a white
+                  // tile". `bg-logo-tile` stays white in both palettes, so a logo
+                  // declared in a fixed black stays visible in dark mode, and the
+                  // navy ink keeps a `currentColor` mark legible on that white.
+                  <ConnectorLogoTile as="div" logo={connector.logo}>
+                    {iconForSlug(connector.slug)}
+                  </ConnectorLogoTile>
                 )}
                 <ConnectorBadge
                   connected={connector.connected}

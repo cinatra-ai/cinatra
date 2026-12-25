@@ -6,7 +6,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("../publish-decision-store", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readLatestDecisionForRun: async () => null,
+  // cinatra#6042: the released decision the carrier reads for the run; none but in the one case that sets it.
+  readUnusedReleasedDecisionId: async () => released.decisionId,
 }));
+const released = vi.hoisted(() => ({ decisionId: null as string | null }));
 
 // cinatra#1796 (epic #1620 S13) — the resume-delivery worker.
 //
@@ -126,6 +129,12 @@ const repairStoreMock = vi.hoisted(() => ({
   isRepairLineageOpen: vi.fn<(gateId: string, executor?: unknown) => Promise<boolean>>(async () => false),
 }));
 vi.mock("../lifecycle-repair-store", () => repairStoreMock);
+// cinatra#6846: the decisions on the step's artifacts, read from the store. Real-store
+// proof: review-decision-per-artifact-6846.integration.test.ts.
+const REVIEWED = vi.hoisted(() => [{ artifactId: "post", representationRevisionId: "r1", decision: "approved", comment: null }]);
+vi.mock("../declared-review-decisions", () => ({ readReviewedArtifacts: vi.fn(async () => REVIEWED) }));
+/** The exact text the delivery sends for a stored answer: its bytes, with the one added part at the end of `review`. */
+const wireTextOf = (stored: string) => stored.replace(/\}\}$/, () => `,"artifacts":${JSON.stringify(REVIEWED)}}}`);
 // cinatra#4476 — the upgrade recovery the sweep runs before its claim. Real-store
 // proofs: resume-upgrade-recovery-4476.integration.test.ts.
 const recoveryMock = vi.hoisted(() => ({
@@ -238,6 +247,8 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       // and refuses, in its own transaction, a claim that would clear a
       // produced-review park (S4).
       resumeGate: { a2aTaskId: "task-1", executionAttemptId: null, onParkCleared: expect.any(Function) },
+      // cinatra#5995: the fence hands back the leg it started, for the record of its end.
+      onLegStarted: expect.any(Function),
     });
     expect(handleWayflowTaskStateSpy).toHaveBeenCalledWith(expect.objectContaining({
       fromStatus: "running", pauseClaimToken: "tok", claimedGate: { a2aTaskId: "task-1", executionAttemptId: null },
@@ -328,7 +339,7 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
     expect(outcome).toBe("delivered");
     expect(storeMock.readAgentRunByTaskId).toHaveBeenCalledWith("task-1");
     const sent = sendTaskSpy.mock.calls[0]![0] as { message: { parts: Array<{ text: string }> } };
-    expect(sent.message.parts[0]!.text).toBe(responseText);
+    expect(sent.message.parts[0]!.text).toBe(wireTextOf(responseText));
   });
 
   it("keeps the original pause parked while another artifact leg is pending", async () => {
@@ -1296,6 +1307,37 @@ describe("cinatra#1796 — artifact-review resume-delivery worker", () => {
       expect(stored).not.toContain(String(value));
     });
 
+    it("cinatra#5989: the delivered answer is marked as an answer, by the real carrier", async () => {
+      const { CINATRA_ANSWER_MESSAGE_KEY } = await import("@/lib/agent-run-token");
+      expect(await deliverArtifactReviewResumeIntent(intent())).toBe("delivered");
+      const sent = sendTaskSpy.mock.calls[0]![0] as { message: { metadata: Record<string, unknown> } };
+      expect(sent.message.metadata[CINATRA_ANSWER_MESSAGE_KEY]).toBe(true);
+    });
+
+    it("cinatra#6042: the delivered answer names the run's released decision, by the real carrier", async () => {
+      const { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } = await import("@/lib/agent-run-token");
+      released.decisionId = "decision-2";
+      try {
+        expect(await deliverArtifactReviewResumeIntent(intent())).toBe("delivered");
+      } finally {
+        released.decisionId = null;
+      }
+      const sent = sendTaskSpy.mock.calls[0]![0] as { message: { metadata: Record<string, unknown> } };
+      expect(sent.message.metadata[CINATRA_PUBLISH_DECISION_MESSAGE_KEY]).toBe("decision-2");
+    });
+
+    // red-first-pin: cinatra#5989: a refusal of the delivered answer reaches the handler, which fails the run with the plain reason
+    it("cinatra#5989: a refusal of the delivered answer reaches the handler, which fails the run with the plain reason", async () => {
+      const refused = {
+        id: "task-x", kind: "task", status: { state: "failed" },
+        history: [{ role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: "conversation_unknown" } }] }],
+      };
+      sendTaskSpy.mockImplementationOnce(async () => refused);
+      await deliverArtifactReviewResumeIntent(intent());
+      // The handler's own failed branch turns the code into the reason (execution-first-dispatch-binds-source-3745.test.ts).
+      expect(handleWayflowTaskStateSpy).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining(refused) }));
+    });
+
     it("T7 the renewal timer renews every third of the lease and is cleared on every exit", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       try {
@@ -1492,7 +1534,7 @@ describe("cinatra#4312 — Regenerate on a declared picture leg keeps the pause 
     expect(sendTaskSpy).toHaveBeenCalledTimes(1);
     const sent = sendTaskSpy.mock.calls[0]![0] as { message: { contextId: string; parts: Array<{ text: string }> } };
     expect(sent.message.contextId).toBe("ctx-1");
-    expect(sent.message.parts[0]!.text).toBe(responseText);
+    expect(sent.message.parts[0]!.text).toBe(wireTextOf(responseText));
     expect(gateStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-succ", "lease-abc");
   });
 
@@ -1535,7 +1577,7 @@ describe("cinatra#4312 — Regenerate on a declared picture leg keeps the pause 
     expect(storeMock.readAgentRunByTaskId).toHaveBeenCalledWith("task-1");
     expect(sendTaskSpy).toHaveBeenCalledTimes(1);
     const sent = sendTaskSpy.mock.calls[0]![0] as { message: { messageId: string; parts: Array<{ text: string }> } };
-    expect(sent.message.parts[0]!.text).toBe(responseText);
+    expect(sent.message.parts[0]!.text).toBe(wireTextOf(responseText));
     expect(sent.message.messageId).toBe("artifact-review-resume-gate-succ");
     expect(gateStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-succ", "lease-abc");
   });

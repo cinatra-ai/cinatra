@@ -26,10 +26,12 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
   AlertDialogTrigger,
+  Badge,
   Button,
 } from "@cinatra-ai/design-primitives";
 
@@ -45,10 +47,12 @@ export const FIXTURE_IMPORTED_PRIMITIVES = {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
+  AlertDialogMedia,
   AlertDialogOverlay,
   AlertDialogPortal,
   AlertDialogTitle,
   AlertDialogTrigger,
+  Badge,
   Button,
 };
 
@@ -62,6 +66,23 @@ export function FixtureSetupNotice() {
     <Alert>
       <AlertTitle>Connected</AlertTitle>
       <AlertDescription>The host serves this primitive.</AlertDescription>
+    </Alert>
+  );
+}
+
+/**
+ * A connector's status notice. The served alert and the served badge take the
+ * status tones of the application as their `variant` (cinatra#5902): the host
+ * typecheck sweeps this file, so a served component without the tones fails
+ * the host build with TS2322.
+ */
+export function FixtureStatusTones() {
+  return (
+    <Alert variant="warning">
+      <AlertDescription>
+        <Badge variant="success">Connected</Badge>
+        <Badge variant="info">Synced</Badge>
+      </AlertDescription>
     </Alert>
   );
 }

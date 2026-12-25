@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, vi, afterAll, beforeAll, afterEach } from "vitest";
+import { inspect } from "node:util";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -25,10 +26,12 @@ vi.mock("server-only", () => ({}));
 // Heavy host deps the binder pulls at module load — stubbed so the boot-time
 // auto-run (registerTransportConnectors()) completes in a unit context.
 const dbCalls: Record<string, unknown[][]> = { read: [], write: [], delete: [] };
+// cinatra#6784: stored rows (empty unless a case adds one; a missing row answers the fallback).
+const dbRows: Record<string, unknown> = {};
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: (...args: unknown[]) => {
     dbCalls.read.push(args);
-    return args[1];
+    return dbRows[String(args[0])] ?? args[1];
   },
   writeConnectorConfigToDatabase: (...args: unknown[]) => {
     dbCalls.write.push(args);
@@ -119,9 +122,11 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/nango-system", () => ({ getNangoStatus: () => ({ status: "connected" }) }));
 vi.mock("@/lib/instance-secrets", () => ({ encryptSecret: (v: string) => v, decryptSecret: (v: string) => v }));
-vi.mock("@/lib/mcp-self-client", () => ({ buildAppMcpSelfClientHeaders: () => ({}) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
-vi.mock("@/lib/runtime-mode", () => ({ isAppDevelopmentMode: () => devBootState.dev }));
+vi.mock("@/lib/runtime-mode", () => ({
+  isAppDevelopmentMode: () => devBootState.dev,
+  getAppRuntimeMode: () => (devBootState.dev ? "development" : "production"),
+}));
 vi.mock("@/lib/notifications", () => ({ createNotification: async () => {} }));
 vi.mock("@/lib/openai-connection-store", () => ({
   readOpenAIConnection: () => ({}),
@@ -133,6 +138,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
   getGoogleOAuthStatus: async () => ({ status: "not_connected" }),
   googleApiFetch: async () => ({}),
   refreshGoogleOAuthAccessTokenIfNeeded: async () => ({}),
+  readGoogleOAuthConfigurationPresenceForPreflight: vi.fn(async () => ({ state: "absent" })),
 }));
 // No extension-package mocks: the binder imports NO extension package since
 // the transport-DI inversion (cinatra#151 Stage 3) — the transports self-bind
@@ -351,7 +357,14 @@ import {
   type HostRuntimeModeService,
   type HostOpenAIConnectionService,
   type HostAnthropicConnectionService,
+  type HostGoogleOAuthService,
+  type HostPortName,
+  runStaticBundleActivation,
+  isSdkAbiRangeSatisfied,
+  SDK_EXTENSIONS_ABI_VERSION,
 } from "@cinatra-ai/sdk-extensions";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { readGoogleOAuthConfigurationPresenceForPreflight } from "@cinatra-ai/google-oauth-connection";
 import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
@@ -360,6 +373,7 @@ import {
   registerCapabilityProvider,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
+  snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 
 // The owning connector package names — in TEST code only (the coupling gates
@@ -2029,5 +2043,270 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     const { orgId: _o, runBy: _r, ...unbound } = handed;
     wordpressRows.push({ ...unbound, ...stamps });
     await expect(deriveAgentRunConnectorInstanceBinding(run)).rejects.toMatchObject({ reason: "instance_unbound" });
+  });
+});
+
+describe("google OAuth configuration presence through the host context (cinatra#5319)", () => {
+  // A made-up connector outside the host build, activated by the real loader
+  // driver with the real host context builder.
+  const EXAMPLE_PKG = "@example-org/presence-connector";
+  const PRESENCE = "connection-configuration-presence";
+  const presenceReader = vi.mocked(readGoogleOAuthConfigurationPresenceForPreflight);
+
+  // What the made-up connector saw inside its own register(ctx).
+  const seen: { abiVersion?: string; hasPresenceMember?: boolean } = {};
+
+  const exampleModule = {
+    register(ctx: {
+      abiVersion: string;
+      capabilities: {
+        registerProvider(capability: string, provider: { packageName: string; impl: unknown }): void;
+        resolveProviders(capability: string): Array<{ packageName: string; impl: unknown }>;
+      };
+    }) {
+      seen.abiVersion = ctx.abiVersion;
+      const host = ctx.capabilities
+        .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+        .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+      seen.hasPresenceMember = typeof host?.readConfigurationPresence === "function";
+      ctx.capabilities.registerProvider(PRESENCE, {
+        // A claimed identity is ignored: the host binds the package name.
+        packageName: "@example-org/claimed-owner",
+        impl: {
+          readPresence: async () => {
+            const svc = ctx.capabilities
+              .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+              .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+            return svc?.readConfigurationPresence?.() ?? { state: "unknown" };
+          },
+        },
+      });
+    },
+  };
+
+  async function activate(ports: HostPortName[]) {
+    return runStaticBundleActivation(
+      [{ packageName: EXAMPLE_PKG, serverEntry: "./dist/server.mjs", sdkAbiRange: ">=2.8.0", requestedHostPorts: ports }],
+      {
+        importServerEntry: async () => exampleModule,
+        makeContext: (name, granted) => createExtensionHostContext(name, granted),
+        // The static loader's own admission rule.
+        abiCompatible: (rec) => isSdkAbiRangeSatisfied(SDK_EXTENSIONS_ABI_VERSION, rec.sdkAbiRange),
+      },
+    );
+  }
+
+  function exampleReaders() {
+    return resolveCapabilityProviders(PRESENCE).filter((p) => p.packageName === EXAMPLE_PKG);
+  }
+
+  afterEach(() => {
+    invalidateProvidersForPackage(EXAMPLE_PKG);
+    presenceReader.mockReset();
+    delete seen.abiVersion;
+    delete seen.hasPresenceMember;
+  });
+
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.17.0 and the new member", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
+    expect(seen.abiVersion).toBe("2.17.0");
+    expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
+    expect(seen.hasPresenceMember).toBe(true);
+  });
+
+  it("publishes readConfigurationPresence on the host Google OAuth service", () => {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+  });
+
+  it("granted: the connector's own reader answers what the preflight reader answers, bound to its package", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).not.toContain("failed");
+    const readers = exampleReaders();
+    expect(readers).toHaveLength(1);
+    expect(resolveCapabilityProviders(PRESENCE).some((p) => p.packageName === "@example-org/claimed-owner")).toBe(false);
+    const readPresence = (readers[0].impl as { readPresence(): Promise<unknown> }).readPresence;
+    for (const state of ["present", "absent"] as const) {
+      presenceReader.mockResolvedValue({ state });
+      const viaConnector = await readPresence();
+      const viaCore = await readGoogleOAuthConfigurationPresenceForPreflight();
+      expect(viaConnector).toEqual({ state });
+      expect(viaConnector).toEqual(viaCore);
+    }
+  });
+
+  it("not granted: the capabilities port refuses and no reader is registered", async () => {
+    expect(() =>
+      createExtensionHostContext(EXAMPLE_PKG, []).capabilities.resolveProviders(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth,
+      ),
+    ).toThrow(/NOT GRANTED/);
+    const results = await activate([]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("failed");
+    expect(exampleReaders()).toHaveLength(0);
+  });
+
+  async function readThroughHost() {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+    return svc.readConfigurationPresence!();
+  }
+
+  it("an extra field from the reader never passes: the answer has the one key state", async () => {
+    presenceReader.mockResolvedValue({ state: "present", clientSecret: "CLIENT_SECRET_SENTINEL" } as never);
+    const result = await readThroughHost();
+    expect(Reflect.ownKeys(result)).toEqual(["state"]);
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+    expect(result).toEqual({ state: "unknown" });
+  });
+
+  it("a value outside present, absent and unknown becomes unknown", async () => {
+    presenceReader.mockResolvedValue({ state: "configured" } as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a non-object answer becomes unknown", async () => {
+    presenceReader.mockResolvedValue("present" as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+    presenceReader.mockResolvedValue([{ state: "present" }] as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a throw becomes unknown and carries no error text", async () => {
+    presenceReader.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));
+    const result = await readThroughHost().catch((error: unknown) => ({ thrown: String(error) }));
+    expect(result).toEqual({ state: "unknown" });
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+  });
+
+  it("a valid answer is a new object, not the reader's own", async () => {
+    const own = { state: "present" as const };
+    presenceReader.mockResolvedValue(own);
+    const result = await readThroughHost();
+    expect(result).toEqual({ state: "present" });
+    expect(result).not.toBe(own);
+  });
+});
+
+describe("the instance's own MCP client stays in the host (cinatra#6784)", () => {
+  const MCP_SERVER_ROW = {
+    publicBaseUrl: "https://instance.example",
+    selfClient: {
+      clientId: "self-client-id-canary",
+      clientSecret: "self-client-secret-canary",
+      scope: "self-client-scope-canary",
+    },
+  };
+  const LEAK = /self-client-(id|secret|scope)-canary|x-cinatra-mcp-/i;
+
+  const OTHER_ROW = { selfClient: "kept" };
+  /** Ids that are no string, but that a template string turns into the row's key. */
+  const COERCED_IDS: [string, unknown][] = [
+    ["an array", ["mcp_server"]],
+    ["an object with toString", { toString: () => "mcp_server" }],
+    ["a String object", new String("mcp_server")],
+  ];
+
+  beforeAll(() => {
+    dbRows.mcp_server = MCP_SERVER_ROW;
+    dbRows.mcp_server_other = OTHER_ROW;
+  });
+  afterAll(() => {
+    delete dbRows.mcp_server;
+    delete dbRows.mcp_server_other;
+  });
+
+  /** Every function an impl carries, nested objects included, with its path. */
+  function membersOf(impl: unknown, at: string, seen = new Set<unknown>()): [string, (...a: unknown[]) => unknown][] {
+    if (impl === null || typeof impl !== "object" || seen.has(impl)) return [];
+    seen.add(impl);
+    return Object.entries(impl).flatMap(([key, value]) =>
+      typeof value === "function"
+        ? [[`${at}.${key}`, value.bind(impl)] as [string, (...a: unknown[]) => unknown]]
+        : membersOf(value, `${at}.${key}`, seen),
+    );
+  }
+
+  const PENDING = Symbol("pending");
+
+  /**
+   * What a call answers; a refusal or a call that needs more than this suite wires
+   * answers its error. A call that does not settle answers PENDING, which fails the test.
+   */
+  async function answerOf(call: () => unknown): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(resolve, 2_000, PENDING);
+    });
+    try {
+      return await Promise.race([call(), deadline]);
+    } catch (error) {
+      return error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it("no member of a host service answers the client's id, secret or headers", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("no network in this suite");
+    });
+    try {
+      const hostServices = snapshotCapabilityProviders().filter((p) => p.packageName === "@cinatra-ai/host");
+      const members = hostServices.flatMap(({ capability }) =>
+        resolveCapabilityProviders(capability)
+          .filter((p) => p.packageName === "@cinatra-ai/host")
+          .flatMap((p) => membersOf(p.impl, capability)),
+      );
+      expect(members.map(([name]) => name)).toEqual(
+        expect.arrayContaining([
+          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig}.read`,
+          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient}.buildHeaders`,
+        ]),
+      );
+
+      const leaking: string[] = [];
+      const pending: string[] = [];
+      const argumentLists = [[], ["mcp_server", {}], ...COERCED_IDS.map(([, id]) => [id, {}])];
+      for (const [name, member] of members) {
+        for (const args of argumentLists) {
+          const answer = await answerOf(() => member(...args));
+          if (answer === PENDING) pending.push(name);
+          if (LEAK.test(inspect(answer, { depth: null }))) leaking.push(name);
+        }
+      }
+      expect(leaking).toEqual([]);
+      expect(pending).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the connector-config read answers the MCP server row without the client, and every other row as stored", () => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const stored = structuredClone({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other });
+    expect(svc.read("mcp_server", {})).toEqual({ publicBaseUrl: "https://instance.example" });
+    expect(svc.read("mcp_server_other", {})).toEqual({ selfClient: "kept" });
+    // The stored rows themselves are untouched.
+    expect({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other }).toEqual(stored);
+  });
+
+  it.each(COERCED_IDS)("the connector-config service refuses %s as the id before the store is reached", (_kind, id) => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const callCounts = () => Object.entries(dbCalls).map(([member, calls]) => [member, calls.length]);
+    const before = callCounts();
+    const refusal = /^The connector-config service takes a string as the connector id\.$/;
+    expect(() => svc.read(id as string, {})).toThrow(refusal);
+    expect(() => svc.write(id as string, {})).toThrow(refusal);
+    expect(() => svc.delete(id as string)).toThrow(refusal);
+    expect(callCounts()).toEqual(before);
+  });
+
+  it("the service a pinned connector may still call answers no headers", () => {
+    const svc = resolveSingle<{ buildHeaders(): Record<string, string> }>(
+      HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient,
+    );
+    expect(svc.buildHeaders()).toEqual({});
   });
 });

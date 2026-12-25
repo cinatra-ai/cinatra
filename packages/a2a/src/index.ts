@@ -131,6 +131,7 @@ export {
   expireRunStream,
   __disconnectSharedEventLogPublisher,
   type StreamReadOptions,
+  type A2UiEntryBoundOptions,
 } from "./event-log";
 
 // CinatraResubscribeHandler.

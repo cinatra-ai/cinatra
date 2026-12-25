@@ -1,13 +1,13 @@
 /**
- * Extension accent palette — the seven categorical accent colours shared by
+ * Extension accent palette: the seven categorical accents shared by
  * `<ExtensionCard>` and the persisted Avatar accent. Mirrored from the
  * cinatra-app's `src/lib/extension-accent.ts`; this is the sdk-ui-side copy
  * so consumers outside the cinatra-app (e.g. the Cinatra Marketplace public
  * app) can render extensions with the same accent semantics.
  *
- * Hex values match the pinned spec's categorical accent tokens exactly
- * (`--burgundy/--red/--green/--rust/--olive/--plum/--clay`, docs@b35fdf4
- * design-system.html `:root` L31–37 — cinatra#988 item 7 reconciliation).
+ * The palette holds token references, not colour values. The theme pack of
+ * the design package declares the colours, so a consumer must load the
+ * token style sheet of the design package from the same release.
  * Keep this file in sync with the cinatra-app copy and with the DB CHECK
  * constraints on `public."user".accent_color` and
  * `cinatra.extension_accent_color`.
@@ -26,20 +26,45 @@ export const EXTENSION_ACCENTS = [
 export type ExtensionAccent = (typeof EXTENSION_ACCENTS)[number];
 
 export type AccentTone = {
-  /** CSS background colour (raw hex from spec §IV palette). */
+  /** The accent ground: a reference to the theme token of the accent. */
   bg: string;
-  /** Foreground colour that hits AA contrast against `bg`. */
+  /** The ink on the accent ground: a reference to its theme token. */
   fg: string;
+  /**
+   * The accent as an ink on a plain surface, for example the emblem on its
+   * white tile: a reference to its theme token.
+   */
+  mark: string;
 };
 
+/**
+ * The palette holds no colour value. Each entry names three theme tokens of
+ * the design package: `--extension-accent-<name>` (the ground),
+ * `--extension-accent-<name>-foreground` (the ink on the ground) and
+ * `--extension-accent-<name>-mark` (the accent as an ink on a plain surface).
+ * Each theme pack declares the 21 tokens, so a theme decides the colours:
+ * the retro pack declares the seven categorical colours of the design
+ * source, and the default pack declares the stock grey pair for all seven
+ * (cinatra#5613). Do not add an accent by hand: extend the
+ * `EXTENSION_ACCENTS` tuple, declare its three tokens in each pack, AND
+ * update the DB CHECK constraint with a new migration.
+ */
+function tone(accent: ExtensionAccent): AccentTone {
+  return {
+    bg: `var(--extension-accent-${accent})`,
+    fg: `var(--extension-accent-${accent}-foreground)`,
+    mark: `var(--extension-accent-${accent}-mark)`,
+  };
+}
+
 export const ACCENT_PALETTE: Record<ExtensionAccent, AccentTone> = {
-  red: { bg: "#a6384f", fg: "#f1f1ed" },
-  burgundy: { bg: "#7a2e3a", fg: "#f1f1ed" },
-  green: { bg: "#3f6e6b", fg: "#f1f1ed" },
-  rust: { bg: "#b0613a", fg: "#f1f1ed" },
-  olive: { bg: "#6c6a3a", fg: "#f1f1ed" },
-  plum: { bg: "#574a68", fg: "#f1f1ed" },
-  clay: { bg: "#a2666d", fg: "#ffffff" },
+  red: tone("red"),
+  burgundy: tone("burgundy"),
+  green: tone("green"),
+  rust: tone("rust"),
+  olive: tone("olive"),
+  plum: tone("plum"),
+  clay: tone("clay"),
 };
 
 /**

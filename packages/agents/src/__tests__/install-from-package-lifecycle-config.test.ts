@@ -244,7 +244,7 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
     expect(updateTemplate).toHaveBeenCalledTimes(2);
     expect(upsertPatch().lifecycleConfig).toBe('{"repairCapable":true}');
     expect(updateTemplate.mock.calls[1]?.[0]).toBe("tpl-existing");
-    expect(updateTemplate.mock.calls[1]?.[1]).toEqual({ lifecycleConfig: prior });
+    expect(updateTemplate.mock.calls[1]?.[1]).toEqual({ lifecycleConfig: prior, status: "active" });
   });
 
   it("cinatra#4264 A1b review 2: a FRESH install that fails after the row is created clears the column (the files roll back)", async () => {

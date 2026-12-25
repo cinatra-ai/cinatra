@@ -3,6 +3,7 @@ import { SDK_EXTENSIONS_ABI_VERSION } from "../register";
 import type {
   HostNangoPort,
   HostObjectsPort,
+  HostCapabilitiesPort,
   ExtensionHostContext,
   AbiScopedNangoPort,
   SdkAbiRangeMeets22,
@@ -10,9 +11,26 @@ import type {
   HostPortName,
   HostMcpToolRegistration,
   ExtensionMcpToolConfig,
+  ExtensionToolChatStep,
+  ConnectorReadinessProvider,
+  ConnectionServiceSetupProvider,
+  SignInClientProvider,
+  SourceRepositoryProvider,
+  ModelPriceListProvider,
+  ModelPriceListRow,
+  ResolvedCapabilityProvider,
+  LlmProviderSurface,
+  HostUsageEvent,
+  HostEmailRoutingService,
+  HostServiceUsageEvent,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
+import { readFileSync } from "node:fs";
+
+const contractSource = readFileSync(new URL("../mcp-connector-contract.ts", import.meta.url), "utf8");
+const indexSource = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+const servicesSource = readFileSync(new URL("../host-connector-services-contract.ts", import.meta.url), "utf8");
 
 // Tiny compile-time assertion helpers (no runtime footprint beyond the const).
 type Expect<T extends true> = T;
@@ -28,14 +46,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.5.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.17.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.5.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.17.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -94,7 +112,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.5.0");
+    expect(ctxAbi).toBe("2.17.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -109,6 +127,16 @@ describe("SDK ABI 2.2.0 foundation", () => {
       history: async () => [],
     };
     expect(legacyObjects.resolveType).toBeUndefined();
+  });
+
+  it("declares capabilities.resolveChosenProvider as OPTIONAL (additive 2.6.0 minor)", () => {
+    // cinatra#5120. A capabilities port with only the pre-2.6.0 methods still
+    // satisfies the type, so a host pinned to an older minor still type-checks.
+    const legacyCapabilities: HostCapabilitiesPort = {
+      registerProvider: () => undefined,
+      resolveProviders: () => [],
+    };
+    expect(legacyCapabilities.resolveChosenProvider).toBeUndefined();
   });
 
   it("declares the delegated-chat declaration as OPTIONAL on BOTH registration shapes (additive 2.5.0 minor)", () => {
@@ -164,6 +192,173 @@ describe("SDK ABI 2.2.0 foundation", () => {
     type OutwardOnConfig = ExtensionMcpToolConfig["outward"];
     const sameType: Expect<Equals<OutwardOnRegistration, OutwardOnConfig>> = true;
     expect(sameType).toBe(true);
+  });
+
+  it("takes the five MCP tool markings as OPTIONAL annotations on the ctx.mcp.registerTool shape, with the config's own type (additive 2.14.0 minor)", () => {
+    // cinatra#6423. A `ctx.mcp.registerTool` registration declares the markings
+    // of the MCP standard revision 2026-07-28 in `annotations`, as a
+    // `(name, config, handler)` registration does in its config.
+    const unmarked: HostMcpToolRegistration = { name: "example_marked_tool", handler: () => ({}) };
+    expect(unmarked.annotations).toBeUndefined();
+    const marked: HostMcpToolRegistration = {
+      name: "example_marked_tool",
+      handler: () => ({}),
+      annotations: { title: "Example", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    };
+    expect(Object.keys(marked.annotations ?? {}).sort()).toEqual(["destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint", "title"]);
+    type OnRegistration = HostMcpToolRegistration["annotations"];
+    type OnConfig = ExtensionMcpToolConfig["annotations"];
+    const sameType: Expect<Equals<OnRegistration, OnConfig>> = true;
+    expect(sameType).toBe(true);
+    type Markings = keyof NonNullable<OnRegistration>;
+    const fiveMarkings: Expect<Equals<Markings, "title" | "readOnlyHint" | "destructiveHint" | "idempotentHint" | "openWorldHint">> = true;
+    expect(fiveMarkings).toBe(true);
+  });
+
+  it("takes the provider package of a sent email as an OPTIONAL routing field (additive 2.16.0 minor)", () => {
+    // cinatra#5121. A caller built against an older minor states none.
+    type Routing = Parameters<NonNullable<HostEmailRoutingService["saveSentEmailObject"]>>[0]["routing"];
+    const older: Routing = { connectorId: "example" };
+    expect(older.providerPackageName).toBeUndefined();
+    const stated: Routing = { connectorId: "example", providerPackageName: "@example/mail-provider" };
+    expect(stated.providerPackageName).toBe("@example/mail-provider");
+    const optionalString: Expect<Equals<Routing["providerPackageName"], string | undefined>> = true;
+    expect(optionalString).toBe(true);
+  });
+
+  it("lets a registration state that its tool does not act outward, on both shapes (additive 2.9.0 minor)", () => {
+    // cinatra#4515. `"none"` is the one text of the field's type; a boolean or
+    // another text does not type-check, because the host reads it as outward.
+    const registration: HostMcpToolRegistration = {
+      name: "example_reading_tool",
+      handler: () => ({}),
+      outward: "none",
+    };
+    const config: ExtensionMcpToolConfig = { outward: "none" };
+    expect(registration.outward).toBe("none");
+    expect(config.outward).toBe("none");
+    type Texts = Extract<ExtensionMcpToolConfig["outward"], string | boolean | number>;
+    const onlyNone: Expect<Equals<Texts, "none">> = true;
+    expect(onlyNone).toBe(true);
+    expect(contractSource).toMatch(/export type ExtensionToolOutwardDeclaration =\s*\| \{[^;]*;[^}]*\} \}\s*\| "none";/);
+  });
+
+  it("declares the chat step as OPTIONAL on the (name, config, handler) shape, with an exported type", () => {
+    // cinatra#5102. A connector's registration config states how the chat shows
+    // a call of its tool: the label of a completed call, and whether a call gets
+    // no step. A config that states nothing still type-checks, and each member
+    // is optional on its own.
+    const undeclared: ExtensionMcpToolConfig = { title: "t", description: "d" };
+    expect(undeclared.chatStep).toBeUndefined();
+
+    const declared: ExtensionMcpToolConfig = {
+      title: "example_send",
+      chatStep: { label: "Example sent" },
+    };
+    const hidden: ExtensionMcpToolConfig = { chatStep: { hidden: true } };
+    expect(declared.chatStep).toEqual({ label: "Example sent" });
+    expect(hidden.chatStep).toEqual({ hidden: true });
+
+    // The config member carries the exported type, and that type has exactly
+    // two optional members.
+    type ChatStepOnConfig = NonNullable<ExtensionMcpToolConfig["chatStep"]>;
+    const sameType: Expect<Equals<ChatStepOnConfig, ExtensionToolChatStep>> = true;
+    const shape: Expect<Equals<ExtensionToolChatStep, { label?: string; hidden?: boolean }>> = true;
+    expect(sameType && shape).toBe(true);
+
+    // The member is declared on the config type itself, beside `outward`.
+    const configBody = contractSource.slice(
+      contractSource.indexOf("export type ExtensionMcpToolConfig = {"),
+      contractSource.indexOf("export type ExtensionMcpToolServer = {"),
+    );
+    expect(configBody).toMatch(/\n {2}chatStep\?: ExtensionToolChatStep;\n/);
+    expect(contractSource).toMatch(
+      /export type ExtensionToolChatStep = \{\n {2}label\?: string;\n {2}hidden\?: boolean;\n\};/,
+    );
+  });
+
+  it("exports the four provider types of the 2.13.0 minor from the public root, as types only", () => {
+    // cinatra#5329 S1, S2, S3, S5. Each shape is the one the plan states; the
+    // root exports them with `export type`, so no value joins the root.
+    const readiness: Expect<Equals<ConnectorReadinessProvider, {
+      read(ctx: { userId: string | null }): Promise<{ connected: boolean; connectedLabel?: string }>;
+    }>> = true;
+    const setup: Expect<Equals<ConnectionServiceSetupProvider, {
+      describe(): Promise<{
+        connected: boolean;
+        description: string;
+        fields: Array<{
+          name: string; label: string; kind: "secret" | "url" | "text";
+          required: boolean; value?: string; placeholder?: string; help?: string;
+        }>;
+      }>;
+      save(formData: FormData): Promise<void>;
+    }>> = true;
+    const signIn: Expect<Equals<SignInClientProvider, {
+      signInId: string;
+      readClient(): Promise<{ clientId: string; clientSecret: string; redirectUri?: string } | null>;
+    }>> = true;
+    const repository: Expect<Equals<SourceRepositoryProvider, {
+      parse(reference: string): { owner: string; repo: string; ref?: string } | null;
+      resolveCommit(i: { owner: string; repo: string; ref?: string; connectionId?: string }): Promise<{ ref: string; commit: string }>;
+      readTree(i: { owner: string; repo: string; commit: string; connectionId?: string }): Promise<Array<{ path: string; mode: string; size?: number; read(): Promise<Uint8Array> }>>;
+      replaceTree?(i: { owner: string; repo: string; files: Array<{ path: string; bytes: Uint8Array }>; force?: boolean }): Promise<{ commit: string }>;
+    }>> = true;
+    expect(readiness && setup && signIn && repository).toBe(true);
+
+    for (const [name, module] of [
+      ["ConnectorReadinessProvider", "connector-readiness-contract"],
+      ["ConnectionServiceSetupProvider", "connection-service-setup-contract"],
+      ["SignInClientProvider", "sign-in-client-contract"],
+      ["SourceRepositoryProvider", "source-repository-contract"],
+    ] as const) {
+      expect(indexSource).toContain(`export type { ${name} } from "./${module}";`);
+    }
+  });
+
+  it("exports the two types of the model-price-list capability from the public root, as types only (additive 2.15.0 minor)", () => {
+    // cinatra#5066. The provider has one read; its rows carry prices per
+    // million tokens, and only the cached-input price is optional.
+    const row: Expect<Equals<ModelPriceListRow, {
+      provider: string; model: string; inputPerMillion: number; outputPerMillion: number; cachedInputPerMillion?: number;
+    }>> = true;
+    const provider: Expect<Equals<ModelPriceListProvider, { readPriceList(): Promise<ModelPriceListRow[]> }>> = true;
+    const resolved: Expect<Equals<ResolvedCapabilityProvider<"model-price-list">["impl"], ModelPriceListProvider>> = true;
+    expect(row && provider && resolved).toBe(true);
+    expect(indexSource).toContain('export type { ModelPriceListRow, ModelPriceListProvider } from "./model-price-list-contract";');
+  });
+
+  it("declares readPricing as OPTIONAL on LlmProviderSurface (additive 2.13.0 minor)", () => {
+    // cinatra#5329 S6. A surface written against an older minor still
+    // type-checks; a model connector may state its prices.
+    const legacySurface: LlmProviderSurface = { providerId: "example" };
+    expect(legacySurface.readPricing).toBeUndefined();
+    const priced: LlmProviderSurface = {
+      providerId: "example",
+      readPricing: () => [{ model: "example-model", inputPerMillion: 1, outputPerMillion: 2, asOf: "2026-12-21" }],
+    };
+    expect(priced.readPricing?.()).toHaveLength(1);
+    type Pricing = ReturnType<NonNullable<LlmProviderSurface["readPricing"]>>[number];
+    const pricingShape: Expect<Equals<Pricing, {
+      model: string; inputPerMillion?: number; outputPerMillion?: number;
+      cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
+    }>> = true;
+
+    expect(pricingShape).toBe(true);
+
+    expect(servicesSource).toMatch(/\n {2}readPricing\?\(\): Array<\{/);
+  });
+
+  it("adds the service usage event beside the two standing ones (additive 2.17.0 minor)", () => {
+    // cinatra#5066. The event carries its own cost and names no provider: the
+    // host takes that from the extension that emits it.
+    const sources: Expect<Equals<HostUsageEvent["source"], "llm" | "apollo" | "service">> = true;
+    const shape: Expect<Equals<HostServiceUsageEvent, {
+      source: "service"; operation: string; unit: string; quantity: number; costUsd: number | null;
+      agentLabel?: string | null; idempotencyKey: string; occurredAt: string;
+    }>> = true;
+    expect(sources && shape).toBe(true);
+    expect(indexSource).toContain("  HostServiceUsageEvent,\n");
   });
 });
 

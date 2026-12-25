@@ -1,4 +1,5 @@
 import { ARTIFACT_ALLOWED_CINATRA_KEYS } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import { buildAgentInstancePath, buildAgentWorkspacePath } from "@/lib/agent-url";
 import { collectAllPrimitiveHandlers } from "@/lib/primitive-handlers";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
@@ -11,7 +12,7 @@ import {
   createWayflowFetch,
   resolveWayflowUrl,
 } from "../wayflow-url";
-import { preflightWayflowAgent } from "../wayflow-preflight";
+import { agentRuntimeNotLoaded, preflightWayflowAgent } from "../wayflow-preflight";
 import {
   createAgentVersion,
   readAgentVersionsByTemplate,
@@ -43,17 +44,14 @@ import {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
   readAgentRunsByTemplateRaw,
+  readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
+import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
+import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
-// Run-scoped test-delivery send + parse primitives (#1625): the two handlers
-// live in ./test-delivery-handlers (extracted to keep this primitive hub under
-// the file-size ratchet). The send PORT, ledger store, and port types are
-// imported by that module, not here.
-import { handleEmailTestDeliveryRunSend, handleEmailTestDeliveryParseAction, handleCampaignTestSendPlan } from "./test-delivery-handlers";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
-import { handleEmailOutreachInitialDraftsUpdate } from "./drafts-persist-handler";
 import { handleEmailOutreachRecipientsUpdate } from "./recipients-persist-handler";
 import { enqueueBackgroundJob } from "@/lib/background-jobs";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
@@ -68,18 +66,30 @@ import { randomUUID, createHash } from "node:crypto";
 import { resumeWayflowUnderPauseClaim, stopRunRespectingPauseClaim } from "../run-resume-under-claim";
 import { readdir, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 // Agent-source on-disk path resolution + vendor-segment derivation (extracted
 // from this file to stay under the file-size ratchet; cinatra#537 path-safety).
 import {
-  LEGACY_SLUG_MAP,
+  originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
-  resolveAgentJsonPathForRead,
+  resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
-  resolveAgentJsonPathForWrite,
+  resolveAgentOasPathForWrite,
+  isCanonicalExtensionKind,
+  normalizeCinatraBlockForKind,
+  stripLegacyOasCinatraKeys,
+  resolveAgentPublishConfig,
+  type CanonicalExtensionKind,
 } from "./agent-source-paths";
+import {
+  DEFINITION_PLACES,
+  agentSourceMessage,
+  agentSourceShadowNote,
+  classifyAgentSourceDirs,
+  type AgentSourceCandidate,
+} from "../agent-source-dirs";
 import { createZipBuffer } from "../zip-helpers";
 import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // read the chat-side projectContext frame
@@ -87,21 +97,25 @@ import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // surface). Used by agent_run to tag the new agent_runs row's projectId
 // at insert time. Project-context propagation re-establishes the frame in the run-worker
 // entry for every artifact/object write.
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { starterRunCeiling, oboCeilingStartFailure } from "../agent-run-serde";
 import {
   validateOasAgentJson,
   type ReviewFinding,
-  detectCredentialPattern,
+  detectCredentialPattern, runLintPolicyScan, LINT_POLICY_RULES_RUN,
 } from "../validate-agent-json";
+import { readOptionalStepToolReadingsFor } from "../validate-oas-runtime-invariants";
 // agent_source_review's pure deterministic review and triviality predicate,
 // moved unchanged out of this file (file-size ratchet; cinatra#4264 A1b).
 import { runDeterministicReview, isTrivialOas } from "./agent-source-review-checks";
-export { runDeterministicReview };
+export { runDeterministicReview, runLintPolicyScan, LINT_POLICY_RULES_RUN };
 import { compileOasAgentJson, injectCinatraLlmIntoApiNodes, normalizeOasJsonForExport } from "../oas-compiler";
 import type { OasCinatraLlm } from "../llm-provider-policy";
 // agent_creation_review primitive (replaces the
 // @cinatra/agent-creation-finalizer Flow).
 import { handleAgentCreationReview, REVIEWER_LANE_PACKAGES } from "../agent-creation-review";
+import { declaredNewAgentReviewers } from "../agent-roles";
+import { reviewerLaneSource } from "../review-merge";
 import {
   handleAgentCreationRequestPropose,
   handleAgentCreationRequestEdit,
@@ -109,13 +123,16 @@ import {
   handleAgentCreationRequestGet,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestRetryPublish,
+  refuseSkillMdInAgentPackage,
+  installPublishedAgentThroughPipeline,
+  agentDependencyRefusalOf,
 } from "./agent-creation-request-handlers";
 // Hard pre-enqueue preflight at the agent_source_write / write_files boundary.
 // Refuses writes when the creation pin is active and required catalog skills
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
+import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
 import { aliasPackageNameToCanonicalScope } from "../package-name-alias";
@@ -213,64 +230,6 @@ async function resolveVerdaccioConfigForHandler(): Promise<
   }
 }
 
-// ---------------------------------------------------------------------------
-// Declarative package `cinatra.kind` normalization (SDK-P5).
-//
-// The four canonical declarative kinds. Source-authoring is declarative-first:
-// /chat authors ARTIFACT/SKILL packages in v1; code-bearing CONNECTOR
-// authoring is hard-gated on SDK-P0 (#162) and NOT done here. `agent` remains
-// the current chat-authored kind and the historical default for this pipeline.
-// ---------------------------------------------------------------------------
-const CANONICAL_EXTENSION_KINDS = ["agent", "connector", "artifact", "skill"] as const;
-type CanonicalExtensionKind = (typeof CANONICAL_EXTENSION_KINDS)[number];
-
-function isCanonicalExtensionKind(value: unknown): value is CanonicalExtensionKind {
-  return typeof value === "string" && (CANONICAL_EXTENSION_KINDS as readonly string[]).includes(value);
-}
-
-/**
- * Normalize a package.json `cinatra` block's `kind` + `apiVersion` for a write.
- *
- * `expectedKind` is the kind THIS authoring path is materializing (the agent
- * pipeline passes the historical "agent"; the artifact/skill source
- * tools pass their own kind). Behavior:
- *   - When the incoming `cinatra.kind` already equals `expectedKind`, it is
- *     left untouched (the common case for a correctly-emitted package).
- *   - Otherwise it is COERCED to `expectedKind` — covering the missing-kind
- *     case AND a stale/wrong kind the LLM emitted — so the marketplace
- *     `?tab=<kind>` filter and the runtime kind-dispatch can never drift from
- *     the directory the files actually landed in. This is the SAME
- *     defend-the-kind behavior the agent path always had, now PARAMETRIC over
- *     the kind instead of hard-wired to "agent".
- *   - `apiVersion` is always forced to "cinatra.ai/v1".
- * Returns the normalized block plus a `from→to` diff (or null when nothing
- * changed) so the caller can surface the rescope to the chat assistant.
- */
-function normalizeCinatraBlockForKind(
-  incomingCinatra: unknown,
-  expectedKind: CanonicalExtensionKind,
-): {
-  block: Record<string, unknown>;
-  normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null;
-} {
-  const block: Record<string, unknown> =
-    incomingCinatra && typeof incomingCinatra === "object" && !Array.isArray(incomingCinatra)
-      ? { ...(incomingCinatra as Record<string, unknown>) }
-      : {};
-  let normalized: { kind?: { from: unknown; to: string }; apiVersion?: { from: unknown; to: string } } | null = null;
-  if (block.kind !== expectedKind) {
-    normalized = normalized ?? {};
-    normalized.kind = { from: block.kind ?? null, to: expectedKind };
-    block.kind = expectedKind;
-  }
-  if (block.apiVersion !== "cinatra.ai/v1") {
-    normalized = normalized ?? {};
-    normalized.apiVersion = { from: block.apiVersion ?? null, to: "cinatra.ai/v1" };
-    block.apiVersion = "cinatra.ai/v1";
-  }
-  return { block, normalized };
-}
-
 import { derivePublishMetadataFromSnapshot } from "../verdaccio/publish-metadata";
 import {
   upsertSkill,
@@ -280,7 +239,7 @@ import {
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
-import { approveReviewTaskInternal } from "../review-task-actions";
+import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
@@ -794,15 +753,46 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
+/**
+ * The agent's own trusted parties for the start check: the user owner of a
+ * user-level agent, its creator, its installer and its co-owners. Mirrors the
+ * owner / installer / co-owner parties of the agent's published access. A
+ * failed read of the install records admits nobody extra (fail closed): those
+ * callers still pass when the agent's execute policy admits them.
+ */
+async function readAgentTemplateTrustedUserIds(
+  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
+): Promise<string[]> {
+  const ids = new Set<string>();
+  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
+  if (template.creatorId) ids.add(template.creatorId);
+  try {
+    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
+      "@cinatra-ai/extensions/permissions-store"
+    );
+    const [installedBy, coOwners] = await Promise.all([
+      readExtensionInstalledBy("agent_template", template.id),
+      readExtensionCoOwners("agent_template", template.id),
+    ]);
+    if (installedBy) ids.add(installedBy);
+    for (const row of coOwners) if (row.userId) ids.add(row.userId);
+  } catch {
+    // Fail closed: no extra trusted parties.
+  }
+  return [...ids];
+}
+
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
     packageName?: string;
     inputParams?: string;
     timeoutSeconds?: number;
+    idempotencyKey?: string;
+    startAt?: string;
   }>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds } = request.input;
+  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
 
   // XOR templateId/packageName. Either identifies the
   // same template, but accepting both silently risks running the wrong agent
@@ -815,6 +805,8 @@ async function handleAgentBuilderRun(
   if (!hasTemplateId && !hasPackageName) {
     return { error: "Pass exactly one of templateId or packageName to agent_run." };
   }
+  // The optional start key (../run-start-creation-preflight) and start time (../later-start), checked before any store read.
+  const badInput = startKeyInputRefusal(idempotencyKey) ?? startAtInputRefusal(startAt, request.actor?.userId); if (badInput) return badInput;
 
   let inputParamsParsed: Record<string, unknown> = {};
   if (inputParams && typeof inputParams === "string") {
@@ -825,12 +817,7 @@ async function handleAgentBuilderRun(
     }
   }
 
-  // 24h matches the wayflow ApiNode/A2A batch-LLM SLA ceiling
-  // (docker/wayflow/agent_loader.py). The prior 1800s (30m) cap was set
-  // when typical runs were synchronous chat sessions; batch LLM agents
-  // and long web_search ApiNode calls exceed that.
-  // (prior `typeof === "number"` accepted floats despite the error
-  // message saying "integer").
+  // 24h matches the wayflow batch-LLM SLA ceiling (docker/wayflow/agent_loader.py).
   if (
     timeoutSeconds !== undefined &&
     (!Number.isInteger(timeoutSeconds) ||
@@ -897,18 +884,24 @@ async function handleAgentBuilderRun(
   const resolvedTemplateId = template.id;
 
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#659, cinatra#2605): fail-CLOSED on a runtime-archived package, on a bundled opt-in package that was never installed, and on an unmet required-dependency closure (refusal texts + CG-1/fail-open semantics live in the shared gate). The version fences the catalog's dependency edges against an upgraded install.
-  const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, {
-    packageVersion: template.packageVersion ?? null,
-  });
-  if (notRunnable) return notRunnable;
-  // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
   const actor = request.actor as PrimitiveActorContext;
-  const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
-  if (notConfigured) return notConfigured;
-  // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
-  const creationRefusal = await refuseIfCreationPreflightFails(template.packageName, identifierForError);
-  if (creationRefusal) return creationRefusal;
-  const roles = await resolveRoleHintsFromSession(actor);
+  const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
+    const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
+    if (notRunnable) return notRunnable;
+    // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
+    const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
+    if (notConfigured) return notConfigured;
+    // cinatra#2935 (lifecycle-b W5d): the agent-creation preflight used to run ONLY on the removed chat sentence-matcher; it now guards EVERY start, and the role hints are the FRAME's own standing when it has one (never a cookie that may belong to somebody else).
+    return await refuseIfCreationPreflightFails(template.packageName, identifierForError);
+  })();
+  // A start with a key holds a refusal of these gates until the key is looked up: a repeated start must still learn its first run.
+  if (startRefusal && idempotencyKey === undefined) return startRefusal;
+  // The standing of the actor's OWN user, read from the store (never a cookie).
+  const roles = await resolveStartProbeRoleHints(actor, organizationId);
+  // The probe stands for a run that does not exist yet, so the caller is not
+  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
+  // apply the agent's own execute policy and admit directly only the agent's
+  // trusted parties (owner, installer, creator, co-owners).
   const probeRun = {
     id: "probe",
     runBy: actor.userId ?? null,
@@ -916,57 +909,10 @@ async function handleAgentBuilderRun(
     authPolicy: template.agentAuthPolicy ?? null,
     effectivePolicy: template.agentAuthPolicy ?? null,
     coOwnerUserIds: [] as string[],
+    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
   };
   try {
     await enforceRunAccess(probeRun, actor, "execute", roles);
-
-    // Full project binding via the canonical `requireAccess` primitive
-    // (replaces the prior inline grant check). The synthetic-probe above
-    // still enforces the template-level execute power (run.authPolicy);
-    // this check binds the
-    // run to the target project AND emits a structured audit event on deny.
-    //
-    // The contract specifies "explicit grant for the template AND for the
-    // target project". The template grant is enforced by the probeRun
-    // path immediately above; the project grant is enforced here.
-    const probeProjectContext = mcpRequestContextStorage.getStore()?.projectContext;
-    const probeProjectId = probeProjectContext?.projectId;
-    if (probeProjectId && actor.platformRole !== "platform_admin") {
-      const { requireAccess } = await import("@/lib/authz/require-access");
-      const synthActor = {
-        principalType: "HumanUser" as const,
-        principalId: actor.userId ?? "anonymous",
-        authSource: ((actor.source as string) ?? "mcp") as "mcp",
-        policyVersion: POLICY_VERSION,
-        organizationId,
-        orgRole: (actor as { orgRole?: "org_owner" | "org_admin" | "member" }).orgRole,
-        platformRole: (actor as { platformRole?: "platform_admin" | "member" }).platformRole,
-        teamIds: (actor as { teamIds?: string[] }).teamIds ?? [],
-        projectGrants: (actor as { projectGrants?: unknown[] }).projectGrants ?? [],
-        projectIds: (actor as { projectIds?: string[] }).projectIds ?? [],
-        roles: (actor as { roles?: string[] }).roles ?? [],
-      };
-      try {
-        await requireAccess(
-          synthActor as unknown as Parameters<typeof requireAccess>[0],
-          {
-            resourceType: "agent_run",
-            resourceId: runId,
-            organizationId,
-            ownerType: "user",
-            ownerId: actor.userId ?? "anonymous",
-          },
-          "create",
-          {
-            requireProjectGrant: probeProjectId,
-            primitiveName: "agent_run",
-          },
-);
-      } catch {
-        // requireAccess throws AuthzError + already emitted audit event.
-        return { error: "Missing project_access grant for project context." };
-      }
-    }
   } catch (executeErr) {
     if (executeErr instanceof AuthzError) {
       // ADDITIVE project-scoped agent
@@ -1017,13 +963,89 @@ async function handleAgentBuilderRun(
     }
   }
 
-  // Preflight WayFlow agent-card registration before enqueueing. If the
-  // runtime hasn't loaded this freshly published package, return the
-  // structured error immediately so the chat assistant can surface it
-  // instead of dispatching a job that will fail with a generic 404 ~60s
-  // later. We gate on `sourceType !== "external"` because external A2A
-  // agents don't go through the local WayFlow runtime —
-  // their dispatch path is the external client, not the agent-card proxy.
+  // Full project binding via the canonical `requireAccess` primitive: the
+  // contract is an explicit grant for the template (above, by either road) AND
+  // for the project the run is created in, before anything is created. That is
+  // the project the frame names, or for a start at a later time its starter's
+  // own (../later-start): inherited is asked exactly as named. A deny is audited.
+  let laterProject: Awaited<ReturnType<typeof starterProjectForLaterStart>> | null = null;
+  let laterStarterRunId: string | null = null;
+  if (startAt !== undefined) {
+    try {
+      const { runStartedByFromFrame } = await import("../agent-run-serde");
+      laterStarterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+      laterProject = await starterProjectForLaterStart(laterStarterRunId, { userId: actor.userId, orgId: organizationId });
+    } catch (err) {
+      return startFailureAnswer(err, identifierForError);
+    }
+    if ("error" in laterProject) return laterProject;
+  }
+  // A starter's own answer stands, "no project" included: the frame's project is for a start without a starter.
+  const projectIdForRun = (laterStarterRunId ? laterProject?.projectId : mcpRequestContextStorage.getStore()?.projectContext?.projectId) ?? null;
+  if (projectIdForRun && actor.platformRole !== "platform_admin") {
+    const { requireAccess } = await import("@/lib/authz/require-access");
+    const synthActor = {
+      principalType: "HumanUser" as const,
+      principalId: actor.userId ?? "anonymous",
+      authSource: ((actor.source as string) ?? "mcp") as "mcp",
+      policyVersion: POLICY_VERSION,
+      organizationId,
+      orgRole: (actor as { orgRole?: "org_owner" | "org_admin" | "member" }).orgRole,
+      platformRole: (actor as { platformRole?: "platform_admin" | "member" }).platformRole,
+      teamIds: (actor as { teamIds?: string[] }).teamIds ?? [],
+      projectGrants: (actor as { projectGrants?: unknown[] }).projectGrants ?? [],
+      projectIds: (actor as { projectIds?: string[] }).projectIds ?? [],
+      roles: (actor as { roles?: string[] }).roles ?? [],
+    };
+    try {
+      await requireAccess(
+        synthActor as unknown as Parameters<typeof requireAccess>[0],
+        {
+          resourceType: "agent_run",
+          resourceId: runId,
+          organizationId,
+          ownerType: "user",
+          ownerId: actor.userId ?? "anonymous",
+        },
+        "create",
+        {
+          requireProjectGrant: projectIdForRun,
+          primitiveName: "agent_run",
+        },
+);
+    } catch {
+      // requireAccess throws AuthzError + already emitted audit event.
+      return { error: "Missing project_access grant for project context." };
+    }
+  }
+
+  // THE START KEY, after the access gates above (the rules: ../run-start-creation-preflight).
+  const laterStart = startAt !== undefined && actor.userId ? {
+    startAt, inputParams: inputParamsParsed, timeoutSeconds: timeoutSeconds ?? null, userId: actor.userId, orgId: organizationId,
+    templateId: resolvedTemplateId, projectId: projectIdForRun, starterRunId: laterStarterRunId, frameCeiling: actor.oboCeiling,
+  } : null;
+  const settleLater = async (answer: object) => (laterStart ? answerLaterStart(answer, laterStart) : answer);
+  const startFlow = startKeyFlow({
+    orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
+    findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
+    readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
+    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+  });
+  if (idempotencyKey !== undefined) {
+    let startedByRunId: string | null = null;
+    try {
+      const { runStartedByFromFrame } = await import("../agent-run-serde");
+      if (!actor.userId) startedByRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    } catch (err) {
+      return startFailureAnswer(err, identifierForError);
+    }
+    const early = await startFlow.begin({ key: idempotencyKey, userId: actor.userId, startedByRunId, oboCeiling: actor.oboCeiling, startRefusal, later: startAt !== undefined }); if (early) return settleLater(early);
+  }
+
+  // Preflight WayFlow agent-card registration before enqueueing: a package the
+  // runtime has not loaded answers its structured error now, not a generic 404
+  // from a job ~60s later. Not for `sourceType === "external"`: external A2A agents
+  // dispatch through the external client, not the local WayFlow runtime.
   // `executionProvider` is too narrow (legacy/default rows may dispatch
   // to WayFlow without "wayflow" set explicitly). See wayflow-preflight.ts
   // for the OK | NOT_REGISTERED | NOT_CONFIGURED | UNAVAILABLE semantics.
@@ -1033,7 +1055,7 @@ async function handleAgentBuilderRun(
       preflight.code === "WAYFLOW_AGENT_NOT_REGISTERED" ||
       preflight.code === "WAYFLOW_NOT_CONFIGURED"
 ) {
-      return preflight;
+      return settleLater(await startFlow.refuse(preflight));
     }
     // OK | PREFLIGHT_UNAVAILABLE → proceed; the BullMQ worker handles
     // transient runtime issues via its own error path.
@@ -1049,9 +1071,8 @@ async function handleAgentBuilderRun(
   // so the agent_runs row gets tagged at insert. The run-worker then reads
   // `run.projectId` and re-establishes the frame for the execution body
   // (Project-context propagation), which is what every artifact/object write actually
-  // reads via mcpRequestContextStorage.
-  const projectContext = mcpRequestContextStorage.getStore()?.projectContext;
-  const projectIdForRun = projectContext?.projectId ?? null;
+  // reads via mcpRequestContextStorage. The id is `projectIdForRun`, whose
+  // grant was asked above.
 
   // capture the requesting user's
   // ActorContext-shaped identity so the run-worker can replay it at
@@ -1100,10 +1121,15 @@ async function handleAgentBuilderRun(
     // frame creates and enqueues in one act, as before. The launch origin is
     // SERVER-DERIVED from this frame, never from the primitive's input.
     const { runStartedByFromFrame } = await import("../agent-run-serde");
+    const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
+    // The gates above take time: a start time that came too near meanwhile is refused before a run exists.
+    const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
+      waitsForItsTime: laterStart !== null,
       create: {
-        id: runId, startedByRunId: runStartedByFromFrame(mcpRequestContextStorage.getStore()),
+        // A run started by another run is never wider than that run (see starterRunCeiling).
+        id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,
@@ -1112,6 +1138,7 @@ async function handleAgentBuilderRun(
         orgId: organizationId,
         projectId: projectIdForRun,
         delegatedActorSnapshot: delegatedActorSnapshotJson,
+        idempotencyKey: startFlow.key,
         // cinatra#2485 C — install-scope run gate (see scopeActorFromFrame).
         scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
       },
@@ -1120,6 +1147,7 @@ async function handleAgentBuilderRun(
       enqueueOptions: enqueueDepsForTemplate(template),
     });
     const run = launched.run;
+    const firstRun = await startFlow.afterLaunch(run, laterStart ? "" : launched.status); if (firstRun) return settleLater(firstRun);
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -1133,9 +1161,10 @@ async function handleAgentBuilderRun(
       runId: run.id,
     });
 
-    return { runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) };
+    return settleLater({ runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) });
   } catch (err) {
-    return startFailureAnswer(err, identifierForError);
+    const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
+    return startFlow.refuse(failure).then(settleLater).catch(() => failure);
   }
 }
 
@@ -2162,12 +2191,16 @@ async function handleAgentBuilderRunResume(
         fetchImpl: createWayflowFetch(),
       });
       // The resume message and its submitted values (precedence: ./resume-message, as the UI approve).
-      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(userResponse, approvalNote);
+      // cinatra#5649: a question that has fields is not resumed without its answer.
+      let answer: { userResponse?: unknown; approvalNote?: unknown };
+      try { answer = await requireAnswerToPausedGate(run.id, `wayflow-${run.a2aTaskId}`, { userResponse, approvalNote }); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const { resumeText, trimmedNote, submittedValues } = resumeMessageFromInput(answer.userResponse, answer.approvalNote);
 
+      // cinatra#6390: a declared decision is checked first, before the claim.
       // cinatra#4245: claim, token and message, fence, prompt, send, answer, settle.
       // cinatra#3745: the fence is bound to the gate read here (its a2a task and
       // execution attempt), and the answer to that claimed gate.
-      return await resumeWayflowUnderPauseClaim({
+      return (await resumeToolDecisionRefusal(run, run.a2aTaskId, template.approvalPolicy?.steps, resumeText)) ?? (await resumeWayflowUnderPauseClaim({
         run: { ...run, a2aTaskId: run.a2aTaskId, a2aContextId: run.a2aContextId },
         client,
         resumeText,
@@ -2176,7 +2209,7 @@ async function handleAgentBuilderRunResume(
         readRun: () => readAgentRunById(run.id),
         // cinatra#4150 (A5): a publishing template, or a run with a decision, reads the hold again under the claim.
         recheckPublishHold: (template.publishingSteps?.length ?? 0) > 0 || decided,
-      });
+      }));
     }
 
     // ---------------------------------------------------------------------------
@@ -2515,7 +2548,8 @@ async function handleAgentBuilderExport(
     }
 
     const exportSlug = template.packageName.split("/").pop() ?? "";
-    const resolved = exportSlug ? resolveAgentJsonPathForRead(exportSlug) : null;
+    const resolved = exportSlug ? resolveAgentOasPathForRead(exportSlug) : null;
+    if (resolved && "error" in resolved) return { error: `Export unavailable: ${resolved.error}` };
     if (!resolved) {
       return {
         error:
@@ -2556,9 +2590,9 @@ async function handleAgentBuilderExport(
     // agent_import's SPDX license gate (detectSpdxLicense) passes and a
     // restore upserts by packageName. Only files that actually exist on disk
     // are included — never synthesized. The name list mirrors exactly what
-    // importAgentTemplateCore stages alongside agent.json.
+    // importAgentTemplateCore stages alongside cinatra/oas.json.
     const zipEntries: { name: string; content: string }[] = [
-      { name: "agent.json", content: agentJson },
+      { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
     for (const sidecar of ["package.json", "LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
@@ -2721,11 +2755,11 @@ async function handleAgentBuilderVersionDiff(
 }
 
 // ---------------------------------------------------------------------------
-// 4-rung agent definition path resolution + vendor-segment derivation.
+// Agent definition path resolution + vendor-segment derivation.
 // Definitions live in ./agent-source-paths (extracted to keep this file under
 // the file-size ratchet; behavior is identical). The path-safety guard CALLS
 // remain at every join site BELOW in this file — only the helper definitions
-// moved. See that module for the full layout/rung documentation.
+// moved. See that module for the full layout documentation.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -2735,15 +2769,22 @@ async function handleAgentBuilderVersionDiff(
 async function handleAgentBuilderGitList(
   _request: PrimitiveRequest,
 ): Promise<unknown> {
-  // agents now live under <installDir>/<vendor>/<slug>/. Walk the operator's
-  // OWN vendor dir AND the first-party "cinatra-ai" dir (cinatra#537), then
-  // fall back to legacy <installDir>/<slug>/ for older installs.
+  // Every agent source directory under the source root is in one of two states
+  // (cinatra#4920, ./agent-source-dirs): READ (<vendor>/<slug>/cinatra/oas.json,
+  // for the operator's OWN vendor dir and the first-party "cinatra-ai" dir,
+  // cinatra#537) is listed; REPORTED (an old-layout or flat directory) is named
+  // in warnings[] with the directory, the file found and the place to move it.
+  // A directory a by-slug read does not select carries `shadowed` (the directory
+  // that read selects, and a note).
   const root = resolveDevExtensionSourceRoot();
-  const slugSet = new Set<string>();
-
-  // New layout: <installDir>/<vendor>/<slug>/ — probe both the instance vendor
-  // segment and the first-party segment (deduped, filesystem-safe only).
-  for (const vendorSegment of safeVendorSegmentsForRead()) {
+  // The instance identity is read first and a failure of it escapes (it is not
+  // an unreadable tree); only an unreadable source root lists nothing.
+  const vendors = safeVendorSegmentsForRead();
+  const present = (dir: string) => DEFINITION_PLACES.filter((place) => existsSync(join(dir, place)));
+  const looked: AgentSourceCandidate[] = [];
+  // Walk the operator's OWN vendor dir AND the first-party "cinatra-ai" dir
+  // (cinatra#537), then the top-level directories.
+  for (const vendorSegment of vendors) {
     const vendorDir = join(root, vendorSegment);
     if (!existsSync(vendorDir)) continue;
     try {
@@ -2752,41 +2793,35 @@ async function handleAgentBuilderGitList(
         isDirectory: () => boolean;
       }>;
       for (const sub of subEntries) {
-        if (sub.isDirectory()) slugSet.add(sub.name);
+        if (!sub.isDirectory()) continue;
+        const dir = join(vendorDir, sub.name);
+        looked.push({ dir, flat: false, present: present(dir) });
       }
     } catch {
       /* skip if unreadable */
     }
   }
-
-  // Legacy layout: <installDir>/<slug>/ (only entries that look like agent dirs).
-  let topEntries: Array<{ name: string; isDirectory: () => boolean }> = [];
   try {
-    topEntries = (await readdir(root, { withFileTypes: true })) as unknown as Array<{
+    const topEntries = (await readdir(root, { withFileTypes: true })) as unknown as Array<{
       name: string;
       isDirectory: () => boolean;
     }>;
-  } catch {
-    /* root unreadable — items collected so far still returned */
-  }
-  for (const entry of topEntries) {
-    if (!entry.isDirectory()) continue;
-    if (entry.name === "cinatra") continue; // Vendor dir already walked above
-    // Probe legacy paths to filter non-agent dirs.
-    if (
-      existsSync(join(root, entry.name, "cinatra", "agent.json"))
-      || existsSync(join(root, entry.name, "agent.json"))
-) {
-      slugSet.add(entry.name);
+    for (const entry of topEntries) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(root, entry.name);
+      looked.push({ dir, flat: true, present: present(dir) });
     }
+  } catch {
+    /* root unreadable — what was collected so far is still listed */
   }
+  const sources = classifyAgentSourceDirs(looked, { root, vendors });
+  const warnings = sources.flatMap((state) => (state.state === "reported" ? [agentSourceMessage(state)] : []));
 
   const items: unknown[] = [];
-  for (const slug of slugSet) {
-    const resolved = resolveAgentJsonPathForRead(slug);
-    if (!resolved) continue;
+  for (const source of sources) {
+    if (source.state !== "read") continue;
     try {
-      const raw = (await readFile(resolved.path, "utf8")) as string;
+      const raw = (await readFile(source.definitionPath, "utf8")) as string;
       const content = JSON.parse(raw) as Record<string, unknown>;
       // packageName + packageVersion live under metadata.cinatra.
       const cinatra = (content.metadata as Record<string, unknown> | undefined)?.cinatra as Record<string, unknown> | undefined;
@@ -2796,46 +2831,31 @@ async function handleAgentBuilderGitList(
       let description = (content.description as string | null | undefined) ?? null;
       let siblingPkgName: string | null = null;
       let siblingPkgVersion: string | null = null;
-      const candidatePkgPaths = [
-        // New layout sibling: resolve against the SAME root dir the OAS
-        // resolver picked, so the sibling read tracks the actual vendor
-        // segment (instance vendor or first-party) instead of a hardcoded
-        // "cinatra-ai" (cinatra#537).
-        join(resolved.rootDir, "package.json"),
-        // Legacy layout sibling: <installDir>/<legacySlug>/package.json
-        join(
-          root,
-          (LEGACY_SLUG_MAP[slug] ?? slug),
-          "package.json",
-),
-      ];
-      for (const pkgPath of candidatePkgPaths) {
-        try {
-          const siblingPkg = JSON.parse((await readFile(pkgPath, "utf8")) as string) as { name?: unknown; version?: unknown; description?: unknown };
-          if (!description && typeof siblingPkg.description === "string" && siblingPkg.description) {
-            description = siblingPkg.description;
-          }
-          if (!siblingPkgName && typeof siblingPkg.name === "string" && siblingPkg.name) {
-            siblingPkgName = siblingPkg.name;
-          }
-          if (!siblingPkgVersion && typeof siblingPkg.version === "string" && siblingPkg.version) {
-            siblingPkgVersion = siblingPkg.version;
-          }
-          if (description && siblingPkgName && siblingPkgVersion) break;
-        } catch { /* try next candidate */ }
-      }
+      try {
+        const siblingPkg = JSON.parse((await readFile(join(source.dir, "package.json"), "utf8")) as string) as { name?: unknown; version?: unknown; description?: unknown };
+        if (!description && typeof siblingPkg.description === "string" && siblingPkg.description) {
+          description = siblingPkg.description;
+        }
+        if (typeof siblingPkg.name === "string" && siblingPkg.name) siblingPkgName = siblingPkg.name;
+        if (typeof siblingPkg.version === "string" && siblingPkg.version) siblingPkgVersion = siblingPkg.version;
+      } catch { /* no usable sibling package.json */ }
       items.push({
-        path: resolved.relPath,
+        path: relative(process.cwd(), source.definitionPath),
         packageName: cinatra?.packageName ?? content.packageName ?? siblingPkgName ?? null,
         packageVersion: cinatra?.packageVersion ?? content.packageVersion ?? siblingPkgVersion ?? null,
         name: content.name ?? null,
         description,
+        // A directory a by-slug read does not select (same slug as another one):
+        // `by` is the directory that read selects. Null for the selected one.
+        shadowed: source.shadowedBy
+          ? { by: relative(process.cwd(), source.shadowedBy.dir), note: agentSourceShadowNote(source) }
+          : null,
       });
     } catch {
       // Skip unreadable or invalid files — do not fail the entire list
     }
   }
-  return { items, total: items.length };
+  return { items, total: items.length, warnings };
 }
 
 // ---------------------------------------------------------------------------
@@ -2853,10 +2873,10 @@ async function handleAgentBuilderGitRead(
   if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
     return { error: "packageSlug must not contain path separators or '..'." };
   }
-  // prefer agents/{slug}/cinatra/agent.json; fall back to legacy flat path.
-  const resolved = resolveAgentJsonPathForRead(packageSlug);
+  const resolved = resolveAgentOasPathForRead(packageSlug);
+  if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) {
-    return { error: `Agent file not found: agents/${packageSlug}/cinatra/agent.json` };
+    return { error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json` };
   }
   let raw: string;
   try {
@@ -3008,41 +3028,14 @@ async function handleAgentBuilderGitWrite(
   } catch {
     return { error: "content is not valid JSON." };
   }
-  const validationErrors = validateOasAgentJson(parsed);
+  const validationErrors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
   if (validationErrors.length > 0) {
     return { error: `Validation failed: ${validationErrors.join("; ")}` };
   }
-  // defense-in-depth strip of legacy fields that must never appear
-  // in a compact OAS Flow agent.json. The validator also rejects these, but
-  // strip here in case a future validator bug lets them through.
-  // NOTE: top-level `id` is REQUIRED by the OAS Flow schema (flowSchema.id).
-  // Do NOT strip it — doing so drops a field the validator just confirmed
-  // present, breaking write-then-read idempotency.
-  delete (parsed as Record<string, unknown>).componentType;
-  const metaCinatraForWrite = (parsed.metadata as Record<string, unknown> | undefined)?.cinatra as Record<string, unknown> | undefined;
-  if (metaCinatraForWrite) {
-    for (const legacy of [
-      "formatVersion",
-      "executionMode",
-      "executionProvider",
-      "lgGraphCode",
-      "lgGraphId",
-      "packageName",
-      "packageVersion",
-      "agentDependencies",
-      "approvalPolicy",
-      "inputSchema",
-      "outputSchema",
-      "prompt",
-      "taskSpec",
-      "compiledPlan",
-    ]) {
-      delete metaCinatraForWrite[legacy];
-    }
-  }
-  // write to agents/{slug}/cinatra/agent.json by default; if a legacy
-  // flat agents/{slug}/agent.json already exists, overwrite
-  // in place to avoid creating a divergent second copy.
+  // defense-in-depth strip of legacy fields (agent-source-paths.ts).
+  stripLegacyOasCinatraKeys(parsed);
+  // Writes <vendor>/<slug>/cinatra/oas.json, the one definition file
+  // (cinatra#4920); an old-layout file is never written or read.
   // writing_files milestone (preflight passed + inputs validated;
   // no-op unless progressContext threaded + HumanUser actor).
   await emitWritingFilesIfThreaded(
@@ -3050,7 +3043,7 @@ async function handleAgentBuilderGitWrite(
     request.actor,
     packageSlug,
 );
-  const target = resolveAgentJsonPathForWrite(packageSlug);
+  const target = resolveAgentOasPathForWrite(packageSlug);
   try {
     await mkdir(target.dir, { recursive: true });
     await writeFile(target.path, JSON.stringify(parsed, null, 2) + "\n", "utf8");
@@ -3065,20 +3058,11 @@ async function handleAgentBuilderGitWrite(
   // The next successful publish (via `materializeAgentPackageToDisk`)
   // atomically replaces the whole slug dir, which removes this marker.
   //
-  // Slug-dir resolution: the canonical layout writes to
-  // `<root>/cinatra/<slug>/cinatra/oas.json` (target.dir ends in `/cinatra`),
-  // so `dirname(target.dir)` is the slug dir. The legacy-flat layout
-  // writes to `<root>/<legacy-slug>/agent.json`, where
-  // `target.dir` IS the slug dir — `dirname` would wrongly point at the
-  // install root. Detect by checking the trailing `cinatra/` segment.
-  // (
-  // by reload discovery, but we want the marker placement correct in case
-  // they ever are, AND to keep the file alongside the agent's own dir.)
-  // Failure is non-fatal — the OAS write itself succeeded.
+  // Slug-dir resolution: the write target is always
+  // `<root>/<vendor>/<slug>/cinatra/oas.json`, so `dirname(target.dir)` is the
+  // slug dir. Failure is non-fatal — the OAS write itself succeeded.
   try {
-    const slugDir = target.dir.endsWith(`${sep}cinatra`)
-      ? dirname(target.dir)
-      : target.dir;
+    const slugDir = dirname(target.dir);
     const inProgressPath = join(slugDir, ".cinatra-in-progress.json");
     const inProgressBody = {
       packageSlug,
@@ -3139,29 +3123,32 @@ async function handleAgentBuilderGitWriteFiles(
 
   if (!packageSlug || typeof packageSlug !== "string") return { error: "packageSlug is required." };
   if (!packageJson || typeof packageJson !== "string") return { error: "packageJson is required (JSON string)." };
-  if (!skillMd || typeof skillMd !== "string") return { error: "skillMd is required (Markdown string)." };
+  if (skillMd !== undefined && typeof skillMd !== "string") return { error: "skillMd must be a Markdown string." };
 
   // SDK-P5: resolve the declarative kind this write materializes. Defaults to
   // "agent" (the historical, unchanged chat-authoring path). A caller-supplied
-  // kind must be one of the canonical declarative kinds AND must NOT be
-  // "connector" — code-bearing connector authoring is hard-gated on SDK-P0
-  // (#162) and is not authored through this pipeline.
+  // kind must be one of the canonical kinds AND must NOT be
+  // "connector": this pipeline does not write connector packages.
   const requestedKind = request.input.kind;
   let expectedKind: CanonicalExtensionKind = "agent";
   if (requestedKind !== undefined) {
     if (!isCanonicalExtensionKind(requestedKind)) {
       return {
-        error: `Unsupported kind "${String(requestedKind).slice(0, 40)}". Declarative authoring supports: agent, artifact, skill.`,
+        error: `Unsupported kind "${String(requestedKind).slice(0, 40)}". This pipeline writes: agent, artifact, skill.`,
       };
     }
     if (requestedKind === "connector") {
       return {
         error:
-          "Connector authoring is not available — code-bearing connector packages are gated on SDK-P0 (#162). Declarative kinds only: agent, artifact, skill.",
+          "Connector authoring is not available through this pipeline; it writes agent, artifact and skill packages only. A connector package whose code uses a host port cannot be installed from an upload yet (cinatra#5546), and the host ports a new connector needs for instances, owner binding and widget authentication are tracked in cinatra#5574.",
       };
     }
     expectedKind = requestedKind;
   }
+  // cinatra#6316 — an agent package carries no SKILL.md; another kind needs one.
+  const writesSkillMd = expectedKind !== "agent";
+  const skillMdRefusal = refuseSkillMdInAgentPackage(skillMd, writesSkillMd);
+  if (skillMdRefusal) return skillMdRefusal;
 
   if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
     return { error: "packageSlug must not contain path separators or '..'." };
@@ -3187,7 +3174,8 @@ async function handleAgentBuilderGitWriteFiles(
   // earliest credential gate at the top of the write path.
   {
     const inMemBlockers: ReviewFinding[] = [];
-    for (const [relPath, content] of [["package.json", packageJson], [`skills/${packageSlug}/SKILL.md`, skillMd]]) {
+    const skillScan: [string, string][] = writesSkillMd && skillMd ? [[`skills/${packageSlug}/SKILL.md`, skillMd]] : [];
+    for (const [relPath, content] of [["package.json", packageJson] as [string, string], ...skillScan]) {
       const lines = content.split("\n");
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -3307,10 +3295,11 @@ async function handleAgentBuilderGitWriteFiles(
     await mkdir(agentRoot, { recursive: true });
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
     await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
-    await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
-
     await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
-    await writeFile(skillMdPath, skillMd, "utf8");
+    if (writesSkillMd && skillMd) {
+      await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
+      await writeFile(skillMdPath, skillMd, "utf8");
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
@@ -3322,7 +3311,7 @@ async function handleAgentBuilderGitWriteFiles(
     written: true,
     paths: {
       packageJson: relative(process.cwd(), packageJsonPath),
-      skillMd: relative(process.cwd(), skillMdPath),
+      ...(writesSkillMd ? { skillMd: relative(process.cwd(), skillMdPath) } : {}),
     },
     // surface the rescope so the chat assistant can correct
     // future writes and explain the change to the user. Omitted when the
@@ -3351,7 +3340,8 @@ async function handleAgentBuilderGitValidate(
     if (packageSlug.includes("..") || packageSlug.includes("/") || packageSlug.includes("\\")) {
       return { valid: false, errors: ["packageSlug must not contain path separators or '..'."] };
     }
-    const resolved = resolveAgentJsonPathForRead(packageSlug);
+    const resolved = resolveAgentOasPathForRead(packageSlug);
+    if (resolved && "error" in resolved) return { valid: false, errors: [resolved.error] };
     if (!resolved) {
       return {
         valid: false,
@@ -3385,7 +3375,7 @@ async function handleAgentBuilderGitValidate(
     return { valid: false, errors: ["content is not valid JSON."] };
   }
 
-  const errors = validateOasAgentJson(parsed);
+  const errors = validateOasAgentJson(parsed, { toolReadings: await readOptionalStepToolReadingsFor(parsed) });
   return { valid: errors.length === 0, errors };
 }
 
@@ -3411,15 +3401,8 @@ async function handleAgentBuilderGitValidate(
 // - Gate is idempotent: byte-identical inputs produce byte-identical
 //   blockers across re-runs (runDeterministicReview is pure).
 //
-// Helper agents (the resolver) are identified by these packageNames. The slug ->
-// scoped-name mapping mirrors the extensions/cinatra-ai/ directory layout — each
-// helper agent is published under @cinatra-ai/<slug>.
-const ADVISORY_HELPER_SLUGS = [
-  "agent-planner",
-  "agent-security-reviewer",
-  "agent-code-reviewer",
-] as const;
-type AdvisoryHelperSlug = (typeof ADVISORY_HELPER_SLUGS)[number];
+// The helper agents are the agents that declare `cinatra.newAgentReview`
+// (cinatra#5378), read through `declaredNewAgentReviewers()`.
 
 async function handleAgentSourceReview(
   request: PrimitiveRequest<{
@@ -3458,7 +3441,17 @@ async function handleAgentSourceReview(
         ranAdvisoryAgents: [],
       };
     }
-    const resolved = resolveAgentJsonPathForRead(packageSlug);
+    const resolved = resolveAgentOasPathForRead(packageSlug);
+    if (resolved && "error" in resolved) {
+      return {
+        blockers: [
+          { code: "agent_not_found", severity: "blocker", message: resolved.error, source: "deterministic" },
+        ],
+        warnings: [],
+        suggestions: [],
+        ranAdvisoryAgents: [],
+      };
+    }
     if (!resolved) {
       return {
         blockers: [
@@ -3587,15 +3580,12 @@ async function handleAgentSourceReview(
     };
   }
 
-  // Advisory mode: build helper list. Always include security-reviewer +
-  // code-reviewer; include planner iff OAS is non-trivial.
-  const helpersToDispatch: AdvisoryHelperSlug[] = [
-    "agent-security-reviewer",
-    "agent-code-reviewer",
-  ];
-  if (!isTrivialOas(parsedOas)) {
-    helpersToDispatch.push("agent-planner");
-  }
+  // Advisory mode: build helper list. Every declared reviewer, except one that
+  // declares `skipOneStepFlow` when the OAS is trivial.
+  const oneStepFlow = isTrivialOas(parsedOas);
+  const helpersToDispatch = declaredNewAgentReviewers()
+    .filter((r) => !(r.skipOneStepFlow && oneStepFlow))
+    .map((r) => reviewerLaneSource(r.lane));
 
   // ─────────────────────────────────────────────────────────────────────
   //
@@ -3631,7 +3621,7 @@ async function handleAgentSourceReview(
       code: "advisory_dispatch_deferred",
       severity: "suggestion",
       message: `Advisory helper "${slug}" was eligible for dispatch but is deferred in v1 (synchronous helper execution wiring is out of scope for ; agent_run queues via BullMQ and cannot return findings inline). Deterministic lint findings above are authoritative for blocker decisions.`,
-      source: slug as ReviewFinding["source"],
+      source: slug,
     }),
 );
 
@@ -3674,11 +3664,11 @@ async function handleAgentBuilderGitCompileAndWrite(
     return { error: "packageSlug must not contain path separators or '..'." };
   }
 
-  // prefer agents/{slug}/cinatra/agent.json; fall back to legacy flat path.
-  const resolved = resolveAgentJsonPathForRead(packageSlug);
+  const resolved = resolveAgentOasPathForRead(packageSlug);
+  if (resolved && "error" in resolved) return { error: resolved.error };
   if (!resolved) {
     return {
-      error: `Agent file not found: agents/${packageSlug}/cinatra/oas.json. Use agent_source_write to create it first.`,
+      error: `Agent file not found: extensions/<instance namespace>/${packageSlug}/cinatra/oas.json. Use agent_source_write to create it first.`,
     };
   }
   const oasSourcePath = resolved.path;
@@ -3710,7 +3700,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     const review = runDeterministicReview(agentContent);
     if (review.blockers.length > 0) {
       return {
-        error: `agent.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
+        error: `cinatra/oas.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
         code: "review_blocked",
         blockers: review.blockers,
       };
@@ -3736,7 +3726,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     }
   }
 
-  // compile-and-write is now a sync-to-DB operation. The agent.json
+  // compile-and-write is now a sync-to-DB operation. cinatra/oas.json
   // is authored as compact OAS Flow; the "compile" step is running the OAS
   // compiler to derive legacy graphInput shapes and pushing them to the DB row.
   // Resolve packageName from the sibling package.json so the compiler can find it.
@@ -3749,7 +3739,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   let manifestName: string | null = null;
   let manifestLifecycle: unknown = undefined;
   let pkgRaw: string | null = null;
-  // probe new canonical, then legacy via resolveAgentRootDirForRead.
+  // the directory that holds cinatra/oas.json (resolveAgentRootDirForRead).
   const agentRootForCompile = resolveAgentRootDirForRead(packageSlug);
   if (agentRootForCompile) {
     // One that EXISTS but cannot be read or parsed refuses (cinatra#4264 A1b,
@@ -3761,7 +3751,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     } catch (err) {
       if ((err as { code?: unknown })?.code !== "ENOENT") {
         const message = err instanceof Error ? err.message : String(err);
-        return { error: `agent.json could not be compiled: the package.json beside ${resolved.relPath} could not be read (${message})` };
+        return { error: `cinatra/oas.json could not be compiled: the package.json beside ${resolved.relPath} could not be read (${message})` };
       }
     }
     if (pkgRaw !== null) {
@@ -3770,10 +3760,10 @@ async function handleAgentBuilderGitCompileAndWrite(
         pkg = JSON.parse(pkgRaw);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        return { error: `agent.json could not be compiled: the package.json beside ${resolved.relPath} is not valid JSON (${message})` };
+        return { error: `cinatra/oas.json could not be compiled: the package.json beside ${resolved.relPath} is not valid JSON (${message})` };
       }
       if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
-        return { error: `agent.json could not be compiled: the package.json beside ${resolved.relPath} is not a JSON object` };
+        return { error: `cinatra/oas.json could not be compiled: the package.json beside ${resolved.relPath} is not a JSON object` };
       }
       manifestRead = true;
       const { name, version, cinatra } = pkg as { name?: unknown; version?: unknown; cinatra?: unknown };
@@ -3809,7 +3799,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     retainedRegenerate = readStoredRegenerate(stored?.lifecycleConfig);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `agent.json could not be compiled: the stored lifecycle declaration could not be read (${message})` };
+    return { error: `cinatra/oas.json could not be compiled: the stored lifecycle declaration could not be read (${message})` };
   }
 
   const compileResult = await compileOasAgentJson({
@@ -3820,7 +3810,7 @@ async function handleAgentBuilderGitCompileAndWrite(
     reportSiblingLifecycle: true,
   });
   if (!compileResult.ok) {
-    return { error: `agent.json could not be compiled: ${compileResult.error}` };
+    return { error: `cinatra/oas.json could not be compiled: ${compileResult.error}` };
   }
   const compiled = compileResult.value;
 
@@ -3832,7 +3822,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   // the row or the file is written; the caller runs the compile again.
   const reading = compileResult.siblingLifecycle;
   const changedWhileCompiling =
-    "agent.json could not be compiled: the package changed while it was being compiled; run agent_source_compile again";
+    "cinatra/oas.json could not be compiled: the package changed while it was being compiled; run agent_source_compile again";
   if (
     !reading ||
     reading.readable !== manifestRead ||
@@ -3892,10 +3882,10 @@ async function handleAgentBuilderGitCompileAndWrite(
     await syncCompiledTemplateToDb(agentPackageName, agentPackageVersion, compiled, reading);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `agent.json was compiled, but the template row could not be updated (${message}); the source file was not written` };
+    return { error: `cinatra/oas.json was compiled, but the template row could not be updated (${message}); the source file was not written` };
   }
 
-  // The agent.json on disk is already canonical OAS; the write-back persists
+  // cinatra/oas.json on disk is already canonical OAS; the write-back persists
   // the  `cinatra_llm` injection above when the OAS declares the
   // policy block. Pre- OAS files round-trip byte-for-byte.
   const updatedRaw = JSON.stringify(agentContent, null, 2);
@@ -3912,7 +3902,7 @@ async function handleAgentBuilderGitCompileAndWrite(
   } catch (err) {
     await rm(tmpSourcePath, { force: true }).catch(() => {});
     const message = err instanceof Error ? err.message : String(err);
-    return { error: `Failed to write updated agent.json: ${message}` };
+    return { error: `Failed to write updated cinatra/oas.json: ${message}` };
   }
 
   // Register agent skills in the skills catalog so they are discoverable via skill_ids.
@@ -4161,11 +4151,12 @@ async function handleAgentBuilderGitPublish(
     return { error: "packageSlug must not contain path separators or '..'." };
   }
 
-  // probe new canonical, then legacy via resolveAgentRootDirForRead.
-  const agentDir = resolveAgentRootDirForRead(packageSlug);
-  if (!agentDir) {
+  const resolvedOas = resolveAgentOasPathForRead(packageSlug);
+  if (resolvedOas && "error" in resolvedOas) return { error: resolvedOas.error };
+  if (!resolvedOas) {
     return { error: `Agent directory not found for slug: ${packageSlug}` };
   }
+  const agentDir = resolvedOas.rootDir;
   try {
     await readdir(agentDir);
   } catch {
@@ -4181,37 +4172,34 @@ async function handleAgentBuilderGitPublish(
   // license-detection rejection gives faster, more actionable feedback. The
   // gate is admin-gated (the admin check ran above) so this does not leak
   // privileged info — only admins can reach it. Idempotent —
-  // runDeterministicReview is pure. Failing to locate or parse oas.json is
-  // non-fatal (legacy packages may not carry one yet) — the existing
-  // license + publish-time validators still apply downstream.
+  // runDeterministicReview is pure. Failing to read or parse oas.json here is
+  // non-fatal — the existing license + publish-time validators still apply
+  // downstream.
   {
-    const resolvedOas = resolveAgentJsonPathForRead(packageSlug);
-    if (resolvedOas) {
-      try {
-        const oasRaw = (await readFile(resolvedOas.path, "utf8")) as string;
-        const oasParsed = JSON.parse(oasRaw) as Record<string, unknown>;
-        const review = runDeterministicReview(oasParsed);
-        if (review.blockers.length > 0) {
-          return {
-            error: `agent.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
-            code: "review_blocked",
-            blockers: review.blockers,
-          };
-        }
-      } catch (gateErr) {
-        // Read/parse failure — log and proceed. The license + publish
-        // validators still gate the publish path downstream.
-        console.warn(
-          "[agent_source_publish] review gate skipped (read/parse failed):",
-          gateErr,
-);
+    try {
+      const oasRaw = (await readFile(resolvedOas.path, "utf8")) as string;
+      const oasParsed = JSON.parse(oasRaw) as Record<string, unknown>;
+      const review = runDeterministicReview(oasParsed);
+      if (review.blockers.length > 0) {
+        return {
+          error: `cinatra/oas.json failed review (${review.blockers.length} blocker${review.blockers.length === 1 ? "" : "s"}): ${review.blockers.map((b) => b.message).join("; ")}`,
+          code: "review_blocked",
+          blockers: review.blockers,
+        };
       }
+    } catch (gateErr) {
+      // Read/parse failure — log and proceed. The license + publish
+      // validators still gate the publish path downstream.
+      console.warn(
+        "[agent_source_publish] review gate skipped (read/parse failed):",
+        gateErr,
+);
     }
   }
 
   // publish-side sibling-file scan .
-  // The publisher copies the entire package dir into the tarball (verdaccio/
-  // client.ts:393 — copyDir, no skip-list beyond top-level package.json/agent.json),
+  // The publisher copies the entire package dir into the tarball
+  // (verdaccio/client.ts — it leaves out only the old-layout definition files),
   // so we must scan everything that would ship. Blocks .env*, scans SKILL.md /
   // package.json / scripts / etc. for literal credentials. Runs BEFORE the
   // license-detection gate so review_blocked wins (same ordering rationale).
@@ -4295,42 +4283,11 @@ async function handleAgentBuilderGitPublish(
     }
   }
 
-  let gitPublishConfig: VerdaccioConfig;
-  // dev-mode publish-scope override; hard-ignored in prod.
-  const gitPublishScopeOverride = readEffectivePublishScopeOverride();
-  try {
-    gitPublishConfig = await resolvePublishDestination(destination, {
-      vendorScopeOverride: gitPublishScopeOverride,
-    });
-  } catch (e) {
-    if (e instanceof InstanceNamespaceNotConfiguredError) {
-      return {
-        error: "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.",
-      };
-    }
-    if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
-      try {
-        const fallback = await loadVerdaccioConfigForServer();
-        // clone the fallback so the override still propagates when
-        // the destination-resolver path isn't available. Otherwise the
-        // fixture-backed fallback silently drops the dev-mode override.
-        gitPublishConfig = gitPublishScopeOverride
-          ? { ...fallback, packageScope: `@${gitPublishScopeOverride}` }
-          : fallback;
-      } catch (fallbackErr) {
-        if (fallbackErr instanceof InstanceNamespaceNotConfiguredError) {
-          return {
-            error: "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.",
-          };
-        }
-        const msg = fallbackErr instanceof Error ? fallbackErr.message : "Failed to resolve publish destination.";
-        return { error: `No private publish destination is configured (${e.message}); local Verdaccio fallback also failed: ${msg}.` };
-      }
-    } else {
-      const msg = e instanceof Error ? e.message : "Failed to resolve publish destination.";
-      return { error: msg };
-    }
-  }
+  // The destination resolver (resolvePublishDestination) with the local registry
+  // fallback for the private destination, shared with the proposal build (cinatra#6332).
+  const resolvedPublish = await resolveAgentPublishConfig(destination);
+  if ("error" in resolvedPublish) return { error: resolvedPublish.error };
+  const { config: gitPublishConfig, scopeOverride: gitPublishScopeOverride } = resolvedPublish;
 
   // when an override is active, the package.json on disk must
   // already be under the override scope. publishAgentPackageFromGitDir reads
@@ -4390,7 +4347,12 @@ async function handleAgentBuilderGitPublish(
     let installSucceeded = false;
     if (result.published && result.packageName && result.packageVersion) {
       try {
-        await installAgentFromPackage(
+        // cinatra#6316 — the instance's own registry: the shared install road.
+        if (destination === "private") {
+          await installPublishedAgentThroughPipeline({
+            packageName: result.packageName, packageVersion: result.packageVersion, integrity: result.integrity, publisherUserId: publisherActor?.userId, publisherOrgId,
+          });
+        } else await installAgentFromPackage(
           {
             packageName: result.packageName,
             packageVersion: result.packageVersion,
@@ -4408,13 +4370,16 @@ async function handleAgentBuilderGitPublish(
         // catch used to fall through to the origin write below, stamping this
         // publisher onto the FOREIGN row the sync had just refused.
         if (isAgentTemplateIdentityConflict(syncErr)) return { error: syncErr.message, code: syncErr.code };
+        // cinatra#6407 — an agent dependency that is not installed: the tool's error, not a console warning.
+        const agentDependencyRefusal = agentDependencyRefusalOf(syncErr);
+        if (agentDependencyRefusal) return agentDependencyRefusal;
         console.warn("[agent_source_publish] DB template sync failed:", syncErr);
       }
 
       // persist origin coordinates after successful publish.
       // tokens MUST NOT appear in origin; only opaque destinationId written.
-      // single source of truth: scope comes from gitPublishConfig.packageScope,
-      // which reflects the dev-mode vendorScopeOverride when set.
+      // cinatra#6177 — the scope is the one the package was published under, not
+      // a differing scope from the environment.
       try {
         await updateAgentTemplateOrigin(result.packageName, {
           packageName: result.packageName,
@@ -4422,7 +4387,7 @@ async function handleAgentBuilderGitPublish(
           destinationId: destination === "private"
             ? (gitPublishConfig as { destinationId?: string }).destinationId ?? null
             : null,
-          scope: gitPublishConfig.packageScope,
+          scope: originScopeOfPublishedAgent(result.packageName, gitPublishConfig.packageScope),
           visibility: destination,
           registryUrl: gitPublishConfig.registryUrl,
           importedFrom: {
@@ -4501,6 +4466,35 @@ async function handleAgentBuilderGitPublish(
       }
     }
 
+    // cinatra#5586 — read the runtime's report for THIS agent with the reading
+    // the Upload Extension road uses (`agentRuntimeNotLoaded`). An agent the
+    // runtime could not mount is reported as a warning with the runtime's
+    // reason; the publish stays durable. A read that throws is a warning too,
+    // never a failed publish.
+    const runtimeWarnings: string[] = [];
+    if (wayflowReload) {
+      let notLoaded: { reason: string; warning: string } | null;
+      try {
+        notLoaded = await agentRuntimeNotLoaded(wayflowReload, result.packageName);
+      } catch (readErr) {
+        // The detail goes to the server log only.
+        const message = readErr instanceof Error ? readErr.message : String(readErr);
+        notLoaded = {
+          reason: `the runtime's report could not be read: ${message}`,
+          warning:
+            "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+        };
+      }
+      if (notLoaded) {
+        console.warn(
+          "[agent_source_publish] %s is published, but the flow runtime has not loaded it: %s",
+          result.packageName,
+          notLoaded.reason,
+        );
+        runtimeWarnings.push(notLoaded.warning);
+      }
+    }
+
     return {
       packageSlug,
       packageName: result.packageName,
@@ -4518,6 +4512,7 @@ async function handleAgentBuilderGitPublish(
               wayflowReload: { ok: false, reason: wayflowReload.reason, detail: wayflowReload.detail },
             }
         : {}),
+      ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Publish failed.";
@@ -4679,9 +4674,11 @@ async function validateArtifactPackageOnDisk(
   packageRoot: string,
 ): Promise<{ valid: boolean; errors: string[] }> {
   let pkgCinatra: Record<string, unknown> = {};
+  let pkgName: unknown;
   try {
     const pkgRaw = await readFile(join(packageRoot, "package.json"), "utf8");
     const pkg = JSON.parse(pkgRaw) as Record<string, unknown>;
+    pkgName = pkg.name;
     if (pkg.cinatra && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra)) {
       pkgCinatra = pkg.cinatra as Record<string, unknown>;
     }
@@ -4706,6 +4703,16 @@ async function validateArtifactPackageOnDisk(
     // widening of the canonical Set. Twin of the message in
     // `packages/extensions/src/artifact-handler.ts`.
     errors.push(`artifact extensions may only declare cinatra.{${[...ARTIFACT_ALLOWED_CINATRA_KEYS].join(",")}}; unexpected key(s): ${extraneous.join(", ")}.`);
+  }
+  // cinatra.declaredTables (cinatra#6254): the tables an artifact extension
+  // owns meet the SAME parser an agent's declaration meets at publish and at
+  // install preflight, so the author sees the same refusal for either kind.
+  if (pkgCinatra.declaredTables != null) {
+    try {
+      parseDeclaredTables(pkgCinatra.declaredTables, typeof pkgName === "string" ? pkgName : "");
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
   // Forbidden kind-foreign sidecars on disk (stale from a reused slug): an
   // agent oas.json must not coexist in an artifact package.
@@ -4910,7 +4917,7 @@ async function handleArtifactSourceCompile(
   }
   const resolved = resolveArtifactPackagePathForRead(packageSlug);
   if (!resolved) {
-    return { error: `Artifact package not found: cinatra-ai/${packageSlug}/package.json. Use artifact_source_write to create it first.` };
+    return { error: `Artifact package not found: extensions/<instance namespace>/${packageSlug}/package.json. Use artifact_source_write to create it first.` };
   }
 
   // sibling-file credential scan over the on-disk package (parity with the artifact compile).
@@ -5246,7 +5253,7 @@ async function handleSkillSourceCompile(
   }
   const resolved = resolveSkillPackagePathForRead(packageSlug);
   if (!resolved) {
-    return { error: `Skill package not found: cinatra-ai/${packageSlug}/package.json. Use skill_source_write to create it first.` };
+    return { error: `Skill package not found: extensions/<instance namespace>/${packageSlug}/package.json. Use skill_source_write to create it first.` };
   }
 
   const siblingFindings = await scanPackageSiblingFilesForLiteralSecrets(resolved.rootDir);
@@ -5299,7 +5306,7 @@ async function publishDeclarativePackage(
   }
   const resolved = resolvePath(packageSlug);
   if (!resolved) {
-    return { error: `${kind} package not found: cinatra-ai/${packageSlug}. Use ${kind}_source_write to create it first.` };
+    return { error: `${kind} package not found: extensions/<instance namespace>/${packageSlug}. Use ${kind}_source_write to create it first.` };
   }
 
   // Re-run the FULL on-disk validation gate so a structurally-invalid package
@@ -5360,7 +5367,7 @@ async function publishDeclarativePackage(
     }
     if (e instanceof PublishDestinationNotConfiguredError && destination === "private") {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         publishConfig = publishScopeOverride
           ? { ...fallback, packageScope: `@${publishScopeOverride}` }
           : fallback;
@@ -5387,6 +5394,17 @@ async function publishDeclarativePackage(
         published: false,
         alreadyPublished: true,
       };
+    }
+    // cinatra#6400 — an administrator's publish to the private destination is
+    // recorded (with a read-back), as agent_source_publish records its own.
+    if (destination === "private" && result.integrity) {
+      const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+      const recordFailure = await recordOwnRegistryPublish({
+        packageName: result.packageName,
+        packageVersion: result.packageVersion,
+        integrity: result.integrity,
+      });
+      if (recordFailure) return recordFailure;
     }
     return {
       packageName: result.packageName,
@@ -5708,19 +5726,6 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentRunHitlPromptsList(req as Parameters<typeof handleAgentRunHitlPromptsList>[0]),
     agent_run_hitl_prompts_exclude: (req) =>
       handleAgentRunHitlPromptsExclude(req as Parameters<typeof handleAgentRunHitlPromptsExclude>[0]),
-    // run-scoped test-delivery send + parse primitives (#1625) — run,
-    // declaring package, campaign, and submission id all context-derived.
-    email_test_delivery_run_send: (req) =>
-      handleEmailTestDeliveryRunSend(req as Parameters<typeof handleEmailTestDeliveryRunSend>[0]),
-    email_test_delivery_parse_action: (req) =>
-      handleEmailTestDeliveryParseAction(req as Parameters<typeof handleEmailTestDeliveryParseAction>[0]),
-    // cinatra#4150: the pinned plan of a test send (what its publish card shows and its send mails).
-    campaign_test_send_plan: (req) => handleCampaignTestSendPlan(req as Parameters<typeof handleCampaignTestSendPlan>[0]),
-    // run-scoped drafts-review PERSIST primitive (#1959) — run, declaring
-    // package, and actor context-derived; writes the reviewed per-recipient
-    // edits onto the run's own draft-bundle object (the drafts _list read's row).
-    email_outreach_initial_drafts_update: (req) =>
-      handleEmailOutreachInitialDraftsUpdate(req as Parameters<typeof handleEmailOutreachInitialDraftsUpdate>[0]),
     // run-scoped campaign-recipients-review PERSIST primitive (#1960) — run,
     // declaring package, and actor context-derived; persists the operator's
     // reviewed (kept) recipient set onto the run's own recipients bundle object.
@@ -5901,8 +5906,8 @@ export {
   // cinatra#537 test seams: the single vendor-segment derivation + the on-disk
   // path resolvers, so a test can assert the agent-create writers agree.
   resolveInstanceVendorSegment as __resolveInstanceVendorSegment,
-  resolveAgentJsonPathForWrite as __resolveAgentJsonPathForWrite,
-  resolveAgentJsonPathForRead as __resolveAgentJsonPathForRead,
+  resolveAgentOasPathForWrite as __resolveAgentOasPathForWrite,
+  resolveAgentOasPathForRead as __resolveAgentOasPathForRead,
 };
 
 // ---------------------------------------------------------------------------
@@ -5957,7 +5962,7 @@ async function handleAgentBuilderRegistryPublish(
     }
     if (e instanceof PublishDestinationNotConfiguredError) {
       try {
-        const fallback = await loadVerdaccioConfigForServer();
+        const fallback = await loadVerdaccioConfigForServer({ write: true });
         // clone the fallback so the override still propagates when
         // the destination-resolver path isn't available.
         registryPublishConfig = registryPublishScopeOverride
@@ -5996,6 +6001,8 @@ async function handleAgentBuilderRegistryPublish(
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
     },
     registryPublishConfig,
+    // cinatra#6400 — the checks a version must pass before it is recorded.
+    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
 );
 
   // persist origin coordinates after successful publish.
@@ -6039,6 +6046,28 @@ async function handleAgentBuilderRegistryPublish(
   // is a required field; `publishAgentPackage` either throws or returns it.
   const detailPath = buildAgentWorkspacePath(result.packageName);
 
+  // cinatra#6400 — a new version this administrator's publish sent to the
+  // private destination is recorded with the integrity of the bytes sent (with
+  // a read-back), as agent_source_publish records its own, only when those
+  // files passed the same review, credential scan and license check. A version
+  // the registry already held is not recorded: its bytes may be someone else's.
+  const notRecorded = result.published && result.checkRefusal !== null
+    ? {
+        code: result.checkRefusal?.code ?? "package_check_failed",
+        error: `${result.packageName}@${result.packageVersion} was published but not recorded, so this instance does not ` +
+          `list or install it: ${result.checkRefusal?.error ?? "the package was not checked"}`,
+      }
+    : null;
+  if (result.published && result.integrity && !notRecorded) {
+    const { recordOwnRegistryPublish } = await import("./agent-source-review-checks");
+    const recordFailure = await recordOwnRegistryPublish({
+      packageName: result.packageName,
+      packageVersion: result.packageVersion,
+      integrity: result.integrity,
+    });
+    if (recordFailure) return { templateId, ...recordFailure, registryUrl: result.registryUrl, detailPath };
+  }
+
   return {
     templateId,
     packageName: result.packageName,
@@ -6047,6 +6076,7 @@ async function handleAgentBuilderRegistryPublish(
     published: result.published,
     alreadyPublished: result.alreadyPublished,
     detailPath,
+    ...(notRecorded ? { notRecorded } : {}),
     ...(namespaceFreezeWarning ? { namespaceFreezeWarning } : {}),
   };
 }

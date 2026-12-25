@@ -158,10 +158,15 @@ afterEach(() => {
 // The stylesheet, parsed as structure rather than searched as text.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../../src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 type Rule = { selector: string; body: string };
 
@@ -220,7 +225,7 @@ function block(selector: string): Map<string, string> {
     seen += 1;
     for (const [k, v] of declarations(rule.body)) out.set(k, v);
   }
-  if (seen === 0) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (seen === 0) throw new Error(`no \`${selector}\` block in the stylesheet`);
   return out;
 }
 
@@ -419,7 +424,7 @@ function rowPaints(rows: Map<string, RailRow>, key: string, palette: Palette): s
  */
 function readsTheSplitOn(rows: Map<string, RailRow>, activeKey: string, palette: Palette) {
   const ink = tokenLiteral(palette, "--foreground");
-  const muted = tokenLiteral(palette, "--muted");
+  const muted = tokenLiteral(palette, "--muted-foreground");
   // Ink and muted are two colours, or the reading below proves nothing.
   expect(ink).not.toBe(muted);
 
@@ -528,7 +533,9 @@ async function liveRailRows(): Promise<Map<string, RailRow>> {
 describe("the run page rail in the LIGHT palette", () => {
   it("reads ink on the entry the run is paused on and muted on every other entry", () => {
     expect(tokenLiteral("light", "--foreground")).toBe("rgb(21, 33, 58)");
-    expect(tokenLiteral("light", "--muted")).toBe("rgb(90, 100, 119)");
+    expect(tokenLiteral("light", "--muted-foreground")).toBe("rgb(90, 100, 119)");
+    // `--muted` is the muted ground, as in shadcn: never the ink of a title.
+    expect(tokenLiteral("light", "--muted")).toBe(tokenLiteral("light", "--surface-muted"));
     readsTheSplit("light");
   });
 
@@ -544,7 +551,8 @@ describe("the run page rail in the LIGHT palette", () => {
 describe("the run page rail in the DARK palette", () => {
   it("reads ink on the entry the run is paused on and muted on every other entry", () => {
     expect(tokenLiteral("dark", "--foreground")).toBe("oklch(0.984 0.003 247.858)");
-    expect(tokenLiteral("dark", "--muted")).toBe("oklch(0.704 0.04 256.788)");
+    expect(tokenLiteral("dark", "--muted-foreground")).toBe("oklch(0.704 0.04 256.788)");
+    expect(tokenLiteral("dark", "--muted")).toBe(tokenLiteral("dark", "--surface-muted"));
     readsTheSplit("dark");
   });
 
@@ -726,7 +734,7 @@ function readsTheInertRowMuted(palette: Palette) {
     </>,
   );
 
-  const muted = tokenLiteral(palette, "--muted");
+  const muted = tokenLiteral(palette, "--muted-foreground");
   const inertRows = Array.from(container.querySelectorAll<HTMLElement>("[data-rail-inert]"));
   expect(inertRows, "the page rail and the live rail's shared row each draw the row").toHaveLength(2);
   for (const row of inertRows) {

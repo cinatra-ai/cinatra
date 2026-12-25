@@ -58,6 +58,8 @@ const CALL_ORDER = [
   "anchorCountsSql",
   "declaredRequired",
   "requiredSql",
+  "rowsSql",
+  "catalogSql",
   "materialize",
   "newerSeedSh",
   "rollback",

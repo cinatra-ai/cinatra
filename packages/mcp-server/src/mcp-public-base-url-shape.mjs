@@ -86,7 +86,7 @@ export function normaliseMcpPublicBaseUrl(input, options) {
   if (parsed.pathname !== "/" && parsed.pathname !== "") {
     throw new Error(
       `MCP publicBaseUrl: URL must be an origin without a path (got ${JSON.stringify(input)}). ` +
-        `Save just the host, e.g. https://my-tunnel.example.ts.net`,
+        `Save just the host, e.g. https://my-host.example.com`,
     );
   }
   if (parsed.search.length > 0 || parsed.hash.length > 0) {

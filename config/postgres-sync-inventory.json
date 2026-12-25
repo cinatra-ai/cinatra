@@ -49,7 +49,7 @@
     },
     {
       "file": "src/lib/agent-creation-requests-store.ts",
-      "calls": 8
+      "calls": 9
     },
     {
       "file": "src/lib/agent-run-skills-used.ts",
@@ -350,10 +350,6 @@
     {
       "file": "src/lib/skill-lifecycle-store.ts",
       "calls": 5
-    },
-    {
-      "file": "src/lib/trigger-email-send-use-cases.ts",
-      "calls": 1
     },
     {
       "file": "src/lib/webhook-outbound-deadletter.server.ts",

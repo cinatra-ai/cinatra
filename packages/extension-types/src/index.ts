@@ -18,8 +18,8 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 //
 // A package the operator SUPPLIES — an archive they hold, or a repository they
 // point at — carries no registry attestation. Its two non-registry source types
-// (`local`, `github`) could not carry a digest over the delivered bytes at all:
-// `github` recorded a `resolvedSha` and `local` a `resolvedCommitOrTreeHash`,
+// (`local`, `git`) could not carry a digest over the delivered bytes at all:
+// `git` recorded a `resolvedSha` and `local` a `resolvedCommitOrTreeHash`,
 // and both of those are REVISION identifiers. A revision identifier answers
 // "which commit was this taken from"; it does NOT answer "are these the bytes
 // that were read, previewed and approved". Those are different questions, and
@@ -192,8 +192,10 @@ export async function computeContentDigest(
  * `local`  — an archive supplied by file. `path` names where the immutable
  *            snapshot was staged; it is NOT an identity (two uploads of the
  *            same bytes stage at two paths and share one `contentDigest`).
- * `github` — a repository, pinned to `resolvedSha`. The SHA says which commit
- *            was fetched; `contentDigest` says which bytes arrived.
+ * `git`    — a repository on a git host, pinned to `resolvedSha`. `host` names the
+ *            server the reader parsed the link from (a bare host name, with an
+ *            optional port); core writes no default for it. The SHA says which
+ *            commit was fetched; `contentDigest` says which bytes arrived.
  *
  * `contentDigest` is REQUIRED on both. A supplied source without one cannot be
  * driven through the install pipeline (see the host's supplied entry) — which is
@@ -208,7 +210,8 @@ export type SuppliedPackageProvenance =
       resolvedCommitOrTreeHash?: string;
     }
   | {
-      type: "github";
+      type: "git";
+      host: string;
       repo: string;
       ref: string;
       resolvedSha: string;
@@ -223,13 +226,45 @@ function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+/**
+ * The grammar of a source host (cinatra#5070): a lowercase DNS name with an
+ * optional port, never a scheme, a path or user info. A LITERAL MIRROR of
+ * `SOURCE_HOST_RE` in `packages/extensions/src/canonical-types.ts` (parity-tested
+ * there) and of the CLI's `HOST_RE` in `extension-source-hosts.mjs`.
+ */
+export const SOURCE_HOST_RE =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/;
+
+/**
+ * The ONE canonical spelling of a source host (cinatra#5070): lower case, and the
+ * default https port dropped (`github.com:443` is `github.com`, as the URL parser
+ * reads it). Every writer of a host records this form and every reader that
+ * compares two hosts compares this form on both sides.
+ */
+export function canonicalSourceHost(host: string): string {
+  const lower = host.toLowerCase();
+  return lower.endsWith(":443") ? lower.slice(0, -4) : lower;
+}
+
+/** True when two recorded hosts name the same endpoint. */
+export function sameSourceHost(a: unknown, b: unknown): boolean {
+  return typeof a === "string" && typeof b === "string" && canonicalSourceHost(a) === canonicalSourceHost(b);
+}
+
+/** True for a bare host name a git source may carry. */
+export function isSourceHost(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 255 && SOURCE_HOST_RE.test(value);
+}
+
 /** Structural check for supplied provenance, digest grammar included. */
 export function isSuppliedPackageProvenance(value: unknown): value is SuppliedPackageProvenance {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
   if (!isContentDigest(v.contentDigest)) return false;
   if (v.type === "local") return nonEmpty(v.path);
-  if (v.type === "github") return nonEmpty(v.repo) && nonEmpty(v.ref) && nonEmpty(v.resolvedSha);
+  if (v.type === "git") {
+    return isSourceHost(v.host) && nonEmpty(v.repo) && nonEmpty(v.ref) && nonEmpty(v.resolvedSha);
+  }
   return false;
 }
 
@@ -739,6 +774,9 @@ export const SUPPLIED_REPOSITORY_SUBJECT: SuppliedTreeSubject = {
   emptyDescription: "the repository tree contains no files",
 };
 
+/** The one file that holds an agent package's definition (cinatra#4920). */
+export const AGENT_DEFINITION_PATH = "cinatra/oas.json";
+
 /**
  * Resolve the payload a KIND requires, or say what is missing.
  *
@@ -747,8 +785,9 @@ export const SUPPLIED_REPOSITORY_SUBJECT: SuppliedTreeSubject = {
  * later look for — and a package that does not is refused at intake instead of
  * halfway through an install:
  *
- *   agent     — the OAS Flow document: `cinatra.entrypoint`, else the
- *               conventional `cinatra/oas.json`, else a legacy root `agent.json`.
+ *   agent     — the OAS Flow document `cinatra/oas.json`, and no other file:
+ *               a `cinatra.entrypoint` may name only that file, and a root
+ *               `agent.json` is not read (cinatra#4920).
  *   skill     — at least one `SKILL.md` (the catalog is built from these).
  *   connector — the declared `cinatra.serverEntry` (the module the pipeline
  *               later hot-loads; its presence is checkable, and checking it is
@@ -772,6 +811,14 @@ export function resolveSuppliedKindPayload(
 
   if (kind === "agent") {
     if (entrypoint) {
+      // cinatra#4920: an agent's definition is cinatra/oas.json and nothing else.
+      // The install road reads only that file, so a package whose entrypoint names
+      // another file would pass intake and fail at install; it is refused here.
+      if (entrypoint !== AGENT_DEFINITION_PATH) {
+        return {
+          missing: `${AGENT_DEFINITION_PATH} as the agent definition: package.json "cinatra.entrypoint" names "${entrypoint}", and an agent definition is ${AGENT_DEFINITION_PATH} only`,
+        };
+      }
       const doc = get(entrypoint);
       if (doc === undefined) {
         return { missing: `the entrypoint "${entrypoint}" that package.json names` };
@@ -784,13 +831,9 @@ export function resolveSuppliedKindPayload(
       payload.set("cinatra/oas.json", conventional);
       return { payload };
     }
-    const legacy = get("agent.json");
-    if (legacy !== undefined) {
-      payload.set("agent.json", legacy);
-      return { payload };
-    }
     return {
-      missing: 'an OAS Flow document (a package.json "cinatra.entrypoint", a cinatra/oas.json, or a root agent.json)',
+      missing:
+        'an OAS Flow document: put the agent definition in cinatra/oas.json (a package.json "cinatra.entrypoint" may name only that file); a root agent.json is no longer read',
     };
   }
 

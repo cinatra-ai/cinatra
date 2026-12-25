@@ -11,7 +11,20 @@
  * set from it. A run whose template is @cinatra-ai/email-outreach-agent must pass the declaring-package restriction
  * and remove a recipient; an unrelated package must still be refused. Without the generated line the outreach case is
  * refused (red first).
+ *
+ * Since the outreach agent's pin at 4840232a (cinatra#3828) the outreach agent reviews its recipients on its own
+ * generic step and no longer declares the campaign-recipients-review binding, so this file now asserts that the
+ * generated map carries no outreach binding of that kind; the recipient-selection admission and the refusal of an
+ * unrelated package are unchanged.
+ *
+ * Since the recipient selection agent's pin at 0.1.8 (cinatra#3828) the same holds for that agent: its recipients review
+ * is a declared choice and its removal is written by the host's generic `objects_update` step, so the generated map
+ * carries no recipients review gate of that agent either, and no pinned package is admitted through the real map. The
+ * admission rule itself (a package that declares a mid-run recipients review gate is admitted; any other is refused) is
+ * pinned in ./recipients-persist-primitive.test.ts with a declaring package.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
@@ -248,46 +261,84 @@ beforeEach(() => {
 // The real generated map.
 // ===========================================================================
 const OUTREACH = "@cinatra-ai/email-outreach-agent";
-const OUTREACH_ID = `${OUTREACH}:campaign-recipients-review`;
 const removalInput = { removedRecipients: [{ contactId: "c-1", recipientEmail: "ada@x.com" }] };
 
-describe("the generated binding map carries the outreach agent's recipients-review gate", () => {
-  it("has the outreach entry as a mid-run HITL binding of kind campaign-recipients-review", () => {
-    expect(GENERATED_FIELD_RENDERER_BINDINGS).toContainEqual(
-      expect.objectContaining({ id: OUTREACH_ID, kind: "campaign-recipients-review", midRunHitl: true, declaredBy: OUTREACH }),
-    );
+describe("the generated binding map no longer carries an outreach recipients-review gate", () => {
+  it("has no outreach entry of kind campaign-recipients-review, in the map or in the merged snapshot", () => {
+    const outreachReviews = (bindings: ReadonlyArray<{ id: string; kind: string }>) =>
+      bindings.filter((b) => b.id.startsWith(`${OUTREACH}:`) && b.kind === "campaign-recipients-review");
+    expect(outreachReviews(GENERATED_FIELD_RENDERER_BINDINGS)).toEqual([]);
+    expect(outreachReviews(getMergedFieldRendererBindings())).toEqual([]);
   });
-  it("reaches the merged snapshot the handler reads", () => {
-    expect(getMergedFieldRendererBindings()).toContainEqual(
-      expect.objectContaining({ id: OUTREACH_ID, kind: "campaign-recipients-review", midRunHitl: true }),
+});
+
+describe("the generated binding map no longer carries a recipient-selection recipients-review gate", () => {
+  it("has no mid-run recipients-review entry of any package, in the map or in the merged snapshot", () => {
+    const midRunReviews = (bindings: ReadonlyArray<{ id: string; kind: string; midRunHitl?: boolean }>) =>
+      bindings.filter((b) => b.kind === "campaign-recipients-review" && b.midRunHitl === true);
+    expect(midRunReviews(GENERATED_FIELD_RENDERER_BINDINGS)).toEqual([]);
+    expect(midRunReviews(getMergedFieldRendererBindings())).toEqual([]);
+    // What the recipient selection agent keeps is its result's `:output` binding, which is no gate.
+    const resultBinding = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "campaign-recipients-review");
+    expect(resultBinding?.id.endsWith(":output")).toBe(true);
+    const owner = resultBinding!.id.split(":")[0]!;
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.id.startsWith(`${owner}:`)).map((b) => b.id)).toEqual([
+      resultBinding!.id,
+    ]);
+  });
+});
+
+describe("the recipient selection agent writes its exclusions through objects_update, read from its pinned flow", () => {
+  // The pack is read by the kind of its result binding, not by name (a core test does not name a pinned pack, cinatra#4531).
+  const resultBinding = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "campaign-recipients-review");
+  if (!resultBinding) throw new Error("no bundled binding of the campaign recipients review kind");
+  const packDir = resultBinding.id.split(":")[0]!.replace(/^@/, "");
+  const flowPath = path.resolve(__dirname, "../../../../extensions", packDir, "cinatra/oas.json");
+  const flow = JSON.parse(fs.readFileSync(flowPath, "utf8")) as {
+    $referenced_components: Record<string, { component_type: string; data?: { tool?: string; input?: Record<string, unknown> } }>;
+    control_flow_connections: Array<{
+      from_node: { $component_ref: string };
+      from_branch?: string | null;
+      to_node: { $component_ref: string };
+    }>;
+  };
+
+  it("its apply step is the one write of the flow: a passthrough call of objects_update on the list the agent saved", () => {
+    const steps = flow.$referenced_components;
+    const passthroughTools = Object.entries(steps)
+      // The refusal steps call run_refuse, which fails the run and writes nothing.
+      .filter(([, node]) => node.component_type === "ApiNode" && typeof node.data?.tool === "string" && node.data.tool !== "run_refuse")
+      .map(([id, node]) => id + ":" + node.data!.tool)
+      .sort();
+    // Besides the read of the saved list and the refusal steps, the one passthrough step is the write, and it names objects_update.
+    expect(passthroughTools).toEqual(["apply:objects_update", "read_recipients:objects_read"]);
+    expect(steps.apply.data?.input).toEqual({ objectId: "{{ listRef }}", data: "{{ patch }}" });
+  });
+
+  it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
+    const edges = flow.control_flow_connections.map(
+      (e) => e.from_node.$component_ref + (e.from_branch ? "[" + e.from_branch + "]" : "") + "->" + e.to_node.$component_ref,
     );
+    expect(edges).toContain("approval_gate->apply_wrap");
+    expect(edges).toContain("apply_branch[ok]->apply");
+    expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
+    expect(JSON.stringify(flow)).not.toContain("email_outreach_recipients_update");
   });
 });
 
 describe("handleEmailOutreachRecipientsUpdate with the REAL generated binding map", () => {
-  it("admits an outreach-owned run and removes the named recipient", async () => {
-    storeMock.readAgentTemplateById.mockResolvedValue({ packageName: OUTREACH, agentAuthPolicy: null });
-    objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
-    const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res.error).toBeUndefined();
-    expect(res).toMatchObject({ ok: true, runId: RUN_ID, objectId: "obj-r", matched: 1, removed: 1, reviewedCount: 1 });
-    expect(objectsMock.client.update).toHaveBeenCalledWith({
-      objectId: "obj-r",
-      data: { confirmedRecipients: [STORED_RECIPIENTS[1]], recipientCount: 1 },
-    });
-  });
-
-  it("still admits a recipient-selection-owned run", async () => {
+  it("refuses a recipient-selection-owned run: this primitive is not the agent's write path (see the objects_update write above)", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/email-recipient-selection-agent", agentAuthPolicy: null });
     objectsMock.client.list.mockResolvedValue({ items: [bundleItem()] });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res).toMatchObject({ ok: true, removed: 1 });
+    expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
+    expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 
   it("still refuses a run whose package declares no recipients-review mid-run gate", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue({ packageName: "@cinatra-ai/web-research-agent", agentAuthPolicy: null });
     const res = await withVerifiedRun(RUN_ID, () => invoke(removalInput));
-    expect(res.error).toMatch(/serves a campaign-recipients-review mid-run HITL gate/);
+    expect(res.error).toMatch(/serves a mid-run HITL recipients review gate\./);
     expect(objectsMock.client.update).not.toHaveBeenCalled();
   });
 });

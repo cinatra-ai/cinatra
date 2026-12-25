@@ -29,32 +29,70 @@ export { AG_UI_EVENT_TYPES } from "./events";
 export {
   LIFECYCLE_CARD_REPLACEMENT_PART_KIND,
   isLifecycleCardReplacementDataPart,
+  GATE_DRAWING_HINT,
+  readDrawingHint,
+  readGateDrawingHint,
 } from "./events";
+export type { GateDrawingHint } from "./events";
 
 export { channelFor } from "./channel";
 
 // ---------------------------------------------------------------------------
-// A2UI v0.9 — type exports (tier-neutral, safe on client)
+// The AG-UI interrupt and resume shape (AG-UI 1.1 draft, cinatra#6324)
 // ---------------------------------------------------------------------------
 
 export type {
+  AgUiInterrupt,
+  AgUiJsonValue,
+  AgUiResumeEntry,
+  ResumeRead,
+  ResumeReadRefusal,
+  RunFinishedOutcome,
+} from "./events";
+
+export {
+  CONFIRMATION_INTERRUPT_REASON,
+  buildConfirmationInterrupt,
+  buildInterruptedRunFinished,
+  readResumeEntries,
+  readRunFinishedInterrupts,
+} from "./events";
+
+// ---------------------------------------------------------------------------
+// A2UI (the spec version of a2ui-messages.ts) — type exports (tier-neutral, safe on client)
+// ---------------------------------------------------------------------------
+
+export type {
+  A2UiFrame,
   A2UiMessage,
   A2UiMessageType,
   CreateSurfaceMessage,
   UpdateComponentsMessage,
   UpdateDataModelMessage,
   DeleteSurfaceMessage,
+  CallRendererFunctionMessage,
+  AgentFunctionResponseMessage,
   ComponentDefinition,
+  A2UiDataBinding,
+  A2UiDynamicString,
+  ChoicePickerOption,
+  ChoicePickerComponent,
+  A2UiDynamicBoolean,
+  A2UiCheckBounds,
+  A2UiCheckCall,
+  A2UiCheckRule,
+  CheckBoxComponent,
+  TextFieldComponent,
+  DateTimeInputComponent,
 } from "./a2ui-messages";
 
-export { A2UI_MESSAGE_TYPES } from "./a2ui-messages";
-
-// ---------------------------------------------------------------------------
-// Email sender field whitelist (tier-neutral, provider-neutral)
-// Consumed by both the host gmail-sender condition module and the server-only
-// schema enricher.
-// ---------------------------------------------------------------------------
 export {
-  EMAIL_SENDER_FIELD_WHITELIST,
-  normalizeEmailSenderFieldName,
-} from "./email-sender-field-whitelist";
+  A2UI_SPEC_VERSION,
+  A2UI_ENVELOPE_VERSION,
+  A2UI_BASIC_CATALOG_ID,
+  A2UI_MESSAGE_TYPES,
+  A2UI_FRAME_MAX_BYTES,
+  a2uiGateSurfaceId,
+  a2uiSerialisedBytes,
+  readA2UiFrame,
+} from "./a2ui-messages";

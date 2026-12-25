@@ -42,7 +42,7 @@ export default async function WorkspaceSettingsPage() {
                 avatar: {
                   base: "h-5 w-5 rounded-chip",
                   image: "rounded-chip",
-                  fallback: "rounded-chip text-[10px]",
+                  fallback: "rounded-chip text-badge-xs",
                 },
               },
               content: {

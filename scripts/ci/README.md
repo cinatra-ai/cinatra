@@ -90,7 +90,7 @@ The eight arms (each a standalone script under `scripts/ci/works-after/`):
 | --- | --- | --- |
 | `redis` | enqueue → worker runs → completion (3-way: state + returned nonce + worker-written key), via `bullmq` + `ioredis` (the repo deps) | `REDIS_TAG` |
 | `postgres` | data survives a documented `pg_dump`/`pg_restore` into a NEW PGDATA volume; the bare same-mount tag bump REFUSES to start (negative). Also runs `upgrade-proof.sh` when `PREV_IMAGE` is set | `PG_FROM_TAG`, `PG_TO_TAG` |
-| `nango` | a synthetic connection round-trips byte-equal through the records-DB store + the `@nangohq/node` API contract (create integration → import connection → `setMetadata` → `getConnection`). Hermetic, no egress; the AES-GCM credential envelope is out of scope for the secret-free arm | `NANGO_SERVER_IMAGE` |
+| `nango` | a synthetic connection round-trips byte-equal through the records-DB store + the `@nangohq/node` API contract (create integration → import connection → `setMetadata` → `getConnection`), with the client taken from the Nango connector's installed dependencies. Hermetic, no egress; the AES-GCM credential envelope is out of scope for the secret-free arm | `NANGO_SERVER_IMAGE` |
 | `graphiti` | object projection → store → search round-trip through `graphiti-client.ts`. **Needs a real `OPENAI_API_KEY`** (graphiti does LLM extraction before the Neo4j write, and the image doesn't honor a custom LLM base-URL) — so it is NOT secret-free: it runs in the major lane / `workflow_dispatch` with a key, and SKIPs otherwise | `NEO4J_TAG`, `GRAPHITI_IMAGE`, `OPENAI_API_KEY` |
 | `wayflow` | agent execution over A2A (`message/send` → `completed` task, nonce surfaced) using a committed no-LLM echo-flow fixture, building `docker/wayflow` at candidate pins. (The candidate wayflow runtime is blocking-only — its A2A server does not implement `message/stream`; the SSE streaming surface is a node/stack-layer concern proven by full CI, not this docker arm) | `PYTHON_TAG`, `WAYFLOWCORE_VERSION`, `PYAGENTSPEC_VERSION` |
 | `verdaccio` | publish → install round-trip (mint a throwaway user via the repo's `createNpmUser`, publish `@works-after/proof`, install it back, assert the sentinel), with the real immutability `config.yaml` mounted | `VERDACCIO_TAG` |
@@ -187,9 +187,13 @@ A job whose `runs-on` reads a runner class variable (`vars.CI_RUNNER_<CLASS>`)
 other than the gate, end-to-end, heavy and pool classes (`GATE`, `E2E`,
 `HEAVY`, `POOL`) runs for every event that is not a pull request, and for pull
 requests from branches of this repository; a pull request from another
-repository skips it. Today these jobs are `pixel-diff` in
-`design-visual-verify.yml` (class `PIXEL`) and `build-and-smoke-worker` in
-`build-exec-images.yml` (class `SMOKE`). When a pull request from another
+repository skips it. Today the one such job is `build-and-smoke-worker` in
+`build-exec-images.yml` (class `SMOKE`). `pixel-diff` in
+`design-visual-verify.yml` carries the same condition but reads no class: it
+names the pinned GitHub-hosted image `ubuntu-26.04`, as the `refresh` job of
+`design-baselines-refresh.yml` does, which draws the committed goldens. Both
+lines change only together and with a re-draw on the new image
+(`__tests__/design-select-workflow.test.mjs`). When a pull request from another
 repository changes the design pages, `pixel-diff` is skipped and the design
 suite verdict reports the selected suite as not passed. The condition is
 written once in `runner-class-own-branches.mjs` and joined with the job's own
@@ -216,8 +220,11 @@ count.
   git-ignored in-tree `extensions/` (CI runs `--pinned`).
 - `upgrade-proof.sh` — previous-release → current-checkout operator upgrade proof.
 - `prod-boot-e2e.sh` — production image cold-boot smoke.
-- `prune-extensions-to-required.mjs`, `extension-pin-divergence-report.mjs`,
-  `assert-generated-maps-omit.mjs` — extension-universe maintenance helpers.
+- `prune-extensions-to-required.mjs`, `assert-generated-maps-omit.mjs` —
+  extension-universe maintenance helpers.
+- `extension-pin-divergence-report.mjs` — reports which extension pins differ
+  from their repository's head. With `--pins-on-main` it is a gate: it fails
+  when a pinned commit is not on its repository's `main` (cinatra#4905).
 - `uat-diagnostics.sh` — WP/Drupal UAT runtime diagnostics (cinatra#2131): the
   periodic memory/swap/top-RSS sampler, the per-service
   `docker compose logs --tail=500` capture on the failure path, and the

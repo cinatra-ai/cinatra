@@ -2,10 +2,10 @@
  * cinatra#3035 — `_shape` on `objects_save` is a CLOSED discriminator.
  *
  * The blog pipeline's two `_shape` opt-ins are retired. A body that still
- * carries one of them (or any other value but the campaigns context shape)
+ * carries one of them (or any other value: no shape is left, cinatra#4513)
  * must be refused before the save: it must not fall through with its own
  * `typeHint` and `rawData` into `objects_save`. A body without `_shape` keeps
- * passing through unchanged, and the campaigns shape keeps being shaped.
+ * passing through unchanged.
  *
  * Drives the real route; the run store, the bridge auth, the run binding, the
  * actor builder and the primitive handlers are test doubles. The objects_save
@@ -112,7 +112,7 @@ afterAll(() => {
   vi.resetModules();
 });
 
-describe("cinatra#3035 — objects_save refuses every `_shape` but the campaigns context", () => {
+describe("cinatra#3035 — objects_save refuses every `_shape`", () => {
   for (const [label, shape] of RETIRED_SHAPES) {
     it(`refuses ${label} when it carries its own typeHint and rawData`, async () => {
       const res = await POST(
@@ -135,8 +135,8 @@ describe("cinatra#3035 — objects_save refuses every `_shape` but the campaigns
     });
   }
 
-  it("refuses an unknown and an empty `_shape` alike", async () => {
-    for (const shape of ["anything_else", "", null]) {
+  it("refuses an unknown, the retired campaigns and an empty `_shape` alike", async () => {
+    for (const shape of ["anything_else", ["email", "outreach", "context", "setup"].join("_"), "", null]) {
       const res = await POST(req({ _shape: shape, typeHint: "x", rawData: {} }));
       expect(res.status).toBe(400);
     }
@@ -152,31 +152,14 @@ describe("cinatra#3035 — objects_save refuses every `_shape` but the campaigns
     expect(arg.input).toEqual(input);
   });
 
-  it("still shapes the campaigns context shape", async () => {
-    const res = await POST(
-      req({
-        _shape: "email_outreach_context_setup",
-        setupJson: JSON.stringify({
-          offeringCompanyWebsite: "https://www.example.com/x",
-          callToAction: "Book a call",
-          senderName: "Ada",
-        }),
-        cinatra_agent_run_id: RUN.id,
-      }),
-    );
+  // cinatra#6285: a save only if absent stays one on its way to the tool.
+  // The passthrough already hands the input on unchanged, so this pins it.
+  // red-first-pin: passes `ifAbsent: true` through to the save
+  it("passes `ifAbsent: true` through to the save", async () => {
+    const input = { typeHint: "@cinatra-ai/campaigns:context", rawData: { name: "Plain" }, ifAbsent: true };
+    const res = await POST(req(input));
     expect(res.status).toBe(200);
-    expect(h.objectsSave).toHaveBeenCalledTimes(1);
-    const arg = h.objectsSave.mock.calls[0]![0] as {
-      input: { typeHint: string; rawData: Record<string, unknown> };
-    };
-    expect(arg.input.typeHint).toBe("@cinatra-ai/campaigns:context");
-    expect(arg.input.rawData).toMatchObject({
-      cinatra_agent_run_id: RUN.id,
-      name: "Outreach — Example",
-      senderName: "Ada",
-      callToAction: "Book a call",
-      offeringCompanyWebsite: "https://www.example.com/x",
-    });
-    expect(arg.input).not.toHaveProperty("_shape");
+    const arg = h.objectsSave.mock.calls[0]![0] as { input: unknown };
+    expect(arg.input).toEqual(input);
   });
 });

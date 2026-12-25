@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import * as pacoteModule from "pacote";
 import * as semver from "semver";
-import { createRedactingPacote, registryScopedAuthOptions } from "./registry-auth";
+import { createRedactingPacote, pickSha512Sri, registryScopedAuthOptions } from "./registry-auth";
 import type {
   AgentPackageDetail,
   AgentPackageOrigin,
@@ -56,12 +56,12 @@ export type ExtractedAgentPackage = {
   /** Raw parsed package.json — packages/agents re-validates via agentPackageManifestSchema. */
   manifest: unknown;
   /**
-   * Raw parsed agent payload. Resolved from `cinatra/oas.json` (the format every
-   * published `@cinatra-ai/*-agent` package ships — an OAS Flow document), with a
-   * back-compat fallback to a root `agent.json` for legacy packages. `null` when a
-   * package carries neither (a manifest-only extension): callers that need the
-   * payload re-validate via agentPackagePayloadSchema, while the read-only detail
-   * path degrades to manifest-only rather than 500ing. See
+   * Raw parsed agent definition, read from `cinatra/oas.json` only (the format
+   * every published `@cinatra-ai/*-agent` package ships — an OAS Flow document).
+   * `null` when a package carries no `cinatra/oas.json` and no root `agent.json`
+   * (a manifest-only extension): the read-only detail path degrades to
+   * manifest-only rather than 500ing. A package with a root `agent.json` and no
+   * `cinatra/oas.json` is refused with an error naming `cinatra/oas.json`. See
    * `readAgentPayloadFromExtractedPackage`.
    */
   payload: unknown;
@@ -70,9 +70,91 @@ export type ExtractedAgentPackage = {
 };
 
 type RegistryPackument = {
-  versions?: Record<string, { deprecated?: string }>;
+  versions?: Record<string, { deprecated?: string; dist?: { integrity?: unknown } }>;
   "dist-tags"?: Record<string, string>;
+  /** Full-metadata publish times, keyed by version. */
+  time?: Record<string, string>;
 };
+
+// ---------------------------------------------------------------------------
+// cinatra#6332 — which versions a registry LISTING shows and a version
+// RESOLUTION (a range, or a package named without a version) may take.
+//
+// The host registers one admission (`setRegistryVersionAdmission`): for a
+// registry it answers null (every version) or a predicate over one version.
+// The host's answer for its own local registry admits a version of the
+// instance's own scope only when the instance recorded publishing exactly
+// those bytes (the trust record its installers check), so an agent proposal
+// that is not approved yet, or was rejected, is never listed, swept to a
+// catalog, or picked by a range. Everything that lists or resolves over the
+// registry goes through `admittedVersionsOf` below. Without a registration
+// (this package alone, a test) every version is admitted, as before.
+// ---------------------------------------------------------------------------
+export type RegistryVersionAdmission = (version: {
+  packageName: string;
+  version: string;
+  integrity: string | null;
+}) => Promise<boolean>;
+let registryVersionAdmission: ((registryUrl: string) => Promise<RegistryVersionAdmission | null>) | null = null;
+
+/** Register (or clear, with null) the host's version admission. */
+export function setRegistryVersionAdmission(
+  admission: ((registryUrl: string) => Promise<RegistryVersionAdmission | null>) | null,
+): void {
+  registryVersionAdmission = admission;
+}
+
+/**
+ * How a read gets the host's admission for a registry. The host reads the
+ * rule's configuration (the instance identity and its registry setting) each
+ * time it is asked, so a listing asks ONCE (cinatra#6400): the first call asks,
+ * every later call of the same listing takes that answer. Any other read makes
+ * its own lookup.
+ */
+type AdmissionLookup = () => Promise<RegistryVersionAdmission | null>;
+
+function admissionLookupFor(registryUrl: string): AdmissionLookup {
+  let answer: Promise<RegistryVersionAdmission | null> | undefined;
+  return () => {
+    answer ??= registryVersionAdmission ? registryVersionAdmission(registryUrl) : Promise.resolve(null);
+    return answer;
+  };
+}
+
+/** The versions of `packument` a listing may show and a resolution may take. */
+async function admittedVersionsOf(
+  packageName: string,
+  packument: RegistryPackument,
+  config: VerdaccioConfig,
+  lookup: AdmissionLookup = admissionLookupFor(config.registryUrl),
+): Promise<string[]> {
+  const versions = Object.keys(packument.versions ?? {});
+  const admits = await lookup();
+  if (!admits) return versions;
+  const admitted: string[] = [];
+  for (const version of versions) {
+    const integrity = packument.versions?.[version]?.dist?.integrity;
+    if (await admits({ packageName, version, integrity: typeof integrity === "string" ? integrity : null })) {
+      admitted.push(version);
+    }
+  }
+  return admitted;
+}
+
+/** The version a package named without one resolves to: `latest` when it is
+ *  admitted, else the highest admitted version; undefined when none is. */
+async function admittedDefaultVersion(
+  packageName: string,
+  packument: RegistryPackument,
+  config: VerdaccioConfig,
+  lookup?: AdmissionLookup,
+): Promise<string | undefined> {
+  const keys = await admittedVersionsOf(packageName, packument, config, lookup);
+  const latest = packument["dist-tags"]?.latest;
+  if (latest && keys.includes(latest)) return latest;
+  const semverSorted = keys.filter((v) => semver.valid(v)).sort(semver.rcompare);
+  return semverSorted[0] ?? keys.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+}
 
 function ensureTrailingSlash(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
@@ -192,15 +274,14 @@ function toSummary(
   manifest: unknown,
   payload: unknown,
   deprecated: boolean,
+  publishedAt: string,
 ): AgentPackageSummary {
   const packageName = getField<string>(manifest, "name") ?? "";
   const packageVersion = getField<string>(manifest, "version") ?? "";
   const title = getField<string>(payload, "title") ?? packageName;
   const description = getField<string | null>(payload, "description") ?? null;
-  const changelog = getField<string | null>(payload, "changelog") ?? null;
   const publish = getField<Record<string, unknown>>(payload, "publish") ?? {};
   const template = getField<Record<string, unknown>>(payload, "template") ?? {};
-  const publishedAt = getField<string>(payload, "publishedAt") ?? "";
   const riskLevel =
     (publish.riskLevel as AgentPackageSummary["riskLevel"] | undefined) ?? "low";
   const hasApprovalGates = Boolean(publish.hasApprovalGates);
@@ -225,6 +306,11 @@ function toSummary(
 
   // Read kind from the optional cinatra manifest block.
   const cinatraBlock = getField<Record<string, unknown>>(manifest, "cinatra") ?? {};
+  // The release note the publisher supplied rides in the manifest's cinatra
+  // block (a published tarball ships no root agent.json to carry it).
+  const changelogRaw = cinatraBlock.changelog;
+  const changelog =
+    typeof changelogRaw === "string" && changelogRaw.trim() ? changelogRaw.trim() : null;
   const kindRaw = cinatraBlock.kind;
   // Workflow is included so registry-driven discovery matches deriveTypeId
   // and handler bootstrap.
@@ -255,10 +341,10 @@ function toSummary(
     author,
     kind,
     // origin lives on the package.json's `cinatra` block (the same source
-    // `cinatraBlock` is read from above for `kind`), NOT on the agent.json
+    // `cinatraBlock` is read from above for `kind`), NOT on the OAS
     // `payload` — those are different documents. Passing `payload` here
-    // would return null for every package because agent.json doesn't carry
-    // origin metadata.
+    // would return null for every package because the OAS document doesn't
+    // carry origin metadata.
     origin: extractOriginFromCinatraPayload(cinatraBlock, packageName),
   };
 }
@@ -302,18 +388,22 @@ async function registryJson<T>(
  * `readReadmeFromExtractedPackage`) so the payload-path resolution is unit
  * testable without a live registry.
  *
- * Resolution order:
- *   1. `cinatra/oas.json` — the format EVERY published `@cinatra-ai/*-agent`
- *      package ships (an OAS Flow document). This is the canonical payload the
- *      materializer requires (see materialize-agent-package.ts), so the
- *      registry extractor must read it from the same place.
- *   2. `agent.json` (root) — legacy fallback for any pre-OAS package that still
- *      ships a flat structured payload.
- *   3. `null` — neither file present (a manifest-only extension). Returning
- *      `null` rather than throwing ENOENT lets the read-only detail path render
- *      manifest-only instead of 500ing; the install path (which needs a payload)
- *      surfaces its own typed error when it re-validates via
- *      agentPackagePayloadSchema.
+ * Reads `cinatra/oas.json` ONLY — the format EVERY published
+ * `@cinatra-ai/*-agent` package ships (an OAS Flow document). This is the
+ * canonical definition the materializer requires (see
+ * materialize-agent-package.ts), so the registry extractor reads it from the
+ * same place.
+ *
+ *   - `cinatra/oas.json` present → its parsed content.
+ *   - absent, and a root `agent.json` present → THROWS an error naming
+ *     `cinatra/oas.json`. A root `agent.json` is not read: an install of such a
+ *     package is refused anyway (buildAgentTemplateInstallSeed and the
+ *     materializer both require `cinatra/oas.json`), so the reader says so
+ *     instead of returning a payload the installer cannot use.
+ *   - neither present → `null` (a manifest-only extension). Returning `null`
+ *     rather than throwing ENOENT lets the read-only detail path render
+ *     manifest-only instead of 500ing; the install path (which needs the OAS
+ *     document) surfaces its own error when it compiles it.
  *
  * A JSON parse error on a present file IS thrown — a corrupt payload is a real
  * fault, not a "missing payload" degrade case.
@@ -321,31 +411,35 @@ async function registryJson<T>(
 export async function readAgentPayloadFromExtractedPackage(
   tempDir: string,
 ): Promise<unknown> {
-  // Ordered candidate paths; first one that exists wins.
-  const candidates = [
-    path.join(tempDir, "cinatra", "oas.json"),
-    path.join(tempDir, "agent.json"),
-  ];
-  for (const candidate of candidates) {
-    let raw: string;
-    try {
-      raw = await readFile(candidate, "utf8");
-    } catch (error: unknown) {
-      // ENOENT is the expected "this candidate is not the one" case — try next.
-      const code = (error as { code?: string } | undefined)?.code;
-      if (code === "ENOENT") continue;
-      throw error;
+  let raw: string;
+  try {
+    raw = await readFile(path.join(tempDir, "cinatra", "oas.json"), "utf8");
+  } catch (error: unknown) {
+    // ENOENT is the expected "this package has no OAS document" case.
+    const code = (error as { code?: string } | undefined)?.code;
+    if (code !== "ENOENT") throw error;
+    const hasRootAgentJson = await access(path.join(tempDir, "agent.json"))
+      .then(() => true)
+      .catch(() => false);
+    if (hasRootAgentJson) {
+      throw new Error(
+        "This agent package has a root agent.json and no cinatra/oas.json. " +
+          "An agent's definition is cinatra/oas.json; a root agent.json is not read. " +
+          "Republish the package with its definition at cinatra/oas.json.",
+      );
     }
-    // Present-but-unparseable is a real fault — surface it.
-    return JSON.parse(raw);
+    return null;
   }
-  return null;
+  // Present-but-unparseable is a real fault — surface it.
+  return JSON.parse(raw);
 }
 
 export async function extractAgentPackage(
   input: {
     packageName: string;
     packageVersion?: string;
+    /** cinatra#6362: the sha512 SRI the bytes must match; absent → the registry's own. */
+    expectedIntegrity?: string;
   },
   config?: VerdaccioConfig,
 ): Promise<ExtractedAgentPackage> {
@@ -356,7 +450,7 @@ export async function extractAgentPackage(
     await pacote.extract(
       packageSpec(input.packageName, input.packageVersion),
       tempDir,
-      pacoteOptions(resolvedConfig),
+      pacoteOptions(resolvedConfig, input.expectedIntegrity ? { integrity: input.expectedIntegrity } : {}),
     );
 
     const [manifestRaw, payload] = await Promise.all([
@@ -370,8 +464,7 @@ export async function extractAgentPackage(
     // Raw parse — agent-specific validation stays in packages/agents
     // (install-from-package.ts re-applies agentPackageManifestSchema /
     // agentPackagePayloadSchema). `payload` is the OAS Flow document from
-    // `cinatra/oas.json` (or a legacy root `agent.json`), or `null` when the
-    // package ships neither.
+    // `cinatra/oas.json`, or `null` when the package ships no definition file.
     const manifest = JSON.parse(manifestRaw);
     const packageName =
       (getField<string>(manifest, "name") as string | undefined) ?? input.packageName;
@@ -399,8 +492,8 @@ export async function cleanupExtractedAgentPackage(tempDir: string): Promise<voi
 /**
  * Kind-agnostic extractor.
  *
- * `extractAgentPackage` above resolves an agent payload (`cinatra/oas.json`,
- * legacy `agent.json` fallback) — `null` when neither is present, so it no
+ * `extractAgentPackage` above resolves an agent payload (`cinatra/oas.json`
+ * only) — `null` when it is absent, so it no
  * longer throws ENOENT on a payload-less tarball. It still surfaces a
  * payload-shaped result, which is wrong for `kind:"skill"`, `kind:"connector"`,
  * or `kind:"artifact"` packages. This sibling extractor reads ONLY `package.json` and
@@ -570,18 +663,6 @@ export async function resolveExtensionDistIntegrity(
 }
 
 /**
- * Pick the `sha512-<base64>` SRI token from a (possibly multi-hash, space-
- * separated) SRI string. sha512 is the model-B trust root, so the integrity
- * returned to the installer is always the sha512 token (never sha256).
- */
-function pickSha512Sri(sri: string): string | undefined {
-  for (const part of sri.trim().split(/\s+/)) {
-    if (/^sha512-.+/.test(part)) return part;
-  }
-  return undefined;
-}
-
-/**
  * Best-effort extraction of a sha256 hash (hex) from an SRI string that may carry
  * multiple space-separated hashes (e.g. `sha512-... sha256-...`). Returns the
  * sha256 in hex if present, else undefined. The sha512 stays authoritative.
@@ -631,7 +712,7 @@ export async function fetchExtensionTarballBytes(
 // Generic kind-agnostic README extractor
 //
 // The agent-shaped extractor above (`extractAgentPackage`) reads README as a
-// side effect of its agent.json read. That path only works for `kind:"agent"`
+// side effect of its cinatra/oas.json read. That path only works for `kind:"agent"`
 // packages. The marketplace catalog sync worker needs to surface READMEs for
 // every package kind (agent / skill / connector / artifact / workflow), so the
 // extractor below works against any tarball with a `package.json` and an
@@ -757,8 +838,12 @@ export async function getAgentPackage(
       packument.versions?.[extracted.packageVersion]?.deprecated,
     );
 
+    // The publish time is the registry's own record of the version (a published
+    // tarball ships no root agent.json to carry one).
+    const publishedAt = packument.time?.[extracted.packageVersion] ?? "";
+
     return {
-      ...toSummary(resolvedConfig, extracted.manifest, extracted.payload, deprecated),
+      ...toSummary(resolvedConfig, extracted.manifest, extracted.payload, deprecated, publishedAt),
       manifest: extracted.manifest,
       payload: extracted.payload,
       readme: extracted.readme,
@@ -903,8 +988,7 @@ export interface PublishedExtensionSummary {
   manifest: Record<string, unknown> | null;
 }
 
-export async function getPublishedExtensionSummary(
-  input: {
+type PublishedExtensionSummaryInput = {
     packageName: string;
     packageVersion?: string;
     /**
@@ -921,10 +1005,23 @@ export async function getPublishedExtensionSummary(
      * the abandoned sockets pile up across renders.
      */
     signal?: AbortSignal;
-  },
+};
+
+export async function getPublishedExtensionSummary(
+  input: PublishedExtensionSummaryInput,
   config?: VerdaccioConfig,
 ): Promise<PublishedExtensionSummary> {
   const resolvedConfig = ensureConfig(config, "getPublishedExtensionSummary");
+  return publishedExtensionSummaryWith(input, resolvedConfig, admissionLookupFor(resolvedConfig.registryUrl));
+}
+
+/** The body of `getPublishedExtensionSummary`, with the admission lookup of the
+ *  caller: a listing passes one lookup for all of its packages (cinatra#6400). */
+async function publishedExtensionSummaryWith(
+  input: PublishedExtensionSummaryInput,
+  resolvedConfig: VerdaccioConfig,
+  lookup: AdmissionLookup,
+): Promise<PublishedExtensionSummary> {
   const packument = (await pacote.packument(
     input.packageName,
     pacoteOptions(resolvedConfig, {
@@ -943,14 +1040,8 @@ export async function getPublishedExtensionSummary(
     }
     resolvedVersion = input.packageVersion;
   } else {
-    const keys = Object.keys(versions);
-    const semverSorted = keys
-      .filter((v) => semver.valid(v))
-      .sort(semver.rcompare);
-    resolvedVersion =
-      packument["dist-tags"]?.latest ??
-      semverSorted[0] ??
-      keys.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+    // cinatra#6332 — `latest` when it is admitted, else the highest admitted.
+    resolvedVersion = await admittedDefaultVersion(input.packageName, packument, resolvedConfig, lookup);
   }
   const manifest = resolvedVersion ? (versions[resolvedVersion] as Record<string, unknown> | undefined) : undefined;
   // Workflow kind is included in detection.
@@ -986,7 +1077,8 @@ export async function resolveMaxSatisfyingVersion(
     input.packageName,
     pacoteOptions(resolvedConfig, { fullMetadata: false }),
   )) as RegistryPackument;
-  const versions = Object.keys(packument.versions ?? {});
+  // cinatra#6332 — only admitted versions: a range never lands on an unapproved proposal.
+  const versions = await admittedVersionsOf(input.packageName, packument, resolvedConfig);
   return semver.maxSatisfying(versions, input.range, { includePrerelease: false });
 }
 
@@ -1203,6 +1295,8 @@ async function listExtensionPackagesWithin(
   // Chunks grow geometrically so that case costs a handful of extra round
   // trips, not a serialized per-package walk.
   const fetchTimeoutMs = options.fetchTimeoutMs;
+  // cinatra#6400 — the host's rule is asked once for the whole listing.
+  const admission = admissionLookupFor(resolvedConfig.registryUrl);
   const need = offset + limit;
   const visible: AgentPackageSummary[] = [];
   let cursor = 0;
@@ -1215,9 +1309,10 @@ async function listExtensionPackagesWithin(
     cursor += batch.length;
     const results = await settleWithinBudget(
       batch.map((packageName) =>
-        getPublishedExtensionSummary(
+        publishedExtensionSummaryWith(
           { packageName, ...(fetchTimeoutMs === undefined ? {} : { fetchTimeoutMs }), signal },
           resolvedConfig,
+          admission,
         ).then((summary) => ({ packageName, summary })),
       ),
       remainingBudgetMs(),
@@ -1228,6 +1323,8 @@ async function listExtensionPackagesWithin(
         unhydrated += 1;
         continue;
       }
+      // cinatra#6332 — a package with no admitted version is not listed.
+      if (result.value.summary.resolvedVersion === null) continue;
       const summary = toPackageSummary(
         result.value.packageName,
         result.value.summary,
@@ -1376,8 +1473,16 @@ export async function listAgentPackages(
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 20;
 
+  // cinatra#6332 — each package at its admitted default version; a package
+  // with none is not listed.
+  // cinatra#6400 — the host's rule is asked once for the whole listing.
+  const admission = admissionLookupFor(resolvedConfig.registryUrl);
   const results = await Promise.allSettled(
-    packageNames.map((packageName) => getAgentPackage({ packageName }, resolvedConfig)),
+    packageNames.map(async (packageName) => {
+      const { resolvedVersion } = await publishedExtensionSummaryWith({ packageName }, resolvedConfig, admission);
+      if (!resolvedVersion) throw new Error(`${packageName} has no listed version`);
+      return getAgentPackage({ packageName, packageVersion: resolvedVersion }, resolvedConfig);
+    }),
   );
   const items = results.flatMap((result) =>
     result.status === "fulfilled" ? [result.value] : [],

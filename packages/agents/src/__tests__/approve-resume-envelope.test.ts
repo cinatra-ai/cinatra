@@ -118,6 +118,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // Avoid pulling the full execution graph for downstream state handling.
 vi.mock("../execution", () => ({
   handleWayflowTaskState: vi.fn(async () => undefined),
+  handleResumedLegTaskState: vi.fn(async () => undefined),
 }));
 
 // cinatra#1939 wave 2: the wayflow resume mints the resuming-principal

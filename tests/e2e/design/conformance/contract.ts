@@ -19,9 +19,19 @@
  * coverage ratchet (allowlist.json, shrink-only) is the only escape hatch.
  */
 import { expect, request as playwrightRequest, test, type Locator, type Page } from "@playwright/test";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { RUN_ELIGIBILITY_AGENT, RUN_ELIGIBILITY_CONNECTOR, RUN_ELIGIBILITY_MISSING } from "../../../../src/app/design-fixtures/conformance/agent-run-eligibility-fixture-data";
 import { HYDRATION_TIMEOUT_MS } from "../../config/hydration";
 import { TOAST_DRIVER } from "./toast-driver";
+import { THEME_PACK_COOKIE } from "../../../../src/lib/mode";
+import {
+  createSurfaceMemory,
+  drawnSurfaces,
+  pageKey,
+  surfaceSkipReason,
+  type AwaitedSurface,
+} from "../../config/design-absent-surfaces";
 import { recurrenceSelectorsDriver } from "./scheduling-recurrence-driver";
 import { AGENT_ASSIGNMENT_SKILLS_DRIVER } from "./scope-assignment-skills-driver";
 import {
@@ -277,6 +287,12 @@ type StateAssert = (page: Page, root: Locator) => Promise<void>;
 export type SurfaceDriver = {
   /** Route the surface is mounted on for acceptance. */
   path: string;
+  /**
+   * Set by `awaitingMount`: true when this worker knows the surface is absent
+   * and not recorded as drawn, so the caller need not load `path`. The guard
+   * inside every assertion still skips the test, with the same reason.
+   */
+  knownAbsent?: (page: Page) => Promise<boolean>;
   root: (page: Page) => Locator;
   present: (page: Page, root: Locator) => Promise<void>;
   /**
@@ -457,6 +473,17 @@ function cardDriver(fixture: ConformanceCardFixture): SurfaceDriver {
         const compat = root.locator('[data-slot="extension-card-compat"]');
         await expect(compat).toHaveAttribute("data-compat-state", "incompatible");
         await expect(compat).toContainText("Incompatible");
+      };
+      break;
+    case "extension-listing-card-no-logo":
+      // §I.2 (cinatra#4517): the logo tile stays and shows the first letter of
+      // the name; no picture and no kind glyph stands in for the logo. The type
+      // is read by marketplace-card-declared-logo.spec.ts, in both themes.
+      driver.present = async (_page, root) => {
+        await expect(root.locator('[data-testid="extension-listing-card"]')).toBeVisible();
+        const tile = root.locator('[data-slot="extension-card-icon"]');
+        await expect(tile).toHaveText("P");
+        await expect(tile.locator("svg, img")).toHaveCount(0);
       };
       break;
   }
@@ -1118,9 +1145,33 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
                 buttons: [...element.querySelectorAll('button')].map((button) => button.textContent),
               };
             });
+            // The retro pack draws the modal of the retro stylesheet. The default
+            // pack draws the stock component, so its expectation is what the stock
+            // classes of src/components/ui/alert-dialog.tsx compute to on this page.
+            const pack = await page.evaluate(() => document.documentElement.dataset.theme ?? null);
+            const expectedDrawing = pack === "retro"
+              ? { radius: "8px", padding: "24px", gap: "16px", border: "1px", titleSize: "18px", titleWeight: "600", descriptionSize: "14px" }
+              : await page.evaluate((classes) => {
+                const probe = document.createElement("div");
+                probe.className = classes.content;
+                probe.style.visibility = "hidden";
+                const probeTitle = document.createElement("div");
+                probeTitle.className = classes.title;
+                const probeDescription = document.createElement("p");
+                probeDescription.className = classes.description;
+                probe.append(probeTitle, probeDescription);
+                document.body.append(probe);
+                const style = getComputedStyle(probe);
+                const reading = {
+                  radius: style.borderRadius, padding: style.padding, gap: style.gap, border: style.borderTopWidth,
+                  titleSize: getComputedStyle(probeTitle).fontSize, titleWeight: getComputedStyle(probeTitle).fontWeight,
+                  descriptionSize: getComputedStyle(probeDescription).fontSize,
+                };
+                probe.remove();
+                return reading;
+              }, stockAlertDialogClasses());
             expect(modalDrawing).toMatchObject({
-              radius: "8px", padding: "24px", gap: "16px", border: "1px",
-              titleSize: "18px", titleWeight: "600", descriptionSize: "14px",
+              ...expectedDrawing,
               title: "Stop this recurring schedule?",
               description: "No further runs will start from it. The runs it has already started are not affected, and this run is not changed. The schedule stays here, and you will not be able to change it afterwards.",
               buttons: ["Keep schedule", "Cancel schedule"],
@@ -1136,7 +1187,24 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
               context.fillRect(0, 0, 1, 1);
               return { top: style.top, background: Array.from(context.getImageData(0, 0, 1, 1).data) };
             });
-            expect(overlayDrawing).toEqual({ top: "64px", background: [0, 0, 0, 128] });
+            // The retro stylesheet sets the 50% dim; the default pack keeps the
+            // stock overlay's own ground, read from its class list.
+            const expectedOverlay = pack === "retro"
+              ? [0, 0, 0, 128]
+              : await page.evaluate((overlayClasses) => {
+                const probe = document.createElement("div");
+                probe.className = overlayClasses;
+                probe.style.visibility = "hidden";
+                document.body.append(probe);
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = 1;
+                const context = canvas.getContext("2d")!;
+                context.fillStyle = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                context.fillRect(0, 0, 1, 1);
+                return Array.from(context.getImageData(0, 0, 1, 1).data);
+              }, stockAlertDialogClasses().overlay);
+            expect(overlayDrawing).toEqual({ top: "64px", background: expectedOverlay });
             await expect(card.locator('[data-conformance-id="schedule-cancel-confirm"]')).toHaveCount(0);
             await expect(page.locator('[data-slot="alert-dialog-overlay"]')).toBeVisible();
             await dialog.getByRole("button", { name: "Keep schedule" }).click();
@@ -2615,6 +2683,21 @@ const HARNESS_ANCHOR_SURFACE_ID = "status-pills";
  */
 const AWAITING_MOUNT_SETTLE_MS = 5_000;
 
+/** What this worker has seen of the awaited surfaces (tests/e2e/config/design-absent-surfaces.ts). */
+const awaitedSurfaces = createSurfaceMemory();
+
+/** The harness route's own source files, its tests left out. */
+const HARNESS_SOURCE_DIR = path.join(__dirname, "../../../../src/app/design-fixtures");
+const HARNESS_SOURCES = readdirSync(HARNESS_SOURCE_DIR, { recursive: true, encoding: "utf8" })
+  .filter((file) => file.endsWith(".tsx") && !file.includes("__tests__"))
+  .map((file) => readFileSync(path.join(HARNESS_SOURCE_DIR, file), "utf8"));
+
+/** An awaited surface the contract records, or the harness source writes, is drawn: its absence fails. */
+const DRAWN_SURFACES = drawnSurfaces(
+  JSON.parse(readFileSync(path.join(__dirname, "testid-contract.json"), "utf8")),
+  HARNESS_SOURCES,
+);
+
 function awaitingMount(
   surfaceId: string,
   driver: SurfaceDriver,
@@ -2626,25 +2709,36 @@ function awaitingMount(
    */
   reason: string = AWAITING_PER_SCOPE_SURFACES,
 ): SurfaceDriver {
+  const awaitedOn = async (page: Page): Promise<AwaitedSurface> => {
+    const cookies = await page.context().cookies();
+    const pack = cookies.find((cookie) => cookie.name === THEME_PACK_COOKIE)?.value ?? "";
+    return { page: pageKey(pack, driver.path), id: surfaceId, drawn: DRAWN_SURFACES.has(surfaceId) };
+  };
   const guard = async (page: Page): Promise<void> => {
-    await expect(
-      page.locator(`[data-surface-id="${HARNESS_ANCHOR_SURFACE_ID}"]`).first(),
-      `the conformance harness itself did not render — this is a real failure, never a surface whose mount has not landed yet`,
-    ).toBeAttached({ timeout: AWAITING_MOUNT_SETTLE_MS });
-
-    let mounted = true;
-    try {
-      await page
-        .locator(`[data-surface-id="${surfaceId}"]`)
-        .first()
-        .waitFor({ state: "attached", timeout: AWAITING_MOUNT_SETTLE_MS });
-    } catch {
-      mounted = false;
-    }
-    test.skip(!mounted, `${surfaceId}: ${reason}`);
+    const mounted = await awaitedSurfaces.lookFor(await awaitedOn(page), {
+      reload: async () => {
+        await page.goto(driver.path, { waitUntil: "domcontentloaded" });
+      },
+      anchor: () =>
+        expect(
+          page.locator(`[data-surface-id="${HARNESS_ANCHOR_SURFACE_ID}"]`).first(),
+          `the conformance harness itself did not render — this is a real failure, never a surface whose mount has not landed yet`,
+        ).toBeAttached({ timeout: AWAITING_MOUNT_SETTLE_MS }),
+      surface: () =>
+        page
+          .locator(`[data-surface-id="${surfaceId}"]`)
+          .first()
+          .waitFor({ state: "attached", timeout: AWAITING_MOUNT_SETTLE_MS }),
+      shown: () =>
+        page
+          .locator("[data-surface-id]")
+          .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-surface-id") ?? "")),
+    });
+    test.skip(!mounted, surfaceSkipReason(surfaceId, reason));
   };
   return {
     ...driver,
+    knownAbsent: async (page) => awaitedSurfaces.isAbsent(await awaitedOn(page)),
     present: async (page, root) => {
       await guard(page);
       await driver.present(page, root);
@@ -4564,6 +4658,26 @@ function boundSelect(
   };
 }
 
+/**
+ * The class lists of the stock AlertDialog (overlay, content, title, description), read
+ * from the component source, so the default pack's expectation follows the
+ * stock component and is never a restated number.
+ */
+function stockAlertDialogClasses(): { overlay: string; content: string; title: string; description: string } {
+  const source = readFileSync(path.join(__dirname, "../../../../src/components/ui/alert-dialog.tsx"), "utf8");
+  const classesOf = (slot: string) => {
+    const match = source.match(new RegExp(`data-slot="${slot}"[\\s\\S]*?cn\\(\\s*"([^"]+)"`));
+    if (!match) throw new Error(`src/components/ui/alert-dialog.tsx: no class list for ${slot}`);
+    return match[1];
+  };
+  return {
+    overlay: classesOf("alert-dialog-overlay"),
+    content: classesOf("alert-dialog-content"),
+    title: classesOf("alert-dialog-title"),
+    description: classesOf("alert-dialog-description"),
+  };
+}
+
 const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
   path: HARNESS_PATH,
   root: (page) =>
@@ -4608,13 +4722,18 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         node.style[property] = value; document.body.append(node);
         const result = getComputedStyle(node)[property]; node.remove(); return result;
       };
+      // The faces belong to the pack the page opens in (packages/design/src/fonts.css):
+      // the default pack draws Geist for headings and text, the retro pack draws
+      // Archivo headings over Inter text. The expectation names the face of the
+      // page's own pack, so the default pack never expects a retro face.
+      const retro = document.documentElement.dataset.theme === "retro";
       const sections = [...body.querySelectorAll('[data-testid="help-section"]')].map((section) => {
         const heading = section.querySelector("h3")!;
         const paragraph = section.querySelector("p")!;
         const h = getComputedStyle(heading), p = getComputedStyle(paragraph);
         return { heading: { size: h.fontSize, line: h.lineHeight, weight: h.fontWeight, family: h.fontFamily.split(",")[0], color: h.color }, paragraph: { size: p.fontSize, line: p.lineHeight, family: p.fontFamily.split(",")[0], color: p.color, margin: p.margin }, gap: paragraph.getBoundingClientRect().top - heading.getBoundingClientRect().bottom };
       });
-      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted)"), headingFamily: resolve("fontFamily", "var(--font-archivo)").split(",")[0], bodyFamily: resolve("fontFamily", "var(--font-inter)").split(",")[0] };
+      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", retro ? "var(--font-archivo)" : "var(--font-geist)").split(",")[0], bodyFamily: resolve("fontFamily", retro ? "var(--font-inter)" : "var(--font-geist)").split(",")[0] };
     });
     expect(readings.maxWidth).toBe("576px");
     expect(readings.width).toBeCloseTo(Math.min(576, readings.rowWidth), 0);
@@ -5906,10 +6025,10 @@ const CHAT_COMPOSER_PRIMARY_DRIVER: SurfaceDriver = {
     const field = root.locator('[data-conformance-id="chat-composer-primary"]');
     await expect(field).toBeVisible();
     // §I: the chat box is the one primary input, and a card's subordinate note
-    // field can never read as its peer. The heavier edge is what draws that
-    // difference, and the shipped field takes it from its own `primary`
-    // declaration.
-    await expect(field).toHaveClass(/border-line-strong/);
+    // field can never read as its peer. The fill of the field primitive is what
+    // draws that difference, and the shipped field takes it from its own
+    // `primary` declaration.
+    await expect(field).toHaveClass(/(^| )bg-input\/50( |$)/);
     // It is an input, not a picture of one.
     await expect(field.locator("[contenteditable]")).toBeVisible();
   },

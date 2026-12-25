@@ -51,7 +51,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { fieldRendererRegistry } from "../field-renderer-registry";
+import { fieldRendererRegistry, noteFieldRendererBindingKinds } from "../field-renderer-registry";
+import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { ensureOrCheckRunNameAction } from "../run-name-actions";
 import { RunPageChrome } from "../run-page-chrome";
@@ -170,9 +171,10 @@ vi.mock("../use-ag-ui-run-stream", () => ({
 const CONTROL_LESS_RENDERER_ID = "@cinatra-test/pack-agent:cta-like";
 /** The same, reached on a gate the panel classifies as MID-RUN (`:output`). */
 const MID_RUN_RENDERER_ID = "@cinatra-test/pack-agent:output";
-/** The same, on a GROUPED-SETUP gate (`:setup-form`) — it draws its own one
- *  submit for the whole form, and the product must add nothing beside it. */
-const GROUPED_SETUP_RENDERER_ID = "@cinatra-test/pack-agent:setup-form";
+/** The same, on a GROUPED-SETUP gate — it draws its own one submit for the
+ *  whole form, and the product must add nothing beside it. Its binding declares
+ *  the setup form; its id does not end in `:setup-form` (cinatra#5445). */
+const GROUPED_SETUP_RENDERER_ID = "@example-org/pack-agent:intake";
 
 function ControlLessRenderer({ fieldName, value, onChange }: FieldRendererProps) {
   const current = typeof value === "string" ? value : "";
@@ -399,6 +401,7 @@ beforeEach(() => {
   });
   fieldRendererRegistry.register({
     id: MID_RUN_RENDERER_ID,
+    a2uiTranslator: "drafts-output",
     priority: 100,
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === MID_RUN_RENDERER_ID,
@@ -418,6 +421,8 @@ beforeEach(() => {
       (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_SETUP_RENDERER_ID,
     renderer: GroupedFormRenderer,
   });
+  // Its binding declares the setup form kind, as a runtime agent's does (cinatra#5445).
+  noteFieldRendererBindingKinds([{ id: GROUPED_SETUP_RENDERER_ID, kind: "wayflow-setup-form" }]);
 });
 
 afterEach(() => {
@@ -790,7 +795,11 @@ describe("OrchestratorStepperPanel — a setup field whose renderer draws no con
 const TICKING_RENDERER_ID = "@cinatra-test/pack-agent:ticking";
 /** The same, on a gate this panel classifies as mid-run (`:list-picker`). */
 const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent:list-picker";
-/** The email outreach agent's own account-scope binding: a mid-run list step. */
+/**
+ * The account-scope binding id the email outreach agent used before its list step became
+ * a declared choice (cinatra#3828): a mid-run list step by its suffix. No pinned pack
+ * ships it any more; an older version installed at runtime still declares it.
+ */
 const OUTREACH_LIST_PICKER_ID = "@cinatra-ai/email-outreach-agent:list-picker";
 
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
@@ -965,13 +974,16 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     });
   });
 
-  it("holds the email outreach agent's own mid-run list step and resumes it with every tick", async () => {
-    // THE REAL GATE: the outreach agent's account-scope step is a mid-run
-    // `:list-picker` gate under this binding id. The build declares the id
-    // (the host's list kind draws it today); the stand-in below takes its place
-    // the way an extension-shipped component does, which keeps its own send
-    // (`drawsOwnSubmit: true`, the map-first branch of the default renderers).
-    expect(fieldRendererRegistry.list().some((e) => e.id === OUTREACH_LIST_PICKER_ID)).toBe(true);
+  // red-first-expect: expected true to be false
+  it("holds a mid-run list step under the outreach agent's former list-picker id and resumes it with every tick", async () => {
+    // THE GATE: a `:list-picker` gate under this binding id is a mid-run list
+    // step by its suffix. No pinned pack declares the id any more (the outreach
+    // agent's list step is a declared choice); the stand-in below takes its
+    // place the way an extension-shipped component does, which keeps its own
+    // send (`drawsOwnSubmit: true`, the map-first branch of the default renderers).
+    expect(fieldRendererRegistry.list().some((e) => e.id === OUTREACH_LIST_PICKER_ID)).toBe(false);
+    expect(hasMidRunHitlBinding(OUTREACH_LIST_PICKER_ID)).toBe(false);
+    expect(classifyMidRunHitl(OUTREACH_LIST_PICKER_ID)).toBe(true);
     fieldRendererRegistry.register({
       id: OUTREACH_LIST_PICKER_ID,
       priority: 90,
@@ -1389,7 +1401,7 @@ function holdRunNameCheck(): () => Promise<void> {
 
 describe("OrchestratorStepperPanel — every send of a held gate sends nothing (cinatra#3562)", () => {
   const OWN_SUBMIT_ID = "@cinatra-test/pack-agent:own-submit";
-  const GROUPED_TICKING_ID = "@cinatra-test/pack-agent-ticking:setup-form";
+  const GROUPED_TICKING_ID = "@example-org/pack-agent-ticking:intake";
 
   beforeEach(() => {
     fieldRendererRegistry.register({
@@ -1407,6 +1419,8 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
         (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_TICKING_ID,
       renderer: OwnSubmitRenderer,
     });
+    // Its binding declares the setup form kind (cinatra#5445).
+    noteFieldRendererBindingKinds([{ id: GROUPED_TICKING_ID, kind: "wayflow-setup-form" }]);
     for (const id of [TICKING_RENDERER_ID, MID_RUN_TICKING_RENDERER_ID]) {
       fieldRendererRegistry.register({
         id,
@@ -1570,6 +1584,59 @@ function registerAs(id: string, renderer: (props: FieldRendererProps) => React.R
     renderer,
   });
 }
+
+// ---------------------------------------------------------------------------
+// cinatra#5700 — the note a setup form's own submit sends names no field.
+// ---------------------------------------------------------------------------
+describe("OrchestratorStepperPanel — a setup form's approval note names no field (cinatra#5700)", () => {
+  const FORM_ID = "@example-org/noted-agent:intake";
+  let typed: Record<string, unknown> = {};
+
+  beforeEach(() => {
+    fieldRendererRegistry.register({
+      id: FORM_ID,
+      priority: 100,
+      condition: (_fieldName, schema) =>
+        (schema as { "x-renderer"?: unknown })["x-renderer"] === FORM_ID,
+      renderer: ({ onChange }: FieldRendererProps) => (
+        <Button type="button" onClick={() => void onChange(typed)}>
+          Send form
+        </Button>
+      ),
+    });
+    noteFieldRendererBindingKinds([{ id: FORM_ID, kind: "wayflow-setup-form" }]);
+  });
+
+  it.each([
+    ["other fields", { accountScope: "all", region: "eu" }],
+    [
+      "the three once-named fields",
+      { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" },
+    ],
+  ])("sends an empty note for a form with %s, its values beside it", async (_kind, values) => {
+    typed = values;
+    const view = await mountGate({
+      xRenderer: FORM_ID,
+      fieldName: "intake",
+      reviewTaskId: "wayflow-task-5700",
+      schema: {
+        type: "object",
+        properties: Object.fromEntries(Object.keys(values).map((name) => [name, { type: "string" }])),
+      },
+    });
+
+    fireEvent.click(await view.findByRole("button", { name: "Send form" }));
+    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
+    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(taskId).toBe("wayflow-task-5700");
+    expect(payload.approvalNote).toBe("{}");
+    expect(JSON.parse(payload.userResponse as string)).toEqual(values);
+    expect(payload).toMatchObject(values);
+  });
+});
 
 describe("OrchestratorStepperPanel — one gate's state and answer stay with that gate (cinatra#3562, fold 3)", () => {
   it("a gate whose parts join to another gate's `::` string gets its own renderer, draft and answer (MUST-FIX 1)", async () => {

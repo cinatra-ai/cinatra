@@ -59,16 +59,10 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
   listLlmProviderSurfaces: vi.fn(() => []),
 }));
 
-// The openai connection snapshot is re-sourced from the openai connector module
-// (the in-tree provider relocated — #1715). Returns a connection iff openai is
-// available.
-const openaiConnectionMock = vi.fn(async () => null as { apiKey: string } | null);
+// cinatra#5110 — resolution no longer loads any connector module by name. The
+// module loader stays mocked only so a test can prove it is never reached.
 vi.mock("@/lib/connector-modules.server", () => ({
-  loadConnectorModule: vi.fn(async (slug: string) =>
-    slug === "openai-connector"
-      ? { getConfiguredOpenAIConnection: openaiConnectionMock }
-      : null,
-  ),
+  loadConnectorModule: vi.fn(async () => null),
 }));
 
 vi.mock("@/lib/database", () => ({
@@ -95,6 +89,8 @@ vi.mock("@cinatra-ai/metric-usage-api", () => ({
 }));
 
 import { resolveConfiguredLlmRuntime } from "./index";
+import { loadConnectorModule } from "@/lib/connector-modules.server";
+import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 import {
   readDefaultLlmProviderFromDatabase,
   readLlmProviderFailoverPolicyFromDatabase,
@@ -113,7 +109,6 @@ function configure(opts: {
   availability.openai = Boolean(opts.openai);
   availability.gemini = Boolean(opts.gemini);
   availability.anthropic = Boolean(opts.anthropic);
-  openaiConnectionMock.mockResolvedValue(opts.openai ? { apiKey: "sk-openai" } : null);
 }
 
 beforeEach(() => {
@@ -128,7 +123,6 @@ describe("resolveConfiguredLlmRuntime — exact binding to the stored provider (
     configure({ dbDefault: "openai", openai: true, gemini: true, anthropic: true });
     expect(await resolveConfiguredLlmRuntime()).toEqual({
       provider: "openai",
-      connection: { apiKey: "sk-openai" },
       model: "openai-configured-default",
     });
   });
@@ -204,12 +198,11 @@ describe("resolveConfiguredLlmRuntime — the resolved-model seam (cinatra#2396)
     expect(runtime).toMatchObject({ provider: "gemini", model: "gemini-configured-default" });
   });
 
-  it("the openai variant carries the model ALONGSIDE its connection", async () => {
+  it("the openai runtime has the same shape as every other provider: provider and model, no connection", async () => {
     configure({ dbDefault: "openai", openai: true });
     const runtime = await resolveConfiguredLlmRuntime();
-    expect(runtime).toMatchObject({
+    expect(runtime).toEqual({
       provider: "openai",
-      connection: { apiKey: "sk-openai" },
       model: "openai-configured-default",
     });
   });
@@ -235,5 +228,50 @@ describe("resolveConfiguredLlmRuntime — explicit preferredProviders stays auth
       provider: "gemini",
       model: "gemini-configured-default",
     });
+  });
+});
+
+// cinatra#5110 — core no longer names the openai provider or its connector in
+// resolution: every provider takes the one generic path.
+describe("resolveConfiguredLlmRuntime — one generic path for every provider (cinatra#5110)", () => {
+  it("resolving openai loads no connector module by name", async () => {
+    configure({ dbDefault: "openai", openai: true });
+    await resolveConfiguredLlmRuntime();
+    expect(loadConnectorModule).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a connector that is present but not configured is skipped as before
+  it("a connector that is present but not configured is skipped as before", async () => {
+    configure({ dbDefault: "openai", failover: "ordered", gemini: true });
+    // The openai surface IS registered, but its createAdapter() answers null.
+    vi.mocked(getLlmProviderAdapterSurface).mockImplementation(((providerId: string) =>
+      providerId === "openai" || availability[providerId]
+        ? {
+            abiVersion: 1 as const,
+            providerId,
+            createAdapter: async () =>
+              providerId === "openai"
+                ? null
+                : { provider: providerId, defaultModel: `${providerId}-configured-default` },
+          }
+        : null) as never);
+    expect(await resolveConfiguredLlmRuntime()).toEqual({
+      provider: "gemini",
+      model: "gemini-configured-default",
+    });
+  });
+
+  // red-first-pin: a made-up provider id resolves through the generic path
+  it("a made-up provider id resolves through the generic path", async () => {
+    configure({ dbDefault: "openai" });
+    availability["acme-llm"] = true;
+    try {
+      expect(
+        await resolveConfiguredLlmRuntime({ preferredProviders: ["acme-llm" as never] }),
+      ).toEqual({ provider: "acme-llm", model: "acme-llm-configured-default" });
+      expect(loadConnectorModule).not.toHaveBeenCalled();
+    } finally {
+      delete availability["acme-llm"];
+    }
   });
 });

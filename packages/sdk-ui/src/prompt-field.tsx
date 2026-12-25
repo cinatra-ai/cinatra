@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Plus, Paperclip, ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
+import { Command, CommandItem, CommandList } from "./ui/command";
 import { Input } from "./ui/input";
 import {
   DropdownMenu,
@@ -16,9 +17,10 @@ import {
 } from "./ui/dropdown-menu";
 import { Label } from "./ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
-import { Switch } from "./ui/checkbox";
+import { overlayCollisionPadding } from "./lib/overlay-collision";
+import { Switch } from "./ui/switch";
 import { cn } from "./lib/utils";
-import { userAvatarAccent, userInitials } from "./lib/user-avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "./lib/user-avatar";
 import { LoadingSpinner } from "./loading-spinner";
 
 // ---------------------------------------------------------------------------
@@ -144,10 +146,11 @@ export type PromptFieldProps = {
 
   /**
    * §I INPUT HIERARCHY — OPT-IN. Draws this field as the conversation's ONE
-   * PRIMARY input: it keeps its box, its raised ground and its send affordance
-   * and takes the `line-strong` edge, so the primary input is the darker-edged
-   * one on the page and a card's subordinate note field can never read as its
-   * peer.
+   * PRIMARY input: the filled field primitive (the input fill, no visible edge
+   * at rest, the ring colour while the text box has the focus) with its send
+   * affordance. A card's subordinate note field gives the fill up, so it can
+   * never read as its peer. The retro pack draws this field on its own raised
+   * ground: `packages/design/src/retro.css`, slot `prompt-field-primary`.
    *
    * Opt-in, never a default. `PromptField` also backs the run panel's
    * field-assist input, which sits on a surface the §I drawing does not
@@ -362,7 +365,14 @@ function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remot
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent side="top" align="start" alignOffset={-8} sideOffset={12} className="w-56">
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        alignOffset={-8}
+        sideOffset={12}
+        collisionPadding={overlayCollisionPadding()}
+        className="w-56"
+      >
         <DropdownMenuGroup>
           {onUploadClick && (
             <DropdownMenuItem onSelect={() => onUploadClick()} disabled={uploadDisabled}>
@@ -435,7 +445,6 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement>(null);
-  const mentionListRef = useRef<HTMLUListElement>(null);
   // Hidden file input ref for the prop-gated attachment picker.
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Uncontrolled: valueRef is the source of truth; no React state for content.
@@ -580,14 +589,6 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
       setMentionHighlight((h) => Math.min(h, filteredMentionables.length - 1));
     }
   }, [filteredMentionables.length]);
-
-  // Scroll highlighted item into view whenever the selection moves.
-  useEffect(() => {
-    const list = mentionListRef.current;
-    if (!list) return;
-    const item = list.children[mentionHighlight] as HTMLElement | undefined;
-    item?.scrollIntoView({ block: "nearest" });
-  }, [mentionHighlight]);
 
   // ---------------------------------------------------------------------------
   // Recompute mention state from caret position
@@ -748,7 +749,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   const field = (
     <div
       {...(conformanceId ? { "data-conformance-id": conformanceId } : {})}
-      className={`relative flex items-end gap-1 ${primary ? "rounded-chip" : "rounded-control"} border ${primary ? "border-line-strong" : "border-line"} bg-surface-strong shadow-sm transition-shadow focus-within:border-border focus-within:shadow-md ${fieldClassName ?? ""}`}
+      {...(primary ? { "data-slot": "prompt-field-primary" } : {})}
+      className={`relative flex items-end gap-1 ${primary ? "rounded-2xl border border-transparent bg-input/50 has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30" : "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md"} transition-shadow ${fieldClassName ?? ""}`}
     >
       {/* @-mention flyout — anchored inside the field container */}
       <Popover open={mentionOpen && filteredMentionables.length > 0} onOpenChange={setMentionOpen}>
@@ -757,44 +759,49 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         </PopoverTrigger>
         <PopoverContent
           side="top"
+          collisionPadding={overlayCollisionPadding()}
           align="start"
           sideOffset={8}
-          className="w-64 max-w-[calc(100vw-2rem)] rounded-control border border-line bg-surface-strong p-1 shadow-xl"
+          className="w-64 max-w-[calc(100vw-2rem)] p-1"
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
-          <ul ref={mentionListRef} role="listbox" className="max-h-64 overflow-y-auto">
-            {filteredMentionables.map((m, idx) => (
-              <li
-                key={m.id}
-                role="option"
-                aria-selected={idx === mentionHighlight}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  insertMention(m);
-                }}
-                onMouseEnter={() => setMentionHighlight(idx)}
-                className={cn(
-                  "flex cursor-pointer items-center gap-2 rounded-[calc(theme(borderRadius.control)-2px)] px-3 py-2 text-sm text-foreground",
-                  idx === mentionHighlight ? "bg-surface-muted" : "hover:bg-surface-muted",
-                )}
-              >
-                <Avatar data-size="sm" className="shrink-0">
-                  {m.image && <AvatarImage src={m.image} alt={m.displayName} />}
-                  {m.type === "user" ? (
-                    <AvatarFallback accent={userAvatarAccent({ id: m.id, accentColor: m.accentColor })}>
-                      {/* A row carries no e-mail; its handle ("ada_lovelace") reads
-                          like an e-mail's local part, so it stands in for one. */}
-                      {userInitials({ name: m.name || m.displayName, email: m.handle })}
-                    </AvatarFallback>
-                  ) : (
-                    <AvatarFallback>{m.displayName.charAt(0).toUpperCase()}</AvatarFallback>
-                  )}
-                </Avatar>
-                <span className="truncate">{m.displayName}</span>
-              </li>
-            ))}
-          </ul>
+          {/* The registry command list draws the rows. The editor keeps the
+              focus and the keys; this list only shows the highlight. */}
+          <Command
+            shouldFilter={false}
+            value={filteredMentionables[mentionHighlight]?.id ?? ""}
+            onValueChange={(id) => {
+              const idx = filteredMentionables.findIndex((m) => m.id === id);
+              if (idx >= 0) setMentionHighlight(idx);
+            }}
+          >
+            <CommandList>
+              {filteredMentionables.map((m) => (
+                <CommandItem
+                  key={m.id}
+                  value={m.id}
+                  // The press must not take the caret from the editor.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onSelect={() => insertMention(m)}
+                >
+                  <Avatar data-size="sm" className="shrink-0">
+                    {m.image && <AvatarImage src={m.image} alt={m.displayName} />}
+                    {m.type === "user" ? (
+                      <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: m.id, accentColor: m.accentColor }))}>
+                        {/* A row carries no e-mail; its handle ("ada_lovelace") reads
+                            like an e-mail's local part, so it stands in for one. */}
+                        {userInitials({ name: m.name || m.displayName, email: m.handle })}
+                      </AvatarFallback>
+                    ) : (
+                      <AvatarFallback>{m.displayName.charAt(0).toUpperCase()}</AvatarFallback>
+                    )}
+                  </Avatar>
+                  <span className="truncate">{m.displayName}</span>
+                </CommandItem>
+              ))}
+            </CommandList>
+          </Command>
         </PopoverContent>
       </Popover>
 
@@ -922,7 +929,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         className={cn(
           "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
           (pending ? !!onStop : canSubmit && !disabled)
-            ? "bg-primary text-primary-foreground hover:bg-primary/80 cursor-pointer"
+            ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
             : "cursor-not-allowed bg-surface-muted text-muted-foreground",
         )}
       >

@@ -176,6 +176,55 @@ describe("install pipeline: an UNTRUSTED fresh install never commits", () => {
   });
 });
 
+describe("install pipeline: a package from a registry other than the marketplace (cinatra#5565)", () => {
+  const NAME = "@acme/made-up-connector";
+  const OTHER_REGISTRY = "https://packages.acme.example";
+  const signer = generateExtensionSigningKeyPair();
+  const signed = (over: Partial<{ packageName: string; version: string; integrity: string }> = {}) =>
+    signExtension({ packageName: NAME, version: VER, integrity: INTEGRITY, ...over }, signer.privateKeyPkcs8DerB64);
+  /** The host names the marketplace only, and the unsigned opt-in is ON: neither admits another registry. */
+  const fromOtherRegistry = (signature: string | null) =>
+    harness({
+      ...trustsTheRegistry,
+      resolveIntegrity: async () => ({ integrity: INTEGRITY, registryUrl: OTHER_REGISTRY, signature }),
+    });
+  const install = (deps: InstallPipelineDeps) =>
+    installExtensionFromRegistry({ packageName: NAME, version: VER, orgId: "org-1" }, deps);
+
+  // red-first-expect: was refused before anything was committed
+  it("INSTALLS when it is signed with a key the operator trusts, and records that registry", async () => {
+    process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = signer.publicKeyDerB64;
+    const signature = signed();
+    const { deps, durable, gcd } = fromOtherRegistry(signature);
+
+    const result = await install(deps);
+
+    expect(result.installed).toBe(true);
+    expect(durable.recordProvenance).toEqual([
+      expect.objectContaining({ packageName: NAME, registryUrl: OTHER_REGISTRY, signature }),
+    ]);
+    expect(durable.finalizeInstallOp).toHaveLength(1);
+    expect(gcd).toEqual([]);
+  });
+
+  it.each<[string, () => string | null, "signer" | "other" | "none"]>([
+    ["unsigned", () => null, "signer"],
+    ["signed with a key the host does not trust", () => signed(), "other"],
+    ["signed, but no key is configured", () => signed(), "none"],
+    ["a signature for another package name", () => signed({ packageName: "@acme/another-package" }), "signer"],
+    ["a signature for another version", () => signed({ version: "9.9.9" }), "signer"],
+    ["a signature for other bytes", () => signed({ integrity: "sha512-other-bytes" }), "signer"],
+  ])("REFUSES and commits nothing: %s", async (_name, signature, trusted) => {
+    if (trusted !== "none") {
+      process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS =
+        trusted === "signer" ? signer.publicKeyDerB64 : generateExtensionSigningKeyPair().publicKeyDerB64;
+    }
+    const { deps, durable } = fromOtherRegistry(signature());
+    await expect(install(deps)).rejects.toThrow(/packages\.acme\.example is not a trusted activation host/);
+    expect(nothingWritten(durable)).toEqual([]);
+  });
+});
+
 describe("install pipeline: a FRESH install that cannot activate never commits", () => {
   it("the pre-finalize probe now runs for a fresh install and aborts it", async () => {
     // Trusted bytes, but the probe proves the module does not register.
@@ -331,4 +380,33 @@ describe("the disposable-dir guard is one rule, shared by every refusal seam", (
     expect(gcd).toEqual([]);
     expect((err as Error).message).toMatch(/kept because it is the live install's/i);
   });
-})
+});
+
+// cinatra#6316 — the pipeline's own probe of the instance's local registry: an
+// own-scope version whose bytes this instance did not record publishing is
+// refused before anything is written; the recorded one installs unsigned.
+// red-first-pin: an unrecorded own-scope version from the local registry is refused before anything is written
+// red-first-expect: refused before anything was committed
+describe("install pipeline: the instance's own local registry (cinatra#6316)", () => {
+  const LOCAL = "http://verdaccio.local:4873";
+  const OWN = "@acme-instance/writer-agent";
+  const local = (publishedByThisInstance: boolean) => ({
+    resolveIntegrity: async () => ({ integrity: INTEGRITY, registryUrl: LOCAL }),
+    instanceLocalRegistry: async () => ({ host: "verdaccio.local:4873", scope: "@acme-instance", publishedByThisInstance }),
+    verifyActivatableBeforeFinalize: async () => ({ supersedes: false, ok: true }),
+  });
+
+  it("an unrecorded own-scope version from the local registry is refused before anything is written", async () => {
+    const { deps, durable } = harness(local(false));
+    await expect(installExtensionFromRegistry({ packageName: OWN, version: VER, orgId: "org-1" }, deps)).rejects.toThrow(
+      /refused before anything was committed/i,
+    );
+    expect(nothingWritten(durable)).toEqual([]);
+  });
+
+  it("the version this instance recorded publishing installs from the local registry, unsigned", async () => {
+    const { deps, durable } = harness(local(true));
+    await installExtensionFromRegistry({ packageName: OWN, version: VER, orgId: "org-1" }, deps);
+    expect(durable.finalizeInstallOp).toHaveLength(1);
+  });
+});

@@ -29,7 +29,8 @@ const decisions = vi.hoisted(() => ({
   listSettledWithWaitingRun: vi.fn(async () => [] as unknown[]),
   readRunBoundGraph: vi.fn(async (_runId: string): Promise<string | null> => null),
 }));
-vi.mock("../publish-decision-store", () => decisions);
+// cinatra#5203: the card's rows and the items answer are the store's own (real); a decision with no artifacts row reads nothing.
+vi.mock("../publish-decision-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...decisions }));
 
 // cinatra#4762: the graph a run is bound to execute (its step tool policy's source), as the loader composed it: a publish
 // gate in front of a publishing ParallelFlowNode whose branches call `urls`. By default every call goes to a checked host
@@ -62,10 +63,13 @@ const PREPARED = { client: "the client", metadata: { token: "t" }, messageId: "m
 const prepareWayflowResume = vi.hoisted(() => vi.fn());
 vi.mock("../review-task-actions", () => ({ sendWayflowResume, prepareWayflowResume }));
 
+// cinatra#5983: the keeper of the time at which the Allow's sender showed it is alive; `stop` ends it.
+const keeperStop = vi.hoisted(() => vi.fn());
 const claims = vi.hoisted(() => ({
   claimPause: vi.fn(),
   releasePauseClaim: vi.fn(),
   settlePauseSend: vi.fn(),
+  keepSenderAlive: vi.fn<(ref: unknown, authority: unknown) => { stop: () => void }>(() => ({ stop: keeperStop })),
 }));
 vi.mock("../run-pause-claim", () => claims);
 const CLAIMED = { kind: "claimed" as const, token: "tok-1", generation: 4, expiresAt: new Date("2026-11-01T00:01:00Z") };
@@ -242,7 +246,7 @@ describe("Publish (A7)", () => {
     expect(claims.claimPause).toHaveBeenCalledTimes(1);
     expect((claims.claimPause.mock.calls[0] as unknown[])[0]).toEqual({ runId: "run-1", orgId: "org-1", generation: 3, taskId: "task-1" });
     expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
-    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4 } });
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, keepsSenderAlive: true }, onLegStarted: expect.any(Function) });
     // cinatra#3745: the resume names the decision it released, for the calls of this visit.
     expect(prepareWayflowResume).toHaveBeenCalledWith("run-1", "http://wayflow.test/@acme/poster", { publishDecisionId: "d1" });
     expect(sendWayflowResume).toHaveBeenCalledTimes(1);
@@ -731,6 +735,78 @@ describe("Publish (A7)", () => {
   });
 });
 
+// cinatra#5983: while the Allow's sender lives, its keeper records that it is alive. The keeper starts right after the
+// fence that won, with the claim's token, and is stopped before the settle on every road past the fence. The fence is
+// the same as before.
+describe("the sender-alive keeper of the Allow (cinatra#5983)", () => {
+  const order = (...mocks: Array<{ mock: { invocationCallOrder: number[] } }>) => mocks.map((m) => m.mock.invocationCallOrder[0]!);
+
+  it("the fence starts the alive time; the keeper starts right after it with the claim's token and stops before the settle", async () => {
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    // cinatra#6074: the fence also hands back the leg it started; what it fences on is the same.
+    expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ pauseFence: { token: "tok-1", generation: 4, keepsSenderAlive: true }, onLegStarted: expect.any(Function) });
+    expect(claims.keepSenderAlive, "the Allow started no sender-alive keeper").toHaveBeenCalledTimes(1);
+    expect(claims.keepSenderAlive.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", token: "tok-1" });
+    expect(claims.keepSenderAlive.mock.calls[0]![1]).toMatchObject({ orgId: "org-1" });
+    expect(keeperStop).toHaveBeenCalledTimes(1);
+    const seen = order(storeMock.transitionRunStatus, claims.keepSenderAlive, sendWayflowResume, keeperStop, claims.settlePauseSend);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+    // A send that was answered is settled as such: its alive time is cleared, and no sweep reads the run.
+    expect(claims.settlePauseSend.mock.calls[0]![2]).toEqual({ sendFailed: false });
+  });
+
+  it("a send that throws: the keeper is stopped before the settle, and the answer is the fixed failure", async () => {
+    sendWayflowResume.mockRejectedValueOnce(new Error("timeout"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ code: "publish_resume_failed" });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(claims.keepSenderAlive, "the Allow started no sender-alive keeper").toHaveBeenCalledTimes(1);
+    expect(keeperStop).toHaveBeenCalledTimes(1);
+    const seen = order(claims.keepSenderAlive, sendWayflowResume, keeperStop, claims.settlePauseSend);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+    // cinatra#5983 step 2: the run of a failed send goes to the dead-sender sweep.
+    expect(claims.settlePauseSend.mock.calls[0]![2]).toEqual({ sendFailed: true });
+  });
+
+  // red-first-pin: a fence lost to a stop starts no keeper and sends nothing
+  it("a fence lost to a stop starts no keeper and sends nothing", async () => {
+    storeMock.transitionRunStatus.mockRejectedValueOnce(stale());
+    await expect(approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ code: "publish_resume_failed" });
+    expect(claims.keepSenderAlive).not.toHaveBeenCalled();
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+    expect(claims.settlePauseSend).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a resume that fails before its fence starts no keeper and gives the claim back
+  it("a resume that fails before its fence starts no keeper and gives the claim back", async () => {
+    prepareWayflowResume.mockRejectedValueOnce(new Error("no credential"));
+    await expect(approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).rejects.toMatchObject({ code: "publish_resume_failed" });
+    expect(claims.keepSenderAlive).not.toHaveBeenCalled();
+    expect(claims.releasePauseClaim).toHaveBeenCalledTimes(1);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+
+  it("two Allows at once on one parked decision: one claim wins, ONE fence, ONE keeper, ONE send", async () => {
+    let first = true;
+    claims.claimPause.mockImplementation(async () => {
+      if (first) { first = false; return CLAIMED; }
+      return refused("held");
+    });
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ status: "released" }));
+    const answers = await Promise.all([
+      approvePublishDecision({ runId: "run-1", actorContext: ACTOR }),
+      approvePublishDecision({ runId: "run-1", actorContext: ACTOR }),
+    ]);
+    expect(answers).toEqual(expect.arrayContaining([{ ok: true, resumed: true }, { ok: true, resumed: false }]));
+    expect(moves()).toEqual([["run-1", "pending_approval", "running"]]);
+    expect(claims.keepSenderAlive, "the Allow started no sender-alive keeper").toHaveBeenCalledTimes(1);
+    expect(sendWayflowResume).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the review fence, read again at Publish (cinatra#4762)", () => {
   /** Nothing was released, moved or sent, and the claim was given back. */
   function expectNothingReleased() {
@@ -1007,5 +1083,18 @@ describe("who may decide a publish (A11)", () => {
       expect(decisions.decide).not.toHaveBeenCalled();
       expect(sendWayflowResume).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
+  // red-first-expect: expected undefined to deeply equal
+  it.each([true, false])("with what its claim read of the leg before it (ended: %s)", async (previousLegEnded) => {
+    claims.claimPause.mockResolvedValue({ ...CLAIMED, previousLegEnded });
+    storeMock.transitionRunStatus.mockImplementation(async (...args: unknown[]) => {
+      (args[3] as { onLegStarted?: (leg: number) => void } | undefined)?.onLegStarted?.(5);
+    });
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR, roleHints: ROLE_HINTS } as never))
+      .toEqual({ ok: true, resumed: true });
+    expect((sendWayflowResume.mock.calls[0]![0] as { resumed?: unknown }).resumed).toEqual({ leg: 5, previousLegEnded });
   });
 });

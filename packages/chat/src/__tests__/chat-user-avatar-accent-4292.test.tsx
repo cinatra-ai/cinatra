@@ -102,12 +102,6 @@ function props(
   };
 }
 
-/** Hex "#a6384f" as the rgb() text jsdom reports for an inline background. */
-function rgbOf(hex: string): string {
-  const n = Number.parseInt(hex.slice(1), 16);
-  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
-}
-
 /** Every avatar fallback the list drew, in document order. */
 function fallbacks(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>('[data-slot="avatar-fallback"]')];
@@ -123,8 +117,11 @@ function userFallback(container: HTMLElement, initials: string): HTMLElement {
 function expectInitialsOnAccent(el: HTMLElement) {
   const accent = el.getAttribute("data-accent");
   expect(EXTENSION_ACCENTS as readonly (string | null)[]).toContain(accent);
-  expect(el.style.background).toBe(rgbOf(ACCENT_PALETTE[accent as ExtensionAccent].bg));
-  expect(el.className).not.toMatch(/\bbg-muted\b/);
+  // The inline background is what the person sees: it wins over the muted
+  // ground that the class of the stock fallback names. It names the ground
+  // token of the accent; the theme pack gives the token its colour, and
+  // src/lib/__tests__/extension-accent-guard.test.ts holds the value of each pack.
+  expect(el.style.background).toBe(ACCENT_PALETTE[accent as ExtensionAccent].bg);
   expect(el.querySelector("svg")).toBeNull();
 }
 

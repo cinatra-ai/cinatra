@@ -48,6 +48,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+import { retroAdditive, retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderTable() {
@@ -80,14 +82,22 @@ function renderTable() {
 describe('clause: "header mono 10px 700 uppercase" / "Headers always uppercase mono"', () => {
   it("sets the header cell in mono at 10px, weight 700, uppercased", () => {
     const { head } = renderTable();
-    expect(head.className).toContain("font-mono");
-    expect(head.className).toContain("text-[10px]");
-    expect(head.className).toContain("font-bold");
-    expect(head.className).toContain("uppercase");
+    // The component is the stock shadcn file (cinatra#5902). The retro
+    // stylesheet draws the mono kicker on the slot of the head cell.
+    const kicker = retroAdditive("table-head");
+    expect(kicker).toContain("font-family: var(--font-mono);");
+    expect(kicker).toContain("font-size: 10px;");
+    expect(kicker).toContain("text-transform: uppercase;");
+    // Weight 700 is the retro value of the stock class `font-medium`. The
+    // rule matches a stock run of classes, and the rendered head holds one.
+    expect(head.className.split(/\s+/)).toContain("font-medium");
+    const bold = retroRemapOnRun("table-head", "font-medium");
+    expect(bold.declarations).toContain("font-weight: var(--font-weight-bold);");
+    expect(bold.runs.some((run) => head.className.includes(run))).toBe(true);
   });
 
   it("tracks the header out, which is what makes 10px uppercase mono legible", () => {
-    expect(renderTable().head.className).toContain("tracking-[0.18em]");
+    expect(retroAdditive("table-head")).toContain("letter-spacing: 0.18em;");
   });
 });
 
@@ -95,8 +105,11 @@ describe('clause: "with the navy underline"', () => {
   it("rules the header off with the SOLID navy hairline, not the low-alpha row line", () => {
     // --line-strong is the solid navy; --line (via `border-border`) is the
     // 14%-alpha row hairline used between body rows. The clause names navy.
+    // The stock header holds the row line as `[&_tr]:border-b`. The retro
+    // stylesheet gives the rows of that class the strong line.
     const { header } = renderTable();
-    expect(header.className).toContain("border-line-strong");
+    expect(header.className.split(/\s+/)).toContain("[&_tr]:border-b");
+    expect(retroRemap("table-header", "[&_tr]:border-b", " tr")).toContain("border-color: var(--line-strong);");
   });
 });
 
@@ -160,8 +173,13 @@ describe('clause: "right-align numerics and timestamps" / "IDs/times mono 11px s
 // import.meta.url: the file is transformed, so its module URL is not a file
 // URL and cannot be turned into a path. Same helper shape as the card
 // checklist, which grades its own seam out of this file.
+// The HOST rules of the retro stylesheet hold the seams of the retro table
+// (cinatra#5875); the host loads that file before its own rules. Both sit
+// outside every layer.
 function globals(): string {
-  return readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+  return ["packages/design/src/retro.css", "src/app/globals.css"]
+    .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+    .join("\n");
 }
 
 /**

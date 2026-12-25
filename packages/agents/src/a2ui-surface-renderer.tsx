@@ -1,0 +1,594 @@
+"use client";
+
+// A general A2UI surface renderer (cinatra#5670). It draws what the surface
+// reader accepts, the components of the surface catalogue (cinatra#5649:
+// Column, Text, ChoicePicker, Button, CheckBox, TextField, DateTimeInput), with the product's primitives, one
+// drawing per component name (`A2UI_SURFACE_DRAWERS`, which a test holds equal
+// to the catalogue's names), and reports a pressed button's action as the
+// reader resolves it.
+// Every text is drawn as a text node, never as markup. It is mounted for a
+// gate's choice surface (cinatra#5785) through `GateSurfaceMount` of the step
+// card's module (`agent-hitl-screen-card.tsx`), the one mount a screen that
+// shows a run's paused step uses (today the run panel only). There the
+// surface fills the card's body and the card draws its own Continue below it
+// (`floor`, cinatra#5943): the surface supplies only the answer.
+//
+// A surface the reader refuses, and a surface whose action the reader refuses
+// to resolve, are drawn as the product's line for a view that cannot be drawn;
+// a refused action is not reported.
+//
+// Public entry: `@cinatra-ai/agents/a2ui-surface-renderer`.
+
+import { useId, useMemo, useState, type ReactNode } from "react";
+import {
+  A2UI_SURFACE_BOUNDS,
+  a2uiFieldProblem,
+  a2uiIsDay,
+  readA2UiSurface,
+  resolveA2UiAction,
+  type A2UiDefaultComponentName,
+  type A2UiFieldNode,
+  type A2UiJsonValue,
+  type A2UiSurfaceModel,
+  type A2UiSurfaceNode,
+  type A2UiTextVariant,
+} from "@cinatra-ai/agent-ui-protocol/surface-reader";
+import { ArrowRight, CircleAlert } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/date-picker";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Textarea } from "@/components/ui/textarea";
+
+/** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
+export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
+
+/**
+ * The label of the disabled Continue a failed read draws under its alert
+ * (artifact review spec, section I, run-list-step-error). A failed read's
+ * surface carries no submit action, so the control the step would have is
+ * drawn unavailable, in the host's own word for it.
+ */
+export const A2UI_FAILED_READ_CONTINUE_TEXT = "Continue";
+
+export type A2UiSurfaceAction = {
+  name: string;
+  context: Record<string, A2UiJsonValue>;
+  /** The surface's inputs by their value path, as answered; only where the surface has an input. */
+  fields?: Record<string, A2UiJsonValue>;
+};
+
+export type A2UiSurfaceRendererProps = {
+  /** The unchecked frames of one surface, in order (the run stream hook's `a2uiSurfaces[id]`). */
+  frames: unknown;
+  /** Called with a pressed button's action name and its context, each binding resolved. */
+  onAction: (action: A2UiSurfaceAction) => void;
+  /** Disables every option and every button. */
+  disabled: boolean;
+  /**
+   * The design spec anchor of the reading the caller draws (cinatra#5785). It
+   * is put on the drawn surface only, never on the line for a view that cannot
+   * be drawn.
+   */
+  conformanceId?: string;
+  /**
+   * The host's control floor (cinatra#5943). A surface drawn as the body of a
+   * step's card carries no send control of its own: the surface's own send
+   * button is not drawn, and the host draws its floor here, under the surface,
+   * from what the surface reports: `held` (the answer cannot be sent: no pick
+   * yet below the minimum, an input that holds a value it cannot be answered
+   * with, an empty list, a failed read, or a surface with more than one send
+   * action, which the floor never reduces to one) and `press` (sends the surface's
+   * current answer once, as its own button would have). A button inside the
+   * failed read's alert (its Try again) is still the surface's.
+   */
+  floor?: (state: { held: boolean; press: () => void }) => ReactNode;
+};
+
+/** The components a choice surface is made of (the choice translator's): an input of a form makes no choice surface. */
+const CHOICE_SURFACE_COMPONENTS: ReadonlySet<string> = new Set<A2UiDefaultComponentName>(["Column", "Text", "ChoicePicker", "Button"]);
+
+function plainObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Whether the frames of a gate's surface are a choice surface as core's choice
+ * translator publishes it (cinatra#5785): every component it defines is one of
+ * the choice surface's kinds (Column, Text, ChoicePicker, Button), and its
+ * latest whole data model states the choice's read (`read` "ok" or "failed")
+ * over a list of `rows`. Any other surface published for a gate (a form, a
+ * table, a review of an output) is not, and the gate keeps its own screen.
+ */
+export function isA2UiChoiceSurface(frames: unknown): boolean {
+  if (!Array.isArray(frames)) return false;
+  let data: Record<string, unknown> | null = null;
+  let components = 0;
+  for (const frame of frames) {
+    const message = plainObject(plainObject(frame)?.message);
+    if (message === null) return false;
+    const update = plainObject(message.updateComponents);
+    if (update !== null) {
+      if (!Array.isArray(update.components)) return false;
+      for (const c of update.components) {
+        const kind = plainObject(c)?.component;
+        if (typeof kind !== "string" || !CHOICE_SURFACE_COMPONENTS.has(kind)) return false;
+        components += 1;
+      }
+    }
+    const model = plainObject(message.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
+  }
+  return components > 0 && data !== null && (data.read === "ok" || data.read === "failed") && Array.isArray(data.rows);
+}
+
+/** The list step anchors of the artifact review spec (section I) a choice surface draws. */
+export type ChoiceSurfaceListStepAnchor = "run-list-step-multi-pick" | "run-list-step-error";
+
+/**
+ * The list step anchor a choice surface's frames draw (cinatra#5785), or null:
+ * "run-list-step-error" when its latest whole data model states a failed read,
+ * "run-list-step-multi-pick" when its read is "ok" and it defines a
+ * ChoicePicker that takes several picks. A one-pick picker, an empty list and
+ * any frames that are not a choice surface draw no list step anchor.
+ */
+export function choiceSurfaceListStepAnchor(frames: unknown): ChoiceSurfaceListStepAnchor | null {
+  if (!isA2UiChoiceSurface(frames)) return null;
+  let read: unknown = null;
+  let multiple = false;
+  for (const frame of frames as unknown[]) {
+    const message = plainObject(plainObject(frame)?.message);
+    const update = plainObject(message?.updateComponents);
+    if (update !== null && Array.isArray(update.components)) {
+      for (const c of update.components) {
+        const component = plainObject(c);
+        if (component?.component === "ChoicePicker" && component.variant === "multipleSelection") multiple = true;
+      }
+    }
+    const model = plainObject(message?.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) read = plainObject(model.value)?.read;
+  }
+  if (read === "failed") return "run-list-step-error";
+  return read === "ok" && multiple ? "run-list-step-multi-pick" : null;
+}
+
+type Picker = Extract<A2UiSurfaceNode, { component: "ChoicePicker" }>;
+
+function pickersOf(node: A2UiSurfaceNode): Picker[] {
+  if (node.component === "ChoicePicker") return [node];
+  if (node.component === "Column") return node.children.flatMap(pickersOf);
+  return node.component === "Button" ? pickersOf(node.child) : [];
+}
+
+// The surface's buttons, in the order they are drawn.
+function buttonsOf(node: A2UiSurfaceNode): NodeOf<"Button">[] {
+  if (node.component === "Button") return [node];
+  return node.component === "Column" ? node.children.flatMap(buttonsOf) : [];
+}
+
+// A button's child is a Text (the reader refuses any other), so this walk never enters a button.
+function fieldsOf(node: A2UiSurfaceNode): A2UiFieldNode[] {
+  if (node.component === "CheckBox" || node.component === "TextField" || node.component === "DateTimeInput") return [node];
+  return node.component === "Column" ? node.children.flatMap(fieldsOf) : [];
+}
+
+// The spec's Text has two variants and no heading.
+const TEXT_CLASS = {
+  caption: "text-xs text-muted-foreground",
+  // A body text keeps the line breaks it carries (a read-only fact of several lines).
+  body: "text-sm whitespace-pre-line",
+} as const satisfies Record<A2UiTextVariant, string>;
+const BUTTON_VARIANT = { primary: "default", default: "outline", borderless: "ghost" } as const;
+
+function Unavailable() {
+  return (
+    <p className="text-sm text-muted-foreground" data-a2ui-surface="unavailable">
+      {A2UI_SURFACE_UNAVAILABLE_TEXT}
+    </p>
+  );
+}
+
+type NodeOf<K extends string> = Extract<A2UiSurfaceNode, { component: K }>;
+
+/** What the drawing of one component reads: the surface's state, and the node's own place. */
+type DrawContext = {
+  model: A2UiSurfaceModel;
+  disabled: boolean;
+  onAction: (action: A2UiSurfaceAction) => void;
+  /** Marks these frames as refused: the reader refused a pressed button's action. */
+  refuseFrames: () => void;
+  pickers: Picker[];
+  selectionOf: (p: Picker) => string[];
+  pick: (p: Picker, next: string[]) => void;
+  /** The surface's inputs; an input's value (the person's, else the model's); a change of it. */
+  fields: A2UiFieldNode[];
+  valueOf: <F extends A2UiFieldNode>(f: F) => F["value"];
+  setValue: <F extends A2UiFieldNode>(f: F, next: F["value"]) => void;
+  /** Whether some input holds a value it cannot be answered with: computed once per render, shared by every button. */
+  fieldsHeld: boolean;
+  /** A button's send: held while its action could not be answered, and its press. */
+  sendOf: (node: NodeOf<"Button">) => { held: boolean; press: () => void };
+  /** The host draws the control floor (`floor`): the surface's own send button is not drawn. */
+  hostFloor: boolean;
+  /** The problem of an input's value the person gave, from the same judgement; null for a value from the model. */
+  shownProblem: (f: A2UiFieldNode) => string | null;
+  failedRead: boolean;
+  choiceSurface: boolean;
+  questionRow: (question: NodeOf<"Text">) => ReactNode;
+  draw: (node: A2UiSurfaceNode, inline: boolean, inAlert?: boolean) => ReactNode;
+  /** The node's element id: its component id encoded, joined with "/", which the encoding never leaves. */
+  elementId: string;
+  inline: boolean;
+  inAlert: boolean;
+};
+
+const problemIdOf = (elementId: string) => `${elementId}/problem`;
+
+/**
+ * The schema form's field around an input's control: the label (" *" when
+ * required, else "(optional)", both kept out of the accessible name), the
+ * control, then the problem of a value the person gave, in the destructive ink.
+ */
+function fieldFrame(node: NodeOf<"TextField" | "DateTimeInput">, elementId: string, problem: string | null, control: ReactNode): ReactNode {
+  return (
+    <div key={node.id} className="flex flex-col gap-2" data-a2ui-field="">
+      <Label htmlFor={elementId} className="text-foreground">
+        {node.label}
+        {node.required ? <span aria-hidden="true"> *</span> : <span aria-hidden="true" className="ml-1 font-normal text-muted-foreground">(optional)</span>}
+      </Label>
+      {control}
+      {problem === null ? null : (
+        <p id={problemIdOf(elementId)} className="text-xs text-destructive">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The drawing of each default component of the surface catalogue, by its
+ * name: the one map from a name to its drawing. Its names are the catalogue's
+ * default part (a test holds them equal), the components the reader accepts.
+ * Frozen, so no module can replace or add a drawing at run time.
+ */
+type Drawers = { readonly [K in A2UiDefaultComponentName]: (node: NodeOf<K>, at: DrawContext) => ReactNode };
+export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
+  Column: (node, { model, failedRead, choiceSurface, questionRow, draw, hostFloor }) => {
+    if (failedRead && node === model.root) {
+      // A list that could not be read (spec: run-list-step-error): the
+      // question, then the host's message as an alert in the empty message's
+      // place (any retry the step declares inside it), then Continue
+      // unavailable over a hairline.
+      const [question, ...rest] = node.children;
+      return (
+        <div key={node.id} className="flex flex-col gap-3">
+          {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
+          {/* The design keeps the message in ink; only the icon and the border are red. */}
+          <Alert variant="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
+            <CircleAlert aria-hidden="true" />
+            <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
+              {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}
+              <span className="min-w-0 grow basis-56">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
+              {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
+            </AlertDescription>
+          </Alert>
+          {/* Where the host draws the floor, its Continue stands here, unavailable. */}
+          {hostFloor ? null : (
+            <div className="flex justify-end border-t border-line pt-3">
+              <Button type="button" variant="default" disabled>
+                {A2UI_FAILED_READ_CONTINUE_TEXT}
+                <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+        </div>
+      );
+    }
+    if (choiceSurface && node === model.root && node.children[0]?.component === "Text") {
+      const [question, ...rest] = node.children;
+      return (
+        <div key={node.id} className="flex flex-col gap-3">
+          {questionRow(question as NodeOf<"Text">)}
+          {rest.map((child) => draw(child, false))}
+        </div>
+      );
+    }
+    return (
+      <div key={node.id} className="flex flex-col gap-3">
+        {node.children.map((child) => draw(child, false))}
+      </div>
+    );
+  },
+  Text: (node, { elementId, inline }) => {
+    const Tag = inline ? "span" : "p";
+    return (
+      <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]}>
+        {node.text}
+      </Tag>
+    );
+  },
+  Button: (node, { disabled, sendOf, hostFloor, choiceSurface, draw, inAlert }) => {
+    // Where the host draws the floor, the surface's own send is not drawn: the
+    // host's Continue sends it (cinatra#5943). A Try again in the alert stays.
+    if (hostFloor && !inAlert) return null;
+    const { held, press } = sendOf(node);
+    const control = (
+      // Held while a picker is below its minimum or an input holds a value it cannot be answered with.
+      <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || held} onClick={press}>
+        {draw(node.child, true)}
+        {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
+      </Button>
+    );
+    // A button inside the failed read's alert is its Try again, drawn small.
+    if (inAlert) return control;
+    return (
+      // The control floor every gate page draws: right-aligned over a hairline.
+      <div key={node.id} className="flex justify-end border-t border-line pt-3">
+        {control}
+      </div>
+    );
+  },
+  ChoicePicker: (node, { elementId, disabled, selectionOf, pick }) => {
+    const selected = selectionOf(node);
+    const optionId = (i: number) => `${elementId}/option-${i}`;
+    const detailId = (i: number) => `${optionId(i)}/detail`;
+    const titleId = (i: number) => `${optionId(i)}/title`;
+    // Each option is a row card; a picked row takes the primary border. The row
+    // is the label that wraps its control (cinatra#6267), the form an option row
+    // takes so that a conversation's field treatment draws it as an option and
+    // not as a field label (globals.css, `.lifecycle-fields-subordinate label`);
+    // the title keeps the label's own look and slot, and names the control.
+    const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
+      <label
+        key={o.value}
+        htmlFor={optionId(i)}
+        className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
+      >
+        {control}
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <Label asChild className="font-semibold text-foreground">
+            <span id={titleId(i)}>{o.label}</span>
+          </Label>
+          {o.detail === null ? null : (
+            <span id={detailId(i)} className={TEXT_CLASS.caption}>
+              {o.detail}
+            </span>
+          )}
+        </span>
+      </label>
+    );
+    const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
+    if (!node.multiple) {
+      return (
+        <RadioGroup key={node.id} className="gap-2" aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
+          {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-labelledby={titleId(i)} aria-describedby={described(o, i)} />))}
+        </RadioGroup>
+      );
+    }
+    return (
+      <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-2">
+        {node.options.map((o, i) =>
+          option(
+            o,
+            i,
+            <Checkbox
+              id={optionId(i)}
+              checked={selected.includes(o.value)}
+              disabled={disabled}
+              aria-labelledby={titleId(i)}
+              aria-describedby={described(o, i)}
+              onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}
+            />,
+          ),
+        )}
+      </div>
+    );
+  },
+  CheckBox: (node, { elementId, disabled, valueOf, setValue }) => (
+    // The schema form's box row: the box, then its label beside it.
+    <div key={node.id} className="flex items-start gap-3" data-a2ui-field="">
+      <Checkbox id={elementId} checked={valueOf(node)} disabled={disabled} onCheckedChange={(on) => setValue(node, on === true)} />
+      <Label htmlFor={elementId} className="text-foreground">
+        {node.label}
+      </Label>
+    </div>
+  ),
+  TextField: (node, { elementId, disabled, valueOf, setValue, shownProblem }) => {
+    // The problem describes the control, which states that it is required (the
+    // label's mark is kept out of the accessible name) and that it is invalid.
+    const problem = shownProblem(node);
+    const shared = {
+      id: elementId,
+      value: valueOf(node),
+      disabled,
+      maxLength: A2UI_SURFACE_BOUNDS.textLength,
+      className: "border-line",
+      "aria-required": node.required || undefined,
+      "aria-invalid": problem !== null || undefined,
+      "aria-describedby": problem === null ? undefined : problemIdOf(elementId),
+    };
+    return fieldFrame(
+      node,
+      elementId,
+      problem,
+      node.variant === "longText" ? (
+        <Textarea {...shared} rows={4} onChange={(e) => setValue(node, e.target.value)} />
+      ) : (
+        // A number is a text input with a numeric keyboard: it shows every value the reader's number check accepts as it is.
+        <Input {...shared} type="text" inputMode={node.variant === "number" ? "decimal" : undefined} onChange={(e) => setValue(node, e.target.value)} />
+      ),
+    );
+  },
+  // The product's date picker: its calendar in a popover, opened from a button
+  // in the input's chrome. A picked day is `YYYY-MM-DD`, the format the reader
+  // reads and the submit answers. The picker only ever gives a day, so an
+  // optional date input that holds one draws a Clear beside it, which gives the
+  // empty value back; a required one has none (empty is no answer for it).
+  // The picker names no earliest or latest day and moves past the years the
+  // reader reads, so the renderer keeps only what the picker gives that the
+  // reader reads as a day; anything else leaves the value as it was. A day
+  // outside the input's own range is kept and shown as the input's problem.
+  DateTimeInput: (node, { elementId, disabled, valueOf, setValue, shownProblem }) => {
+    const day = valueOf(node);
+    return fieldFrame(
+      node,
+      elementId,
+      shownProblem(node),
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <DatePicker
+            id={elementId}
+            className="border-line"
+            value={day}
+            disabled={disabled}
+            onValueChange={(next: unknown) => {
+              if (a2uiIsDay(next)) setValue(node, next);
+            }}
+          />
+        </div>
+        {node.required || day === "" ? null : (
+          <Button type="button" variant={BUTTON_VARIANT.default} size="sm" disabled={disabled} aria-label={`Clear ${node.label}`} onClick={() => setValue(node, "")}>
+            Clear
+          </Button>
+        )}
+      </div>,
+    );
+  },
+});
+
+/** The key of a person's input value: its surface, its component and its id, and the path it is bound to. */
+const keptKey = (surfaceId: string, f: A2UiFieldNode): string => JSON.stringify([surfaceId, f.component, f.id, f.valuePath]);
+
+export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId, floor }: A2UiSurfaceRendererProps) {
+  const read = useMemo(() => readA2UiSurface(frames), [frames]);
+  // The person's picks per picker id; until a first pick, the model's selection.
+  // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
+  const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
+  // The person's input values (keptKey), a checkbox's, a text field's and a
+  // date input's alike, each with the reader's count of data model writes to its path when
+  // it was given. A value is shown and answered only while that count is the
+  // reader's count now: once the data model writes the path again, the model's
+  // value is shown. Nothing is ever removed; an entry the count no longer
+  // matches is simply not read. The run stream hook only appends to a
+  // surface's frames, so the count only rises until a repeated createSurface
+  // starts the list, and the count, again; `GateSurfaceMount` draws each
+  // creation as a new instance, so a value given before it is not kept.
+  const [given, setGiven] = useState<ReadonlyMap<string, { value: string | boolean; writes: number }>>(() => new Map());
+  // The frames whose action the reader refused; new frames draw again.
+  const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
+  const domId = useId();
+
+  if (!read.ok || (refusedFrames !== undefined && refusedFrames === frames)) return <Unavailable />;
+  const model = read.model;
+  const pickers = pickersOf(model.root);
+  // Picks no longer among the options (the rows changed) are dropped.
+  const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
+  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
+  const fields = fieldsOf(model.root);
+  // The person's value of an input while it is current, else undefined.
+  const keptOf = (f: A2UiFieldNode): string | boolean | undefined => {
+    const kept = given.get(keptKey(model.surfaceId, f));
+    return kept !== undefined && kept.writes === f.writes ? kept.value : undefined;
+  };
+  // The key holds the component, so a kept value is always of its input's kind.
+  const valueOf = <F extends A2UiFieldNode>(f: F): F["value"] => (keptOf(f) ?? f.value) as F["value"];
+  // A disabled surface takes no value: a control that still reports one (an
+  // open picker's calendar, an event on a control drawn before the surface was
+  // disabled) changes nothing.
+  const setValue = <F extends A2UiFieldNode>(f: F, next: F["value"]) => {
+    if (disabled) return;
+    setGiven((prev) => new Map(prev).set(keptKey(model.surfaceId, f), { value: next, writes: f.writes }));
+  };
+  // Each input is judged once per render, by its own value only; every button
+  // and every field reads the one result.
+  const problems = new Map(fields.map((f) => [f, a2uiFieldProblem(f, valueOf(f))]));
+  const fieldsHeld = [...problems.values()].some((p) => p !== null);
+  const shownProblem = (f: A2UiFieldNode): string | null => (keptOf(f) === undefined ? null : (problems.get(f) ?? null));
+
+  // The failed read's layout is the choice step's own: its surface for a
+  // failed read holds no input (a question, the error text, a retry), and its
+  // data says `read: "failed"`. A form with inputs whose data holds `read`
+  // never enters it, nor the choice surface's question row and its arrow.
+  const failedRead = fields.length === 0 && model.data.read === "failed";
+  // The reading of a choice surface (the translator's `read` "ok" or "failed"):
+  // only its question row, detail lines and Continue take the list step's drawing.
+  const choiceSurface = fields.length === 0 && (model.data.read === "ok" || failedRead);
+
+  // A button's send, judged once for its drawing and for the host's floor: held
+  // while a picker it reads is below its minimum or an input holds a value it
+  // cannot be answered with; the press resolves its action through the reader
+  // (a refused action marks these frames refused) and hands it on.
+  const sendOf = (node: NodeOf<"Button">): { held: boolean; press: () => void } => {
+    const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
+    const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
+    const press = () => {
+      const values = fields.map((f) => ({ path: f.valuePath, value: valueOf(f) }));
+      const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })), values);
+      if (!result.ok) {
+        setRefusedFrames(frames);
+        return;
+      }
+      const context = Object.fromEntries(result.context.map((e) => [e.key, e.value]));
+      onAction(result.fields.length === 0 ? { name: result.name, context } : { name: result.name, context, fields: Object.fromEntries(result.fields.map((f) => [f.path, f.value])) });
+    };
+    return { held: short || fieldsHeld, press };
+  };
+  const hostFloor = floor !== undefined;
+  // The surface's send: its one button outside a failed read's alert. None (an
+  // empty list, a failed read) holds the host's floor, and so do two or more:
+  // the floor sends one answer and never picks one of several sends for the
+  // person (cinatra#5943). Held is the floor's existing unavailable state.
+  const sends = failedRead ? [] : buttonsOf(model.root);
+  const floorState = sends.length === 1 ? sendOf(sends[0]!) : { held: true, press: () => {} };
+
+  // The list step's question row: the declared question in bold 14px. The card
+  // adds no chip or other marker of its own for the unavailable Continue.
+  const questionRow = (question: Extract<A2UiSurfaceNode, { component: "Text" }>): ReactNode => (
+    <div key={`${question.id}-row`} className="flex flex-wrap items-center gap-2.5" data-a2ui-question-row="">
+      <span id={`${domId}/${encodeURIComponent(question.id)}`} className="font-sans text-sm font-bold text-foreground">
+        {question.text}
+      </span>
+    </div>
+  );
+
+  const draw = (node: A2UiSurfaceNode, inline: boolean, inAlert = false): ReactNode => {
+    // The component id is encoded and every part is joined with "/", which the
+    // encoding never leaves, so no two components or options share an element id.
+    const elementId = `${domId}/${encodeURIComponent(node.id)}`;
+    const drawer = A2UI_SURFACE_DRAWERS[node.component] as (node: A2UiSurfaceNode, at: DrawContext) => ReactNode;
+    return drawer(node, {
+      model,
+      disabled,
+      onAction,
+      refuseFrames: () => setRefusedFrames(frames),
+      pickers,
+      selectionOf,
+      pick,
+      fields,
+      valueOf,
+      setValue,
+      fieldsHeld,
+      sendOf,
+      hostFloor,
+      shownProblem,
+      failedRead,
+      choiceSurface,
+      questionRow,
+      draw,
+      elementId,
+      inline,
+      inAlert,
+    });
+  };
+
+  return (
+    <div data-a2ui-surface="drawn" data-conformance-id={conformanceId}>
+      {draw(model.root, false)}
+      {floor === undefined ? null : <div className="mt-3">{floor(floorState)}</div>}
+    </div>
+  );
+}
