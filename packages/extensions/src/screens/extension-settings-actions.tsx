@@ -31,6 +31,7 @@ import { isRedirectError } from "./is-redirect-error";
 // the dependents/system message reaches the user here.
 import {
   removalFailureCopy,
+  signInUseSentence,
   type RemovalActionResult,
 } from "../removal-failure";
 
@@ -134,17 +135,20 @@ export function ConfirmActionButton({
  * shows the reason-mapped copy (which NAMES the blocking dependents) inline +
  * as a toast, keeping the user on the page. `dependents` (when known) renders a
  * pre-submit preview from the SAME predicate the gate uses, so the preview and
- * the refusal never disagree.
+ * the refusal never disagree. `signInPeople` does the same for the people who can
+ * sign in only through the extension.
  */
 export function ArchiveActionForm({
   action,
   displayName,
   dependents,
+  signInPeople = 0,
 }: {
   /** Bound archive server action; redirects on success, RETURNS the refusal on failure. */
   action: () => void | Promise<RemovalActionResult | void>;
   displayName: string;
   dependents?: string[];
+  signInPeople?: number;
 }) {
   const [error, setError] = useState<string | null>(null);
   const hasDependents = Array.isArray(dependents) && dependents.length > 0;
@@ -170,13 +174,18 @@ export function ArchiveActionForm({
   }
   return (
     <div className="flex flex-none flex-col items-end gap-1.5">
-      {hasDependents ? (
+      {hasDependents || signInPeople > 0 ? (
         <p
           data-slot="archive-dependents-preview"
           className="max-w-xs text-right text-xs text-muted-foreground"
         >
-          Required by {dependents!.join(", ")} — archive or detach{" "}
-          {dependents!.length === 1 ? "it" : "them"} first.
+          {hasDependents ? (
+            <>
+              Required by {dependents!.join(", ")} — archive or detach{" "}
+              {dependents!.length === 1 ? "it" : "them"} first.{" "}
+            </>
+          ) : null}
+          {signInPeople > 0 ? signInUseSentence(signInPeople) : null}
         </p>
       ) : null}
       <form action={handleArchive}>

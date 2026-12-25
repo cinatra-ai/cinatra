@@ -211,6 +211,10 @@ export async function assertNoLockedCanonicalRow(
   // the package declares, the host enforces.
   const { assertExtensionNotProtected } = await import("./protected-extension");
   await assertExtensionNotProtected(packageName, op);
+  // Nobody is locked out: a package that supplies a sign-in method stays while
+  // somebody can sign in only through it. An unreadable answer refuses too.
+  const { assertNobodyOnlySignsInThrough } = await import("./sign-in-use");
+  await assertNobodyOnlySignsInThrough(packageName, op);
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   let rows: Awaited<ReturnType<typeof readInstalledExtensionsByPackageName>> | null = null;
   try {

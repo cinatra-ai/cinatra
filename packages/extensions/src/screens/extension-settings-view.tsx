@@ -117,6 +117,8 @@ export type ExtensionSettingsViewProps = {
    * operator sees the blockers BEFORE clicking, not just after the refusal.
    */
   archiveDependents?: string[];
+  /** How many people can sign in only through this extension. */
+  archiveSignInPeople?: number;
   /**
    * The §V Marketplace group draws the publish action in exactly one of its
    * three drawn states (cinatra#3447): live when `canPublish`, else muted
@@ -152,6 +154,7 @@ export function ExtensionSettingsView({
   forceDeleteDisabled,
   lifecycleCapabilityReasons,
   archiveDependents,
+  archiveSignInPeople,
   isRegisteredVendor,
   canPublish,
   permissions,
@@ -347,6 +350,7 @@ export function ExtensionSettingsView({
                   action={actions.archive}
                   displayName={displayName}
                   dependents={archiveDependents}
+                  signInPeople={archiveSignInPeople}
                 />
               )
             }

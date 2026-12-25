@@ -174,6 +174,11 @@ export default defineConfig({
         __dirname,
         "src/__tests__/__mocks__/extension-protection-host.ts",
       ),
+      // The host reader of the sign-in refusal: the same reason, the same kind of stub.
+      "@/lib/sign-in-use-host": path.join(
+        __dirname,
+        "src/__tests__/__mocks__/sign-in-use-host.ts",
+      ),
       // aliases for marketplace-listing-card.test.tsx (cinatra#1003 — the §IV
       // ListingCard's CompatMeta plain-row + RatingRow rating-star-token
       // fixes). All real source (no stubs needed): every one of these is a

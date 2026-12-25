@@ -128,6 +128,11 @@ export default defineConfig({
         __dirname,
         "src/__tests__/__mocks__/extension-protection-host.ts",
       ),
+      // The host reader of the sign-in refusal: the same reason, the same kind of stub.
+      "@/lib/sign-in-use-host": path.join(
+        __dirname,
+        "src/__tests__/__mocks__/sign-in-use-host.ts",
+      ),
       // Sandbox stub for the host-app verdaccio-config wrapper. The real
       // wrapper at src/lib/verdaccio-config.ts wires
       // loadVerdaccioConfigAsync with the host-app's identity reader +

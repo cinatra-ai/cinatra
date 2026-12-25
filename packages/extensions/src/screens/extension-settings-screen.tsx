@@ -332,6 +332,15 @@ export async function ExtensionSettingsScreen({
     // preview omitted — the gate still refuses on the real removal.
   }
 
+  // The same for the sign-in: how many people can sign in only through it.
+  let archiveSignInPeople = 0;
+  try {
+    const { countPeopleWhoOnlySignInThrough } = await import("../sign-in-use");
+    archiveSignInPeople = await countPeopleWhoOnlySignInThrough(packageName);
+  } catch {
+    // preview omitted — the gate still refuses on the real removal.
+  }
+
   // Marketplace vendor status (best-effort — a marketplace read failure must
   // not blank the page; the publish action stays muted behind the register
   // affordance).
@@ -451,6 +460,7 @@ export async function ExtensionSettingsScreen({
       lifecycleCapabilityReasons={capabilityReasons}
       recovery={recovery}
       archiveDependents={archiveDependents}
+      archiveSignInPeople={archiveSignInPeople}
       isRegisteredVendor={isRegisteredVendor}
       canPublish={canPublish}
       permissions={permissions}

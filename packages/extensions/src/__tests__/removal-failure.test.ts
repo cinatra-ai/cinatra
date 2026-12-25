@@ -105,6 +105,17 @@ describe("classifyRemovalFailure", () => {
 });
 
 describe("removalFailureCopy", () => {
+  it("says that the sign-in page uses the extension, how many people need it and what helps", () => {
+    const refusal = (people: number) =>
+      classifyRemovalFailure({ code: "SIGN_IN_METHOD_IN_USE", people });
+    expect(removalFailureCopy(refusal(3), "archive", "Acme Login")).toBe(
+      'Can\'t archive Acme Login. The sign-in page uses it, and 3 people who sign in with it have no password. Each of them must first set one with "Forgot your password?" on the sign-in page.',
+    );
+    expect(removalFailureCopy(refusal(1), "uninstall", "Acme Login")).toBe(
+      'Can\'t uninstall Acme Login. The sign-in page uses it, and 1 person who signs in with it has no password. This person must first set one with "Forgot your password?" on the sign-in page.',
+    );
+  });
+
   it("names a single blocker with singular grammar", () => {
     const r: RemovalActionResult = { ok: false, reason: "dependents", dependents: ["Sales Agent"] };
     const copy = removalFailureCopy(r, "uninstall", "Apollo Connector");

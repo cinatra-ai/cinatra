@@ -36,6 +36,8 @@ export type RemovalOperation = "uninstall" | "archive";
  *    must archive its own org-scoped install first. Like `dependents`, this is a
  *    LOCAL install-graph fact the gate already computed to refuse the op (org
  *    identities the admin manages), not an entitlement secret.
+ *  - `sign-in`    — the sign-in page uses the extension, and `people` persons can
+ *    sign in only through it. They need a password first.
  *  - `system`     — the #1036 system-extension guard refused (update-only).
  *  - `error`      — any other failure (incl. a fail-CLOSED closure-check-
  *    unavailable outage); raw detail stays operator-side, generic copy shown.
@@ -43,6 +45,7 @@ export type RemovalOperation = "uninstall" | "archive";
 export type RemovalActionResult =
   | { ok: false; reason: "dependents"; dependents: string[] }
   | { ok: false; reason: "org-installs"; organizations: { id: string; name?: string }[] }
+  | { ok: false; reason: "sign-in"; people: number }
   | { ok: false; reason: "system" }
   | { ok: false; reason: "error" };
 
@@ -63,6 +66,7 @@ export type RemovalActionResult =
  *  - `ActiveDependentError`         (name, .dependentName) → dependents([one])
  *  - `PlatformArtifactLifecycleOrgInstallsError`
  *      (code PLATFORM_ARTIFACT_ORG_INSTALLS_PRESENT, .organizations[]) → org-installs
+ *  - `SignInMethodInUseError`       (code SIGN_IN_METHOD_IN_USE, .people) → sign-in
  *  - anything else (incl. ClosureCheckUnavailableError) → error (fail-safe)
  */
 export function classifyRemovalFailure(error: unknown): RemovalActionResult {
@@ -72,12 +76,16 @@ export function classifyRemovalFailure(error: unknown): RemovalActionResult {
     dependents?: unknown;
     dependentName?: unknown;
     organizations?: unknown;
+    people?: unknown;
   } | null;
   const code = typeof e?.code === "string" ? e.code : undefined;
   const name = typeof e?.name === "string" ? e.name : undefined;
 
   if (code === "SYSTEM_EXTENSION_PROTECTED" || code === "DECLARED_PROTECTED_EXTENSION") {
     return { ok: false, reason: "system" };
+  }
+  if (code === "SIGN_IN_METHOD_IN_USE" && typeof e?.people === "number" && e.people > 0) {
+    return { ok: false, reason: "sign-in", people: e.people };
   }
   if (code === "PLATFORM_ARTIFACT_ORG_INSTALLS_PRESENT" && Array.isArray(e?.organizations)) {
     const organizations = (e.organizations as unknown[]).flatMap((o) => {
@@ -114,6 +122,14 @@ function formatDependentList(names: string[]): string {
 // the server-only inventory reader.
 const SYSTEM_REMOVAL_COPY = "System extension — can be updated but not deleted.";
 
+/** Why an extension that the sign-in page uses stays, and what helps. Also the
+ * line above the Archive button. */
+export function signInUseSentence(people: number): string {
+  return people === 1
+    ? 'The sign-in page uses it, and 1 person who signs in with it has no password. This person must first set one with "Forgot your password?" on the sign-in page.'
+    : `The sign-in page uses it, and ${people} people who sign in with it have no password. Each of them must first set one with "Forgot your password?" on the sign-in page.`;
+}
+
 /**
  * Plain-language, ACTIONABLE end-user copy for a refused removal. Names the
  * blocking dependents for the `dependents` case (they are local, operator-
@@ -141,6 +157,8 @@ export function removalFailureCopy(
       const has = count === 1 ? "has" : "have";
       return `Can't ${verb} ${packageTitle} at platform scope — ${count} ${orgWord} still ${has} it installed: ${list}. Each must archive its own copy first, then this platform ${verb} will succeed.`;
     }
+    case "sign-in":
+      return `Can't ${verb} ${packageTitle}. ${signInUseSentence(result.people)}`;
     case "system":
       return SYSTEM_REMOVAL_COPY;
     case "error":
