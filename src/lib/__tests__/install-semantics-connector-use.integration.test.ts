@@ -16,6 +16,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
+import { PLATFORM_OWNER_SENTINEL } from "@cinatra-ai/extensions/canonical-types";
 import type { ConnectorUseSubject, HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -43,15 +44,15 @@ const organization: ConnectorUseSubject = { kind: "organization" };
 const ask = (subject: ConnectorUseSubject) => mayUseConnector({ packageName: PKG, orgId: ORG, subject });
 
 /** One installed version, with the declaration of its package; a rule only when one is given. */
-async function install(version: string, isDefault: boolean, declared: "admin" | "workspace", tokens?: string[]) {
+async function install(version: string, isDefault: boolean, declared: "admin" | "workspace", tokens?: string[], owner: "organization" | "workspace" = "organization") {
   const id = `iext_${randomUUID().slice(0, 12)}`;
   await lifecycle.installExtensionManifest(
     {
       id,
       packageName: PKG,
-      ownerLevel: "organization",
-      ownerId: ORG,
-      organizationId: ORG,
+      ...(owner === "organization"
+        ? { ownerLevel: "organization", ownerId: ORG, organizationId: ORG }
+        : { ownerLevel: "workspace", ownerId: PLATFORM_OWNER_SENTINEL, organizationId: null }),
       kind: "connector",
       source: { type: "verdaccio", registryUrl: "http://localhost:4873", packageName: PKG, version, integrity: "sha512-x" },
       requiredInProd: false,
@@ -164,7 +165,7 @@ beforeEach(async () => {
   ]);
 });
 
-describe.skipIf(!HAS_DB)("mayUseConnector on real rows: two live versions of one connector", () => {
+describe.skipIf(!HAS_DB)("mayUseConnector on real rows: two versions of one connector", () => {
   const versions = [
     () => install("1.0.0", true, "admin", [`team:${TEAM}`]),
     () => install("2.0.0", false, "workspace"),
@@ -189,14 +190,27 @@ describe.skipIf(!HAS_DB)("mayUseConnector on real rows: two live versions of one
     }
   });
 
-  it("without a live default, each version that is live must admit", async () => {
-    for (const first of ["admin", "workspace"] as const) {
-      await install("2.0.0", false, first);
-      await install("3.0.0", false, first === "admin" ? "workspace" : "admin");
-      for (const subject of [person("member"), organization]) {
-        expect(await ask(subject)).toMatchObject({ allowed: false, reason: "administrators_only" });
+  // The other version declares itself open to all and has no rule of its own.
+  it.each([
+    ["archived", (id: string) => lifecycle.transitionExtensionLifecycle(id, "archive", meta)],
+    ["uninstalled", (id: string) => lifecycle.transitionExtensionLifecycle(id, "uninstall", meta)],
+    ["deleted", (id: string) => lifecycle.deleteScopedCanonicalRow(id)],
+  ])("the other one does not take over when the default one is %s", async (_state, remove) => {
+    for (const owner of ["organization", "workspace"] as const) {
+      const id = await install("1.0.0", true, "admin", [`team:${TEAM}`], owner);
+      await install("2.0.0", false, "workspace", undefined, owner);
+      for (const removed of [false, true]) {
+        if (removed) await remove(id);
+        for (const subject of [person("member"), organization]) {
+          expect(await ask(subject), owner).toMatchObject({
+            allowed: false,
+            reason: removed ? "not_installed" : "not_open",
+          });
+        }
+        for (const subject of [person("operator"), { kind: "team", teamId: TEAM } as const]) {
+          expect((await ask(subject)).allowed, owner).toBe(!removed);
+        }
       }
-      expect(await ask(person("admin"))).toEqual({ allowed: true });
       await removeInstalls();
     }
   });

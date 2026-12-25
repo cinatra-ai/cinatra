@@ -132,16 +132,16 @@ type AccessRule = {
   admits: (actor: ActorContext) => boolean;
 };
 
-/** The rules that govern the connector for the organization, all of which must
- *  admit; none when it is not installed there. Throws when one cannot be read. */
-async function readAccessRules(packageName: string, orgId: string): Promise<AccessRule[]> {
+/** The rule that governs the connector for the organization, or `null` when it is
+ *  not installed there. Throws when it cannot be read. */
+async function readAccessRule(packageName: string, orgId: string): Promise<AccessRule | null> {
   try {
-    const records = await readLiveConnectorRecord(orgId, packageName);
+    const record = await readLiveConnectorRecord(orgId, packageName);
     const shipped = requireReadableCatalogAccessDeclaration(packageName);
-    if (records === "removed") return [];
-    if (records !== "absent") return records.map((record) => accessRuleOf(record, shipped));
+    if (record === "removed") return null;
+    if (record !== "absent") return accessRuleOf(record, shipped);
     // No record at all: only a connector that ships with the image is there.
-    return shipped ? [accessRuleOf(null, shipped)] : [];
+    return shipped ? accessRuleOf(null, shipped) : null;
   } catch (cause) {
     throw new Error(`The access rule of ${packageName} could not be read.`, { cause });
   }
@@ -204,23 +204,21 @@ export const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = as
   await requireOrganization(orgId);
   if (subject.kind !== "person") await requireAreaInOrganization(subject, orgId);
 
-  const rules = await readAccessRules(packageName, orgId);
-  if (rules.length === 0) return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
+  const rule = await readAccessRule(packageName, orgId);
+  if (!rule) return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
+  const { openTo, fixedToAdministrators, openedBy } = rule;
 
-  let admits: (rule: AccessRule) => boolean;
+  let allowed: boolean;
   if (subject.kind === "person") {
     const actor = await readPerson(subject.userId, orgId);
     if (!actor) return { allowed: false, reason: "not_a_member", accessGivenBy: "organization_admin" };
-    admits = (rule) => rule.admits(actor);
+    allowed = rule.admits(actor);
   } else {
     const opening = tokensOpeningArea(subject, orgId);
-    admits = ({ fixedToAdministrators, openTo }) =>
-      !fixedToAdministrators && openTo.some((token) => opening.includes(token));
+    allowed = !fixedToAdministrators && openTo.some((token) => opening.includes(token));
   }
 
-  const refusing = rules.find((rule) => !admits(rule));
-  if (!refusing) return { allowed: true };
-  const { openTo, fixedToAdministrators, openedBy } = refusing;
+  if (allowed) return { allowed: true };
   return {
     allowed: false,
     reason: fixedToAdministrators || openTo.every((token) => token === "admin") ? "administrators_only" : "not_open",

@@ -32,11 +32,10 @@ export type LiveConnectorRecord = {
 };
 
 /**
- * The records that answer: the live default one, or, when there is not exactly
- * one, every live one. "removed": there is a record and none is live.
- * "absent": there is none.
+ * The record that answers. "removed": the connector is recorded, and no default
+ * record of it is live. "absent": there is no record of it.
  */
-export type LiveConnectorRecords = LiveConnectorRecord[] | "removed" | "absent";
+export type LiveConnectorReading = LiveConnectorRecord | "removed" | "absent";
 
 type Row = {
   id: string;
@@ -62,9 +61,21 @@ const anchorOf = (row: Row) => ({
  * The record that answers for `orgId`: the workspace's before the
  * organization's; the one of the boot step only when neither has any.
  *
- * Several versions of one connector can be installed side by side
- * (`extension-side-by-side-install.ts`). The access rule is stored for the
- * default one and the others carry none, so the default one answers.
+ * Only a LIVE DEFAULT record answers. Another version can stand beside it
+ * (`extension-side-by-side-install.ts`); the access rule is stored for the
+ * default one and that version carries none. It never takes over by itself:
+ * when the default one is archived or deleted, the rule that narrowed the
+ * connector is gone with it, and what is left would open it. Then the connector
+ * is removed here, as it is not installed for the pages.
+ *
+ *   state of the default record   answer
+ *   active, locked                this record, with its rule
+ *   archived, any other state     "removed"
+ *   deleted, another version left "removed"
+ *
+ * The workspace and the organization install for themselves, each with its own
+ * default record and rule: one that is removed does not answer, and does not
+ * keep the other from answering.
  *
  * One statement reads the record, its state and its rule, so a removal at the
  * same time cannot leave a record without the rule stored for it. Rejects when
@@ -72,7 +83,7 @@ const anchorOf = (row: Row) => ({
  * not have the form of one. Every writer stores both as objects; a string that
  * holds the text of one is refused by the same check.
  */
-export async function readLiveConnectorRecord(orgId: string, packageName: string): Promise<LiveConnectorRecords> {
+export async function readLiveConnectorRecord(orgId: string, packageName: string): Promise<LiveConnectorReading> {
   const schema = `"${postgresSchema.replaceAll('"', '""')}"`;
   const [installed] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
@@ -101,24 +112,21 @@ export async function readLiveConnectorRecord(orgId: string, packageName: string
   const shipped = installs.length === 0;
   const candidates = shipped ? rows.filter((row) => isPlatformAnchoredRow(anchorOf(row))) : installs;
   if (candidates.length === 0) return "absent";
-  const live = candidates.filter(({ status }) => status === "active" || status === "locked");
-  if (live.length === 0) return "removed";
-  const versions = live.filter(({ owner_level }) => owner_level === live[0].owner_level);
-  const defaults = versions.filter(({ is_default }) => is_default);
+  // The workspace's come first in `candidates`; the database keeps one default per owner.
+  const row = candidates.find(({ is_default, status }) => is_default && (status === "active" || status === "locked"));
+  if (!row) return "removed";
 
-  return (defaults.length === 1 ? defaults : versions).map((row) => {
-    const declaration = row.access_declaration ?? null;
-    if (declaration !== null && !isResolvedConnectorAccessDeclaration(declaration)) {
-      throw new Error(`the stored access declaration of ${packageName} is not one`);
-    }
-    return {
-      resourceId: row.id,
-      shipped,
-      owner: anchorOf(row) as ExtensionOwnerContext,
-      accessDeclaration: declaration as ResolvedConnectorAccessDeclaration | null,
-      policy: row.has_policy ? AgentAuthPolicySchema.parse(row.policy) : null,
-      installedByUserId: row.installed_by_user_id,
-      coOwnerUserIds: row.co_owner_user_ids,
-    };
-  });
+  const declaration = row.access_declaration ?? null;
+  if (declaration !== null && !isResolvedConnectorAccessDeclaration(declaration)) {
+    throw new Error(`the stored access declaration of ${packageName} is not one`);
+  }
+  return {
+    resourceId: row.id,
+    shipped,
+    owner: anchorOf(row) as ExtensionOwnerContext,
+    accessDeclaration: declaration as ResolvedConnectorAccessDeclaration | null,
+    policy: row.has_policy ? AgentAuthPolicySchema.parse(row.policy) : null,
+    installedByUserId: row.installed_by_user_id,
+    coOwnerUserIds: row.co_owner_user_ids,
+  };
 }

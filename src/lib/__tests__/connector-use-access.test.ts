@@ -8,6 +8,7 @@
 // red-first-expect: Cannot find module '/src/lib/connector-use-access'
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { EXTENSION_LIFECYCLE_STATUSES } from "@cinatra-ai/extensions/canonical-types";
 import type { ConnectorUseSubject, HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
 
 vi.mock("server-only", () => ({}));
@@ -423,7 +424,7 @@ describe("mayUseConnector: only a live record counts", () => {
 
 // A second version of a connector is installed beside the default one. It has its
 // own declaration, and no access rule is stored for it.
-describe("mayUseConnector: two live versions of one connector", () => {
+describe("mayUseConnector: two versions of one connector", () => {
   const OPEN = { id: "install-2", is_default: false, access_declaration: declaration("default", "workspace") };
   const inBothOrders = async (rows: InstalledRow[], check: () => Promise<void>) => {
     for (const installed of [rows, [...rows].reverse()]) {
@@ -446,22 +447,41 @@ describe("mayUseConnector: two live versions of one connector", () => {
     }
   });
 
-  it("without exactly one default, each of them must admit", async () => {
-    for (const is_default of [true, false]) {
-      await inBothOrders([...rule(["team:sales"], { is_default }), ...rule(null, { ...OPEN, is_default })], async () => {
-        expect(await ask(organization)).toMatchObject({ allowed: false, reason: "not_open" });
-        for (const subject of [team("sales"), person("member")]) expect(await ask(subject)).toEqual({ allowed: true });
-      });
-      await inBothOrders([...rule(["admin"], { is_default }), ...rule(null, { ...OPEN, is_default })], async () => {
-        for (const subject of [team("sales"), person("member")]) {
-          expect(await ask(subject)).toMatchObject({ allowed: false, reason: "administrators_only" });
-        }
-        expect(await ask(person("admin"))).toEqual({ allowed: true });
-      });
+  it("without a live default one the other does not take over, in any state and for any owner", async () => {
+    state.shipped = ships("default", "workspace");
+    for (const over of [{}, WORKSPACE, SHIPPED]) {
+      const beside = rule(null, { ...over, ...OPEN });
+      // null: the default one is deleted, and its rule with it.
+      for (const status of [...EXTENSION_LIFECYCLE_STATUSES, "a later state", null]) {
+        const rows = status === null ? beside : [...rule(["team:support"], { ...over, status }), ...beside];
+        const live = status === "active" || status === "locked";
+        await inBothOrders(rows, async () => {
+          for (const subject of [person("member"), organization, team("sales"), project("launch")]) {
+            expect(await ask(subject), `${status}`).toMatchObject({
+              allowed: false,
+              reason: live ? "not_open" : "not_installed",
+            });
+          }
+          for (const subject of [person("operator"), team("support")]) {
+            expect((await ask(subject)).allowed, `${status}`).toBe(live);
+          }
+        });
+      }
     }
   });
 
-  it("a removed version does not count", async () => {
+  it("a version beside the workspace's removed default one does not stand in the organization's way, nor in its place", async () => {
+    const workspace = [...rule(["admin"], { ...WORKSPACE, status: "archived" }), ...rule(null, { ...WORKSPACE, ...OPEN })];
+    await inBothOrders([...workspace, ...rule(["team:support"])], async () => {
+      expect(await ask(organization)).toMatchObject({ allowed: false, reason: "not_open" });
+      expect(await ask(team("support"))).toEqual({ allowed: true });
+    });
+    await inBothOrders([...workspace, ...rule(["team:support"], { status: "archived" })], async () => {
+      expect(await ask(team("support"))).toMatchObject({ allowed: false, reason: "not_installed" });
+    });
+  });
+
+  it("a removed version beside the default one changes nothing", async () => {
     await inBothOrders([...rule(["admin"], { ...OPEN, status: "archived" }), ...rule(["workspace"])], async () => {
       expect(await ask(organization)).toEqual({ allowed: true });
     });
