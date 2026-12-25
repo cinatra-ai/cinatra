@@ -2,9 +2,9 @@
  * Lifecycle D W6 — every bridge output declares the members it reaches.
  *
  * cinatra#2959. The runtime asks the model for exactly the shape an agent
- * declares. A step with an object level that declares NO members is asked
- * without an enforced schema (the strict structured-output contract has no open
- * map; cinatra#7092), so what comes back there is only described and checked.
+ * declares: an object level with NO declared members is sent CLOSED and EMPTY
+ * (the strict structured-output contract has no open map), so an undeclared
+ * list comes back as empty objects on the credential-free path.
  *
  * This file is the host's durable arm for that rule. It reads the SYNCED
  * pinned tree — the real service descriptions at the pins this repository
