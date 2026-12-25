@@ -2,9 +2,13 @@
 // this area, use this connector?". The database rows and the person are made up;
 // what is read from the rows, and the decision itself, are the real ones. The
 // same rows in a real database: install-semantics-connector-substrate.integration.test.ts.
+//
+// The module is new and is loaded inside the tests, so the file itself loads
+// without it and every test then says what is missing.
+// red-first-expect: Cannot find module '/src/lib/connector-use-access'
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectorUseSubject } from "@cinatra-ai/sdk-extensions";
+import type { ConnectorUseSubject, HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 vi.mock("server-only", () => ({}));
@@ -84,7 +88,8 @@ vi.mock("@/lib/auth-session", () => ({
   },
 }));
 
-import { mayUseConnector } from "../connector-use-access";
+const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = async (question) =>
+  (await import("../connector-use-access")).mayUseConnector(question);
 
 type InstalledRow = {
   id: string;
