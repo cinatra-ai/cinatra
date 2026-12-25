@@ -77,20 +77,26 @@ export const AGENT_RUN_GET_WAIT_INTERVAL_MS = 2_000;
 export const AGENT_RUN_GET_LAST_READ_MS = 5_000;
 
 /**
- * Reads a run again until it has ended or waits on a person, the time is over,
- * or the caller's signal aborts. When the time ran out while a read was under
- * way, one more read (never more than one) starts after it, so the answer is not
- * older than the wait. A time that ran out is no error. An answer without a
+ * Reads a run again until a read finds that it has ended or waits on a person,
+ * the time is over, or the caller's signal aborts. A time that ran out is no
+ * error.
+ *
+ * A read reads the run first and checks access after it, so a read that was
+ * under way when the time ran out is not answered, whatever it brought: a status,
+ * no such run, or a thrown error. One more read (never more than one) starts, and
+ * only what it brings is the answer. Before the time is over, an answer without a
  * status (no such run) ends the wait at once, and a read that throws (access
  * withdrawn) goes to the caller.
  *
  * The call is over `AGENT_RUN_GET_LAST_READ_MS` after the wait at the latest: a
  * read that is not back by then is an error. An abort does not wait for a read
- * under way either; it answers with the last read there is. A read that is given
- * up is left to end by itself, and what it brings is dropped.
+ * under way either; it answers with the read before it, or with an error when
+ * there is none or the time is over. A read that is given up is left to end by
+ * itself, and what it brings is dropped.
  *
  * `read` does the whole access check, so every answer sent has passed it.
- * Nothing is kept between two reads but one timer.
+ * Between two reads no connection is held: only the last answer, one timer and
+ * its listener.
  */
 export async function readRunUntilItMovedOn<T>(
   read: () => Promise<T>,
@@ -104,20 +110,24 @@ export async function readRunUntilItMovedOn<T>(
     const startedAt = Date.now();
     const next = await readUnlessGivenUp(read, end - startedAt, wait.signal);
     if (next === "aborted") {
-      if (last) return last.answer;
+      if (last && Date.now() < deadline) return last.answer;
       throw new Error("the caller went away before the run was read");
     }
     if (next === "late") throw new Error("the run was not read within the time limit of this wait; call it again");
+    // Before anything this read brought is looked at: did the time run out while
+    // it was under way? Then neither it nor an older one is the answer.
+    if (startedAt < deadline && Date.now() >= deadline) {
+      last = undefined;
+      continue;
+    }
+    if ("error" in next) throw next.error;
     const { answer } = next;
     const status = (answer as { status?: unknown }).status;
     if (typeof status !== "string" || runStatusEndsBoundedWait(status) || startedAt >= deadline || wait.signal?.aborted) {
       return answer;
     }
     last = next;
-    // No time left: no pause, and the read that starts now is the last one.
-    const left = deadline - Date.now();
-    if (left > 0) await pauseUnlessAborted(Math.min(AGENT_RUN_GET_WAIT_INTERVAL_MS, left), wait.signal);
-    if (wait.signal?.aborted) return answer;
+    await pauseUnlessAborted(Math.min(AGENT_RUN_GET_WAIT_INTERVAL_MS, deadline - Date.now()), wait.signal);
   }
 }
 
@@ -127,9 +137,9 @@ function readUnlessGivenUp<T>(
   read: () => Promise<T>,
   ms: number,
   signal: AbortSignal | undefined,
-): Promise<{ answer: T } | "late" | "aborted"> {
+): Promise<{ answer: T } | { error: unknown } | "late" | "aborted"> {
   if (signal?.aborted) return Promise.resolve("aborted" as const);
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const settle = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
@@ -150,7 +160,7 @@ function readUnlessGivenUp<T>(
       },
       (error: unknown) => {
         settle();
-        reject(error);
+        resolve({ error });
       },
     );
   });

@@ -101,14 +101,20 @@ function readsAnswer(...statuses: string[]): void {
 
 const reads = () => storeMock.readAgentRunById.mock.calls.length;
 
-/** One read each, in turn: its status and how long it takes (`never` does not come back). */
-function readsTake(...each: Array<{ status: string; ms?: number } | "never">): void {
+/** What one read brings: a status, a refusal of access, or no such run. */
+type Brings = { status: string } | { refused: true } | { gone: true };
+
+/** One read each, in turn: what it brings and how long it takes (`never` does not come back). */
+function readsTake(...each: Array<(Brings & { ms?: number }) | "never">): void {
   let next = 0;
-  storeMock.readAgentRunById.mockImplementation(() => {
+  storeMock.readAgentRunById.mockImplementation(async () => {
     const read = each[Math.min(next++, each.length - 1)]!;
     if (read === "never") return new Promise(() => undefined);
-    if (!read.ms) return Promise.resolve(run(read.status));
-    return new Promise((resolve) => setTimeout(() => resolve(run(read.status)), read.ms));
+    if (read.ms) await new Promise((resolve) => setTimeout(resolve, read.ms));
+    if ("refused" in read) {
+      throw new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
+    }
+    return "gone" in read ? null : run(read.status);
   });
 }
 
@@ -299,6 +305,63 @@ describe("agent_run_get bounded wait", { timeout: 30_000 }, () => {
     expect(state.answer).toEqual(run("running"));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(reads()).toBe(2);
+    expectNothingLeft(caller);
+  });
+
+  it("a read that ends after the time is followed by one last read, whatever it brought", async () => {
+    const refused = { error: "Run access denied." };
+    const cases: Array<{ first: Brings; last: Brings; answer: unknown; audits: number }> = [
+      { first: { status: "pending_approval" }, last: { status: "running" }, answer: run("running"), audits: 0 },
+      { first: { status: "pending_approval" }, last: { refused: true }, answer: refused, audits: 1 },
+      { first: { status: "completed" }, last: { refused: true }, answer: refused, audits: 1 },
+      { first: { refused: true }, last: { status: "running" }, answer: run("running"), audits: 0 },
+      { first: { gone: true }, last: { status: "running" }, answer: run("running"), audits: 0 },
+    ];
+    for (const { first, last, answer, audits } of cases) {
+      storeMock.readAgentRunById.mockClear();
+      authzMock.logAuditEvent.mockClear();
+      readsTake({ ...first, ms: 1_200 }, last);
+      const caller = new AbortController();
+      const state = call({ waitMs: 1_000 }, { signal: caller.signal });
+      await vi.advanceTimersByTimeAsync(1_200);
+      const named = JSON.stringify([first, last]);
+      expect(state.answer, named).toEqual(answer);
+      expect(reads(), named).toBe(2);
+      expect(authzMock.logAuditEvent, named).toHaveBeenCalledTimes(audits);
+      expectNothingLeft(caller);
+    }
+  });
+
+  it("after the time, a last read that is given up leaves no older answer to send", async () => {
+    const cases = [
+      { gone: true, error: "Run get failed: the caller went away before the run was read" },
+      { gone: false, error: "Run get failed: the run was not read within the time limit of this wait; call it again" },
+    ];
+    for (const { gone, error } of cases) {
+      storeMock.readAgentRunById.mockClear();
+      // The second read ends after the time; the first one ended well before it.
+      readsTake({ status: "running" }, { status: "pending_approval", ms: 1_500 }, "never");
+      const caller = new AbortController();
+      const state = call({ waitMs: 3_000 }, { signal: caller.signal });
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(state.answered).toBe(false);
+      expect(reads()).toBe(3);
+      if (gone) caller.abort();
+      await vi.advanceTimersByTimeAsync(gone ? 0 : AGENT_RUN_GET_LAST_READ_MS);
+      expect(state.answer).toEqual({ error });
+      expectNothingLeft(caller);
+    }
+  });
+
+  it("a caller that goes away after the time gets no answer read before it", async () => {
+    readsTake({ status: "running" }, "never");
+    const caller = new AbortController();
+    const state = call({ waitMs: 3_000 }, { signal: caller.signal });
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(state.answered).toBe(false);
+    caller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.answer).toEqual({ error: "Run get failed: the caller went away before the run was read" });
     expectNothingLeft(caller);
   });
 
