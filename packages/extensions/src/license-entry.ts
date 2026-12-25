@@ -15,7 +15,10 @@ export type LicenseEntryVerdict =
       ok: true;
       /** "open-source" only when every license of the entry is approved by the Open Source Initiative. */
       class: "open-source" | "other";
-      /** A well-formed SPDX expression of which no choice is free of a GPL, AGPL, LGPL or MPL-2.0 license. */
+      /**
+       * An SPDX expression of which no choice is free of a GPL, AGPL, LGPL or MPL-2.0 license,
+       * or one name that begins like such a license, listed or not.
+       */
       copyleft: boolean;
     }
   | { ok: false; reason: LicenseEntryRefusal };
@@ -55,7 +58,7 @@ function readLicense(token: string | undefined): Terms | null {
     id = id.slice(0, -1);
     if (id.endsWith("+") || (!OPEN_SOURCE.has(id) && !OTHER.has(id))) return null;
   }
-  return { openSource, copyleft: /^(?:[al]?gpl-|mpl-2\.0)/.test(id) };
+  return { openSource, copyleft: COPYLEFT_NAME.test(id) };
 }
 
 /** Reads a whole SPDX expression; null when it is not well-formed or names something unknown. */
@@ -96,6 +99,11 @@ function readExpression(entry: string): Terms | null {
   const terms = anyOf();
   return at === tokens.length ? terms : null;
 }
+
+const COPYLEFT_NAME = /^(?:[al]?gpl-|mpl-2\.0)/i;
+
+/** One name, no choice and no combination: `GPL-3`, `GPL-v3`, `GPL-3.0-only WITH My-exception`. */
+const isCopyleftName = (entry: string) => COPYLEFT_NAME.test(entry) && !/\b(?:AND|OR)\b|[()]/.test(entry);
 
 /** A character that a person can see. */
 const VISIBLE = /[^\p{Z}\p{C}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/u;
@@ -150,5 +158,5 @@ export function judgeLicenseEntry(raw: unknown): LicenseEntryVerdict {
       return { ok: true, class: terms.openSource ? "open-source" : "other", copyleft: terms.copyleft };
     }
   }
-  return { ok: true, class: "other", copyleft: false };
+  return { ok: true, class: "other", copyleft: isCopyleftName(entry) };
 }

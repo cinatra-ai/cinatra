@@ -179,27 +179,29 @@ describe("the license entry of package.json", () => {
     const here: Record<string, string> = {};
     for (const [name, entry] of table) {
       const answer = await read(entry);
-      here[name] = { missing: "missing", "no-name": "missing", "too-long": "too long", unclear: "unclear" }[answer] ?? "accepted";
+      // Any other refusal stays visible under its own name.
+      here[name] =
+        { permissive: "accepted", copyleft: "accepted", other: "accepted", "no-name": "missing", "too-long": "too long" }[answer] ?? answer;
     }
     expect(here).toEqual(Object.fromEntries(table.map(([name, , answer]) => [name, answer === "file" ? "accepted" : answer])));
     expect(Object.keys(here)).toHaveLength(table.length);
   });
 
-  // The marketplace also reads the old `licenses` list; no road of the app does.
-  const lists: Array<[name: string, fields: Record<string, unknown>, marketplace: Answer]> = [
-    ["no field", {}, "missing"],
-    ["null, and a list", { license: null, licenses: ["MIT"] }, "accepted"],
-    ["empty, and a list", { license: "", licenses: ["MIT"] }, "missing"],
-    ["list, second entry invisible", { licenses: ["MIT", "\u3164"] }, "missing"],
-    ["list, nested list", { licenses: ["MIT", ["MIT"]] }, "missing"],
-    ["list, all entries empty", { licenses: ["", null] }, "missing"],
-    ["list over 255 bytes in all", { licenses: ["a".repeat(130), "b".repeat(130)] }, "too long"],
-    ["list, one entry is unclear", { licenses: ["MIT", "ISC OR UNLICENSED"] }, "unclear"],
-    ["list, both whole values", { licenses: ["UNLICENSED", { type: "SEE LICENSE IN EULA.txt" }] }, "accepted"],
-    ["list, the second file absent", { licenses: ["UNLICENSED", "SEE LICENSE IN EULA.txt"] }, "file"],
-    ["list, UNLICENSED without a text", { licenses: ["SEE LICENSE IN EULA.txt", "UNLICENSED"] }, "file"],
-    ["the list as one string", { licenses: "MIT" }, "accepted"],
-    ["the list as one object", { licenses: { type: "UNLICENSED" } }, "file"],
+  // The old `licenses` field counts as no entry, here and at the marketplace.
+  const lists: Array<[name: string, fields: Record<string, unknown>]> = [
+    ["no field", {}],
+    ["null, and a list", { license: null, licenses: ["MIT"] }],
+    ["empty, and a list", { license: "", licenses: ["MIT"] }],
+    ["list, second entry invisible", { licenses: ["MIT", "\u3164"] }],
+    ["list, nested list", { licenses: ["MIT", ["MIT"]] }],
+    ["list, all entries empty", { licenses: ["", null] }],
+    ["list over 255 bytes in all", { licenses: ["a".repeat(130), "b".repeat(130)] }],
+    ["list, one entry is unclear", { licenses: ["MIT", "ISC OR UNLICENSED"] }],
+    ["list, both whole values", { licenses: ["UNLICENSED", { type: "SEE LICENSE IN EULA.txt" }] }],
+    ["list, the second file absent", { licenses: ["UNLICENSED", "SEE LICENSE IN EULA.txt"] }],
+    ["list, UNLICENSED without a text", { licenses: ["SEE LICENSE IN EULA.txt", "UNLICENSED"] }],
+    ["the list as one string", { licenses: "MIT" }],
+    ["the list as one object", { licenses: { type: "UNLICENSED" } }],
   ];
 
   // red-first-pin: a package with only the old list has no license entry, as before
@@ -208,7 +210,7 @@ describe("the license entry of package.json", () => {
   });
 
   // The class and the acknowledgement of an accepted entry.
-  it("asks for the acknowledgement only for a listed copyleft license that no choice avoids", async () => {
+  it("asks for the acknowledgement for a copyleft license that no choice avoids, listed or not", async () => {
     const expected: Record<string, string> = {
       "apache-2.0": "permissive",
       "(MIT OR Apache-2.0)": "permissive",
@@ -220,6 +222,19 @@ describe("the license entry of package.json", () => {
       "MIT AND GPL-3.0": "copyleft",
       "GPL-3.0-only OR (MIT AND LGPL-2.1-only)": "copyleft",
       "GPL-2.0-only WITH Classpath-exception-2.0": "copyleft",
+      // One name that begins like a copyleft license, listed or not.
+      "GPL-3": "copyleft",
+      "GPL-v3": "copyleft",
+      "gpl-3": "copyleft",
+      "AGPL-3": "copyleft",
+      "LGPL-3": "copyleft",
+      "GPL-3.0.": "copyleft",
+      "GPL-fictional": "copyleft",
+      "MPL-2.0-fictional": "copyleft",
+      "GPL-2.0++": "copyleft",
+      "GPL-3.0-only and MIT": "copyleft",
+      "GPL-3.0-only with Classpath-exception-2.0": "copyleft",
+      "GPL-2.0-only WITH fictional": "copyleft",
       "Apache-2.0+": "other",
       "BUSL-1.1": "other",
       "CC0-1.0": "other",
@@ -231,11 +246,11 @@ describe("the license entry of package.json", () => {
       Freeware: "other",
       Proprietary: "other",
       "Apache 2.0": "other",
-      "GPL-fictional": "other",
       "MIT OR GPL-fictional": "other",
-      "MPL-2.0-fictional": "other",
-      "GPL-2.0++": "other",
-      "GPL-2.0-only WITH fictional": "other",
+      "MIT AND GPL-fictional": "other",
+      "(GPL-3": "other",
+      "GPL 3": "other",
+      GPLv3: "other",
       "(MIT": "other",
       "MIT)": "other",
       "MIT ISC": "other",
