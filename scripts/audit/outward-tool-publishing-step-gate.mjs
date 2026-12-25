@@ -248,8 +248,8 @@ export function judgeStep(product, flow, stepId) {
 }
 
 /**
- * Call `visit(name, flow)` for the `cinatra/oas.json` of every pinned agent, read at its
- * pinned commit. Returns `{ notRead, counts }`. The input step check of cinatra#6424
+ * Call `visit(name, flow, pkg)` for the `cinatra/oas.json` and the `package.json` of every pinned
+ * agent, read at its pinned commit. Returns `{ notRead, counts }`. The input step check of cinatra#6424
  * (input-step-before-outward-step-gate.mjs) reads the pinned flows through it too.
  */
 export function forEachPinnedAgentFlow(root, visit) {
@@ -275,7 +275,7 @@ export function forEachPinnedAgentFlow(root, visit) {
     }
     const flow = readPinnedJson(dir, sha, flowEntry, `${rel}/${FLOW_REL}`);
     counts.agentsRead += 1;
-    visit(name, flow);
+    visit(name, flow, pkg);
   }
   return { notRead: notRead.sort(), counts };
 }
