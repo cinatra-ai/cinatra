@@ -15,6 +15,9 @@
  *     packages/agents/src/trigger-service.ts, which hands it to
  *     `setRunTriggerForActor`, the function the run page's form and the MCP
  *     tools call too).
+ *   - Each of them twice: when the run is at its schedule step, and while its
+ *     setup form is still open (cinatra#6940), given as the run page's form
+ *     gives it (`setRunTriggerForActor`), before the setup is sent.
  *   - Every pinned agent with a flow: `cinatra/oas.json` and `package.json` at
  *     the commit its lock pins, through the shared reading of the pinned packs
  *     (scripts/audit/lib/assert-extensions-cloned.mjs). The real compiler
@@ -48,9 +51,10 @@
  *     double); it is a setting of its own.
  *   - A connector's tool that a flow names in a step that may be left out counts
  *     as declared a read, as the pack's own registration declares it.
- *   - The person answers when the run is at its schedule step. A schedule set
- *     while the setup form is still open, a later change of a schedule, and a
- *     start time a tool call gives are next stages.
+ *   - Sending the setup form is its two effects: the run goes from
+ *     `pending_approval` to `queued`, and its resume job is queued.
+ *   - A later change of a schedule and a start time a tool call gives are next
+ *     stages.
  *   - What the flow runtime does after the start is not read.
  *   - An agent pack without a flow has no compiled declaration and is not read.
  *
@@ -297,7 +301,8 @@ vi.mock("@cinatra-ai/a2a", () => ({
   readRecentRunEventsReverse: async (runId: string) => (state.events.get(runId) ?? []).map((event, i) => ({ id: String(i), event })),
 }));
 
-import { armRunScheduleForActor, type SavedScheduleSelection } from "../../../packages/agents/src/trigger-service";
+import { armRunScheduleForActor, setRunTriggerForActor, type SavedScheduleSelection } from "../../../packages/agents/src/trigger-service";
+import { buildCron } from "../../../packages/agents/src/trigger-recurrence";
 import { runAgentRunTriggerReleaseJob } from "../../../packages/agents/src/trigger-release-job";
 import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../../../packages/agents/src/execution";
 import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
@@ -480,10 +485,27 @@ async function runClockTo(until: number): Promise<void> {
   vi.setSystemTime(until);
 }
 
-/** Each answer of the schedule step that does not start the agent's runs as the person set it. */
+/** The moments a person sets the schedule at: the run's schedule step, and its open setup form (cinatra#6940). */
+const MOMENTS = [
+  { setupIsOpen: false, when: "" },
+  { setupIsOpen: true, when: ", set while the setup form is open" },
+];
+const SETTINGS = MOMENTS.flatMap(({ setupIsOpen, when }) => ANSWERS.map((answer) => ({ ...answer, setupIsOpen, label: answer.label + when })));
+
+/** The run page's form: it sets the schedule of a run whatever step the run is at. */
+function setOnTheRunPage(schedule: SavedScheduleSelection) {
+  const actor = { userId: PERSON, source: "ui" as const };
+  if (schedule.kind === "immediate") return setRunTriggerForActor(actor, { runId: RUN, triggerType: "immediate" });
+  const { timezone } = schedule;
+  return schedule.kind === "scheduled"
+    ? setRunTriggerForActor(actor, { runId: RUN, triggerType: "scheduled", scheduledAt: schedule.runAt, timezone })
+    : setRunTriggerForActor(actor, { runId: RUN, triggerType: "recurring", cronExpression: buildCron(schedule.selection), timezone });
+}
+
+/** Each setting of the schedule that does not start the agent's runs as the person set it. */
 async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifest: Manifest): Promise<string[]> {
   const findings: string[] = [];
-  for (const { label, schedule, times } of ANSWERS) {
+  for (const { label, schedule, times, setupIsOpen } of SETTINGS) {
     const finding = (text: string) => findings.push(`${who}: ${label}: ${text}`);
     vi.setSystemTime(new Date(NOW));
     for (const store of [state.runs, state.templates, state.triggers, state.redis, state.seenJobIds, state.schedulers, state.events]) store.clear();
@@ -492,21 +514,40 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
     const inputParams = answeredSetup(compiled);
     state.templates.set(TEMPLATE, templateOf(manifest, compiled));
     runs.set(RUN, {
-      id: RUN, templateId: TEMPLATE, status: "queued", inputParams, runBy: PERSON, orgId: "org-1", projectId: "project-1",
+      id: RUN, templateId: TEMPLATE, status: setupIsOpen ? "pending_approval" : "queued", inputParams: setupIsOpen ? {} : inputParams, runBy: PERSON, orgId: "org-1", projectId: "project-1",
       versionId: null, packageVersion: null, sourceType: "agent_builder", parentRunId: null, humanPresent: true, createdAt: new Date(),
     });
-    // The person sends the last setup answer: the run waits at its schedule step and has not started.
+    if (setupIsOpen) {
+      const set = await setOnTheRunPage(schedule);
+      await deliverDueJobs();
+      const open = runs.get(RUN)!;
+      // "Right after setup" is answered with a sentence that promises the start once setup is done, and that start is read below.
+      if (!set.ok && schedule.kind !== "immediate") {
+        finding(`the setting is refused (${set.error})`);
+        continue;
+      }
+      if (open.status !== "pending_approval" || starts.length > 0) {
+        finding(`the open setup form is passed over: the run is ${open.status}`);
+        continue;
+      }
+      Object.assign(open, { status: "queued", inputParams });
+    }
+    // The person sends the last setup answer: the run waits at its schedule step and has not started. A schedule that is
+    // set already is not asked again: the run waits for it, or starts when it says right after setup.
     jobs.push({ id: "resume-1", name: BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION, data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
     await deliverDueJobs();
     const waiting = runs.get(RUN)!;
-    if (waiting.status !== "pending_trigger") {
-      finding(`after setup the run is ${waiting.status}, not at its schedule step${waiting.error ? ` (${waiting.error})` : ""}`);
+    const expectedStatus = !setupIsOpen ? "pending_trigger" : schedule.kind === "immediate" ? "running" : "armed";
+    if (waiting.status !== expectedStatus) {
+      finding(`after setup the run is ${waiting.status}, not ${setupIsOpen ? expectedStatus : "at its schedule step"}${waiting.error ? ` (${waiting.error})` : ""}`);
       continue;
     }
-    const armed = await armRunScheduleForActor({ userId: PERSON, source: "ui" }, { runId: RUN, schedule });
-    if (!armed.ok) {
-      finding(`the answer is refused (${armed.error})`);
-      continue;
+    if (!setupIsOpen) {
+      const armed = await armRunScheduleForActor({ userId: PERSON, source: "ui" }, { runId: RUN, schedule });
+      if (!armed.ok) {
+        finding(`the answer is refused (${armed.error})`);
+        continue;
+      }
     }
     // To one second before each time, then to the time itself, until one is missed; then a day past the last one read.
     const at = times.map((time) => Date.parse(time));
@@ -609,8 +650,8 @@ describe("made-up agents: the schedule a person sets starts the runs, whatever t
     const hidden = { inputs: [{ title: "secret", type: "string" }], start: { hidden: ["secret"] } };
     const compiled = await compile(MADE_UP, flowOf(hidden), MANIFEST);
     const findings = await scheduleFindings(MADE_UP, compiled, MANIFEST);
-    expect(findings).toHaveLength(ANSWERS.length);
-    for (const [i, { label }] of ANSWERS.entries()) {
+    expect(findings).toHaveLength(SETTINGS.length);
+    for (const [i, { label }] of SETTINGS.entries()) {
       expect(findings[i]).toContain(`${MADE_UP}: ${label}: after setup the run is failed`);
       // For this reason and no other: the executor's own words on a hidden input nothing can supply.
       expect(findings[i]).toContain(`${MADE_UP} declares hidden input(s) "secret" with no default`);
