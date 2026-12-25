@@ -23,8 +23,13 @@
 // that name to the computer's own loopback address, so nothing is needed there.
 // On Linux `host-gateway` is the address of Docker's default bridge (`docker0`),
 // where a loopback listener does not answer. The launcher therefore opens a
-// second listener on exactly that address, for the time the server runs. It:
+// second listener on exactly that address. It:
 //
+//   - is open only while the launcher's OWN server listens on that port of
+//     127.0.0.1. When another program holds port 3000, `next dev` moves to the
+//     next free port by itself, and it restarts its server process on its own;
+//     without this check containers would reach the other program. The kernel's
+//     socket table says who listens, at every change and at every connection.
 //   - accepts a connection only from the subnet of a Docker bridge of this
 //     computer. The bridge address is one of the computer's own addresses, so
 //     another computer could route to it; such a caller is disconnected.
@@ -36,7 +41,7 @@
 // network with a bridge name of its own. `CINATRA_DEV_LISTEN=network` serves those.
 
 import { lookup } from "node:dns/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import net from "node:net";
 
 /** The one variable that opens the development server to the network. */
@@ -167,10 +172,123 @@ export function containerRoadAddress(platform = process.platform) {
 }
 
 /**
+ * The socket that listens on `port` of 127.0.0.1, as its inode number, or
+ * undefined. Reads the text of /proc/net/tcp (state 0A is LISTEN).
+ */
+export function loopbackListener(port, tcpText) {
+  const local = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  return tcpText
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .find((columns) => columns[1] === local && columns[3] === "0A")?.[9];
+}
+
+/** Whether the process `rootPid` or one of its descendants holds the socket. */
+export function processTreeHoldsSocket(rootPid, inode) {
+  const parents = new Map();
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    try {
+      // `pid (name) state ppid …`; the name may itself contain brackets.
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      parents.set(Number(pid), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+    } catch {
+      // The process ended while the list was read.
+    }
+  }
+  const inTree = (pid) => {
+    for (let at = pid; at; at = parents.get(at)) if (at === rootPid) return true;
+    return false;
+  };
+  return [...parents.keys()].filter(inTree).some((pid) => {
+    try {
+      return readdirSync(`/proc/${pid}/fd`).some((fd) => {
+        try {
+          return readlinkSync(`/proc/${pid}/fd/${fd}`) === `socket:[${inode}]`;
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Keep the container road open exactly while the server started as `serverPid`
+ * listens on `port` of 127.0.0.1. `report` gets `open` and `foreign` (another
+ * program holds the port) once each, and `failed` with the error once.
+ *
+ * @param {{ address: string, port: number, serverPid: number, report?: (state: "open" | "foreign" | "failed", error?: NodeJS.ErrnoException) => void, isContainer?: (peer: string | undefined) => boolean, intervalMs?: number }} input
+ * @returns {{ close: () => void }}
+ */
+export function keepContainerRoad({ address, port, serverPid, report = () => {}, isContainer, intervalMs = 1000 }) {
+  let road;
+  let opening = false;
+  let closed = false;
+  let judged = {}; // the last socket seen on the port, and whether it is the server's
+  const reported = new Set();
+  const say = (state, error) => {
+    if (reported.has(state)) return;
+    reported.add(state);
+    report(state, error);
+  };
+
+  const look = () => {
+    try {
+      const inode = loopbackListener(port, readFileSync("/proc/net/tcp", "utf8"));
+      if (inode !== judged.inode) {
+        judged = { inode, own: inode !== undefined && processTreeHoldsSocket(serverPid, inode) };
+      }
+    } catch {
+      judged = {};
+    }
+    return judged;
+  };
+
+  const check = async () => {
+    const { inode, own } = look();
+    if (!own) {
+      road?.close();
+      road = undefined;
+      if (inode !== undefined) say("foreign");
+      return;
+    }
+    if (road || opening) return;
+    opening = true;
+    try {
+      const opened = await openContainerRoad({ address, port, isContainer, serverListens: () => look().own === true });
+      if (closed) opened.close();
+      else {
+        road = opened;
+        say("open");
+      }
+    } catch (error) {
+      say("failed", error);
+    } finally {
+      opening = false;
+    }
+  };
+
+  const timer = setInterval(check, intervalMs);
+  timer.unref();
+  void check();
+  return {
+    close() {
+      closed = true;
+      clearInterval(timer);
+      road?.close();
+      road = undefined;
+    },
+  };
+}
+
+/**
  * Open the container road: `address:port` on the Docker bridge, carried to the
  * development server on 127.0.0.1. Resolves to the listening server.
+ * `serverListens` is asked at every connection.
  *
- * @param {{ address: string, port: number, targetPort?: number, isContainer?: (peer: string | undefined) => boolean }} input
+ * @param {{ address: string, port: number, targetPort?: number, isContainer?: (peer: string | undefined) => boolean, serverListens?: () => boolean }} input
  * @returns {Promise<net.Server>}
  */
 export function openContainerRoad({
@@ -178,10 +296,11 @@ export function openContainerRoad({
   port,
   targetPort = port,
   isContainer = (peer) => isDockerBridgePeer(peer, readRoutes()),
+  serverListens = () => true,
 }) {
   const server = net.createServer({ allowHalfOpen: true }, (inbound) => {
     inbound.on("error", () => inbound.destroy());
-    if (!isContainer(inbound.remoteAddress)) {
+    if (!isContainer(inbound.remoteAddress) || !serverListens()) {
       inbound.destroy();
       return;
     }

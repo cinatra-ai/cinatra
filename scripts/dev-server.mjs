@@ -63,7 +63,7 @@ import {
   LOOPBACK_ADDRESS,
   containerRoadAddress,
   localListenHostname,
-  openContainerRoad,
+  keepContainerRoad,
   resolveDevListen,
   resolveDevPort,
 } from "./lib/dev-listen.mjs";
@@ -717,16 +717,24 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 }
 
 // The road for containers that call the application over `host.docker.internal`
-// (Linux only; see scripts/lib/dev-listen.mjs). Never fatal: the application
-// itself works without it.
+// (Linux only; see scripts/lib/dev-listen.mjs). It is open only while the server
+// started above holds the port. Never fatal: the application itself works
+// without it.
 const roadAddress = devListen === "local" ? containerRoadAddress() : undefined;
-if (roadAddress) {
+if (roadAddress && child.pid) {
   const port = resolveDevPort({ processEnv: process.env, forwardedArgs });
-  openContainerRoad({ address: roadAddress, port }).then(
-    () => console.log(`[dev-server] containers of this computer reach the server at host.docker.internal:${port}.`),
-    (error) =>
-      console.warn(
-        `[dev-server] ⚠ containers cannot reach the server at host.docker.internal:${port} (${error.code ?? "error"}).`,
-      ),
-  );
+  const road = keepContainerRoad({
+    address: roadAddress,
+    port,
+    serverPid: child.pid,
+    report: (state, error) => {
+      if (state === "open") {
+        console.log(`[dev-server] containers of this computer reach the server at host.docker.internal:${port}.`);
+        return;
+      }
+      const reason = state === "foreign" ? "another program holds that port" : (error?.code ?? "error");
+      console.warn(`[dev-server] ⚠ containers cannot reach the server at host.docker.internal:${port} (${reason}).`);
+    },
+  });
+  child.on("exit", () => road.close());
 }

@@ -25,7 +25,9 @@ import {
   containerRoadAddress,
   dockerHostGateway,
   isDockerBridgePeer,
+  keepContainerRoad,
   localListenHostname,
+  loopbackListener,
   openContainerRoad,
   resolveDevListen,
   resolveDevPort,
@@ -246,4 +248,172 @@ describe("the road for containers", () => {
       expect(await ask(ownAddress, road.address().port)).toBe(`${ownAddress} hello`);
     },
   );
+});
+
+const TCP = [
+  "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+  "   0: 0100007F:0BB8 0100007F:C001 01 00000000:00000000 00:00000000 00000000  1000        0 111 1 0 100 0 0 10 0",
+  "   1: 0100007F:0BB9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 222 1 0 100 0 0 10 0",
+  "   2: 00000000:0BBA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 333 1 0 100 0 0 10 0",
+  "",
+].join("\n");
+
+it("finds the socket that listens on a loopback port", () => {
+  expect(loopbackListener(3001, TCP)).toBe("222");
+  expect(loopbackListener(3000, TCP)).toBeUndefined(); // a connection, not a listener
+  expect(loopbackListener(3002, TCP)).toBeUndefined(); // every interface, so not the server
+});
+
+// 127.0.0.2 stands in for the bridge address: Linux answers on all of 127/8.
+describe.runIf(process.platform === "linux")("the road follows the launcher's own server", () => {
+  const ROAD = "127.0.0.2";
+  const cleanups = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  const freePort = async () => {
+    const probe = net.createServer();
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    return port;
+  };
+
+  /**
+   * A process shaped like `next dev`: the parent stays, its child is the server.
+   * A line on stdin starts (`start <port>`) or kills (`stop`) that child.
+   */
+  const launch = () => {
+    const server = `require("node:net").createServer((s) => { s.on("error", () => {}); s.end("own"); }).listen(Number(process.argv[1]), "127.0.0.1")`;
+    const parent = spawn(process.execPath, [
+      "-e",
+      `let child;
+       process.on("exit", () => child?.kill("SIGKILL"));
+       require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+         const [verb, port] = line.split(" ");
+         if (verb === "stop") child.kill("SIGKILL");
+         else child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}, port]);
+       }).on("close", () => process.exit());`,
+    ], { stdio: ["pipe", "ignore", "inherit"] });
+    cleanups.push(() => new Promise((resolve) => {
+      parent.once("close", resolve);
+      parent.stdin.end();
+    }));
+    return { pid: parent.pid, say: (line) => parent.stdin.write(`${line}\n`) };
+  };
+
+  const foreign = async (port) => {
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.end("foreign");
+    });
+    await new Promise((resolve, reject) => server.once("error", reject).listen(port, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise((resolve) => server.close(resolve)));
+  };
+
+  /** What a caller at the address gets: the answer, or the error code. */
+  const ask = (host, port) =>
+    new Promise((resolve) => {
+      let answer = "";
+      const socket = net.connect({ host, port });
+      socket.on("data", (data) => (answer += data));
+      socket.on("error", (error) => (answer = error.code));
+      socket.on("close", () => resolve(answer));
+    });
+
+  const until = (host, port, answer) =>
+    expect.poll(() => ask(host, port), { timeout: 15_000, interval: 25 }).toBe(answer);
+
+  const keep = (port, serverPid, intervalMs = 25) => {
+    const states = [];
+    const road = keepContainerRoad({
+      address: ROAD,
+      port,
+      serverPid,
+      intervalMs,
+      isContainer: () => true,
+      report: (state) => states.push(state),
+    });
+    cleanups.push(() => road.close());
+    return { road, states };
+  };
+
+  it("is closed before the server listens, open while it does, closed when it ends, open after a restart", async () => {
+    const port = await freePort();
+    const next = launch();
+    const { states } = keep(port, next.pid);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await ask(ROAD, port)).toBe("ECONNREFUSED");
+    expect(states).toEqual([]);
+
+    next.say(`start ${port}`);
+    await until(ROAD, port, "own");
+    next.say("stop");
+    await until(ROAD, port, "ECONNREFUSED");
+    next.say(`start ${port}`);
+    await until(ROAD, port, "own");
+    expect(states).toEqual(["open"]);
+  });
+
+  it("never opens to another program on the port, with the server on the next one", async () => {
+    const port = await freePort();
+    await foreign(port);
+    const next = launch();
+    const { states } = keep(port, next.pid);
+    next.say(`start ${port + 1}`);
+    await until("127.0.0.1", port + 1, "own");
+    await expect.poll(() => states, { timeout: 15_000 }).toEqual(["foreign"]);
+    expect(await ask("127.0.0.1", port)).toBe("foreign");
+    expect(await ask(ROAD, port)).toBe("ECONNREFUSED");
+  });
+
+  it("hands nobody to a program that takes the port between two looks", async () => {
+    const port = await freePort();
+    const next = launch();
+    next.say(`start ${port}`);
+    await until("127.0.0.1", port, "own");
+    keep(port, next.pid, 3_600_000); // no second look on its own
+    await until(ROAD, port, "own");
+    next.say("stop");
+    await until("127.0.0.1", port, "ECONNREFUSED");
+    await foreign(port);
+    expect(["", "ECONNRESET"]).toContain(await ask(ROAD, port));
+  });
+
+  it("closes when the launcher closes it, with the server still there", async () => {
+    const port = await freePort();
+    const next = launch();
+    next.say(`start ${port}`);
+    const { road } = keep(port, next.pid);
+    await until(ROAD, port, "own");
+    road.close();
+    expect(await ask("127.0.0.1", port)).toBe("own");
+    expect(await ask(ROAD, port)).toBe("ECONNREFUSED");
+  });
+
+  it.runIf(containerRoadAddress())("is what the launcher does when the port is occupied", async () => {
+    const port = await freePort();
+    await foreign(port);
+    const dir = mkdtempSync(path.join(tmpdir(), "cinatra-6989-road-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(path.join(dir, "node_modules", ".bin"), { recursive: true });
+    const stub = path.join(dir, "node_modules", ".bin", "next");
+    writeFileSync(stub, `#!/usr/bin/env node\nrequire("node:net").createServer().listen(${port + 1}, "127.0.0.1");\n`);
+    chmodSync(stub, 0o755);
+    const env = { ...process.env, CINATRA_SKIP_DEV_PREFLIGHT: "1", NODE_OPTIONS: "", PORT: String(port) };
+    delete env[DEV_LISTEN_ENV_VAR];
+    const launcher = spawn(process.execPath, [path.join(REPO_ROOT, "scripts", "dev-server.mjs")], { cwd: dir, env });
+    let output = "";
+    launcher.stdout.on("data", (chunk) => (output += chunk));
+    launcher.stderr.on("data", (chunk) => (output += chunk));
+    cleanups.push(() => new Promise((resolve) => {
+      launcher.once("close", resolve);
+      launcher.kill("SIGTERM");
+    }));
+    await expect.poll(() => output, { timeout: 30_000 }).toContain(
+      `containers cannot reach the server at host.docker.internal:${port} (another program holds that port)`,
+    );
+    expect(await ask(containerRoadAddress(), port)).toBe("ECONNREFUSED");
+  }, 60_000);
 });
