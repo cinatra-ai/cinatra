@@ -36,6 +36,10 @@
 //     traversing the barrels, every root reaches the whole run machinery,
 //     which is no truthful floor.
 //
+// STATED LIMITS of the wrapper reading, forms the application does not use:
+//   - A wrapper that registers a fixed capability id and takes the provider identity as a parameter is not read: its registration is not counted.
+//   - A wrapper that makes two registrations is read for the first one only.
+//
 // THE DECLARATION (the `capabilities` section of the baseline) is the one
 // place the gate reads whether a capability can create an artifact: EVERY
 // published id with `createsArtifact` and, where the impl reaches its work
@@ -266,8 +270,18 @@ export class Modules {
   }
 }
 
-/** Find the binding of `name` visible from `node`: a variable, a function, or an import. */
+/** Does the destructuring pattern `pattern` bind `name`? */
+function patternBinds(pattern, name) {
+  if (!ts.isObjectBindingPattern(pattern) && !ts.isArrayBindingPattern(pattern)) return false;
+  return pattern.elements.some(
+    (el) => !ts.isOmittedExpression(el) && (ts.isIdentifier(el.name) ? el.name.text === name : patternBinds(el.name, name)),
+  );
+}
+
+/** Find the binding of `name` visible from `node`: a variable, a function, or an import. A name that is
+ *  bound another way (destructured, a loop or catch variable, a method's parameter) is `local`. */
 function findBinding(name, node) {
+  const binds = (b) => (ts.isIdentifier(b) ? b.text === name : patternBinds(b, name));
   for (let cur = node; cur; cur = cur.parent) {
     const statements = cur.statements ?? (ts.isCaseClause?.(cur) || ts.isDefaultClause?.(cur) ? cur.statements : null);
     if (statements) {
@@ -275,6 +289,7 @@ function findBinding(name, node) {
         if (ts.isVariableStatement(st)) {
           for (const d of st.declarationList.declarations) {
             if (ts.isIdentifier(d.name) && d.name.text === name) return { kind: "var", decl: d };
+            if (patternBinds(d.name, name)) return { kind: "local" };
           }
         } else if (ts.isFunctionDeclaration(st) && st.name?.text === name) {
           return { kind: "fn", decl: st };
@@ -295,6 +310,10 @@ function findBinding(name, node) {
     if ((ts.isArrowFunction(cur) || ts.isFunctionExpression(cur) || ts.isFunctionDeclaration(cur)) && cur.parameters) {
       for (const p of cur.parameters) if (ts.isIdentifier(p.name) && p.name.text === name) return { kind: "param", decl: p };
     }
+    if (ts.isFunctionLike(cur) && cur.parameters?.some((p) => binds(p.name))) return { kind: "local" };
+    const loop = ts.isForStatement(cur) || ts.isForInStatement(cur) || ts.isForOfStatement(cur) ? cur.initializer : null;
+    if (loop && ts.isVariableDeclarationList(loop) && loop.declarations.some((d) => binds(d.name))) return { kind: "local" };
+    if (ts.isCatchClause(cur) && cur.variableDeclaration && binds(cur.variableDeclaration.name)) return { kind: "local" };
   }
   return null;
 }
@@ -610,13 +629,13 @@ function implRoots(modules, mod, implExpr) {
 
 /**
  * Local wrappers of registerCapabilityProvider in a module, by the position of
- * the parameters they hand on: name -> { idIndex, optionsIndex } for a wrapper
- * that hands its options on whole, else { idIndex, implIndex, packageIndex,
- * packageName } for options it writes itself.
+ * the parameters they hand on: function node -> { fn, idIndex, optionsIndex } for
+ * a wrapper that hands its options on whole, else { fn, idIndex, implIndex,
+ * packageIndex, packageName } for options it writes itself.
  */
 function localWrappers(modules, mod) {
   const wrappers = new Map();
-  const consider = (name, fn) => {
+  const consider = (fn) => {
     if (!fn.parameters?.length) return;
     /** The position of the parameter of `fn` that `expr` names, or -1. */
     const position = (expr) => {
@@ -646,18 +665,32 @@ function localWrappers(modules, mod) {
       ts.forEachChild(n, visit);
     };
     visit(fn.body ?? fn);
-    if (hit) wrappers.set(name, hit);
+    if (hit) wrappers.set(fn, { fn, ...hit });
   };
   const visit = (n) => {
-    if (ts.isFunctionDeclaration(n) && n.name) consider(n.name.text, n);
+    if (ts.isFunctionDeclaration(n) && n.name) consider(n);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
       const init = unwrap(n.initializer);
-      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) consider(n.name.text, init);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) consider(init);
     }
     ts.forEachChild(n, visit);
   };
   visit(mod.sf);
   return wrappers;
+}
+
+/** The wrapper a call names: the one its callee's own binding declares, never one that only shares the name. */
+function calledWrapper(wrappers, callee) {
+  const b = findBinding(callee.text, callee);
+  if (b?.kind === "fn") return wrappers.get(b.decl) ?? null;
+  return b?.kind === "var" && b.decl.initializer ? wrappers.get(unwrap(b.decl.initializer)) ?? null : null;
+}
+
+/** What a call of a wrapper passes for its parameter `index`: the argument, else the parameter's default. */
+function passedTo(wrapper, call, index) {
+  const arg = call.arguments[index];
+  if (arg && !(ts.isIdentifier(unwrap(arg)) && unwrap(arg).text === "undefined")) return arg;
+  return wrapper.fn.parameters[index]?.initializer ?? null;
 }
 
 /** Every capability the application publishes: Map<id, { file, line, roots:Set, readsSlot }>. */
@@ -689,7 +722,6 @@ function publishedCapabilities(modules, files, hostIdentities) {
         let idExpr = null;
         let impl = null; // { node, mod }
         let packageName = null; // { node, mod }
-        const argument = (index) => (node.arguments[index] ? { node: node.arguments[index], mod } : null);
         if (callee === REGISTER_FN && node.arguments.length >= 2) {
           // The wrapper's own inner call forwards its parameters; it is read at the wrapper's call sites.
           const first = unwrap(node.arguments[0]);
@@ -698,14 +730,20 @@ function publishedCapabilities(modules, files, hostIdentities) {
             ({ impl, packageName } = readOptions(node, node.arguments[1]));
             idExpr = node.arguments[0];
           }
-        } else if (wrappers.has(callee)) {
-          const w = wrappers.get(callee);
-          idExpr = node.arguments[w.idIndex] ?? null;
-          if (idExpr && w.optionsIndex >= 0) {
-            ({ impl, packageName } = readOptions(node, node.arguments[w.optionsIndex] ?? node));
-          } else if (idExpr) {
-            impl = w.implIndex >= 0 ? argument(w.implIndex) : null;
-            packageName = w.packageIndex >= 0 ? argument(w.packageIndex) : w.packageName;
+        } else {
+          const w = calledWrapper(wrappers, node.expression);
+          if (w) {
+            const passed = (index) => {
+              const expr = passedTo(w, node, index);
+              return expr ? { node: expr, mod } : null;
+            };
+            idExpr = passed(w.idIndex)?.node ?? null;
+            if (idExpr && w.optionsIndex >= 0) {
+              ({ impl, packageName } = readOptions(node, passed(w.optionsIndex)?.node ?? node));
+            } else if (idExpr) {
+              impl = w.implIndex >= 0 ? passed(w.implIndex) : null;
+              packageName = w.packageIndex >= 0 ? passed(w.packageIndex) : w.packageName;
+            }
           }
         }
         if (idExpr && packageName) {

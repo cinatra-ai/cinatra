@@ -412,6 +412,25 @@ describe("T-B6 the typeHint form reads a constant and a shorthand property", () 
   });
 });
 
+describe("T-B6b a local name shadows an outer constant of the same name", () => {
+  it("a destructured parameter or local, a loop variable or a method's parameter is not the outer typeHint", () => {
+    const outer = `const typeHint = "@example-org/widget:card";`;
+    const bodies = [
+      [`export const captureStagedWrite = ({ typeHint }: { typeHint: string }) => saveObject({ typeHint });`],
+      [`export function captureStagedWrite(input: { typeHint: string }) {`, `  const { typeHint } = input;`, `  return saveObject({ typeHint });`, `}`],
+      [`export function captureStagedWrite(input: { hints: string[] }) {`, `  for (const typeHint of input.hints) saveObject({ typeHint });`, `}`],
+      [`export const captureStagedWrite = () => ({ save(typeHint: string) { return saveObject({ typeHint }); } });`],
+    ];
+    for (const body of bodies) {
+      const files = {
+        ...CASE_TWO,
+        "src/lib/example-review-capture.ts": [`import { saveObject } from "@/lib/example-objects";`, outer, ...body, ""].join("\n"),
+      };
+      expect(scan(files).roads, body.join(" ")).toEqual({});
+    }
+  });
+});
+
 // A registration module of its own around the capture module of case two.
 const registration = (...body) => ({
   ...CASE_TWO,
@@ -470,6 +489,25 @@ describe("T-B7 a local wrapper is read by the position of its parameters", () =>
       `publish("${REVIEW}", makeOptions());`,
     );
     expect(() => scan(files)).toThrow(/register-example-review\.ts:5: cannot read the options/);
+  });
+
+  it("a local function that only shares a wrapper's name is not that wrapper", () => {
+    const files = registration(
+      `const publish = (capability: string, options: unknown) => registerCapabilityProvider(capability, options);`,
+      `publish("${REVIEW}", { packageName: "${HOST}", impl: { captureStagedWrite } });`,
+      `export function other() {`,
+      `  const publish = (message: string) => message;`,
+      `  return publish("message");`,
+      `}`,
+    );
+    expect([...scan(files).published.keys()]).toEqual([REVIEW]);
+  });
+
+  it("a default the caller leaves out is the provider identity the registry receives", () => {
+    const wrapper = `function publish(capability: string, impl: unknown, provider: string = "${HOST}") { registerCapabilityProvider(capability, { packageName: provider, impl }); }`;
+    expect(published(wrapper, `publish("${REVIEW}", { captureStagedWrite });`)).toEqual([REVIEW]);
+    expect(published(wrapper, `publish("${REVIEW}", { captureStagedWrite }, undefined);`)).toEqual([REVIEW]);
+    expect(published(wrapper, `publish("${REVIEW}", { captureStagedWrite }, "@example-org/some-connector");`)).toEqual([]);
   });
 });
 

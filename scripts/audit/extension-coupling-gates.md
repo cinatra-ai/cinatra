@@ -1065,7 +1065,12 @@ module that faces connectors to a module that creates an artifact.
   `packageName` inside them, at any position) in a module under `src/` whose
   provider identity is the application's own (`HOST_PROVIDER_PACKAGE`);
   `packageName` and `impl` are read through a spread of an object literal too,
-  the last write wins. Its capability id is
+  the last write wins. A parameter the caller leaves out counts with its
+  default. Stated limits, forms the application does not use:
+  - A wrapper that registers a fixed capability id and takes the provider identity as a parameter is not read: its registration is not counted.
+  - A wrapper that makes two registrations is read for the first one only.
+
+  Its capability id is
   resolved from an inline literal, a same-module constant, a member of
   `HOST_CONNECTOR_SERVICE_CAPABILITIES` or an imported SDK constant; an id the
   gate cannot resolve, and a direct call whose options are neither an object
