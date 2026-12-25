@@ -102,8 +102,8 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("a removed kind passes: nothing has to be ratcheted", () => {
     reset();
-    edit(TABLE, '  "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },\n', "");
-    edit(VALIDATOR, '  "list-picker",\n', "");
+    edit(TABLE, '  "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },\n', "");
+    edit(VALIDATOR, '  "final-list-review",\n', "");
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
@@ -173,13 +173,9 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
       `id-count :: ${SUBMIT} :: == #1`,
       `id-count :: ${SUBMIT} :: startsWith #1`,
       `id-case :: ${SUBMIT} :: !endsWith ":context-selector"`,
-      `id-case :: ${SUBMIT} :: endsWith ":list-picker"`,
-      `id-case :: ${SUBMIT} :: endsWith ":list-picker" #2`,
       `id-case :: ${SUBMIT} :: endsWith ":scrape-schema-review"`,
       `id-case :: ${SUBMIT} :: endsWith ":final-list-review"`,
-      `id-case :: ${SUBMIT} :: !endsWith ":list-picker"`,
       `id-count :: ${MID_RUN} :: == #1`,
-      `id-case :: ${MID_RUN} :: endsWith ":list-picker"`,
       `id-case :: ${MID_RUN} :: endsWith ":scrape-schema-review"`,
       `id-case :: ${MID_RUN} :: endsWith ":final-list-review"`,
     ]);

@@ -44,7 +44,7 @@ const choiceFrames = (reviewTaskId: string, over: Partial<ChoiceGateInput> = {})
 const otherFrames = (reviewTaskId: string) => [
   readA2UiFrame({ version: "v0.9", createSurface: { surfaceId: id(reviewTaskId), catalogId: "cinatra-default" } }, RUN),
 ];
-const gate = (reviewTaskId: string, xRenderer = "made-up:list-picker") => ({ reviewTaskId, xRenderer, fieldName: null });
+const gate = (reviewTaskId: string, xRenderer = "made-up:rows") => ({ reviewTaskId, xRenderer, fieldName: null });
 
 const region = () => document.querySelector<HTMLElement>("[data-a2ui-gate-surface]");
 const continueOf = (): HTMLButtonElement | undefined =>

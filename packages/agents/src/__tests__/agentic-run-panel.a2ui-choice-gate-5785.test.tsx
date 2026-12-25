@@ -163,7 +163,7 @@ describe("the run panel draws a paused gate's choice surface", () => {
     const first = await pickAndSend({ reviewTaskId: "gate-5785-a", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, stepNumber: 1 }, ["Quill two"]);
     cleanup();
     vi.clearAllMocks();
-    const second = await pickAndSend({ reviewTaskId: "gate-5785-b", xRenderer: "@example/zorbel:list-picker", stepNumber: 7 }, ["Quill two"]);
+    const second = await pickAndSend({ reviewTaskId: "gate-5785-b", xRenderer: "@example/zorbel:rows", stepNumber: 7 }, ["Quill two"]);
     expect(first.payload.userResponse).toBe(JSON.stringify({ selected: [{ id: "row-b", title: "Quill two" }] }));
     expect(second.payload.userResponse).toBe(first.payload.userResponse);
     expect(second.payload.selected).toEqual(first.payload.selected);

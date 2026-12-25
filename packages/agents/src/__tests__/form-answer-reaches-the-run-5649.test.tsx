@@ -205,7 +205,6 @@ const ABSENT = "@cinatra-test/pack-agent:absent-review";
 /** The same, of the kind that is sent by the page's own Continue: its binding
  *  declares an output translator. */
 const ABSENT_OUTPUT = "@cinatra-test/pack-agent:output";
-const LIST = "@cinatra-test/pack-agent:list-picker";
 /** A component whose values the surfaces also send as a note. */
 const FINAL_LIST = "@cinatra-test/pack-agent:final-list-review";
 const TASK = "wayflow-task-1";
@@ -327,16 +326,6 @@ beforeEach(() => {
     renderer: makeExtensionFieldRenderer(ABSENT_OUTPUT),
   });
   fieldRendererRegistry.register({
-    id: LIST,
-    priority: 100,
-    condition: strict(LIST),
-    renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
-      <Button type="button" onClick={() => void onChange({ listIds: ["L1"], listNames: ["One"] })}>
-        Pick one
-      </Button>
-    )) as never,
-  });
-  fieldRendererRegistry.register({
     id: FINAL_LIST,
     priority: 100,
     condition: strict(FINAL_LIST),
@@ -441,15 +430,6 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
     expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/no answer arrived/));
   });
 
-  it("a list step: the pick", async () => {
-    ask(LIST, {});
-    draw();
-    await waitFor(() => expect(document.body.textContent).toContain("Pick one"));
-    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Pick one")!);
-    await pressContinue();
-    expect(sentText()).toContain('"listIds":["L1"]');
-  });
-
   it("a plain approve gate without fields: the approval, as before", async () => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { approved: { type: "boolean" } } });
     draw();
@@ -546,7 +526,7 @@ describe("the server never turns a missing answer into an approval", () => {
     ["a press", SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, PRESS],
     ["no values", SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, undefined],
     ["an empty box", SCHEMA_FIELD_FALLBACK_RENDERER_ID, {}, ""],
-    ["a press beside what another component holds", LIST, {}, { ...PRESS, shown: "row" }],
+    ["a press beside what another component holds", FINAL_LIST, {}, { ...PRESS, shown: "row" }],
   ])("keeps the plain approve of a question without fields: %s", async (_what, id, schema, values) => {
     ask(id, schema);
     expect(await approveReviewTask(TASK, values)).toEqual({ ok: true });

@@ -130,13 +130,12 @@ describe("empty-properties object schema handling", () => {
 
   it("passes the email-outreach accountScope schema through jsonSchemaToZod without rejecting extra keys", () => {
     // Simulate the accountScope schema shape from the email-outreach OAS. The
-    // x-renderer is the list-picker (the contact-source-selector was retired
-    // with the lists_* / segment surface); the converter must pass extra keys
+    // x-renderer names a step screen; the converter must pass extra keys
     // (x-renderer + any operator-supplied scope payload) through untouched.
     const zod = jsonSchemaToZod({
       type: "object",
       title: "Contact source",
-      "x-renderer": "@cinatra-ai/email-outreach-agent:list-picker",
+      "x-renderer": "@example/pack-agent:account-scope",
     });
     const result = zod.safeParse({
       listId: "list-123",

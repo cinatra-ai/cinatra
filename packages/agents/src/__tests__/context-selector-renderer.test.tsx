@@ -77,7 +77,7 @@ describe("context-selector registry resolution (condition)", () => {
   });
   it("does NOT match unrelated renderers", () => {
     ensureDefaultFieldRenderersRegistered();
-    expect(resolveFor("list-picker")?.renderer ?? null).not.toBe(ContextSelectorRenderer);
+    expect(resolveFor("final-list-review")?.renderer ?? null).not.toBe(ContextSelectorRenderer);
   });
 });
 

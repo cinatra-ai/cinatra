@@ -30,7 +30,6 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
   "final-list-review",
   "follow-up-cadence",
   "gmail-sender",
-  "list-picker",
   "scrape-schema-review",
   "send-confirmation",
   "test-delivery-input",
