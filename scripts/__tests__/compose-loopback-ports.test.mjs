@@ -24,13 +24,6 @@ const COMPOSE_FILES = [
   "scripts/fixtures/widget-wordpress.compose.yml",
 ];
 
-/**
- * Ports that are open to other computers on purpose: `<file> <service> <entry>`
- * to the reason. None today. Add one only when a container or another computer
- * cannot use any other road, and say which.
- */
-const OPEN_ON_PURPOSE = {};
-
 const LOOPBACK = new BlockList();
 LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
 LOOPBACK.addAddress("::1", "ipv6");
@@ -60,24 +53,13 @@ function openPorts(text, file) {
   );
 }
 
-const openPortsOf = (file) => openPorts(readFileSync(path.join(REPO_ROOT, file), "utf8"), file);
-
 describe("published ports of the compose files", () => {
   // red-first-pin: docker-compose.dev.yml publishes no port beyond this computer
   // red-first-pin: docker-compose.exec.yml publishes no port beyond this computer
   // red-first-pin: scripts/fixtures/widget-wordpress.compose.yml publishes no port beyond this computer
   it.each(COMPOSE_FILES)("%s publishes no port beyond this computer", (file) => {
-    const unexplained = openPortsOf(file).filter((entry) => !Object.hasOwn(OPEN_ON_PURPOSE, entry));
-    expect(unexplained, 'write each as "127.0.0.1:<host port>:<container port>"').toEqual([]);
-  });
-
-  // red-first-pin: every exception still names a published port and says why
-  it("every exception still names a published port and says why", () => {
-    const published = COMPOSE_FILES.flatMap(openPortsOf);
-    for (const [entry, reason] of Object.entries(OPEN_ON_PURPOSE)) {
-      expect(published).toContain(entry);
-      expect(reason.trim()).not.toBe("");
-    }
+    const open = openPorts(readFileSync(path.join(REPO_ROOT, file), "utf8"), file);
+    expect(open, 'write each as "127.0.0.1:<host port>:<container port>"').toEqual([]);
   });
 
   // red-first-pin: sees an open port in every form Compose accepts
