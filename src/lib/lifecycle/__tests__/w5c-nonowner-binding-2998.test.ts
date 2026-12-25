@@ -122,6 +122,15 @@ describe("a second person on someone else's armed schedule", () => {
     expect(armed.refusal).not.toBe(SAVE_SCHEDULE_REFUSALS.firedOneOff);
   });
 
+  it("the window relays the sentence the card itself draws beside a withheld save -6981", async () => {
+    const ports = portsFor();
+    const settled = await (ports.readArmedSchedule as () => Promise<object>)();
+    const saveRefusal = "The sentence of the card.";
+    ports.readArmedSchedule = async () => ({ ...settled, canSave: false, saveRefusal });
+    const bound = await resolveBoundReference({ ref: REF, actorCtx: actorFor(OWNER), ports: ports as never });
+    expect(bound).toMatchObject({ kind: "armed_schedule_form", canSave: false, refusal: saveRefusal });
+  });
+
   it("the card owner is unaffected", async () => {
     const bound = await resolveBoundReference({
       ref: REF,
