@@ -374,7 +374,6 @@ describe("core's run enforces", () => {
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     expect(m.BASELINE_REL).toBe(LIST_REL);
     const list = m.parseBaseline(readFileSync(LIST, "utf8"));
-    expect(Object.keys(list).length).toBeGreaterThan(0);
     for (const [pkg, entries] of Object.entries(list)) {
       for (const [key, issue] of Object.entries(entries)) {
         expect(issue, `${pkg}: ${key}`).toMatch(/^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/);

@@ -1,18 +1,1 @@
-{
-  "@cinatra-ai/list-curator-agent": {
-    "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:final-list-review\"]": "cinatra#5107",
-    "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:scrape-schema-review\"]": "cinatra#5107",
-    "roles.program-file-in-agent::src/list-curator-final-list-renderer.tsx": "cinatra#5107",
-    "roles.program-file-in-agent::src/list-curator-scrape-schema-renderer.tsx": "cinatra#5107",
-    "roles.ui-dependency-in-agent-skill-or-workflow::package.json::peerDependencies[\"@cinatra-ai/sdk-ui\"]": "cinatra#5107",
-    "roles.ui-dependency-in-agent-skill-or-workflow::package.json::peerDependencies[\"react\"]": "cinatra#5107",
-    "roles.ui-dependency-in-agent-skill-or-workflow::package.json::peerDependencies[\"react-dom\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx::imports[\"@cinatra-ai/design-primitives\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx::imports[\"@cinatra-ai/sdk-ui/field-renderer-props\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx::imports[\"react\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx::imports[\"@cinatra-ai/design-primitives\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx::imports[\"@cinatra-ai/sdk-ui/field-renderer-props\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx::imports[\"react\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::tests/doubles/design-primitives.tsx::imports[\"react\"]": "cinatra#5107"
-  }
-}
+{}
