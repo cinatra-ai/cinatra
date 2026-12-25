@@ -172,7 +172,7 @@ function ToolbarSearchInput(props: ToolbarSearchInputProps) {
         )}
       >
         <InputGroupAddon className="pl-2.5">
-          <Search aria-hidden className="size-[15px]" />
+          <Search aria-hidden className="size-3.75" />
         </InputGroupAddon>
         <InputGroupInput type="search" {...props} />
       </InputGroup>

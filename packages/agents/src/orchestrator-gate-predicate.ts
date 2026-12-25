@@ -154,7 +154,9 @@ export function isContextSelectorInterruptPayload(parsed: Record<string, unknown
 // the gate asks a person to pick one or several rows. `rowsFrom` names one of
 // the gate's own declared inputs (its title); the flow fills that input from
 // the run's data like any gate input, and the value is the list of rows
-// (`{ id, title, detail? }`). Every text is the declaration's own. The gate
+// (`{ id, title, detail? }`). Every text shown is the declaration's own or the
+// host's: a failed read shows the host's message. `errorText` is accepted and
+// not read (agents still declare it, and stored steps hold it). The gate
 // template of a surfacing gate renders every falsy value of that input (an
 // empty list, null, false, 0, "" and {}) as null (docker/wayflow/agent_loader.py
 // _reconcile_input_message_gates); the host reads null as no rows.
@@ -185,7 +187,7 @@ export const choiceDeclarationSchema = z
     question: z.string().min(1),
     submitLabel: z.string().min(1),
     emptyText: z.string().min(1),
-    errorText: z.string().min(1),
+    errorText: z.string().min(1).optional(),
     retryValue: z
       .string()
       .max(CHOICE_RETRY_VALUE_MAX)
@@ -221,6 +223,37 @@ export function readPausedStepChoice(
   if (step?.choice === undefined || typeof step.choiceGateNode !== "string" || step.choiceGateNode === "") return undefined;
   const storedChoice = choiceDeclarationSchema.safeParse(step.choice);
   return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;
+}
+
+/**
+ * The keys the host sets itself on a pause's values. It strips them from every
+ * value a gate's pendingApproval carries (execution.ts), so an input of such a
+ * name does not reach the host on that road, and the compiler refuses one as the
+ * declared place of a drawing hint (cinatra#5971).
+ */
+export const HOST_TRANSPORT_KEYS: readonly string[] = ["output", "stepNumber"];
+
+// cinatra#5971: `metadata.cinatra.drawingHintFrom` on a root InputMessageNode
+// gate is the declared place of the step's drawing hint: it names one of the
+// gate's own declared inputs (its title), and the value of that input in the
+// gate's own message is the hint. A step that declares no such place has no
+// hint, whatever its inputs are named: an input named like the hint is an
+// ordinary input of the step. The compiler checks the declaration and carries it
+// on the step as `drawingHintFrom`.
+
+/**
+ * cinatra#5971: the input the paused step declares as the place of its drawing
+ * hint, or null: the step the pause resolved to by its step number, read again
+ * from the stored policy. A stored step without a non-empty text there, or no
+ * step, gives null (no hint).
+ */
+export function readPausedStepDrawingHintFrom(steps: unknown, stepNumber: number | null): string | null {
+  if (!Array.isArray(steps) || stepNumber === null) return null;
+  const step = steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
+    | { drawingHintFrom?: unknown }
+    | undefined;
+  const from = step?.drawingHintFrom;
+  return typeof from === "string" && from !== "" ? from : null;
 }
 
 // cinatra#5290: THE ANSWER OF A CHOICE IS CHECKED WHERE IT IS ACCEPTED. The

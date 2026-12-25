@@ -73,3 +73,34 @@ describe("@cinatra-ai/objects:object generic type registration", () => {
     expect(identityKey({ cinatraAgentRunId: null })).toBeNull();
   });
 });
+
+describe("@cinatra-ai/email:sent-email — the package of the provider that sent (cinatra#5121)", () => {
+  const RECORD = {
+    auditId: "email-send:example:m-1",
+    idempotencyKey: "email-send:example:m-1",
+    connectorId: "example",
+    toEmail: "them@y.co",
+    subject: "Hello",
+    providerMessageId: "m-1",
+    sentAt: "2026-12-24T10:00:00.000Z",
+  };
+  const schema = () => objectTypeRegistry.resolve("@cinatra-ai/email:sent-email")!.schema;
+
+  beforeAll(() => {
+    registerAllObjectTypes();
+  });
+
+  it("keeps the package name unchanged", () => {
+    const record = { ...RECORD, providerPackageName: "@example/mail-provider" };
+    expect(schema().parse(record)).toEqual(record);
+  });
+
+  it("reads a record written without it unchanged", () => {
+    expect(schema().parse(RECORD)).toEqual(RECORD);
+  });
+
+  it("refuses a value that is not a string, as for the other optional strings", () => {
+    expect(schema().safeParse({ ...RECORD, providerThreadId: 42 }).success).toBe(false);
+    expect(schema().safeParse({ ...RECORD, providerPackageName: 42 }).success).toBe(false);
+  });
+});

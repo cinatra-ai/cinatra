@@ -196,6 +196,7 @@ vi.mock("../../../../../packages/agents/src/store", () => ({
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
 }));
 vi.mock("../../../../../packages/agents/src/publish-decision-store", () => ({
   withRunRowLock: async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>

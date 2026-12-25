@@ -160,7 +160,7 @@ describe("the stock form of the toolbar", () => {
     // The components drawing: a 15px magnifier 10px inside the field, the
     // text 8px after it.
     const icon = group.querySelector('[data-slot="input-group-addon"] svg.lucide-search') as SVGElement;
-    expect(tokens(icon)).toContain("size-[15px]");
+    expect(tokens(icon)).toContain("size-3.75");
     expect(tokens(group.querySelector('[data-slot="input-group-addon"]') as HTMLElement)).toContain("pl-2.5");
     expect(tokens(group)).toContain("has-[>[data-align=inline-start]]:[&>input]:pl-2");
     expect(tokens(group)).not.toContain("has-[>[data-align=inline-start]]:[&>input]:pl-1.5");
