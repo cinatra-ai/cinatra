@@ -124,8 +124,6 @@ const validatePolicyWrite = vi.fn(
   ): Promise<string | null> => null,
 );
 
-const afterPolicyWrite = vi.fn(async (): Promise<void> => undefined);
-
 vi.mock("../permissions-kind-hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../permissions-kind-hooks")>();
   return {
@@ -140,7 +138,6 @@ vi.mock("../permissions-kind-hooks", async (importOriginal) => {
       ...(kind === "connector" || kind === "artifact" || kind === "workflow"
         ? { validatePolicyWrite }
         : {}),
-      afterPolicyWrite,
       selfRemoveRedirect: "/",
     })),
   };
@@ -203,16 +200,26 @@ describe("cinatra#2802 — §V widening routes through the re-anchor primitive",
     });
   });
 
-  // Red when the re-anchor branch answers success without its hand-over
-  // (cinatra#6973). No kind on this branch has one today.
-  it("answers with a failure when the hand-over after the move fails", async () => {
+  // Red when a failed move answers success or throws its cause at the screen, or
+  // when a row that has already moved cannot be saved again (cinatra#6973).
+  it("answers with a failure when the move fails; the same save works then, and on the moved row", async () => {
     vi.spyOn(console, "error").mockImplementationOnce(() => {});
-    afterPolicyWrite.mockRejectedValueOnce(new Error("internal detail"));
-    expect(await save("artifact", policy("workspace"))).toEqual({
-      ok: false,
-      error: "not_in_force",
+    reanchorMock.mockRejectedValueOnce(new Error("internal detail"));
+    const failed = await save("artifact", policy("workspace")).catch((error) => String(error));
+    expect(failed).toEqual({ ok: false, error: "not_in_force" });
+
+    reanchorMock.mockImplementationOnce(async (args) => {
+      Object.assign(rowState, (args as { destination: typeof rowState }).destination);
+      return { row: { id: ROW_ID }, supersededRowIds: [], anchorMoved: true };
     });
     expect(await save("artifact", policy("workspace"))).toEqual({ ok: true });
+    expect(rowState.ownerLevel).toBe("workspace");
+
+    // The row stands at its destination now, so this save moves nothing and
+    // needs no platform admin.
+    actorState.platformRole = "member";
+    expect(await save("artifact", policy("workspace"))).toEqual({ ok: true });
+    expect(reanchorMock).toHaveBeenCalledTimes(3);
   });
 });
 

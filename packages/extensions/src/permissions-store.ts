@@ -186,38 +186,81 @@ export async function readExtensionInstalledBy(
 // Writes
 // ---------------------------------------------------------------------------
 
+type Query = { text: string; values: unknown[] };
+
+/**
+ * The statement that stores a policy. ON CONFLICT DO UPDATE so save-flow is
+ * upsert. installed_by_user_id is preserved on conflict if the caller didn't
+ * pass one — only updated when the caller explicitly sets it (e.g. during
+ * initial install). The COALESCE pattern is the canonical way to "set only if
+ * provided".
+ *
+ * Exported for the kinds whose own store writes the policy together with its
+ * catalog row, in that store's transaction (the skill kinds).
+ */
+export function extensionAccessPolicyUpsert(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  policy: AgentAuthPolicy,
+  installedByUserId?: string | null,
+): Query {
+  const schemaQ = postgresSchema.replaceAll('"', '""');
+  return {
+    text: `INSERT INTO "${schemaQ}"."extension_access_policy"
+             (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
+           VALUES ($1, $2, $3::jsonb, $4, now())
+           ON CONFLICT (resource_kind, resource_id) DO UPDATE
+             SET policy = EXCLUDED.policy,
+                 installed_by_user_id = COALESCE(EXCLUDED.installed_by_user_id, "${schemaQ}"."extension_access_policy".installed_by_user_id),
+                 updated_at = now()`,
+    values: [resourceKind, resourceId, JSON.stringify(policy), installedByUserId ?? null],
+  };
+}
+
+/** Changes of access to one resource wait for each other until they commit. */
+function resourceAccessLock(resourceKind: ExtensionKind, resourceId: string): Query {
+  return {
+    text: `SELECT pg_advisory_xact_lock(hashtext($1))`,
+    values: [`cinatra-extension-access:${resourceKind}:${resourceId}`],
+  };
+}
+
+/** The column of the kind's own table that its readers decide access from. */
+export type KindPolicyColumn =
+  | { table: "agent_runs"; column: "auth_policy" }
+  | { table: "agent_templates"; column: "agent_auth_policy" };
+
+/**
+ * Store a policy. With `ownColumn` it is written to the kind's own column in the
+ * same transaction, so the stored policy and the one in force cannot differ
+ * after a failed save. A resource that is gone by then changes no row there;
+ * that raises an error too, and nothing is stored for it.
+ */
 export async function writeExtensionAccessPolicy(
   resourceKind: ExtensionKind,
   resourceId: string,
   policy: AgentAuthPolicy,
   installedByUserId?: string | null,
+  ownColumn?: KindPolicyColumn,
 ): Promise<void> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  // ON CONFLICT DO UPDATE so save-flow is upsert. installed_by_user_id is
-  // preserved on conflict if the caller didn't pass one — only updated when
-  // the caller explicitly sets it (e.g. during initial install). The
-  // COALESCE pattern is the canonical way to "set only if provided".
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
-                 (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
-               VALUES ($1, $2, $3::jsonb, $4, now())
-               ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                 SET policy = EXCLUDED.policy,
-                     installed_by_user_id = COALESCE(EXCLUDED.installed_by_user_id, "${schema.replaceAll('"', '""')}"."extension_access_policy".installed_by_user_id),
-                     updated_at = now()`,
-        values: [
-          resourceKind,
-          resourceId,
-          JSON.stringify(policy),
-          installedByUserId ?? null,
-        ],
-      },
-    ],
-  });
+  const queries = [extensionAccessPolicyUpsert(resourceKind, resourceId, policy, installedByUserId)];
+  if (ownColumn) {
+    queries.unshift(resourceAccessLock(resourceKind, resourceId));
+    queries.push({
+      // Reading a setting that does not exist is what raises the error.
+      text: `WITH written AS (
+               UPDATE "${postgresSchema.replaceAll('"', '""')}"."${ownColumn.table}"
+               SET "${ownColumn.column}" = $2${ownColumn.table === "agent_templates" ? ", updated_at = now()" : ""}
+               WHERE id = $1 RETURNING id
+             )
+             SELECT CASE WHEN count(*) = 1 THEN 1
+               ELSE current_setting('cinatra.access_resource_is_gone')::int END AS written
+             FROM written`,
+      values: [resourceId, JSON.stringify(policy)],
+    });
+  }
+  runPostgresQueriesSync({ connectionString, queries, transaction: true });
 }
 
 /**
@@ -272,16 +315,7 @@ export async function writeExtensionInstallAccessAtomic(args: {
   const schema = postgresSchema;
   const schemaQ = schema.replaceAll('"', '""');
   const queries: { text: string; values?: unknown[] }[] = [
-    {
-      text: `INSERT INTO "${schemaQ}"."extension_access_policy"
-               (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
-             VALUES ($1, $2, $3::jsonb, $4, now())
-             ON CONFLICT (resource_kind, resource_id) DO UPDATE
-               SET policy = EXCLUDED.policy,
-                   installed_by_user_id = COALESCE(EXCLUDED.installed_by_user_id, "${schemaQ}"."extension_access_policy".installed_by_user_id),
-                   updated_at = now()`,
-      values: [resourceKind, resourceId, JSON.stringify(policy), installedByUserId ?? null],
-    },
+    extensionAccessPolicyUpsert(resourceKind, resourceId, policy, installedByUserId),
   ];
   for (const co of coOwners) {
     if (!co.userId) continue;
@@ -356,18 +390,15 @@ export type KindCoOwnerTable = {
 function writeCoOwnersWithHandOver(
   resourceKind: ExtensionKind,
   resourceId: string,
-  change: { text: string; values: unknown[] } | null,
+  change: Query | null,
   ownTable: KindCoOwnerTable | undefined,
 ): void {
   const connectionString = getPostgresConnectionString();
   const schemaQ = postgresSchema.replaceAll('"', '""');
-  const queries: { text: string; values: unknown[] }[] = change ? [change] : [];
+  const queries: Query[] = change ? [change] : [];
   if (ownTable) {
     const { legacyTable, legacyIdColumn } = ownTable;
-    queries.unshift({
-      text: `SELECT pg_advisory_xact_lock(hashtext($1))`,
-      values: [`cinatra-co-owners:${resourceKind}:${resourceId}`],
-    });
+    queries.unshift(resourceAccessLock(resourceKind, resourceId));
     queries.push(
       // Delete legacy rows whose user is no longer in canonical.
       {

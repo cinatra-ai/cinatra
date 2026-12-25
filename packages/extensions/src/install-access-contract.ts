@@ -205,7 +205,7 @@ export type ExtensionInstallAccessInput = {
  * depth). The canonical writes (access policy + installer pointer + seed
  * co-owners) run in ONE transaction via writeExtensionInstallAccessAtomic, so a
  * mid-write failure leaves NO partially-configured access. Legacy projection
- * hooks (afterPolicyWrite / afterInstallerSet / co-owner hand-over) run AFTER the
+ * hooks (savePolicy / afterInstallerSet / co-owner hand-over) run AFTER the
  * atomic canonical write and are best-effort (logged, never thrown) — they are
  * compatibility mirrors, not part of the authoritative unit, and are no-ops for
  * the connector/artifact/workflow kinds.
@@ -250,11 +250,11 @@ export async function setExtensionInstallAccess(
       `[install-access-contract] ${which} hook failed for ${input.kind}:${input.resourceId}:`,
       err instanceof Error ? err.message : String(err),
     );
-  if (hooks.afterPolicyWrite) {
+  if (hooks.savePolicy) {
     try {
-      await hooks.afterPolicyWrite(input.resourceId, policy);
+      await hooks.savePolicy(input.resourceId, policy);
     } catch (err) {
-      warn("afterPolicyWrite", err);
+      warn("savePolicy", err);
     }
   }
   if (hooks.afterInstallerSet) {

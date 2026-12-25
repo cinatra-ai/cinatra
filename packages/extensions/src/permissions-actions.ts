@@ -29,7 +29,7 @@ import {
 
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 // Never trust the TS-typed `policy` argument at runtime. Every save path
-// zod-parses the payload before any write or after-write hook fires.
+// zod-parses the payload before any write.
 // auth-policy.ts treats unknown visibility strings as the fallthrough
 // "org" case, so malformed input could otherwise widen access rather
 // than fail closed.
@@ -137,10 +137,10 @@ function editDeniedError(kind: ExtensionKind): string {
 }
 
 /**
- * The answer when a change did not reach the kind's own readers. The cause goes
- * to the server log only; the screen shows its general "Try again" message.
+ * The answer when a change could not be written, so the access is as it was. The
+ * cause goes to the server log only; the screen shows its "Try again" message.
  */
-function notHandedOver(
+function notInForce(
   action: string,
   kind: ExtensionKind,
   resourceId: string,
@@ -403,7 +403,7 @@ export async function saveExtensionAccessPolicy(
 ): Promise<ExtensionPermissionsResult> {
   if (!assertKind(kind)) return { ok: false, error: "invalid_kind" };
 
-  // Zod-validate the policy before any write or after-write hook. Server
+  // Zod-validate the policy before any write. Server
   // actions get untyped JSON at runtime; we must not trust the call-site
   // TS type.
   const parsed = AgentAuthPolicySchema.safeParse(policy);
@@ -459,34 +459,34 @@ export async function saveExtensionAccessPolicy(
   });
   if (writeVeto) return { ok: false, error: writeVeto };
 
-  if (reanchor?.ok) {
-    // ONE transaction under the package lifecycle lock: anchor + policy +
-    // supersession + dependency-edge re-resolution. No activation hook, no
-    // re-registration — the package bytes did not change.
-    const { reanchorInstallRow, ReanchorRefusedError } = await import("./lifecycle-primitive");
-    try {
-      await reanchorInstallRow({
-        rowId: resourceId,
-        resourceKind: kind,
-        destination: reanchor.destination,
-        policy: validatedPolicy,
-      });
-    } catch (err) {
-      if (err instanceof ReanchorRefusedError) return { ok: false, error: err.code };
-      throw err;
-    }
-  } else {
-    await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
-  }
-
-  // Hand the stored policy over to the kind's own readers. For a run or a skill
-  // this is what puts the setting in force, so a failure is answered as one.
-  // Saving again repairs it: nothing above returns early on an unchanged policy.
+  // Whatever a kind's readers decide access from is written in one transaction
+  // with the stored policy. A failure therefore leaves the old access stored AND
+  // in force, no guard can read a policy that is not in force, and saving again
+  // is simply the same save.
   try {
-    await hooks.afterPolicyWrite?.(resourceId, validatedPolicy);
+    if (reanchor?.ok) {
+      // ONE transaction under the package lifecycle lock: anchor + policy +
+      // supersession + dependency-edge re-resolution. No activation hook, no
+      // re-registration — the package bytes did not change.
+      const { reanchorInstallRow, ReanchorRefusedError } = await import("./lifecycle-primitive");
+      try {
+        await reanchorInstallRow({
+          rowId: resourceId,
+          resourceKind: kind,
+          destination: reanchor.destination,
+          policy: validatedPolicy,
+        });
+      } catch (err) {
+        if (err instanceof ReanchorRefusedError) return { ok: false, error: err.code };
+        throw err;
+      }
+    } else if (hooks.savePolicy) {
+      await hooks.savePolicy(resourceId, validatedPolicy);
+    } else {
+      await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    }
   } catch (err) {
-    revalidateForKind(kind);
-    return notHandedOver("saveExtensionAccessPolicy", kind, resourceId, err);
+    return notInForce("saveExtensionAccessPolicy", kind, resourceId, err);
   }
 
   revalidateForKind(kind);
@@ -736,11 +736,13 @@ export async function addExtensionCoOwner(
   // A fuller per-user containment check would need membership lookups for
   // arbitrary user ids.
   if (kind === "agent_run") {
-    const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+    const { readAgentRunById, readAgentTemplateById } = await import("@cinatra-ai/agents/store");
     const run = await readAgentRunById(resourceId);
     if (run?.templateId) {
-      const parentPolicy = await readExtensionAccessPolicy("agent_template", run.templateId);
-      const parentList = parentPolicy?.runListVisibility ?? (["owner"] as const);
+      // The policy in force, as in assertAgentRunPolicyContainedByTemplate: an
+      // install whose hand-over failed can still have stored a wider one.
+      const template = await readAgentTemplateById(run.templateId);
+      const parentList = template?.agentAuthPolicy?.runListVisibility ?? (["owner"] as const);
       if (isExactlyOwner(parentList)) {
         return { ok: false, error: "scope_exceeds_parent" };
       }
@@ -759,7 +761,7 @@ export async function addExtensionCoOwner(
       hooks.ownCoOwnerTable,
     );
   } catch (err) {
-    return notHandedOver("addExtensionCoOwner", kind, resourceId, err);
+    return notInForce("addExtensionCoOwner", kind, resourceId, err);
   }
   revalidateForKind(kind);
   return { ok: true };
@@ -795,7 +797,7 @@ export async function removeExtensionCoOwner(
       hooks.ownCoOwnerTable,
     );
   } catch (err) {
-    return notHandedOver("removeExtensionCoOwner", kind, resourceId, err);
+    return notInForce("removeExtensionCoOwner", kind, resourceId, err);
   }
   revalidateForKind(kind);
   return { ok: true };

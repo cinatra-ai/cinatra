@@ -192,16 +192,15 @@ export type ExtensionKindHooks = {
   ) => Promise<string | null | undefined>;
 
   /**
-   * Hands a stored policy over to the place this kind's readers decide access
-   * from (the run's own column, the skill's catalog row). Until it has run, the
-   * setting is not in force.
+   * Saves a policy for a kind whose readers decide access from their own place
+   * (the run's own column, the skill's catalog row): the stored policy and that
+   * place are written in ONE transaction. Throws when either was not written,
+   * and then neither is. Without it the stored policy is the one in force.
    *
-   * Throws when the hand-over did not happen. The edit action
-   * (saveExtensionAccessPolicy) then answers with a failure, and saving again
-   * runs it again, so it must be safe to run twice with the same policy.
-   * Install-time callers (setExtensionInstallAccess) log the failure and go on.
+   * The edit action (saveExtensionAccessPolicy) answers a throw with a failure.
+   * Install-time callers (setExtensionInstallAccess) log it and go on.
    */
-  afterPolicyWrite?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
+  savePolicy?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
 
   /**
    * The kind's own co-owner table, for the kinds whose readers use one instead
@@ -234,7 +233,8 @@ export type ExtensionKindHooks = {
 // ---------------------------------------------------------------------------
 
 async function agentRunHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentRunById, updateAgentRunAuthPolicy } = await import("@cinatra-ai/agents/store");
+  const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+  const { writeExtensionAccessPolicy } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const run = await readAgentRunById(id);
@@ -257,18 +257,19 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
     // Dual-write so the legacy run-side readers (orchestrator-screens,
     // store enforce-access, MCP handlers — many callers) keep working
     // until they migrate to the polymorphic table.
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentRunAuthPolicy(id, policy);
-    },
+    savePolicy: (id, policy) =>
+      writeExtensionAccessPolicy("agent_run", id, policy, undefined, {
+        table: "agent_runs",
+        column: "auth_policy",
+      }),
     ownCoOwnerTable: { legacyTable: "run_co_owners", legacyIdColumn: "run_id" },
     selfRemoveRedirect: "/agents",
   };
 }
 
 async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentTemplateById, updateAgentTemplateAuthPolicy } = await import(
-    "@cinatra-ai/agents/store"
-  );
+  const { readAgentTemplateById } = await import("@cinatra-ai/agents/store");
+  const { writeExtensionAccessPolicy } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const template = await readAgentTemplateById(id);
@@ -288,9 +289,11 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
     // ?? DEFAULT — the legacy template column. Without this mirror an
     // agent_template access-policy edit made through the generic Permissions
     // surface never reached enforceRunAccess.
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentTemplateAuthPolicy(id, policy);
-    },
+    savePolicy: (id, policy) =>
+      writeExtensionAccessPolicy("agent_template", id, policy, undefined, {
+        table: "agent_templates",
+        column: "agent_auth_policy",
+      }),
     selfRemoveRedirect: "/configuration/extensions",
   };
 }
@@ -300,6 +303,7 @@ async function skillPackageHooks(): Promise<ExtensionKindHooks> {
     writeSkillPackageAccessPolicy,
     setSkillPackageInstalledBy,
   } = await import("@cinatra-ai/skills/store");
+  const { extensionAccessPolicyUpsert } = await import("./permissions-store");
   // Pure existence lookup — snapshot read (cinatra#1364).
   const { readSkillsCatalogSnapshot } = await import("@cinatra-ai/skills/skill-packages");
   return {
@@ -310,8 +314,10 @@ async function skillPackageHooks(): Promise<ExtensionKindHooks> {
     // Dual-write so skill-package loaders that still read
     // `skill_packages.payload->accessPolicy` and the legacy
     // `skill_package_co_owners` table see the same data.
-    afterPolicyWrite: async (id, policy) => {
-      const { ok } = await writeSkillPackageAccessPolicy(id, policy);
+    savePolicy: async (id, policy) => {
+      const { ok } = await writeSkillPackageAccessPolicy(id, policy, [
+        extensionAccessPolicyUpsert("skill_package", id, policy),
+      ]);
       if (!ok) throw new Error("the skill package is not in the catalog");
     },
     ownCoOwnerTable: { legacyTable: "skill_package_co_owners", legacyIdColumn: "package_id" },
@@ -325,6 +331,7 @@ async function skillPackageHooks(): Promise<ExtensionKindHooks> {
 
 async function skillHooks(): Promise<ExtensionKindHooks> {
   const { writeSkillAccessPolicy } = await import("@cinatra-ai/skills/store");
+  const { extensionAccessPolicyUpsert } = await import("./permissions-store");
   // Pure existence/parent lookups — snapshot read (cinatra#1364).
   const { readSkillsCatalogSnapshot } = await import("@cinatra-ai/skills/skill-packages");
   return {
@@ -461,11 +468,13 @@ async function skillHooks(): Promise<ExtensionKindHooks> {
       }
       return null;
     },
-    afterPolicyWrite: async (id, policy) => {
+    savePolicy: async (id, policy) => {
       // Compatibility projection — keep the legacy (level, scope) tuple in
       // sync with the canonical policy so the matching + visibility readers
       // that have not migrated yet keep producing correct results.
-      const { ok } = await writeSkillAccessPolicy(id, policy);
+      const { ok } = await writeSkillAccessPolicy(id, policy, [
+        extensionAccessPolicyUpsert("skill", id, policy),
+      ]);
       if (!ok) throw new Error("the skill is not in the catalog");
     },
     // The skill page's loader (loadSkillPermissionsContext) lists co-owners
@@ -482,7 +491,7 @@ async function skillHooks(): Promise<ExtensionKindHooks> {
 // `installed_extension.id`. There is no per-kind legacy access table, so the
 // hooks are canonical-only: resourceExists reads the installed_extension row,
 // the installer is the implicit editor (already carried via installed_by), and
-// there is no afterPolicyWrite and no ownCoOwnerTable.
+// there is no savePolicy and no ownCoOwnerTable.
 // ---------------------------------------------------------------------------
 
 function installedExtensionAnchoredHooks(

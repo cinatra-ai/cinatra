@@ -2522,25 +2522,22 @@ export async function readSkillPackageAccessPolicy(
   return pkg?.accessPolicy ?? null;
 }
 
+/** Statements that commit in the same transaction as the catalog, or not at all. */
+type WrittenAlongside = Parameters<typeof replaceSkillCatalogInDatabase>[0]["alongside"];
+
 export async function writeSkillPackageAccessPolicy(
   packageId: string,
   policy: SkillPackageAuthPolicy | null,
+  alongside?: WrittenAlongside,
 ): Promise<{ ok: boolean }> {
   const catalog = await readSkillsCatalog();
   const idx = catalog.skillPackages.findIndex(
     (p) => p.packageId === packageId || p.id === packageId,
   );
   if (idx < 0) return { ok: false };
-  const updated: PersistedSkillPackage = {
-    ...catalog.skillPackages[idx]!,
-    accessPolicy: policy,
-  };
   const next = [...catalog.skillPackages];
-  next[idx] = updated;
-  replaceSkillCatalogInDatabase({
-    skillPackages: next,
-    skills: catalog.skills,
-  });
+  next[idx] = { ...next[idx]!, accessPolicy: policy };
+  replaceSkillCatalogInDatabase({ skillPackages: next, skills: catalog.skills, alongside });
   return { ok: true };
 }
 
@@ -2608,6 +2605,7 @@ export async function readSkillAccessPolicy(
 export async function writeSkillAccessPolicy(
   skillId: string,
   policy: SkillAuthPolicy | null,
+  alongside?: WrittenAlongside,
 ): Promise<{ ok: boolean }> {
   const catalog = await readSkillsCatalog();
   const idx = catalog.skills.findIndex((s) => s.id === skillId);
@@ -2632,10 +2630,7 @@ export async function writeSkillAccessPolicy(
   }
   const next = [...catalog.skills];
   next[idx] = updated;
-  replaceSkillCatalogInDatabase({
-    skillPackages: catalog.skillPackages,
-    skills: next,
-  });
+  replaceSkillCatalogInDatabase({ skillPackages: catalog.skillPackages, skills: next, alongside });
   return { ok: true };
 }
 

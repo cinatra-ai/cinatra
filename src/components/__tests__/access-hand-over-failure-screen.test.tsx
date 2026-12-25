@@ -40,7 +40,7 @@ vi.mock("@/lib/database", () => ({
 }));
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string }> }) => {
-    if (!run.canBeWritten && queries.some((q) => q.text.includes(`"run_co_owners"`))) {
+    if (!run.canBeWritten && queries.some((q) => /"(run_co_owners|agent_runs)"/.test(q.text))) {
       throw new Error("internal detail");
     }
     return queries.map(() => ({ rows: [] }));
@@ -49,9 +49,6 @@ vi.mock("@/lib/postgres-sync", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentRunById: async () => ({ id: "run-1", runBy: OWNER, templateId: null }),
   readAgentTemplateById: async () => null,
-  updateAgentRunAuthPolicy: async () => {
-    if (!run.canBeWritten) throw new Error("internal detail");
-  },
 }));
 
 import { ExtensionPermissionsClient } from "@/components/extension-permissions-client";

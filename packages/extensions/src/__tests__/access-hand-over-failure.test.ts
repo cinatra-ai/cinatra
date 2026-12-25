@@ -6,7 +6,9 @@
  * The real server actions, kind hooks and permissions store run here. Only the
  * leaves are stand-ins: the database runner is an in-memory copy of the tables
  * these actions write (it undoes a failed transaction, as the real one does),
- * and the run and skill writers record the policy that is in force.
+ * and the skill writers stand for their catalog transaction. What only a real
+ * database can show (the lock, the order of two changes, the undoing itself) is
+ * in packages/agents/src/__tests__/access-change-one-transaction.integration.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -56,66 +58,77 @@ type Tables = {
 let tables: Tables;
 const failing = { handOver: false };
 
-vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: (input: {
-    queries: Array<{ text: string; values: unknown[] }>;
-    transaction?: boolean;
-  }) => {
-    const before = structuredClone(tables);
-    const run = ({ text, values }: { text: string; values: unknown[] }) => {
-      const key = `${values[0]}:${values[1]}`;
-      const ownTable = /(?:DELETE FROM|INSERT INTO) "cinatra"\."((?:run|skill|skill_package)_co_owners)"/.exec(text)?.[1];
-      if (ownTable) {
-        if (failing.handOver) throw new Error(INTERNAL);
-        const stored = tables.coOwners[key] ?? [];
-        const held = tables.own[ownTable] ?? [];
-        tables.own[ownTable] = text.startsWith("DELETE")
-          ? held.filter((u) => stored.includes(u))
-          : [...new Set([...held, ...stored])];
-        return { rows: [] };
-      }
-      if (text.includes("pg_advisory_xact_lock")) return { rows: [] };
-      if (text.includes(`"extension_co_owners"`)) {
-        const held = tables.coOwners[key] ?? [];
-        if (text.startsWith("SELECT")) {
-          return { rows: held.map((user_id) => ({ user_id, granted_by: OWNER, granted_at: new Date(0) })) };
-        }
-        tables.coOwners[key] = text.startsWith("DELETE")
-          ? held.filter((u) => u !== values[2])
-          : [...new Set([...held, values[2] as string])];
-        return { rows: [] };
-      }
-      if (text.includes("resource_id = ANY")) {
-        const [kind, ids] = values as [string, string[]];
-        return {
-          rows: ids
-            .filter((id) => tables.policies[`${kind}:${id}`])
-            .map((id) => ({ resource_id: id, policy: tables.policies[`${kind}:${id}`] })),
-        };
-      }
-      if (text.startsWith("SELECT installed_by_user_id")) return { rows: [{ installed_by_user_id: OWNER }] };
-      if (text.includes(`"extension_access_policy"`)) {
-        tables.policies[key] = JSON.parse(values[2] as string);
-        return { rows: [] };
-      }
-      throw new Error(`unexpected statement: ${text}`);
-    };
-    try {
-      return input.queries.map(run);
-    } catch (err) {
-      if (input.transaction) tables = before;
-      throw err;
-    }
-  },
+type Query = { text: string; values: unknown[] };
+const { runQueries } = vi.hoisted(() => ({
+  runQueries: { now: (_input: { queries: Query[]; transaction?: boolean }): unknown => [] },
 }));
+vi.mock("@/lib/postgres-sync", () => ({
+  runPostgresQueriesSync: (input: { queries: Query[]; transaction?: boolean }) => runQueries.now(input),
+}));
+runQueries.now = (input) => {
+  const before = structuredClone(tables);
+  const run = ({ text, values }: Query) => {
+    const key = `${values[0]}:${values[1]}`;
+    const ownTable = /(?:DELETE FROM|INSERT INTO) "cinatra"\."((?:run|skill|skill_package)_co_owners)"/.exec(text)?.[1];
+    if (ownTable) {
+      if (failing.handOver) throw new Error(INTERNAL);
+      const stored = tables.coOwners[key] ?? [];
+      const held = tables.own[ownTable] ?? [];
+      tables.own[ownTable] = text.startsWith("DELETE")
+        ? held.filter((u) => stored.includes(u))
+        : [...new Set([...held, ...stored])];
+      return { rows: [] };
+    }
+    if (text.includes("pg_advisory_xact_lock")) return { rows: [] };
+    if (/UPDATE "cinatra"\."agent_(runs|templates)"/.test(text)) {
+      if (handOver !== "works") throw new Error(INTERNAL); // the write fails, or finds no row
+      inForce = JSON.parse(values[1] as string);
+      return { rows: [{ written: 1 }] };
+    }
+    if (text.includes(`"extension_co_owners"`)) {
+      const held = tables.coOwners[key] ?? [];
+      if (text.startsWith("SELECT")) {
+        return { rows: held.map((user_id) => ({ user_id, granted_by: OWNER, granted_at: new Date(0) })) };
+      }
+      tables.coOwners[key] = text.startsWith("DELETE")
+        ? held.filter((u) => u !== values[2])
+        : [...new Set([...held, values[2] as string])];
+      return { rows: [] };
+    }
+    if (text.includes("resource_id = ANY")) {
+      const [kind, ids] = values as [string, string[]];
+      return {
+        rows: ids
+          .filter((id) => tables.policies[`${kind}:${id}`])
+          .map((id) => ({ resource_id: id, policy: tables.policies[`${kind}:${id}`] })),
+      };
+    }
+    if (text.startsWith("SELECT installed_by_user_id")) return { rows: [{ installed_by_user_id: OWNER }] };
+    if (text.includes(`"extension_access_policy"`)) {
+      tables.policies[key] = JSON.parse(values[2] as string);
+      return { rows: [] };
+    }
+    throw new Error(`unexpected statement: ${text}`);
+  };
+  try {
+    return input.queries.map(run);
+  } catch (err) {
+    if (input.transaction) tables = before;
+    throw err;
+  }
+};
 
 // --- what each kind has in force -------------------------------------------
 let inForce: unknown;
-/** "throws": the write fails. "nothing written": the skill store found no row. */
+/** The policy in force on the template of the run that is shared. */
+let templateInForce: AgentAuthPolicy;
+/** "throws": the write fails. "nothing written": the resource is not there any more. */
 let handOver: "works" | "throws" | "nothing written";
-async function putInForce(_id: string, policy: unknown) {
+/** A skill store: its catalog row and `alongside` are one transaction. */
+async function putInForce(_id: string, policy: unknown, alongside: Query[] = []) {
   if (handOver === "throws") throw new Error(INTERNAL);
   if (handOver === "nothing written") return { ok: false };
+  runQueries.now({ queries: alongside, transaction: true });
   inForce = policy;
   return { ok: true };
 }
@@ -125,14 +138,12 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentTemplateById: async () => ({
     id: "tpl-1",
     creatorId: OWNER,
-    agentAuthPolicy: policy("workspace"),
+    agentAuthPolicy: templateInForce,
   }),
-  updateAgentRunAuthPolicy: (id: string, p: unknown) => putInForce(id, p),
-  updateAgentTemplateAuthPolicy: (id: string, p: unknown) => putInForce(id, p),
 }));
 vi.mock("@cinatra-ai/skills/store", () => ({
-  writeSkillAccessPolicy: (id: string, p: unknown) => putInForce(id, p),
-  writeSkillPackageAccessPolicy: (id: string, p: unknown) => putInForce(id, p),
+  writeSkillAccessPolicy: (id: string, p: unknown, q?: Query[]) => putInForce(id, p, q),
+  writeSkillPackageAccessPolicy: (id: string, p: unknown, q?: Query[]) => putInForce(id, p, q),
   setSkillPackageInstalledBy: vi.fn(),
 }));
 vi.mock("@cinatra-ai/skills/skill-packages", () => ({
@@ -169,13 +180,14 @@ beforeEach(() => {
   handOver = "works";
   inForce = policy("workspace");
   // A run's template lets it be shared, so a co-owner may be added.
-  tables = { policies: { "agent_template:tpl-1": policy("workspace") }, coOwners: {}, own: {} };
+  templateInForce = policy("workspace");
+  tables = { policies: {}, coOwners: {}, own: {} };
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
-// Red when the action answers success after a failed hand-over, when it returns
-// early on a policy that is already stored, or when it passes the cause on.
+// Red when the action answers success after a failed hand-over, when it leaves a
+// policy stored that is not in force, or when it passes the cause on.
 describe.each(["agent_run", "agent_template", "skill", "skill_package"])(
   "saving the access of a %s",
   (kind) => {
@@ -185,6 +197,7 @@ describe.each(["agent_run", "agent_template", "skill", "skill_package"])(
       expect(failed).toEqual(FAILURE);
       expect(JSON.stringify(failed)).not.toContain(INTERNAL);
       expect(inForce).toEqual(policy("workspace"));
+      expect(tables.policies).toEqual({});
 
       handOver = "works";
       expect(await saveExtensionAccessPolicy(kind, ID, NARROW)).toEqual({ ok: true });
@@ -203,9 +216,25 @@ describe.each(["agent_run", "agent_template", "skill", "skill_package"])(
 
 // Red when a skill hook drops the store's "nothing written" answer.
 describe.each(["skill", "skill_package"])("saving the access of a %s the catalog does not hold", (kind) => {
-  it("answers with a failure", async () => {
+  it("answers with a failure and stores nothing", async () => {
     handOver = "nothing written";
     expect(await saveExtensionAccessPolicy(kind, ID, NARROW)).toEqual(FAILURE);
+    expect(tables.policies).toEqual({});
+  });
+});
+
+// Red when the co-owner check reads the stored policy of the template instead of
+// the one in force: an installation can have stored a wider one that never came
+// into force.
+describe("adding a co-owner to a run whose template keeps runs with their owner", () => {
+  it("is refused although a wider policy is stored for the template", async () => {
+    templateInForce = NARROW;
+    tables.policies["agent_template:tpl-1"] = policy("workspace");
+    expect(await addExtensionCoOwner("agent_run", ID, FRIEND)).toEqual({
+      ok: false,
+      error: "scope_exceeds_parent",
+    });
+    expect(tables.coOwners).toEqual({});
   });
 });
 

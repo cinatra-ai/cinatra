@@ -57,7 +57,7 @@ import { ExtensionPermissionsClient } from "@/components/extension-permissions-c
 import { getCustomSkillById, readSkillsCatalog, resolveEffectiveSkillAccessPolicy, type SkillLevel } from "./skills-store";
 // SkillAccessClient is not mounted on the skill detail page; the generic
 // ExtensionPermissionsClient owns the UI.
-// The afterPolicyWrite hook keeps the (level, scope) tuple projection in sync
+// The savePolicy hook keeps the (level, scope) tuple projection in sync
 // on save while readers still depend on it.
 import { loadSkillPermissionsContext } from "./permissions-page-data";
 // The catalog rows + their per-row gate (cinatra#2810, per-scope surfaces S4).
