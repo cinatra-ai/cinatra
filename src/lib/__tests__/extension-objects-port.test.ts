@@ -645,11 +645,28 @@ describe("a run that another run started reads the records of its starter that i
     await expect(started(nested(50_000)).port.read({ objectId: "obj-task" })).resolves.toMatchObject({ objectId: "obj-task" });
   });
 
-  // Fails when the walk has no limit, or when it ends in an error of its own and not in the one refusal.
+  const zeros = (length: number) => Array.from({ length }, () => 0);
+  const record = (length: number) => Object.fromEntries(zeros(length).map((zero, index) => [`k${index}`, zero]));
+
+  // Fails when inputs of the greatest allowed size are refused. Each has the limit's number of values, itself included.
+  it.each([
+    ["nested", () => nested(MAX_NAMING_VALUES - 1)],
+    ["listed", () => ["obj-task", ...zeros(MAX_NAMING_VALUES - 2)]],
+    ["recorded", () => ({ ...record(MAX_NAMING_VALUES - 2), task: "obj-task" })],
+  ])("reads the record that %s inputs exactly at the limit name", async (_how, inputs) => {
+    await expect(started(inputs()).port.read({ objectId: "obj-task" })).resolves.toMatchObject({ objectId: "obj-task" });
+  });
+
+  // Fails when the walk has no limit, when it answers before all is counted (the id stands first and last in the
+  // order of the inputs), or when it ends in an error of its own and not in the one refusal.
   it.each([
     ["nested", () => nested(MAX_NAMING_VALUES)],
-    ["long", () => ["obj-task", ...Array.from({ length: MAX_NAMING_VALUES }, () => 0)]],
-  ])("refuses a name in %s inputs with more values than are looked at, and writes the denial", async (_how, inputs) => {
+    ["listed, the id first,", () => ["obj-task", ...zeros(MAX_NAMING_VALUES - 1)]],
+    ["listed, the id last,", () => ({ work: [...zeros(MAX_NAMING_VALUES), "obj-task"] })],
+    ["recorded", () => ({ ...record(MAX_NAMING_VALUES - 1), task: "obj-task" })],
+    ["large, beside the id and before it,", () => ({ work: zeros(MAX_NAMING_VALUES), task: "obj-task" })],
+    ["large, beside the id and after it,", () => ({ task: "obj-task", work: zeros(MAX_NAMING_VALUES) })],
+  ])("refuses a name in %s inputs with more values than the limit, and writes one denial", async (_how, inputs) => {
     const h = started(inputs());
     await expect(h.port.read({ objectId: "obj-task" })).rejects.toThrow("obj-task is not an object of this run or of a run it descends from");
     expect(h.audit.mock.calls.map(([event]) => event)).toEqual([

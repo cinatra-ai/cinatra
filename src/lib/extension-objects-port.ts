@@ -132,27 +132,36 @@ export type ExtensionObjectsPortInput = {
   saveActor?: PrimitiveActorContext;
 };
 
-/** How many values of a run's inputs are looked at for a name. Inputs with more name nothing. */
+/** How many values a run's inputs may have, themselves included, to name a record. Inputs with more name nothing. */
 export const MAX_NAMING_VALUES = 100_000;
 
 /**
  * Is `id` one whole text value of the inputs, at any depth? A key, or a part of a text, names nothing.
  * A loop and not a recursion: stored inputs can be nested deeper than the call stack.
+ * The answer comes when every value was counted, so it does not depend on where the id
+ * stands. Values are counted before they are kept, so no more than the limit are kept.
  */
 function namesId(inputs: unknown, id: string): boolean {
   const open: unknown[] = [inputs];
-  let seen = 1;
+  let count = 1;
+  let named = false;
   while (open.length > 0) {
     const value = open.pop();
-    if (value === id) return true;
+    if (value === id) named = true;
     if (typeof value !== "object" || value === null) continue;
-    for (const entry of Object.values(value)) {
-      seen += 1;
-      if (seen > MAX_NAMING_VALUES) return false;
-      open.push(entry);
+    if (Array.isArray(value)) {
+      count += value.length;
+      if (count > MAX_NAMING_VALUES) return false;
+      for (const entry of value) open.push(entry);
+      continue;
+    }
+    for (const key in value) {
+      count += 1;
+      if (count > MAX_NAMING_VALUES) return false;
+      open.push((value as Record<string, unknown>)[key]);
     }
   }
-  return false;
+  return named;
 }
 
 async function defaultReadObject(
