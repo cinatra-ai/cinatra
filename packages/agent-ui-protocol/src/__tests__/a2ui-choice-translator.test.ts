@@ -88,10 +88,11 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(components.some((c) => c.component === "ChoicePicker" || c.component === "Button")).toBe(false);
   });
 
-  it("failed read: the error text, a retry button when given, nothing selectable", async () => {
+  it("failed read: the host's message, a retry button when given, nothing selectable", async () => {
     const retryAction = { name: "evt-again", label: "Again" };
-    const { components, data, byId } = await run({ ...base, read: "failed", errorText: "Read broke.", retryAction });
-    expect(byId("error")?.text).toBe("Read broke.");
+    const { components, data, byId } = await run({ ...base, read: "failed", retryAction });
+    expect(byId("root")?.children).toEqual(["question", "error", "retry_btn"]);
+    expect(byId("error")?.text).toBe("This list could not be read.");
     const buttons = components.filter((c) => c.component === "Button");
     expect(buttons).toHaveLength(1);
     expect(buttons[0]?.action).toEqual({ event: { name: "evt-again", context: {} } });
@@ -102,8 +103,23 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(data).toMatchObject({ selection: base.selection });
     expect((await run({ ...base, selection: "one", minSelected: 1, read: "failed" })).data).toMatchObject({ selection: "one" });
 
-    const noRetry = await run({ ...base, read: "failed", errorText: "Read broke." });
+    const noRetry = await run({ ...base, read: "failed" });
+    expect(noRetry.byId("error")?.text).toBe("This list could not be read.");
     expect(noRetry.components.some((c) => c.component === "Button")).toBe(false);
+  });
+
+  it("a declared text for a failed read never reaches the frame", async () => {
+    const { translateChoiceStepToA2Ui } = await import("../a2ui-choice-translator");
+    const declaration = {
+      rowsFrom: "candidates", selection: "one" as const, minSelected: 1, question: "Which one?",
+      submitLabel: "Use it", emptyText: "None.", errorText: "Zorbel service said 503.",
+    };
+    const messages = translateChoiceStepToA2Ui("surf-x", { declaration, rows: null });
+    const update = messages.find((m) => "updateComponents" in m) as { updateComponents: { components: ComponentDefinition[] } };
+    expect(update.updateComponents.components.find((c) => c.id === "error")).toEqual({
+      id: "error", component: "Text", text: "This list could not be read.",
+    });
+    expect(JSON.stringify(messages)).not.toContain("Zorbel service said 503.");
   });
 
   it("a caller's context, rows path, maximum, row value or row selection does not compile, also through a variable", async () => {
@@ -114,6 +130,9 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(() => translate({ ...typed, submitAction: withContext })).not.toThrow();
     // @ts-expect-error -- the retry action takes no caller context either
     translate({ ...typed, read: "failed", retryAction: withContext });
+    const withErrorText = { ...typed, read: "failed" as const, errorText: "E" };
+    // @ts-expect-error -- the message of a failed read is the host's own
+    translate(withErrorText);
     const withRowsPath = { ...typed, rowsPath: "/list" };
     // @ts-expect-error -- the rows sit at a fixed place
     translate(withRowsPath);
@@ -155,7 +174,7 @@ describe("translateChoiceGateToA2Ui", () => {
       { input: { ...base, rows: [] }, expected: [] as string[] },
       { input: { ...base, rows: one, minSelected: 1 }, expected: ["/rows/0/title", "/selected", "/selected", "/rows"] },
       { input: base, expected: ["/rows/0/title", "/rows/1/title", "/rows/2/title", "/selected", "/selected", "/rows"] },
-      { input: { ...base, read: "failed", errorText: "E", retryAction: { name: "r", label: "R" } }, expected: [] },
+      { input: { ...base, read: "failed", retryAction: { name: "r", label: "R" } }, expected: [] },
       // A caller field named like a path is not read as one.
       { input: { ...base, rowsPath: "/" }, expected: ["/rows/0/title", "/rows/1/title", "/rows/2/title", "/selected", "/selected", "/rows"] },
     ];
@@ -283,8 +302,9 @@ describe("translateChoiceGateToA2Ui", () => {
       },
       { input: { ...common, rows: [], read: "ok" }, expected: [common.question, "several", "ok", common.emptyText] },
       {
-        input: { ...common, rows: r, read: "failed", errorText: `${p} error`, retryAction },
-        expected: [common.question, "several", "failed", `${p} error`, retryAction.label, retryAction.name],
+        input: { ...common, rows: r, read: "failed", retryAction },
+        // The message of a failed read is the host's own, whatever the caller's words.
+        expected: [common.question, "several", "failed", "This list could not be read.", retryAction.label, retryAction.name],
       },
     ];
   }
@@ -327,7 +347,7 @@ describe("translateChoiceGateToA2Ui", () => {
     first.forEach(({ input }, i) => {
       const firstTexts = new Set(textValues((translate as Translate)(input)));
       const secondTexts = textValues((translate as Translate)(second[i]!.input));
-      expect(secondTexts.filter((t) => firstTexts.has(t) && !["several", "ok", "failed"].includes(t))).toEqual([]);
+      expect(secondTexts.filter((t) => firstTexts.has(t) && !["several", "ok", "failed", "This list could not be read."].includes(t))).toEqual([]);
     });
   });
 });
@@ -423,8 +443,8 @@ describe("ChoicePicker against the installed schema of the spec the copy states"
       { ...base, selection: "one", minSelected: 1 },
       base,
       { ...base, rows: [] },
-      { ...base, read: "failed", errorText: "E", retryAction },
-      { ...base, read: "failed", errorText: "E" },
+      { ...base, read: "failed", retryAction },
+      { ...base, read: "failed" },
     ]) {
       const where = JSON.stringify(input).slice(0, 80);
       const messages = (await loadTranslate())!(input);
