@@ -72,7 +72,7 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 // The disconnect road's own settings write; the module is the package's barrel.
 vi.mock("../../../packages/google-oauth-connection/src/index", () => ({
-  writeStoredGoogleOAuthSettings: () => {
+  deleteStoredGoogleOAuthSettings: () => {
     world.settingsWritten += 1;
   },
   clearGoogleOAuthNangoSyncMarker: () => {
