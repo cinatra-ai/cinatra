@@ -223,7 +223,6 @@ vi.mock("../../../packages/agents/src/db", async () => {
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { AGENT_TEMPLATE_SCOPE_START_REFUSAL } from "../../../packages/agents/src/auth-policy";
-import { assertAgentStartAllowed } from "../../../packages/agents/src/agent-start-access";
 import { sendAgentBuilderMessage } from "../../../packages/agents/src/a2a-actions";
 import { runFromRegistry } from "../../../packages/agents/src/actions";
 import { launchAgentRun, RUN_PRODUCERS } from "../../../packages/agents/src/lifecycle-coordinator";
@@ -397,6 +396,11 @@ describe("a message to an agent is one start, decided before it is sent", () => 
   });
 
   it("the answer to a start counts once, and for that start only", async () => {
+    // Imported here and by a variable: without the decision only this test fails, not the file.
+    const file = "../../../packages/agents/src/agent-start-access";
+    const decision: typeof import("../../../packages/agents/src/agent-start-access") | null = await import(/* @vite-ignore */ file).catch(() => null);
+    expect(decision).not.toBeNull();
+    const { assertAgentStartAllowed } = decision!;
     agent().agentAuthPolicy = policy(["workspace"]);
     const permit = () => assertAgentStartAllowed({ templateId: AGENT_ID, orgId: ORG, userId: "teammate" });
     const [first, second] = [await permit(), await permit()];
