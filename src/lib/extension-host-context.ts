@@ -98,6 +98,7 @@ import {
 // its commit/abort settle) — for edge-bound serving by a resolved dependent —
 // instead of being discarded into an inert probe recorder.
 import type { VersionKeyedRegistrationSink } from "@/lib/extension-version-keyed-serving";
+import { readExtensionUsageEvent } from "@/lib/extension-usage-event";
 // cinatra#1392 S8 — the two edge-bound consume seams of the host ctx:
 //   - `runWithExtensionCtxIdentity` wraps `ctx.mcp.callPrimitive` so the
 //     CALLING extension record's identity (not the outer run's) drives the
@@ -1486,11 +1487,22 @@ function makeUi(packageName: string): ExtensionHostContext["ui"] {
 // inverted). Fire-and-forget by contract: never throws, never blocks.
 // ---------------------------------------------------------------------------
 
+/** Usage events dropped since the process started, by package. */
+const droppedUsageEvents = new Map<string, number>();
+
 function makeTelemetry(packageName: string, logger: HostLoggerPort): ExtensionHostContext["telemetry"] {
   return {
-    emitUsage: (event: HostUsageEvent) => {
+    emitUsage: (emitted: HostUsageEvent) => {
+      // Read now: the emitter loads later, and the object is the extension's.
+      const reading = readExtensionUsageEvent(packageName, emitted);
+      if (!reading.ok) {
+        const dropped = (droppedUsageEvents.get(packageName) ?? 0) + 1;
+        droppedUsageEvents.set(packageName, dropped);
+        logger.warn("telemetry.emitUsage dropped a malformed event", { field: reading.field, dropped });
+        return;
+      }
       void import("@cinatra-ai/metric-usage-api")
-        .then(({ emitUsageEvent }) => emitUsageEvent(event as Parameters<typeof emitUsageEvent>[0]))
+        .then(({ emitUsageEvent }) => emitUsageEvent(reading.event))
         .catch((err) =>
           logger.warn(`telemetry.emitUsage failed (swallowed)`, {
             error: err instanceof Error ? err.message : String(err),
