@@ -49,7 +49,6 @@
     }
   },
   "skippedInBothTrees": {
-    "packages/agents/src/__tests__/publish-vendor-guard.test.ts": "describe.skip and it.todo",
     "packages/agents/src/__tests__/wayflow-health.red.test.ts": "needs WAYFLOW_HEALTH_URL or LOCAL_WAYFLOW (a live WayFlow)"
   },
   "files": {
