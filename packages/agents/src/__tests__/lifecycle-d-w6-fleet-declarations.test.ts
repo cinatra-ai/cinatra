@@ -272,22 +272,21 @@ describe("acceptance 2 — the drafting and follow-up agents' typed ids and paus
     expect(a.approvalNodes).toBe(1);
   });
 
-  it("the follow-up agent carries the typed body id on entry, mirror and binding", () => {
+  it("the follow-up agent carries the typed body id on entry and mirror; it binds none at its end", () => {
     const a = agent("email-follow-up-agent");
     expect(a.produces).toEqual([
       { extension: EMAIL_ARTIFACTS, objectTypeId: EMAIL_BODY_TYPE },
     ]);
     expect(a.producesMirror).toEqual(a.produces);
-    const bound = a.bindings.filter((b) => b.extension === EMAIL_ARTIFACTS);
-    expect(bound).toHaveLength(1);
-    expect(bound[0].objectTypeId).toBe(EMAIL_BODY_TYPE);
+    expect(a.bindings).toEqual([]);
     expect(a.artifactEdges.map((e) => e.packageName)).toContain(EMAIL_ARTIFACTS);
   });
 
-  it("the follow-up agent declares no pause, and its flow has none", () => {
+  it("the follow-up agent's one pause names no screen of its own", () => {
     const a = agent("email-follow-up-agent");
     expect(a.declaredPauses).toEqual([]);
-    expect(a.approvalNodes).toBe(0);
+    expect(a.approvalNodes).toBe(1);
+    expect(a.gateClaim).toBe(true);
   });
 });
 
