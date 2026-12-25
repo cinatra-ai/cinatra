@@ -41,6 +41,7 @@
     "./run-surface-status": "./src/run-surface-status.ts",
     "./module": "./src/integration/module.ts",
     "./mcp-handlers": "./src/mcp/handlers.ts",
+    "./agent-creation-limits": "./src/mcp/agent-creation-limits-settings.ts",
     "./screens": "./src/screens.tsx",
     "./pages": "./src/pages.tsx",
     "./client-entry": "./src/client-entry.ts",

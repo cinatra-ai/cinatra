@@ -153,6 +153,18 @@ export const CARVE_OUTS: readonly CarveOut[] = [
     reviewerId: "platform-authz-reviewer",
   },
   {
+    primitiveName: "agent_creation_request_withdraw",
+    resourceType: "agent",
+    action: "update",
+    boundary: "delegated_chat_token",
+    reason:
+      "cinatra#6427: the author takes their own OPEN proposal back (proposed -> withdrawn, final). Writes only that row of the isolated request store and removes the proposal's own 'proposed' registry tag; it approves, publishes and installs nothing. Author-bound at the handler: any other member, an administrator included, is refused. Token-policy gate only.",
+    risk: "low",
+    owningTeam: "platform-authz",
+    reviewedAt: "2026-12-22",
+    reviewerId: "platform-authz-reviewer",
+  },
+  {
     primitiveName: "agent_creation_request_list",
     resourceType: "agent",
     action: "list",

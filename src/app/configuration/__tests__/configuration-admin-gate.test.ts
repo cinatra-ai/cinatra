@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 35 page routes and all 6 route-handler methods, named one by one.
+ * all 36 page routes and all 6 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,7 +70,7 @@ type RouteEntry = {
 };
 
 /**
- * All 35 page routes, keyed by their path under `src/app/configuration`.
+ * All 36 page routes, keyed by their path under `src/app/configuration`.
  * The entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
@@ -132,6 +132,11 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
   },
   "execution/page.tsx": {
     gateFile: "src/app/configuration/execution/page.tsx",
+    gate: "requireAdminSession",
+  },
+  // cinatra#6427 — the agent proposal limits.
+  "agents/proposals/page.tsx": {
+    gateFile: "src/app/configuration/agents/proposals/page.tsx",
     gate: "requireAdminSession",
   },
   // SWEPT — the list was session-only (its screen used requireAuthSession).
@@ -329,8 +334,8 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 35 page routes and the 6 handler methods of the table", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
+  it("covers the 36 page routes and the 6 handler methods of the table", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(36);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,
@@ -420,6 +425,7 @@ const ACTION_MODULES = [
   "src/app/configuration/a2a/actions.ts",
   "src/app/configuration/access-control/actions.ts",
   "src/app/configuration/agents/approvals/[id]/actions.ts",
+  "src/app/configuration/agents/proposals/actions.ts",
   "src/app/configuration/artifacts/review-policy-actions.ts",
   "src/app/configuration/assistants/actions.ts",
   "src/app/configuration/development/actions.ts",

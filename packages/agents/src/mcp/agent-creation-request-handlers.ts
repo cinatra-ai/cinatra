@@ -7,6 +7,7 @@ import {
   listAgentCreationRequests,
   editRejectedRequest,
   decideAgentCreationRequestCas,
+  withdrawAgentCreationRequestCas,
   markAgentCreationRequestPublished,
   markAgentCreationRequestNotificationSent,
   recordAgentCreationRequestProposalPackage,
@@ -181,7 +182,7 @@ const EditInput = z.object({
 });
 
 const ListInput = z.object({
-  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "all"]).optional(),
+  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "withdrawn", "all"]).optional(),
   authorId: z.string().min(1).optional(),
 });
 
@@ -708,14 +709,14 @@ function readAllowSelfApproval(): boolean {
 const AGENT_CREATION_LIMIT_REACHED = "agent_creation_limit_reached" as const;
 const PROPOSAL_TEXT_INVALID = "proposal_text_invalid" as const;
 
-type AgentCreationLimits = {
+export type AgentCreationLimits = {
   maxOpenProposalsPerAuthor: number;
   maxOpenProposalsPerOrganization: number;
   maxReviewsPerAuthorPerWindow: number;
   reviewWindowMinutes: number;
 };
 
-const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
+export const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
   maxOpenProposalsPerAuthor: 5,
   maxOpenProposalsPerOrganization: 25,
   maxReviewsPerAuthorPerWindow: 10,
@@ -723,20 +724,20 @@ const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
 };
 
 /** The highest value each setting takes; a larger stored value is clamped. */
-const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
+export const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
   maxOpenProposalsPerAuthor: 1_000,
   maxOpenProposalsPerOrganization: 10_000,
   maxReviewsPerAuthorPerWindow: 10_000,
   reviewWindowMinutes: 366 * 24 * 60,
 };
 
-const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
+export const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
 /** Runs kept on a row: enough for any window the setting can name. */
 const MAX_KEPT_RUNS = 50;
 /** A hold whose call never ended (the process stalled) stops counting after this. */
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
-function readAgentCreationLimits(): AgentCreationLimits {
+export function readAgentCreationLimits(): AgentCreationLimits {
   let cfg: Partial<Record<keyof AgentCreationLimits, unknown>> = {};
   try {
     cfg = readConnectorConfigFromDatabase<typeof cfg>(LIMITS_CONFIG_KEY, {}) ?? {};
@@ -814,7 +815,7 @@ function inFlight(now: number): InFlight[] {
   return [...map.values()];
 }
 
-function reviewRunsOf(row: AgentCreationRequestRow): string[] {
+export function reviewRunsOf(row: AgentCreationRequestRow): string[] {
   const runs = (row.reviewReport as { reviewRuns?: unknown } | null)?.reviewRuns;
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [row.createdAt];
 }
@@ -894,12 +895,8 @@ function checkAgentCreationLimits(input: {
 
   const windowMs = limits.reviewWindowMinutes * 60_000;
   const since = now.getTime() - windowMs;
-  const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
-    .flatMap(reviewRunsOf)
-    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
-    .map((r) => Date.parse(r))
-    .concat(ownHeld.map((p) => p.at))
-    .filter((t) => Number.isFinite(t) && t > since);
+  const runs = reviewRunsInWindow({ orgId: input.orgId, authorId: input.authorId, since })
+    .concat(ownHeld.map((p) => p.at).filter((t) => Number.isFinite(t) && t > since));
   if (runs.length >= limits.maxReviewsPerAuthorPerWindow) {
     const oldest = Math.min(...runs);
     const retryAfter = new Date(oldest + windowMs).toISOString();
@@ -966,7 +963,23 @@ function blockedReviewRunsKey(orgId: string, authorId: string): string {
   return `agent_creation_blocked_review_runs:${JSON.stringify([orgId, authorId])}`;
 }
 
-function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
+/** cinatra#6427 — the start every refused-runs key of the organization shares. */
+export function blockedReviewRunsKeyPrefix(orgId: string): string {
+  return `agent_creation_blocked_review_runs:${JSON.stringify([orgId]).slice(0, -1)},`;
+}
+
+/** The author's review runs after `since` (ms) that the rows and the refused
+ *  runs record: the count the limit check uses, and the administrator's screen
+ *  shows (cinatra#6427). This process's holds are added by the check only. */
+export function reviewRunsInWindow(input: { orgId: string; authorId: string; since: number }): number[] {
+  return listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
+    .flatMap(reviewRunsOf)
+    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
+    .map((r) => Date.parse(r))
+    .filter((t) => Number.isFinite(t) && t > input.since);
+}
+
+export function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
   const runs = readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(orgId, authorId), []);
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [];
 }
@@ -1712,6 +1725,136 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
 }
 
 // ---------------------------------------------------------------------------
+// cinatra#6427 — agent_creation_request_withdraw: the author takes their own
+// open proposal back.
+//
+// Only the author, only while the proposal waits for a decision (`proposed`).
+// Another member, an administrator included, cannot withdraw it: an
+// administrator decides on it instead (approve or reject).
+//
+// What a withdrawal changes:
+//   - The row moves to `withdrawn` (final). It no longer holds a slot of the
+//     open-proposal limits, which count `proposed` rows; the review runs it
+//     already used stay counted, because they ran.
+//   - It cannot be approved: the decide CAS needs `proposed`.
+//   - Its published proposed version is no longer offered. The version never
+//     carried the approval's record (only an approval writes it), so the
+//     listing over the instance's own registry does not show it and every
+//     install road (the install pipeline, an update, a dependency range)
+//     refuses it, as for a rejected proposal; a withdrawn row can no longer
+//     reach an approval that would write the record. In addition the registry's
+//     `proposed` dist-tag is removed when it still names this version, so no
+//     name points at it. A proposal is never installed before its approval, so
+//     there is no install of it to remove.
+//
+// Races with a build of the same package: the tag removal runs in the proposal
+// build queue, so no build of this process writes the registry between its read
+// and its write; and a build that wrote its version after the withdrawal (it
+// records the version before its registry write) reads the row after that write
+// and takes its own tag back (`buildProposalPackage`), whichever process ran it.
+// ---------------------------------------------------------------------------
+
+const WithdrawInput = z.object({ id: z.string().min(1) });
+
+type ProposalVersion = { packageName: string; packageVersion: string };
+
+/** The version the row's proposal was published as, or null. */
+function proposalVersionOf(row: AgentCreationRequestRow): ProposalVersion | null {
+  const p = row.publishResult as { stage?: unknown; packageName?: unknown; packageVersion?: unknown } | null;
+  if (!p || p.stage !== "proposal") return null;
+  if (typeof p.packageName !== "string" || typeof p.packageVersion !== "string") return null;
+  return { packageName: p.packageName, packageVersion: p.packageVersion };
+}
+
+/**
+ * Remove the registry's `proposed` dist-tag when it names this version. Another
+ * proposal of the same package may hold the tag by now; then it stays. Answers
+ * whether the tag was removed; a registry that cannot be read or written is
+ * answered with its reason and changes nothing else (the version still has no
+ * record, so it is not offered either way).
+ */
+async function untagProposalVersion(version: ProposalVersion): Promise<{ untagged: boolean; error?: string }> {
+  const resolved = await resolveAgentPublishConfig("private");
+  if ("error" in resolved) return { untagged: false, error: resolved.error };
+  try {
+    const { getRegistryPackument, removeRegistryDistTag } = await import("../verdaccio/client");
+    const packument = (await getRegistryPackument(version.packageName, resolved.config)) as
+      | { "dist-tags"?: Record<string, unknown> }
+      | null;
+    if (packument?.["dist-tags"]?.[PROPOSAL_DIST_TAG] !== version.packageVersion) return { untagged: false };
+    await removeRegistryDistTag({ packageName: version.packageName, tag: PROPOSAL_DIST_TAG }, resolved.config);
+    return { untagged: true };
+  } catch (err) {
+    return { untagged: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Promise<unknown> {
+  const input = WithdrawInput.parse(req.input);
+  const userId = actorUserIdOrThrow(req.actor);
+  const orgId = actorOrgIdOrThrow(req.actor as ActorEnvelope & { organizationId?: string });
+
+  const cur = readAgentCreationRequestById(input.id, orgId);
+  if (!cur) return { error: `agent_creation_request '${input.id}' not found`, code: "not_found" };
+  if (cur.authorId !== userId) {
+    return {
+      error:
+        "Only the author of a proposal can withdraw it. An administrator decides on an open proposal instead " +
+        "(approve or reject).",
+      code: "not_the_author",
+    };
+  }
+  if (cur.status !== "proposed") {
+    return {
+      error: `This proposal is '${cur.status}', not waiting for a decision, so it cannot be withdrawn.`,
+      code: "not_open",
+    };
+  }
+  const after = withdrawAgentCreationRequestCas({ id: cur.id, orgId, authorId: userId });
+  if (!after) {
+    // A decision landed first.
+    const now = readAgentCreationRequestById(cur.id, orgId);
+    return {
+      error: `This proposal is '${now?.status ?? "gone"}' now, not waiting for a decision, so it was not withdrawn.`,
+      code: "not_open",
+    };
+  }
+
+  const version = proposalVersionOf(after);
+  const tag = version ? await withProposalBuildQueue(() => untagProposalVersion(version)) : null;
+  if (tag?.error) {
+    console.warn(
+      `[agent_creation_request_withdraw] ${version!.packageName}@${version!.packageVersion}: the '${PROPOSAL_DIST_TAG}' dist-tag was not removed:`,
+      tag.error,
+    );
+  }
+
+  await logAuditEventStrict({
+    organizationId: orgId,
+    actorPrincipalId: userId,
+    actorPrincipalType: "human",
+    authSource: "ui",
+    resourceType: "agent_creation_request",
+    resourceId: cur.id,
+    operation: "withdraw",
+    decision: "allowed",
+    metadata: {
+      snapshotHash: cur.snapshotHash,
+      packageName: cur.packageName,
+      ...(version ? { proposalVersion: version.packageVersion, proposalTagRemoved: tag?.untagged === true } : {}),
+    },
+  });
+
+  const payload = {
+    request: after,
+    ...(version
+      ? { proposalVersion: { ...version, offered: false, proposedTagRemoved: tag?.untagged === true } }
+      : {}),
+  };
+  return { content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload };
+}
+
+// ---------------------------------------------------------------------------
 // cinatra#6332 — a proposal is published to the instance's local registry when
 // it is filed or edited; nothing is installed or written to the source tree.
 // The row records the version it was published as (name, version, the sha512
@@ -1770,6 +1913,15 @@ export const proposalBuildLimits = { buildMs: 120_000, registryMs: 60_000, tarba
 const PROPOSAL_DIST_TAG = "proposed";
 
 let proposalBuildQueue: Promise<unknown> = Promise.resolve();
+
+/** cinatra#6427 — run a registry change of a proposal's version (a withdrawal's
+ *  tag removal) in the proposal build queue, so no build of this process writes
+ *  the registry between its read and its write. */
+function withProposalBuildQueue<T>(run: () => Promise<T>): Promise<T> {
+  const next = proposalBuildQueue.then(run);
+  proposalBuildQueue = next.catch(() => undefined);
+  return next;
+}
 
 /** Build and publish (only) the row's snapshot, one build at a time in this
  *  process; the record lands on the row before the registry write. */
@@ -1964,6 +2116,13 @@ async function buildProposalPackage(input: {
         : { error: "The registry did not take the package.", code: "proposal_publish_failed", adminDetail: message };
     }
     const proposalPackage = recorded as ProposalPackage;
+    // cinatra#6427 — the author may have withdrawn the proposal between the
+    // record and the registry write (from any process): the version this build
+    // just tagged is then taken back here, so it is not offered.
+    if (readAgentCreationRequestById(request.id, orgId)?.status === "withdrawn") {
+      await untagProposalVersion(proposalPackage);
+      return { error: "The proposal was withdrawn while it was built; its version is not offered.", code: "proposal_withdrawn" };
+    }
     await logAuditEventStrict({
       organizationId: orgId,
       actorPrincipalId: input.actor.userId,
