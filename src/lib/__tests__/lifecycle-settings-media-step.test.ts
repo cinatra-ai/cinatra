@@ -15,27 +15,31 @@
  * WHAT IT READS. Every pinned agent (both extension locks and
  * `cinatra.devExtensions`, each pack at its lock's commit), and of its flow each
  * model step that sends media: the step's data carries `media` and its model
- * block requires `media_input`. That data is posted to the route
+ * block requires `media_input`, both as the compiler leaves the step (its own
+ * two injections run first). That data is posted to the route
  * (src/app/api/llm-bridge/route.ts, `POST`) for a verified run: once without
  * `media`, which is the text road, and once per media call (a URL the provider
  * reads itself, and an uploaded file). Each media call must carry every skill
  * assigned at every scope, or every skill chosen at run start at the revision
- * the choice pinned, and of the made-up skills exactly those the text road
- * hands over.
+ * the choice pinned for that skill, and of the made-up skills exactly those the
+ * text road hands over.
  *
  * LIMITS.
  *   - The leaf reads are doubles: the provider adapter (it records the call),
  *     the text road's orchestration (it records the injected set), the run store
  *     and its actor, the run's selection rows, the skill catalogue, the revision
- *     store and the assignment lookup. The lookup answers only for the package
- *     name or the slug of an installed agent, and cuts rows at all five scopes to
- *     the run's scopes with the real chain.
+ *     store and the assignment lookup. Each chosen skill is pinned to a revision
+ *     of its own, and the revision doubles answer only that pair. The selection
+ *     rows answer only for the run. The lookup answers only for the agent the
+ *     step names, when that is the package name or the slug of an installed
+ *     agent, and cuts rows at all five scopes to the run's scopes with the real
+ *     chain.
  *   - No provider connector is active: every provider is taken to accept media,
  *     and the step's preferred model is not sent.
  *   - The agent's own skill and its declared skill dependencies are not read; no
  *     personal skill is stored.
- *   - The data is posted as pinned, its templates unrendered; the media URLs are
- *     made up.
+ *   - The compiled data is posted with its templates unrendered; the media URLs
+ *     are made up.
  *   - The made-up skill texts are short: the size budget is not exercised.
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite: a
@@ -64,12 +68,16 @@ const world = vi.hoisted(() => ({
   assigned: [] as Array<{ skillId: string; scopeKind: "project" | "user" | "team" | "organization" | "workspace"; scopeId: string }>,
   /** The run's stored selection of a run start. */
   selected: [] as Array<{ skillId: string; skillRevisionId: string }>,
+  /** The agent the step being posted names. */
+  named: "",
   /** What the route handed the text road's orchestration. */
   textSet: null as unknown,
   /** The model calls of the media road: the adapter member and its instruction text. */
   mediaCalls: [] as Array<{ member: string; system: string }>,
   liveBody: (id: string) => `INSTALLED-TEXT-OF-${id.split(":")[1]}.`,
   pinnedBody: (id: string) => `PINNED-TEXT-OF-${id.split(":")[1]}.`,
+  /** The revision a run start pins a skill to: one of its own, so a swapped pin is not delivered. */
+  pinOf: (id: string) => `rev-of-${id.split(":")[1]}`,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -138,20 +146,24 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   readSkillLifecycleStates: (ids: string[]) => ({ ok: true, states: new Map(ids.map((id) => [id, "active"])) }),
   readSkillActiveRevisionFromDatabase: (id: string) => ({ activeRevisionId: "rev-2", contentDigest: "digest-rev-2", content: world.liveBody(id) }),
   readSkillRevisionContentForRollback: (id: string, revisionId: string) =>
-    revisionId === "rev-1" ? { revisionId, contentDigest: "digest-rev-1", content: world.pinnedBody(id) } : null,
+    revisionId === world.pinOf(id) ? { revisionId, contentDigest: `digest-${revisionId}`, content: world.pinnedBody(id) } : null,
 }));
-// Each revision is stored with its text and no further files.
-vi.mock("@/lib/skill-bundle-store", () => ({ readRevisionBundleFromDatabase: () => ({ files: [] }) }));
+// Each pinned revision is stored with its text and no further files.
+vi.mock("@/lib/skill-bundle-store", () => ({
+  readRevisionBundleFromDatabase: (id: string, revisionId: string) => (revisionId === world.pinOf(id) ? { files: [] } : null),
+}));
 vi.mock("@/lib/agents-store", async () => {
   const { resolveEffectiveAssignedSkills } = await vi.importActual<typeof import("../../../packages/agents/src/effective-assigned-skills")>(
     "../../../packages/agents/src/effective-assigned-skills",
   );
   return {
     getAssignedSkillIdsForAgent: async (agentId: string, actor: unknown, runScope: Parameters<typeof resolveEffectiveAssignedSkills>[1]) =>
-      actor && world.installed.has(agentId) ? resolveEffectiveAssignedSkills(world.assigned, runScope).skillIds : [],
+      actor && agentId === world.named && world.installed.has(agentId) ? resolveEffectiveAssignedSkills(world.assigned, runScope).skillIds : [],
   };
 });
-vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSelectedSkillRevisions: () => world.selected }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({
+  readRunSelectedSkillRevisions: (runId: string) => (runId === world.run.id ? world.selected : []),
+}));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAssignedSkillsActorForRun: async () => ({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" }),
   resolveAgentRunMcpActor: async () => null,
@@ -164,6 +176,8 @@ vi.mock("@/lib/agent-run-skills-used", () => ({
 
 import { injectedSkillMembers } from "@cinatra-ai/skills/injection";
 import { POST } from "@/app/api/llm-bridge/route";
+import type { OasCinatraLlm } from "../../../packages/agents/src/llm-provider-policy";
+import { injectCinatraLlmIntoApiNodes, propagateToolboxesIntoApiNodes } from "../../../packages/agents/src/oas-compiler";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 
@@ -189,7 +203,7 @@ type Setting = { label: string; selected: typeof world.selected; expected: strin
 const ASSIGNED_SETTING: Setting = { label: "assigned", selected: [], expected: ASSIGNED.map(world.liveBody) };
 const CHOSEN_SETTING: Setting = {
   label: "chosen at run start",
-  selected: CHOSEN.map((skillId) => ({ skillId, skillRevisionId: "rev-1" })),
+  selected: CHOSEN.map((skillId) => ({ skillId, skillRevisionId: world.pinOf(skillId) })),
   expected: CHOSEN.map(world.pinnedBody),
 };
 
@@ -197,15 +211,22 @@ type StepData = Record<string, unknown>;
 
 /** The model steps of a flow that send media, with the data each sends the bridge. */
 function mediaSteps(flow: unknown): Array<{ id: string; data: StepData }> {
-  // A step without a model block of its own gets the flow's (injectCinatraLlmIntoApiNodes, the compiler).
-  const flowLlm = (flow as { metadata?: { cinatra?: { llm?: StepData } } }).metadata?.cinatra?.llm;
+  // The two injections compileOasAgentJson makes into bridge steps, by the compiler's own functions: a flow's model
+  // block and toolboxes reach the steps the compiler carries them to, which are not all the steps of the flow.
+  const compiled = structuredClone(flow) as Record<string, unknown>;
+  const meta = (compiled.metadata as { cinatra?: { llm?: OasCinatraLlm; toolboxes?: unknown } } | undefined)?.cinatra;
+  injectCinatraLlmIntoApiNodes(compiled, meta?.llm);
+  const toolboxes = meta?.toolboxes;
+  if (Array.isArray(toolboxes) && toolboxes.every((t) => typeof t === "string")) {
+    propagateToolboxesIntoApiNodes(compiled, toolboxes as string[]);
+  }
   const steps: Array<{ id: string; data: StepData }> = [];
-  forEachRunStep(flow, ({ node, id }) => {
+  forEachRunStep(compiled, ({ node, id }) => {
     if (!isModelBridgeApiNode(node)) return;
     const data = (node.data ?? {}) as StepData;
-    const llm = (data.cinatra_llm ?? flowLlm) as StepData | undefined;
+    const llm = data.cinatra_llm as OasCinatraLlm | undefined;
     if (data.media !== undefined && llm?.capabilityRequired === "media_input") {
-      steps.push({ id: id ?? "(no id)", data: { ...data, cinatra_llm: llm } });
+      steps.push({ id: id ?? "(no id)", data });
     }
   });
   return steps;
@@ -218,7 +239,8 @@ async function post(data: StepData, url: string | null): Promise<void> {
   const body: StepData = { ...data, cinatra_llm: { ...(data.cinatra_llm as StepData), preferredModel: undefined } };
   // The run token names the run.
   delete body.agent_run_id;
-  if (url) body.media = { url };
+  world.named = String(data.agent_id ?? "");
+  if (url) body.media = { ...(data.media as StepData), url };
   else delete body.media;
   const res = await POST(
     new Request("http://localhost:3000/api/llm-bridge", {
@@ -240,7 +262,10 @@ async function mediaStepFindings(name: string, flow: unknown, setting: Setting):
     const at = `${name}: ${FLOW_REL} ${id}`;
     await post(data, null);
     const textBodies = injectedSkillMembers((world.textSet ?? {}) as Parameters<typeof injectedSkillMembers>[0])
-      .map((m) => (m.revisionId ? world.pinnedBody(m.skillId) : world.liveBody(m.skillId)))
+      .map((m) => {
+        if (!m.revisionId) return world.liveBody(m.skillId);
+        return m.revisionId === world.pinOf(m.skillId) ? world.pinnedBody(m.skillId) : `${m.skillId} at ${m.revisionId}`;
+      })
       .sort();
     for (const { call, member, url } of MEDIA_CALLS) {
       await post(data, url);
@@ -304,6 +329,22 @@ describe("made-up agents: a media step that gets a person's skills passes, one t
   // red-first-pin: the skills chosen at run start reach a made-up media step in place of the assigned ones
   it("the skills chosen at run start reach a made-up media step in place of the assigned ones", async () => {
     expect(await mediaStepFindings(MADE_UP, madeUpFlow("made-up-listener-agent"), CHOSEN_SETTING)).toEqual({ findings: [], steps: 1 });
+  });
+
+  // red-first-pin: a nested step is a media step only where the compiler carries the flow's model block to it
+  it("a nested step is a media step only where the compiler carries the flow's model block to it", async () => {
+    const flow = madeUpFlow("made-up-listener-agent");
+    // Each step with data of its own: the compiler writes the block into the data.
+    const step = (id: string) => ({ ...flow.$referenced_components.transcribe, id, data: { ...flow.$referenced_components.transcribe.data } });
+    const inner = (id: string) => ({ component_type: "Flow", id: `${id}-flow`, $referenced_components: { [id]: step(id) } });
+    Object.assign(flow.$referenced_components, {
+      // A referenced child flow is compiled with the flow's block; a flow inlined in a parallel node is not, so its
+      // step takes the text road and is not this check's.
+      child: inner("in-child"),
+      fan: { component_type: "ParallelFlowNode", id: "fan", subflows: [inner("in-parallel")] },
+    });
+    expect(mediaSteps(flow).map((s) => s.id)).toEqual(["transcribe", "in-child"]);
+    expect(await mediaStepFindings(MADE_UP, flow, ASSIGNED_SETTING)).toEqual({ findings: [], steps: 2 });
   });
 
   // red-first-pin: a media step that names no installed agent gets no assigned skill and is a finding
