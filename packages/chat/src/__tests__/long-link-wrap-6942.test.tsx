@@ -96,6 +96,10 @@ describe("a long address in an answer wraps inside the column (cinatra#6942)", (
 
     expect(content.querySelector(`a[href="${URL_200}"]`)).not.toBeNull();
     expect(content.classList.contains("break-words")).toBe(true);
+    // The column is a flex item of the chat page's row: without `min-w-0` it is
+    // never narrower than the longest word, and the wrap rule has no edge to act on.
+    const column = container.querySelector("[data-conversation-stream]")!.parentElement!;
+    expect(column.classList.contains("min-w-0")).toBe(true);
 
     const items = Array.from(content.querySelectorAll(":scope > div.flex > span:last-child"));
     expect(items).toHaveLength(2);
