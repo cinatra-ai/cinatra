@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gate.mjs";
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
@@ -2110,9 +2110,19 @@ function sparseCheckoutList(workflowText) {
   return out;
 }
 
+// An entry that ends in "/" is a folder: it holds every file under it, and
+// none while the folder does not exist.
+function filesOfEntry(entry) {
+  if (!entry.endsWith("/")) return [entry];
+  if (!existsSync(join(REPO_ROOT, entry))) return [];
+  return readdirSync(join(REPO_ROOT, entry), { recursive: true, withFileTypes: true })
+    .map((e) => (e.isFile() ? relative(REPO_ROOT, join(e.parentPath, e.name)) : null))
+    .filter((rel) => rel !== null && !rel.split("/").includes("node_modules"));
+}
+
 function sdkRootFrom(transform = (files) => files, workflowText = REUSABLE_WORKFLOW_TEXT) {
   const files = {};
-  for (const rel of sparseCheckoutList(workflowText)) files[rel] = readFileSync(join(REPO_ROOT, rel), "utf8");
+  for (const rel of sparseCheckoutList(workflowText).flatMap(filesOfEntry)) files[rel] = readFileSync(join(REPO_ROOT, rel), "utf8");
   return writeFixture(transform(files));
 }
 
@@ -2138,7 +2148,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
     const walk = (rel) => {
       if (seen.has(rel)) return;
       seen.add(rel);
-      if (!listed.has(rel)) missing.push(rel);
+      if (!listed.has(rel) && ![...listed].some((e) => e.endsWith("/") && rel.startsWith(e))) missing.push(rel);
       const text = readFileSync(join(REPO_ROOT, rel), "utf8");
       for (const m of text.matchAll(/^(?:import|export)\s[^;]*?from\s+"(\.{1,2}\/[^"]+)"|^import\s+"(\.{1,2}\/[^"]+)"/gm)) {
         walk(join(dirname(rel), m[1] ?? m[2]));
