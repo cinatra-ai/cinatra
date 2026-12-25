@@ -275,10 +275,11 @@ stealer's).
 **Rebuild wiring (this slice):** boot after extension activation +
 materialization (`skills-catalog-rebuild` phase, `degraded` policy), the dev
 extensions watcher settle, the dev boot skill-package scan, skill-extension
-install/update/uninstall, the MCP package install/uninstall handlers, and the
-GitHub-install server action. Never call `rebuildSkillsCatalog()` from code the
-engine itself reaches (github auto-sync, scanner, prefill enqueue) — the
-single-flight would deadlock on its own promise.
+install/update/uninstall, the MCP package install/uninstall handlers, the
+GitHub-install server action, and the two settings saves that change which skill
+files the catalog describes (skills data path, skills repository). Never call
+`rebuildSkillsCatalog()` from code the engine itself reaches (github auto-sync,
+scanner, prefill enqueue) — the single-flight would deadlock on its own promise.
 
 **Incremental migration.** Call sites move to the snapshot read one by one,
 tracked per site in `config/skills-catalog-read-inventory.json`

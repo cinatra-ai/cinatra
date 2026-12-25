@@ -46,6 +46,7 @@ export {
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   CONNECTION_SERVICE_SETUP_CAPABILITY,
   SIGN_IN_CLIENT_CAPABILITY,
+  MODEL_PRICE_LIST_CAPABILITY,
   CHOSEN_PROVIDER_CAPABILITIES,
 } from "./host-connector-services-contract";
 export type { HostChosenCapabilityId } from "./host-connector-services-contract";

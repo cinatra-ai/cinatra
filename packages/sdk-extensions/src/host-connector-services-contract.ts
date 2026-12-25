@@ -1790,6 +1790,13 @@ export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
  */
 export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
 
+/**
+ * A price list of models in US dollars per million tokens (ABI 2.15.0,
+ * cinatra#5066). The host asks the chosen provider, checks every row and
+ * stores the prices; the shape is in model-price-list-contract.ts.
+ */
+export const MODEL_PRICE_LIST_CAPABILITY = "model-price-list";
+
 /** Whether a provider's implementation (`unknown` by contract) has the method a host facade calls. */
 function hasMethod(impl: unknown, method: string): boolean {
   if (typeof impl !== "object" || impl === null) return false;
