@@ -39,3 +39,20 @@ export function selectAttachableAgents<T extends { id: string }>(
 ): T[] {
   return agents.filter((agent) => !isSystemAgentId(agent.id));
 }
+
+/**
+ * The id of the dropdown entry for the agent a skill is saved under, or "" when
+ * none is certain (cinatra#6807). The page saves the entry's id, the bare slug;
+ * the run-completion autosave saves the full package name. A full name selects
+ * the entry of exactly that package, and only when no other entry has its id:
+ * the form posts the id alone.
+ */
+export function attachableAgentIdFor(
+  agents: ReadonlyArray<{ id: string; packageId: string }>,
+  savedUnder: string | undefined,
+): string {
+  if (agents.some((agent) => agent.id === savedUnder)) return savedUnder ?? "";
+  const own = agents.find((agent) => agent.packageId === savedUnder);
+  if (!own) return "";
+  return agents.filter((agent) => agent.id === own.id).length === 1 ? own.id : "";
+}

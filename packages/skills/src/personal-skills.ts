@@ -7,7 +7,7 @@ import {
   getAssignedSkillIdsForAgent,
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
-import { resolveCanonicalAgentPackage } from "./agent-package-resolver";
+import { npmSuffix, resolveCanonicalAgentPackage } from "./agent-package-resolver";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
 // SavedDraftUpdatePrompt is only used locally in this file.
@@ -180,6 +180,40 @@ async function getSkillSavedUnderFullPackageName(ownerUserId: string, slug: stri
   return agent.ok ? (saved.find((skill) => skill.agentId === agent.packageName) ?? null) : null;
 }
 
+/**
+ * The skill the person made on the skills page that the run-completion autosave
+ * writes into instead of saving a second one (cinatra#6807), or null.
+ *
+ * The page saves under the bare package slug, the autosave under the full
+ * package name. The row is the one the model bridge reads for that slug, and it
+ * is written only when its owner is the run's owner, the slug names the run's
+ * agent and no other installed package, and nobody else reads it: review answers
+ * must not reach a reader the person gave the skill to.
+ */
+async function getPageSkillForAutosave(packageName: string, ownerUserId: string) {
+  const slug = npmSuffix(packageName);
+  if (slug === packageName) return null;
+  const skill = await getCustomSkillForAgent({ ownerUserId, agentId: slug });
+  if (!skill) return null;
+  const agent = await resolveCanonicalAgentPackage(slug, {
+    readAgents: () => readAgentsForSkillMatching({ throwOnError: true }),
+  });
+  if (!agent.ok || agent.packageName !== packageName) return null;
+  return (await isReadByItsOwnerOnly(skill, ownerUserId)) ? skill : null;
+}
+
+/** Reads the access policy (its own or its package's), the access labels and the co-owners. */
+async function isReadByItsOwnerOnly(
+  skill: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+  ownerUserId: string,
+) {
+  const { readSkillCoOwners, readSkillsCatalogSnapshot, resolveEffectiveSkillAccessPolicy } = await import("./skill-packages");
+  const policy = resolveEffectiveSkillAccessPolicy(skill, (await readSkillsCatalogSnapshot()).skillPackages ?? []);
+  if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return false;
+  if (skill.level !== "personal" || (skill.scope && skill.scope !== ownerUserId)) return false;
+  return (await readSkillCoOwners(skill.id)).every((row) => row.userId === ownerUserId);
+}
+
 /** @deprecated Use getCustomSkillForCurrentUserAndAgent instead. */
 export const getPersonalSkillForCurrentUserAndAgent = getCustomSkillForCurrentUserAndAgent;
 
@@ -251,6 +285,11 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   promptEntries: SavedDraftUpdatePrompt[];
   skillName: string;
   existingSkillId?: string;
+  /**
+   * Set by the run-completion autosave: a skill the person made on the skills
+   * page for this agent is updated, under the key and name it has there.
+   */
+  updatePageSkill?: boolean;
   connection?: CampaignStore["openAIConnection"];
   userId?: string;
   // Optional run id; when set, the resolver reads run.projectId from the
@@ -272,6 +311,10 @@ export async function createOrUpdateCustomSkillForAgent(input: {
 
   const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");
 
+  const pageSkill =
+    input.updatePageSkill && input.userId ? await getPageSkillForAutosave(input.agentId, input.userId) : null;
+  const savedUnder = pageSkill?.agentId ?? input.agentId;
+
   const [allAgents, assignedSkillIds, installedSkills, existingPersonalSkill] = await Promise.all([
     readAgentsForSkillMatching(),
     // Thread actor so the resolver's custom + workspace assignments resolve
@@ -279,9 +322,11 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     // so system-level skills are not exposed without authorization.
     getAssignedSkillIdsForAgent(input.agentId, input.actor),
     listInstalledSkills(),
-    input.existingSkillId
-      ? listCustomSkillsForCurrentUserAndAgent(input.agentId, input.userId).then((skills) => skills.find((skill) => skill.id === input.existingSkillId) ?? null)
-      : Promise.resolve(null),
+    pageSkill
+      ? Promise.resolve(pageSkill)
+      : input.existingSkillId
+        ? listCustomSkillsForCurrentUserAndAgent(input.agentId, input.userId).then((skills) => skills.find((skill) => skill.id === input.existingSkillId) ?? null)
+        : Promise.resolve(null),
   ]);
 
   const agents = selectAttachableAgents(allAgents);
@@ -435,7 +480,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     throw new Error("The LLM provider did not return a custom skill definition.");
   }
 
-  const name = input.skillName.trim() || `${agent.humanReadableName} Custom Skill`;
+  const name = pageSkill?.name || input.skillName.trim() || `${agent.humanReadableName} Custom Skill`;
   const description = String(parsed?.description ?? `Custom skill for ${agent.humanReadableName}.`).trim() || `Custom skill for ${agent.humanReadableName}.`;
   const normalizedContent = syncSkillContentName(content, name);
   const basedOnIds = matchedSkills.map((skill) => skill.id);
@@ -471,7 +516,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   return upsertCustomSkill({
     skillId: existingPersonalSkill?.id,
     ownerUserId: resolvedOwnerUserId,
-    agentId: input.agentId,
+    agentId: savedUnder,
     name,
     description,
     content: contentWithBasedOn,

@@ -1,8 +1,10 @@
 /**
  * The skill saved from a person's review answers is stored under the agent's
  * full package name; the model bridge asks for it with the bare slug a step
- * sends (cinatra#6807). The autosave, the skill store, the agent list and the
- * package resolver are real. The database, the model and the run are doubled.
+ * sends (cinatra#6807), and a skill the person made on the skills page for the
+ * agent is the one the autosave updates. The autosave, the skill store, the
+ * agent list and the package resolver are real. The database, the model and the
+ * run are doubled.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +25,7 @@ const db = vi.hoisted(() => ({
   installed: [] as string[],
   installedReadable: true,
   agentsOnDisk: "/nonexistent",
+  coOwners: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -59,6 +62,12 @@ vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "",
   postgresSchema: "cinatra",
 }));
+vi.mock("@/lib/postgres-sync", () => ({
+  runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values?: unknown[] }> }) =>
+    queries.map((q) => ({
+      rows: q.text.includes("skill_co_owners") ? db.coOwners.filter((row) => row.skill_id === q.values?.[0]) : [],
+    })),
+}));
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => db.agentsOnDisk,
   resolveDevExtensionSourceRoot: () => "/nonexistent",
@@ -91,6 +100,7 @@ vi.mock("../llm-matching/skill-matches-store", async (orig) => ({
   readSkillMatchesByAgent: async () => [{ skillId: BASE, matched: true, status: "ok" }],
 }));
 
+import { runResolvedDeterministicLlmTask } from "@cinatra-ai/llm";
 import { runSkillAutosaveOnRunCompletion } from "../../../agents/src/skill-autosave";
 import { getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
 import { upsertCustomSkill } from "../skills-store";
@@ -110,6 +120,7 @@ beforeEach(async () => {
   db.installed = [FULL, OTHER];
   db.installedReadable = true;
   db.agentsOnDisk = "/nonexistent";
+  db.coOwners = [];
   db.catalog = {
     skillPackages: [{ id: "custom:base", packageId: "custom:base", name: FULL, slug: "base", description: "", isCustom: true }],
     skills: [{
@@ -117,10 +128,23 @@ beforeEach(async () => {
       packageName: FULL, packageSlug: "base", sourcePath: "", usedBy: [], isCustom: true, level: "workspace",
     }],
   };
-  await runSkillAutosaveOnRunCompletion("run-1");
+  vi.mocked(runResolvedDeterministicLlmTask).mockClear();
 });
 
+/** A disk that lists this one agent, while the database does not answer. */
+const listOnDiskOnly = () => {
+  db.agentsOnDisk = mkdtempSync(path.join(tmpdir(), "s6807-agents-"));
+  const dir = path.join(db.agentsOnDisk, "cinatra-ai", SLUG);
+  mkdirSync(path.join(dir, "cinatra"), { recursive: true });
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: FULL, cinatra: { kind: "agent" } }));
+  writeFileSync(path.join(dir, "cinatra", "oas.json"), JSON.stringify({ component_type: "Flow", name: "Note" }));
+  db.installedReadable = false;
+};
+
 describe("the skill saved from a person's review answers", () => {
+  beforeEach(async () => {
+    await runSkillAutosaveOnRunCompletion("run-1");
+  });
   it("is stored under the full package name and found by the slug a step sends", async () => {
     expect(saved()).toMatchObject({ agentId: FULL, content: expect.stringContaining("Write short sentences.") });
     expect(await found(FULL)).toBe(saved().id);
@@ -148,14 +172,79 @@ describe("the skill saved from a person's review answers", () => {
     expect([await found(SLUG), await found(FULL), await found(SAME_SLUG)]).toEqual(["none", saved().id, "none"]);
   });
   it("is not found by the slug while only the agents on disk can be read, not the installed ones", async () => {
-    // The disk lists this one agent; the database, which may list a second one with its slug, does not answer.
-    db.agentsOnDisk = mkdtempSync(path.join(tmpdir(), "s6807-agents-"));
-    const dir = path.join(db.agentsOnDisk, "cinatra-ai", SLUG);
-    mkdirSync(path.join(dir, "cinatra"), { recursive: true });
-    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: FULL, cinatra: { kind: "agent" } }));
-    writeFileSync(path.join(dir, "cinatra", "oas.json"), JSON.stringify({ component_type: "Flow", name: "Note" }));
-    db.installedReadable = false;
+    // The database may list a second agent with this slug.
+    listOnDiskOnly();
     expect((await readAgentsForSkillMatching()).map((agent) => agent.packageId)).toEqual([FULL]);
     expect([await found(SLUG), await found(FULL)]).toEqual(["none", saved().id]);
+  });
+});
+
+describe("the skill the person made on the skills page", () => {
+  type Row = Record<string, unknown>;
+  const personal = () => db.catalog.skills.filter((s) => s.id !== BASE);
+  const row = (id: string) => personal().find((s) => s.id === id)!;
+  const autosave = () => runSkillAutosaveOnRunCompletion("run-1");
+  const policy = (...grants: string[]) => ({
+    runListVisibility: grants, runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false,
+  });
+  const updated = (id: string) => ({
+    id, agentId: SLUG, name: "Mine", content: expect.stringContaining("Write short sentences."),
+  });
+
+  it("is updated by the autosave, under its own key and name, instead of getting a second one", async () => {
+    const made = await saveOnThePage(SLUG);
+    await autosave();
+    expect(personal()).toEqual([expect.objectContaining(updated(made.id))]);
+    expect(vi.mocked(runResolvedDeterministicLlmTask).mock.calls[0]![0].user).toContain("Mine.");
+    expect(await found(SLUG)).toBe(made.id);
+  });
+  it("is the one updated where an earlier run had already saved a second one", async () => {
+    await autosave();
+    const own = structuredClone(personal()[0]!);
+    const made = await saveOnThePage(SLUG);
+    await autosave();
+    expect(personal()).toHaveLength(2);
+    expect(row(made.id)).toMatchObject(updated(made.id));
+    expect(row(String(own.id))).toEqual(own);
+  });
+  it("is still updated when its stored access names its owner alone", async () => {
+    const made = await saveOnThePage(SLUG);
+    row(made.id).accessPolicy = policy("owner");
+    db.coOwners = [{ skill_id: made.id, user_id: USER, granted_by: USER, granted_at: new Date() }];
+    await autosave();
+    expect(personal()).toEqual([expect.objectContaining(updated(made.id))]);
+  });
+
+  const leftAlone: Array<[string, () => string, ((made: Row) => void)?]> = [
+    ["for another agent", () => "other-agent"],
+    ["for a slug two installed packages share", () => ((db.installed = [FULL, SAME_SLUG, OTHER]), SLUG)],
+    ["while the installed agents cannot be read", () => (listOnDiskOnly(), SLUG)],
+    ["shared by its own access policy", () => SLUG, (made) => (made.accessPolicy = policy("owner", "team:t1"))],
+    ["shared by the access policy of its package", () => SLUG, (made) => {
+      const own = (db.catalog.skillPackages as Row[]).find((p) => p.packageId === made.packageId)!;
+      own.accessPolicy = policy("workspace");
+    }],
+    ["shared by its access labels", () => SLUG, (made) => Object.assign(made, { level: "team", scope: "t1" })],
+    ["held by a co-owner too", () => SLUG, (made) => {
+      db.coOwners = [{ skill_id: made.id, user_id: "user-2", granted_by: USER, granted_at: new Date() }];
+    }],
+  ];
+  it.each(leftAlone)("is left alone when it is %s", async (_case, arrange, change) => {
+    const made = await saveOnThePage(arrange());
+    change?.(row(made.id));
+    const before = structuredClone(row(made.id));
+    await autosave();
+    expect(row(made.id)).toEqual(before);
+    expect(personal().filter((s) => s.id !== made.id)).toEqual([expect.objectContaining({ agentId: FULL })]);
+  });
+  it("is left alone when it is another person's", async () => {
+    const theirs = await upsertCustomSkill({
+      agentId: SLUG, ownerUserId: "user-2", name: "Theirs", content: "---\nidentifier: theirs\n---\nTheirs.",
+      ownerType: "user", ownerId: "user-2", createdBy: "user-2",
+    });
+    const before = structuredClone(row(theirs.id));
+    await autosave();
+    expect(row(theirs.id)).toEqual(before);
+    expect(personal().filter((s) => s.id !== theirs.id)).toEqual([expect.objectContaining({ agentId: FULL, ownerUserId: USER })]);
   });
 });
