@@ -637,7 +637,7 @@ export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
 
 /** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
  *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
- *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
+ *  `TOOL_NAMES` or `ToolNames` (core's HIDDEN_TOOL_NAMES); its
  *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is an array literal
  *  (core's RUN_START_TOOL_NAMES, LIFECYCLE_SLOT_TOOL_NAMES, RESERVED_HOST_TOOL_NAMES), or
  *  `new Set(...)` with or without type arguments whose first argument, after unwrap, is an array

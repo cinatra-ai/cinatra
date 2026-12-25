@@ -919,8 +919,7 @@ admission set there), and each records its own.
 Tool-name sets (cinatra#5364, rule `pack-named-tool-name-set`). `pack-named-passthrough` reads the
 sets `const <NAME>TOOLS = new Set([...])` (also `...Tools`). The same reading, with the same word
 rule (a run of two or more leading words of a package's name, anywhere at `_` borders), now also
-reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
-`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
+reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
 TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
 `as const`, `satisfies` and `!`, is an array literal or `new Set(...)` (type arguments allowed) of an
 array literal, in any layout and with trailing commas. Core's plain-array lists are read the same

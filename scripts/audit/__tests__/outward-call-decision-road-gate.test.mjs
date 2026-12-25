@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ANCHORS, GATE_REL, RECORDED_REL, REPO_ROOT, readOutwardTools, recordedGrowth, runCheck } from "../outward-call-decision-road-gate.mjs";
+import { ANCHORS, GATE_REL, OUTWARD_SET_REL, RECORDED_REL, REPO_ROOT, readOutwardTools, recordedGrowth, runCheck } from "../outward-call-decision-road-gate.mjs";
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const roots = [];
@@ -31,11 +31,13 @@ const git = (cwd, ...args) =>
 // ---------------------------------------------------------------------------
 // The made-up core: each anchor in the place the check reads it.
 
-const BOUNDARY = `
-export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
+const OUTWARD_NAMES = `
+export const OUTWARD_EFFECT_TOOL_NAMES = new Set([
   "example_post_publish",
   "example_mail_send",
 ]);
+`;
+const BOUNDARY = `
 export async function enforceMcpBoundary(req: { primitiveName: string }): Promise<{ allowed: boolean }> {
   const host = await import("@/lib/extension-host-context");
   await host.consumeOutwardRunAction(req);
@@ -93,6 +95,7 @@ const EMPTY = { note: "fixture", reaches: [] };
 
 function coreFiles(extra = {}, recorded = EMPTY) {
   return {
+    [OUTWARD_SET_REL]: OUTWARD_NAMES,
     [ANCHORS.boundary]: BOUNDARY,
     [ANCHORS.hostContext]: HOST_CONTEXT,
     [ANCHORS.registry]: REGISTRY,
@@ -305,8 +308,8 @@ describe("the publish card's own road passes", () => {
 });
 
 describe("the anchors fail closed", () => {
-  it("the outward tools are read from the boundary's own declaration", () => {
-    expect([...readOutwardTools(BOUNDARY)]).toEqual(["example_post_publish", "example_mail_send"]);
+  it("the outward tools are read from the checks' shared list", () => {
+    expect([...readOutwardTools(OUTWARD_NAMES)]).toEqual(["example_post_publish", "example_mail_send"]);
     expect(() => readOutwardTools("export const OTHER = new Set(['x']);")).toThrow(/OUTWARD_EFFECT_TOOL_NAMES is not declared/);
   });
 

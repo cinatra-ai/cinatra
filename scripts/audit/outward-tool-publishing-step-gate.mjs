@@ -20,7 +20,7 @@
  * per-extension data in core: the outward names come from core's own set, the
  * steps from the pinned packages' own flows.
  *   - The OUTWARD SET: the names of `OUTWARD_EFFECT_TOOL_NAMES` in
- *     src/lib/authz/mcp-boundary.ts, the set the MCP boundary holds behind a
+ *     scripts/audit/lib/outward-effect-tool-names.mjs, tools the MCP boundary holds behind a
  *     person's recorded decision, read from the file's syntax tree. Its census
  *     test (src/lib/authz/__tests__/send-tools-carry-recorded-decision.test.ts)
  *     holds its members. An entry the reader cannot read as a plain text value
@@ -124,7 +124,7 @@ export const GATE = "outward-tool-publishing-step";
 export const ISSUE = "cinatra#6422";
 export const GATE_REL = "scripts/audit/outward-tool-publishing-step-gate.mjs";
 export const LIST_REL = "scripts/audit/outward-tool-publishing-step-gate.recorded.json";
-export const BOUNDARY_REL = "src/lib/authz/mcp-boundary.ts";
+export const OUTWARD_SET_REL = "scripts/audit/lib/outward-effect-tool-names.mjs";
 export const OUTWARD_SET_NAME = "OUTWARD_EFFECT_TOOL_NAMES";
 export const BASE_VAR = "OUTWARD_TOOL_PUBLISHING_STEP_BASE";
 export const FLOW_REL = "cinatra/oas.json";
@@ -161,7 +161,7 @@ function unwrap(node) {
  * declaration `OUTWARD_EFFECT_TOOL_NAMES = new Set([...])` whose every entry is a
  * text value. Throws a ScannerError on anything else, and on an empty set.
  */
-export function readOutwardSetFromText(text, file = BOUNDARY_REL) {
+export function readOutwardSetFromText(text, file = OUTWARD_SET_REL) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const decls = [];
   const visit = (n) => {
@@ -192,9 +192,9 @@ export function readOutwardSetFromText(text, file = BOUNDARY_REL) {
 export function readOutwardSet(root) {
   let text;
   try {
-    text = readFileSync(join(root, BOUNDARY_REL), "utf8");
+    text = readFileSync(join(root, OUTWARD_SET_REL), "utf8");
   } catch (e) {
-    throw new ScannerError(`cannot read ${BOUNDARY_REL}: ${e?.message ?? e}`);
+    throw new ScannerError(`cannot read ${OUTWARD_SET_REL}: ${e?.message ?? e}`);
   }
   return readOutwardSetFromText(text);
 }

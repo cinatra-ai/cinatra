@@ -116,7 +116,7 @@ function makeRoot({ packs, list = [], absent = [], required = [], root }) {
   writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins.required });
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.dev });
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries([...pins.required, ...pins.dev].map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-  writeFile(join(at, "src/lib/authz/mcp-boundary.ts"), `export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set(["${OUTWARD}"]);\n`);
+  writeFile(join(at, "scripts/audit/lib/outward-effect-tool-names.mjs"), `export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set(["${OUTWARD}"]);\n`);
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }
