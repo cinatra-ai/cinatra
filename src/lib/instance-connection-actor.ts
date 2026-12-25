@@ -143,7 +143,7 @@ export async function enforceInstanceConnectionUse(input: {
     "@/lib/connection-use-gate"
   );
   // A call without a person or an organization records no owner either.
-  const call = await requireConnectionCall();
+  const call = await requireConnectionCall(input);
   const identity =
     (await resolveOrSeedInstanceIdentity(input)) ??
     (await refuseUnownedConnection(input, call));
@@ -192,7 +192,7 @@ export async function enforcePerUserInstanceConnectionUse(input: {
 }): Promise<NangoConnectionIdentity> {
   const { enforceConnectionUseForCall, refuseConnectionForCall, requireConnectionCall } =
     await import("@/lib/connection-use-gate");
-  const call = await requireConnectionCall();
+  const call = await requireConnectionCall(input);
   if (call.userId !== input.userId) {
     return refuseConnectionForCall({
       connectorKey: input.connectorKey,

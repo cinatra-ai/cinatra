@@ -474,6 +474,39 @@ async function readExternalMcpStoredKey(connectionId: string): Promise<string | 
 }
 
 /**
+ * Decide whether the call may use the connection of a row. Throws
+ * `ConnectionUseDeniedError` on a refusal; false means that the row has no
+ * connection to use. Every road that offers or calls a server asks here first,
+ * whoever attaches the key later.
+ */
+async function enforceExternalMcpServerUse(
+  row: ExternalMcpServerRecord,
+  call?: ConnectionCall,
+): Promise<boolean> {
+  if (!row.nangoConnectionId || !isNangoConfigured()) return false;
+  const identity = await readExternalMcpConnectionIdentity(row);
+  if (!identity) return false;
+  const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
+  await enforceConnectionUseForCall({ identity, call, source: "external-mcp-registry" });
+  return true;
+}
+
+/**
+ * The headers of a server that is offered to a model, after the decision for
+ * the call. With the proxy in front the proxy route attaches the key, so the
+ * tool definition carries none.
+ */
+async function offeredServerHeaders(
+  row: ExternalMcpServerRecord,
+  isProxyMode: boolean,
+): Promise<Record<string, string> | undefined> {
+  const usable = await enforceExternalMcpServerUse(row);
+  if (isProxyMode || !usable) return undefined;
+  const bearer = await readExternalMcpStoredKey(row.nangoConnectionId!);
+  return bearer ? { Authorization: `Bearer ${bearer}` } : undefined;
+}
+
+/**
  * Resolve the upstream bearer for an external MCP server row via Nango. Used
  * by both the LLM-side injection (when the row has no catalog allowlist and
  * the bearer is forwarded directly in the Authorization header) and by the
@@ -496,13 +529,9 @@ export async function resolveExternalMcpServerBearer(
   row: ExternalMcpServerRecord,
   call?: ConnectionCall,
 ): Promise<string | null> {
-  if (!row.nangoConnectionId) return null;
-  if (!isNangoConfigured()) return null;
-  const identity = await readExternalMcpConnectionIdentity(row);
-  if (!identity) return null;
-  const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
-  await enforceConnectionUseForCall({ identity, call, source: "external-mcp-registry" });
-  return readExternalMcpStoredKey(row.nangoConnectionId);
+  return (await enforceExternalMcpServerUse(row, call))
+    ? readExternalMcpStoredKey(row.nangoConnectionId!)
+    : null;
 }
 
 /**
@@ -1102,22 +1131,14 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
 
       const isProxyMode = injectedUrl !== row.serverUrl;
       let headers: Record<string, string> | undefined;
-      // In proxy mode the bearer is resolved + attached server-side by the
-      // proxy route; the LLM-facing tool definition stays unauthenticated.
-      // Only attach the bearer to the LLM-facing tool when the LLM hits the
-      // upstream URL directly (no Layer B catalog allowlist).
-      if (!isProxyMode) {
-        let bearer: string | null;
-        try {
-          bearer = await resolveExternalMcpServerBearer(row);
-        } catch (err) {
-          if (!isConnectionUseDeniedError(err)) throw err;
-          // This caller may not use the server's connection: the server is
-          // left out for this call, the others stay.
-          console.warn(`[external-mcp-registry] skipping ${row.label} — ${(err as Error).message}`);
-          continue;
-        }
-        if (bearer) headers = { Authorization: `Bearer ${bearer}` };
+      try {
+        headers = await offeredServerHeaders(row, isProxyMode);
+      } catch (err) {
+        if (!isConnectionUseDeniedError(err)) throw err;
+        // This caller may not use the server's connection: the server is
+        // left out for this call, the others stay.
+        console.warn(`[external-mcp-registry] skipping ${row.label} — ${(err as Error).message}`);
+        continue;
       }
 
       tools.push({
@@ -1208,11 +1229,8 @@ export async function buildSingleExternalMcpTool(
     }
 
     const isProxyMode = injectedUrl !== row.serverUrl;
-    let headers: Record<string, string> | undefined;
-    if (!isProxyMode) {
-      const bearer = await resolveExternalMcpServerBearer(row);
-      if (bearer) headers = { Authorization: `Bearer ${bearer}` };
-    }
+    // A refusal leaves the server out (the catch below).
+    const headers = await offeredServerHeaders(row, isProxyMode);
 
     return {
       type: "mcp",

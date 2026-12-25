@@ -33,7 +33,7 @@ const requireConnectionCall = vi.fn();
 const refuseConnectionForCall = vi.fn();
 vi.mock("@/lib/connection-use-gate", () => ({
   enforceConnectionUseForCall: (...a: unknown[]) => enforceConnectionUseForCall(...a),
-  requireConnectionCall: () => requireConnectionCall(),
+  requireConnectionCall: (...a: unknown[]) => requireConnectionCall(...a),
   refuseConnectionForCall: (...a: unknown[]) => refuseConnectionForCall(...a),
 }));
 
@@ -218,6 +218,10 @@ describe("enforceInstanceConnectionUse", () => {
     requireConnectionCall.mockRejectedValueOnce(new DeniedShape("no call"));
 
     await expect(enforceInstanceConnectionUse(input)).rejects.toThrow(DeniedShape);
+    // What the refusal is recorded with.
+    expect(requireConnectionCall).toHaveBeenCalledWith(
+      expect.objectContaining({ connectorKey: "wordpress", source: "instance-client" }),
+    );
     expect(registerSavedConnectionIdentity).not.toHaveBeenCalled();
     expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });

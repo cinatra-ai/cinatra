@@ -597,11 +597,24 @@ function connectionCallMissing(): ConnectionUseDeniedError {
   });
 }
 
-/** The current call, or the refusal. */
-export async function requireConnectionCall(): Promise<ConnectionCall> {
+/** The current call, or the recorded refusal. For a caller that needs the call
+ * before it has a connection's identity row. */
+export async function requireConnectionCall(asked: {
+  connectorKey: string;
+  source: string;
+  runId?: string;
+}): Promise<ConnectionCall> {
   const call = await resolveConnectionCall();
-  if (!call) throw connectionCallMissing();
-  return call;
+  if (call) return call;
+  const { connectorKey, source, runId } = asked;
+  await logDeniedAuditEventStrictWithCooldown({
+    resourceType: "connection",
+    resourceId: `connector:${connectorKey}`,
+    operation: "use",
+    runId,
+    metadata: { connectorKey, source, reason: "no_actor" },
+  });
+  throw connectionCallMissing();
 }
 
 /**

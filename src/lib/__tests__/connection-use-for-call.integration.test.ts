@@ -44,13 +44,17 @@ import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-acces
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { _resetDeniedCooldownForTests } from "@/lib/authz/audit";
 import { HOST_CONNECTOR_KEY_TO_PACKAGE } from "@/lib/connection-identity-seam";
+import { writeConnectorConfigToDatabase } from "@/lib/database";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import {
   importExternalMcpApiKeyConnection,
   resolveExternalMcpServerBearer,
   type ExternalMcpServerRecord,
 } from "@/lib/external-mcp-registry";
-import { enforceInstanceConnectionUse } from "@/lib/instance-connection-actor";
+import {
+  enforceInstanceConnectionUse,
+  enforcePerUserInstanceConnectionUse,
+} from "@/lib/instance-connection-actor";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 if (!DB_URL && process.env.CINATRA_CONNECTION_USE_FOR_CALL_REALDB === "1") {
@@ -84,7 +88,7 @@ const mcpCall =
       ask,
     ) as never;
 
-/** Every kind of call that can ask for a connection. */
+/** The kinds of call that ask for a connection. */
 const CALLS: Array<[string, Asked]> = [
   [
     "a signed-in call",
@@ -108,21 +112,10 @@ const CALLS: Array<[string, Asked]> = [
       ) as never,
   ],
   [
-    "a run limited to the organization",
-    mcpCall((who) => ({
-      runId: randomUUID(),
-      oboCeiling: [{ tier: "organization", id: who.orgId }],
-    })),
-  ],
-  [
-    "a run limited to a team",
-    mcpCall((who) => ({
-      runId: randomUUID(),
-      oboCeiling: [
-        { tier: "team", id: TEAM },
-        { tier: "organization", id: who.orgId },
-      ],
-    })),
+    // The person who started the run is judged. The scope a run is limited to
+    // is not read here.
+    "an agent run",
+    mcpCall(() => ({ runId: randomUUID() })),
   ],
   [
     "a schedule",
@@ -324,34 +317,87 @@ describe.skipIf(!DB_URL)("a saved connection is used for the person and organiza
     ).rejects.toMatchObject({ connectionUseDenied: true });
   });
 
-  it("offers a caller only the registered servers whose connection the caller may use", async () => {
-    const { buildRegisteredExternalMcpServerTools, upsertExternalMcpServer } = await import(
-      "@/lib/external-mcp-registry"
-    );
+  it.each([
+    ["owner,admin", true],
+    ["admin,member", true],
+    ["member, admin", true],
+    ["guest,member", true],
+    ["guest", false],
+  ])("reads the stored membership role %j", async (role, isMember) => {
+    const server = await newServer();
+    await db.query(`UPDATE public."member" SET role = $1 WHERE "organizationId" = $2 AND "userId" = $3`, [
+      role, OWN, MEMBER,
+    ]);
+    try {
+      h.session = { principalId: MEMBER, organizationId: OWN };
+      const answer = await resolveExternalMcpServerBearer(server).catch(
+        (err: { connectionUseDenied?: boolean }) => ({ refused: err.connectionUseDenied }),
+      );
+      expect(answer).toEqual(isMember ? KEY : { refused: true });
+    } finally {
+      await db.query(
+        `UPDATE public."member" SET role = 'member' WHERE "organizationId" = $1 AND "userId" = $2`,
+        [OWN, MEMBER],
+      );
+    }
+  });
+
+  it.each([
+    ["directly", null],
+    ["through the proxy", ["find_things"]],
+  ])("offers a caller only the servers whose connection the caller may use, reached %s", async (_label, allowedCatalogTools) => {
+    writeConnectorConfigToDatabase("mcp_server", { publicBaseUrl: "https://app.example.com" });
+    const { buildRegisteredExternalMcpServerTools, buildSingleExternalMcpTool, upsertExternalMcpServer } =
+      await import("@/lib/external-mcp-registry");
     const guarded = await newServer();
-    for (const [label, nangoConnectionId] of [
-      ["guarded", guarded.nangoConnectionId],
-      ["open", null],
+    const id = (label: string) => `${label}-${X}`;
+    // A server for everybody is in the list; one of the workspace is named.
+    for (const [label, nangoConnectionId, scope] of [
+      ["guarded", guarded.nangoConnectionId, "global"],
+      ["open", null, "global"],
+      ["named", guarded.nangoConnectionId, "workspace"],
     ] as const) {
       upsertExternalMcpServer({
-        id: `${label}-${X}`,
+        id: id(label),
         label,
         serverUrl: `https://${label}.example.com/mcp`,
         nangoConnectionId,
-        scope: "global",
+        scope,
         orgId: null,
         userId: null,
         enabled: true,
         allowedTools: null,
-        allowedCatalogTools: null,
+        allowedCatalogTools,
       });
     }
-    const labels = async () =>
-      (await buildRegisteredExternalMcpServerTools()).map((tool) => tool.serverLabel).sort();
-    h.session = { principalId: MEMBER, organizationId: OWN };
-    await expect(labels()).resolves.toEqual([`external-guarded-${X}`, `external-open-${X}`]);
-    h.session = { principalId: OUTSIDER, organizationId: OTHER };
-    await expect(labels()).resolves.toEqual([`external-open-${X}`]);
+    const offered = (userId: string, organizationId: string) => {
+      h.session = { principalId: userId, organizationId };
+      return withActorContext(
+        {
+          principalType: "HumanUser",
+          principalId: userId,
+          organizationId,
+          orgRole: "member",
+          authSource: "ui",
+          policyVersion: "test",
+        } as never,
+        async () => ({
+          all: (await buildRegisteredExternalMcpServerTools()).map((tool) => tool.serverLabel).sort(),
+          named: await buildSingleExternalMcpTool(id("named")),
+        }),
+      );
+    };
+    const member = await offered(MEMBER, OWN);
+    expect(member.all).toEqual([`external-${id("guarded")}`, `external-${id("open")}`]);
+    // Only a server that is reached directly carries the key.
+    expect(member.named?.headers).toEqual(
+      allowedCatalogTools ? undefined : { Authorization: `Bearer ${KEY}` },
+    );
+    expect(member.named?.serverUrl).toContain(allowedCatalogTools ? "/api/external-mcp/proxy/" : "named.example.com");
+    await expect(offered(OUTSIDER, OTHER)).resolves.toEqual({
+      all: [`external-${id("open")}`],
+      named: null,
+    });
   });
 
   it("does not attribute a connection without a recorded owner to one of several organizations", async () => {
@@ -361,6 +407,52 @@ describe.skipIf(!DB_URL)("a saved connection is used for the person and organiza
       enforceInstanceConnectionUse({ connectorKey: INSTANCE_CONNECTOR, connectionId, source: "test" }),
     ).rejects.toThrow("An administrator of the organization has to save the connection again.");
     await expect(readNangoConnectionByNaturalKey(INSTANCE_CONNECTOR, connectionId)).resolves.toBeNull();
+  });
+
+  it("records a connection without an owner for the installation's only organization, once", async () => {
+    // The other organizations leave for this test and come back with all that
+    // belongs to them.
+    await db.query(`CREATE TEMP TABLE other_organizations AS SELECT * FROM public."organization" WHERE id <> '${OWN}'`);
+    await db.query(`SET session_replication_role = replica`);
+    await db.query(`DELETE FROM public."organization" WHERE id <> $1`, [OWN]);
+    try {
+      const connectionId = `instance-${randomUUID()}`;
+      const ask = () =>
+        mcpRequestContextStorage.run({ userId: MEMBER, orgId: OWN } as never, () =>
+          enforceInstanceConnectionUse({ connectorKey: INSTANCE_CONNECTOR, connectionId, source: "test" }),
+        );
+      const [first, second] = await Promise.all([ask(), ask()]);
+      expect(first).toMatchObject({ organizationId: OWN, ownerUserId: OWNER });
+      expect(second.id).toBe(first.id);
+    } finally {
+      await db.query(`INSERT INTO public."organization" SELECT * FROM other_organizations`);
+      await db.query(`SET session_replication_role = DEFAULT`);
+      await db.query(`DROP TABLE other_organizations`);
+    }
+  });
+
+  it("records the refusal of a connector's call without a person or an organization", async () => {
+    const source = `no-call-${randomUUID()}`;
+    const asked = { connectorKey: INSTANCE_CONNECTOR, connectionId: `instance-${randomUUID()}`, source };
+    for (const ask of [
+      () => enforceInstanceConnectionUse(asked),
+      () => enforcePerUserInstanceConnectionUse({ ...asked, userId: OWNER }),
+    ]) {
+      _resetDeniedCooldownForTests();
+      await expect(ask()).rejects.toMatchObject({ connectionUseDenied: true });
+    }
+    const { rows } = await db.query(
+      `SELECT * FROM "${SCHEMA}".audit_events WHERE metadata->>'source' = $1`,
+      [source],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      resource_id: `connector:${INSTANCE_CONNECTOR}`,
+      operation: "use",
+      decision: "denied",
+      metadata: { reason: "no_actor" },
+    });
+    await expect(readNangoConnectionByNaturalKey(INSTANCE_CONNECTOR, asked.connectionId)).resolves.toBeNull();
   });
 
   it("records the decision with the person, the organization and the run of the call", async () => {
