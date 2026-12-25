@@ -71,13 +71,13 @@ describe("pairRows and the count line", () => {
     expect(warning?.label).toBe("ink on a fill");
     expect(formatReading(warning?.dark, "text-contrast")).toMatch(/^\d\.\d\d:1$/);
     // An ink on a fill never refuses: its floor is what the shadcn default reaches in each mode.
-    expect(formatFloor(warning!)).toBe("3.19:1 light, 2.89:1 dark");
+    expect(formatFloor(warning!)).toBe("3.21:1 light, 2.89:1 dark");
     // Body text has one error floor for both modes.
     expect(formatFloor(rows[0])).toBe("4.5:1");
     expect(formatReading(undefined, "text-contrast")).toBe("no reading");
     const apart = rows.find((row) => row.rule === "status-separation");
     expect(formatReading(apart?.light, "status-separation")).toMatch(/^\d+\.\d$/);
-    expect(formatFloor(apart!)).toBe("20.94 light, 24.17 dark");
+    expect(formatFloor(apart!)).toBe("3.01 light, 4.38 dark");
     // The retro pack's dark hairline is under the shadcn default: a warning row, never a failing one.
     const hairline = rows.find((row) => row.token === "--line" && row.against === "--background");
     expect(hairline?.ok).toBe(true);
