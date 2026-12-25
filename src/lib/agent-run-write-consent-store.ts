@@ -7,6 +7,11 @@ import "server-only";
 // THE RUN'S SCOPES are the ones it recorded when it was created
 // (`agent_runs.assignment_scope_snapshot`), never the present membership of a
 // person or the present place of a thread: moving either never widens a consent.
+//
+// THE WORKSPACE is the instance itself (`@/lib/assignment-scope`): one open
+// consent there covers the runs of every organization, and taking it back ends
+// it for all of them, whichever organization it was given in. Every other scope
+// holds in the organization the consent was given in, a person's own included.
 
 import { randomUUID } from "node:crypto";
 
@@ -83,7 +88,7 @@ function requireText(value: unknown, name: string): string {
   return text;
 }
 
-/** The run's recorded scopes, finest first. A run without a readable record has its organization and the workspace. */
+/** The run's recorded scopes, finest first. A record that cannot be read vouches for no scope. */
 async function scopesOfRun(
   input: { runId: string; orgId: string },
   deps?: WriteConsentDeps,
@@ -94,9 +99,9 @@ async function scopesOfRun(
     [input.runId, input.orgId],
   );
   if (!run) return null;
-  const { snapshot } = readAssignmentScopeSnapshot(run.snapshot, { durableOrgId: input.orgId });
-  // A record that names another organization than the run's own vouches for no scope.
-  if (snapshot.orgId !== input.orgId) return [];
+  const { snapshot, usedFallback } = readAssignmentScopeSnapshot(run.snapshot, { durableOrgId: input.orgId });
+  // Neither does one that names another organization than the run's own.
+  if (usedFallback || snapshot.orgId !== input.orgId) return [];
   const scopes: Array<[AssignmentScopeKind, string]> = [
     ...(snapshot.originatingHumanUserId ? [["user", snapshot.originatingHumanUserId] as [AssignmentScopeKind, string]] : []),
     ...(snapshot.projectId ? [["project", snapshot.projectId] as [AssignmentScopeKind, string]] : []),
@@ -158,7 +163,7 @@ export async function giveWriteConsent(
   const [row] = await query<Row>(
     `INSERT INTO ${consents} (id, org_id, scope_kind, scope_id, connector_package, given_by)
      VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT (connector_package, scope_kind, scope_id, org_id) WHERE ended_at IS NULL
+     ON CONFLICT (connector_package, scope_kind, scope_id, (CASE WHEN scope_kind = 'workspace' THEN '' ELSE org_id END)) WHERE ended_at IS NULL
        DO UPDATE SET connector_package = EXCLUDED.connector_package
      RETURNING ${COLUMNS}`,
     [`arwc_${randomUUID().replaceAll("-", "")}`, input.orgId, scope.scopeKind, scope.scopeId, connectorPackage, person],

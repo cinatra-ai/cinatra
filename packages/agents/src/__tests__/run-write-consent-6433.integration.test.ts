@@ -48,6 +48,25 @@ const FLOW = JSON.stringify({ component_type: "Flow", agentspec_version: "26.1.0
     [OPTIONAL]: step(OPTIONAL, { tools: [TOOL], optional: { tolerates: ["could_not_run"], defaults: {} } }),
     end: { component_type: "EndNode", id: "end", name: "end" } } });
 
+const NESTED = "nested_step";
+const ref = (id: string) => ({ $component_ref: id });
+/** A flow whose one model step sits in a subflow of a top-level node, which publishes unless `node` says otherwise. */
+function nestedFlow(over: { step?: object; flow?: object; node?: object; byBareId?: object }): string {
+  const inner = { component_type: "Flow", id: "write-flow", name: "write-flow", nodes: [ref(NESTED)] };
+  return JSON.stringify({ component_type: "Flow", agentspec_version: "26.1.0", id: "flow", name: "flow",
+    start_node: ref("start"), nodes: ["start", "write_node", "end"].map(ref), control_flow_connections: [], data_flow_connections: [],
+    $referenced_components: {
+      start: { component_type: "StartNode", id: "start", name: "start" },
+      end: { component_type: "EndNode", id: "end", name: "end" },
+      write_node: { component_type: "FlowNode", id: "write_node", name: "write_node", subflow: ref("subflow"),
+        metadata: { cinatra: over.node ?? { publishes: true } } },
+      subflow: { component_type: "Flow", id: "subflow", name: "subflow", nodes: over.byBareId ? ["way"] : [ref(NESTED)],
+        metadata: { cinatra: over.flow ?? {} },
+        $referenced_components: { [NESTED]: step(NESTED, over.step ?? {}), ...(over.byBareId ? { "write-flow": inner,
+          way: { component_type: "FlowNode", id: "way", name: "way", subflow: "write-flow", metadata: { cinatra: over.byBareId } } } : {}) } },
+    } });
+}
+
 type Scope = { scopeKind: string; scopeId: string };
 type Run = { id: string; org: string; proof: Record<string, string> };
 
@@ -62,7 +81,7 @@ let snapshots: typeof import("../assignment-scope-snapshot");
 const owners = new Map<string, object>();
 
 /** A running run with its bound flow and the scopes it recorded when it was created. */
-async function seedRun(over: { org?: string; projectId?: string; teamIds?: string[]; person?: string; snapshot?: string | null } = {}): Promise<Run> {
+async function seedRun(over: { flow?: string; org?: string; projectId?: string; teamIds?: string[]; person?: string; snapshot?: string | null } = {}): Promise<Run> {
   const org = over.org ?? ORG;
   const [id, ctx, attempt] = [`run-${randomUUID()}`, `ctx-${randomUUID()}`, randomUUID()];
   const snapshot = over.snapshot !== undefined ? over.snapshot : snapshots.serializeAssignmentScopeSnapshot(
@@ -72,16 +91,19 @@ async function seedRun(over: { org?: string; projectId?: string; teamIds?: strin
       a2a_context_id, execution_deadline_at, assignment_scope_snapshot)
     VALUES ($1, 'tpl-6433', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour', $6::jsonb)`,
   [id, org, PERSON, attempt, ctx, snapshot]);
-  const policy = serde.createRunStepToolPolicy({ contextId: ctx, rawSource: FLOW });
+  const policy = serde.createRunStepToolPolicy({ contextId: ctx, rawSource: over.flow ?? FLOW });
   await serde.bindRunStepToolPolicy({ orgId: org, runId: id, executionAttemptId: attempt, policy, authority: dispatchOf(org) });
   return { id, org, proof: { contextId: ctx, stepId: WRITE, executionAttemptId: attempt, sourceSha256: policy.sourceSha256,
     executedSourceSha256: policy.executedSourceSha256, declarationSourceSha256: policy.declarationSourceSha256 } };
 }
 
+const authorityOf = (run: Run) =>
+  mint.mintRunWriteAuthorityForMcp({ runId: run.id, orgId: run.org, executionAttemptId: run.proof.executionAttemptId! });
+
 /** One write of the run through the real boundary: "admitted", or the refusal's own code. */
-async function write(run: Run, over: { connector?: string; stepId?: string; tool?: string; owner?: object } = {}): Promise<string> {
+async function write(run: Run, over: { connector?: string; stepId?: string; tool?: string; owner?: object; authority?: unknown } = {}): Promise<string> {
   const stepId = over.stepId ?? WRITE;
-  const authority = await mint.mintRunWriteAuthorityForMcp({ runId: run.id, orgId: run.org, executionAttemptId: run.proof.executionAttemptId! });
+  const authority = over.authority ?? await authorityOf(run);
   const decision = await boundary.enforceMcpBoundary({
     primitiveName: over.tool ?? TOOL, delegatedRestricted: false, declaresOutward: true,
     outwardOwner: over.owner ?? owners.get(over.connector ?? CONNECTOR), toolArguments: {},
@@ -212,6 +234,30 @@ describe.skipIf(!HAS_DB)("a standing consent never stands in for", () => {
     expect(await write(run, { stepId: BARE_PUBLISH })).toBe("action_decision_step_undeclared");
   });
 
+  it("the decision of a publishing node around the step, whatever the step or a node on the way declares", async () => {
+    const optional = { tolerates: ["could_not_run"], defaults: {} };
+    const cases: Array<[string, string, string]> = [
+      ["the step lists its tool", nestedFlow({ step: { tools: [TOOL] } }), "action_person_decision_missing"],
+      ["the step lists no tools", nestedFlow({}), "action_decision_step_undeclared"],
+      ["the step is optional", nestedFlow({ step: { tools: [TOOL], optional } }), NOT_ASKED],
+      ["the flow around the step is optional", nestedFlow({ step: { tools: [TOOL] }, flow: { optional } }), NOT_ASKED],
+      ["the publishing node is optional", nestedFlow({ step: { tools: [TOOL] }, node: { publishes: true, optional } }), NOT_ASKED],
+      ["an optional node by a bare id is on the way", nestedFlow({ step: { tools: [TOOL] }, byBareId: { optional } }), NOT_ASKED],
+    ];
+    for (const [where, flow, refusal] of cases) {
+      const scope = project();
+      const run = await seedRun({ projectId: scope.scopeId, flow });
+      await give(run, scope);
+      expect(await write(run, { stepId: NESTED }), where).toBe(refusal);
+      expect(await records(run), where).toEqual([]);
+    }
+    // The same step inside a node that does not publish is covered.
+    const scope = project();
+    const run = await seedRun({ projectId: scope.scopeId, flow: nestedFlow({ step: { tools: [TOOL] }, node: {} }) });
+    await give(run, scope);
+    expect(await write(run, { stepId: NESTED })).toBe("admitted");
+  });
+
   it("the refusal of a step that may fail while the run goes on", async () => {
     expect(await write(await covered(), { stepId: OPTIONAL })).toBe(NOT_ASKED);
   });
@@ -226,10 +272,14 @@ describe.skipIf(!HAS_DB)("a standing consent never stands in for", () => {
   it("a tool the step does not list, and a run that no longer runs", async () => {
     const run = await covered();
     expect(await write(run, { tool: "made_up_other_update" })).toBe("step_tool_not_declared");
-    const authority = await mint.mintRunWriteAuthorityForMcp({ runId: run.id, orgId: run.org, executionAttemptId: run.proof.executionAttemptId! });
+    const authority = await authorityOf(run);
     expect(authority).toBeDefined();
+    expect(await write(run, { authority })).toBe("admitted");
     await admin.query(`UPDATE ${S}."agent_runs" SET status = 'stopped' WHERE id = $1`, [run.id]);
-    expect(await write(run)).not.toBe("admitted");
+    // The authority the run was given while it ran writes nothing any more, and a new one is not given.
+    expect(await write(run, { authority })).toBe("action_run_source_stale");
+    expect(await authorityOf(run)).toBeUndefined();
+    expect(await write(run)).toBe("action_write_authority_missing");
   });
 
   it("a tool of the host itself", async () => {
@@ -282,15 +332,58 @@ describe.skipIf(!HAS_DB)("who may give a standing consent, and where", () => {
     expect(await store.listWriteConsents({ orgId: OTHER_ORG, scope })).toEqual([]);
   });
 
-  it("a run without a record of its scopes has its organization and the workspace only", async () => {
-    const run = await seedRun({ snapshot: null });
-    expect(await ask(run, { scopeKind: "user", scopeId: PERSON }, PERSON)).toEqual({ ok: false, reason: "scope_not_of_run" });
+  it("once for the whole workspace: two organizations give one consent there, and either takes it back for both", async () => {
+    const scope = { scopeKind: "workspace", scopeId: WORKSPACE_SCOPE_SENTINEL };
+    const connectorPackage = "@acme/third-made-up-connector";
+    const [here, there] = [await seedRun(), await seedRun({ org: OTHER_ORG })];
+    const both = await Promise.all([give(here, scope, PERSON, connectorPackage), give(there, scope, COLLEAGUE, connectorPackage)]);
+    expect(both[0]).toEqual(both[1]);
+    const find = (run: Run) => store.findWriteConsentForRun({ runId: run.id, orgId: run.org, connectorPackage });
+    expect([await find(here), await find(there)]).toEqual([both[0], both[0]]);
+    for (const orgId of [ORG, OTHER_ORG]) {
+      expect((await store.listWriteConsents({ orgId, scope })).filter((c) => c.connectorPackage === connectorPackage)).toEqual([both[0]]);
+    }
+    // The organization that did not give it takes it back.
+    const orgId = both[0].orgId === ORG ? OTHER_ORG : ORG;
+    expect(await store.endWriteConsent({ id: both[0].id, orgId, scope, person: PERSON })).toBe(true);
+    expect([await find(here), await find(there)]).toEqual([null, null]);
+  });
+
+  it.each(["user", "project", "team"])("per organization in a %s scope: given, found, listed and taken back there only", async (scopeKind) => {
+    const scope = { scopeKind, scopeId: scopeKind === "user" ? PERSON : `${scopeKind}-${randomUUID()}` };
+    const connectorPackage = `@acme/made-up-connector-of-a-${scopeKind}`;
+    const at = scopeKind === "project" ? { projectId: scope.scopeId } : scopeKind === "team" ? { teamIds: [scope.scopeId] } : {};
+    const [here, there] = [await seedRun(at), await seedRun({ ...at, org: OTHER_ORG })];
+    const find = (run: Run) => store.findWriteConsentForRun({ runId: run.id, orgId: run.org, connectorPackage });
+    const listed = async (orgId: string) =>
+      (await store.listWriteConsents({ orgId, scope })).filter((c) => c.connectorPackage === connectorPackage);
+    const mine = await give(here, scope, PERSON, connectorPackage);
+    expect(await find(there)).toBeNull();
+    const theirs = await give(there, scope, PERSON, connectorPackage);
+    expect([await listed(ORG), await listed(OTHER_ORG)]).toEqual([[mine], [theirs]]);
+    expect(await store.endWriteConsent({ id: mine.id, orgId: OTHER_ORG, scope, person: PERSON })).toBe(false);
+    expect(await store.endWriteConsent({ id: mine.id, orgId: ORG, scope, person: PERSON })).toBe(true);
+    expect([await find(here), await find(there)]).toEqual([null, theirs]);
+  });
+
+  it("a run whose record of its scopes cannot be read has none: no consent is given in it or covers it", async () => {
     const organization = { scopeKind: "organization", scopeId: ORG };
-    const given = await give(run, organization, PERSON, OTHER_CONNECTOR);
-    expect(await write(run, { connector: OTHER_CONNECTOR })).toBe("admitted");
-    expect(await write(await seedRun({ org: OTHER_ORG, snapshot: null }), { connector: OTHER_CONNECTOR })).toBe(NOT_ASKED);
-    await store.endWriteConsent({ id: given.id, orgId: ORG, scope: organization, person: PERSON });
-    await give(run, { scopeKind: "workspace", scopeId: WORKSPACE_SCOPE_SENTINEL }, PERSON, OTHER_CONNECTOR);
-    expect(await write(await seedRun({ org: OTHER_ORG, snapshot: null }), { connector: OTHER_CONNECTOR })).toBe("admitted");
+    const workspace = { scopeKind: "workspace", scopeId: WORKSPACE_SCOPE_SENTINEL };
+    const recorded = await seedRun();
+    await give(recorded, organization, PERSON, OTHER_CONNECTOR);
+    await give(recorded, workspace, PERSON, OTHER_CONNECTOR);
+    expect(await write(recorded, { connector: OTHER_CONNECTOR })).toBe("admitted");
+    for (const snapshot of [null, JSON.stringify({ version: 99, orgId: ORG })]) {
+      const run = await seedRun({ snapshot });
+      expect(await ask(run, organization, PERSON)).toEqual({ ok: false, reason: "scope_not_of_run" });
+      expect(await write(run, { connector: OTHER_CONNECTOR })).toBe(NOT_ASKED);
+    }
+    // A workspace consent covers the runs of every organization, an organization's own only its runs.
+    const elsewhere = await seedRun({ org: OTHER_ORG });
+    expect(await write(elsewhere, { connector: OTHER_CONNECTOR })).toBe("admitted");
+    const [open] = (await store.listWriteConsents({ orgId: ORG, scope: workspace })).filter((c) => c.connectorPackage === OTHER_CONNECTOR);
+    await store.endWriteConsent({ id: open.id, orgId: ORG, scope: workspace, person: PERSON });
+    expect(await write(elsewhere, { connector: OTHER_CONNECTOR })).toBe(NOT_ASKED);
+    expect(await write(recorded, { connector: OTHER_CONNECTOR })).toBe("admitted");
   });
 });

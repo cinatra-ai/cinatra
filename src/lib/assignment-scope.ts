@@ -232,8 +232,10 @@ export function agentRunAssignmentScopeSchemaQueries(
 // it and when, and, once it was taken back, by whom and when. A row is never
 // deleted or given again: a new consent is a new row, so the record of a write
 // can name the consent it relied on. `org_id` is the organization the consent
-// was given in; it covers runs of that organization only, except at the
-// workspace scope.
+// was given in; it covers runs of that organization only, a personal, project
+// or team scope included. The workspace is the instance itself, so a consent
+// there covers the runs of every organization and is one record for all of them:
+// its `org_id` says where it was given, never where it holds.
 //
 // NET-NEW table, so it lives in the idempotent bootstrap alone and needs no
 // numbered migration (migrations/README.md).
@@ -260,8 +262,8 @@ export function agentRunWriteConsentSchemaQueries(schemaName: string): { text: s
     )`,
     },
     {
-      // At most one open consent per organization, scope and connector.
-      text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, org_id) WHERE ended_at IS NULL`,
+      // At most one open consent per organization, scope and connector; at the workspace scope one for the instance.
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, (CASE WHEN scope_kind = 'workspace' THEN '' ELSE org_id END)) WHERE ended_at IS NULL`,
     },
   ];
 }
