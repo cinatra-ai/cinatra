@@ -209,8 +209,9 @@ describe("ConnectorsClient design-system contract", () => {
       }
       // The group is 32px high with its border (border-box), as the toolbar
       // controls of the components drawing. The retro pack sets 34px.
-      const groupTag = block.match(/<SegmentedToggleGroup\b[\s\S]*?>/)![0];
-      expect(groupTag).toContain("h-[var(--connector-filter-height,calc(var(--spacing)*8))]");
+      // The group tag holds an arrow function (=>), so read its className.
+      const groupClass = block.match(/aria-label="Filter by connection state"\s*className="([^"]+)"/)![1];
+      expect(groupClass).toContain("h-[var(--connector-filter-height,calc(var(--spacing)*8))]");
       const retro = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
       expect(retro).toMatch(/\[data-theme="retro"\] \{[^}]*--connector-filter-height: 34px;[^}]*\}/);
       const [all, connected, disconnected] = items;

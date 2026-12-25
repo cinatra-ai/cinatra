@@ -73,6 +73,9 @@
     /* The connectors filter group has the 7px corner. The connectors page
        draws the 2xl radius of the default-theme toolbar. */
     --connector-filter-radius: 7px;
+    /* The connectors filter group is 34px high (the 32px segments of the
+       retro drawing and the border). The default theme draws 32px. */
+    --connector-filter-height: 34px;
     /* The page-header rule sits 24px below the page head. The
        PageHeaderRule file draws the 14px gap of the default theme. */
     --page-header-rule-gap: calc(var(--spacing) * 6);

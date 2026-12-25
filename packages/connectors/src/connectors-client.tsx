@@ -213,7 +213,12 @@ export function ConnectorsClient({
               one outer hairline border, no hairline between the segments
               (the connectors drawing gives each segment "border: 0"), no
               gaps. Each segment has 10px of side padding, a 6px gap and a
-              13px glyph. The radius is the 2xl radius of the default
+              13px glyph. The padding classes carry the variant of the
+              ToggleGroupItem padding (group-data-[spacing=0]/toggle-group:),
+              so cn() replaces that class; a class with a shorter variant
+              would lose in the browser. The group is 32px high with its
+              border, the toolbar control height of the components drawing;
+              the segments fill it. The retro pack sets 34px. The radius is the 2xl radius of the default
               theme toolbar; the retro pack rule (retro.css) sets
               --connector-filter-radius to its 7px. Each segment carries its OWN
               semantic status colour at all times — never grey (§VII): the
@@ -227,7 +232,7 @@ export function ConnectorsClient({
             value={filterType}
             onValueChange={(v) => v && setFilterType(v as FilterType)}
             aria-label="Filter by connection state"
-            className="overflow-hidden rounded-[var(--connector-filter-radius,var(--radius-2xl))] border border-line"
+            className="h-[var(--connector-filter-height,calc(var(--spacing)*8))] overflow-hidden rounded-[var(--connector-filter-radius,var(--radius-2xl))] border border-line"
           >
             {/* Each STATUS item leads with the SAME plug glyph the cards use
                 (#605): connected → PlugConnected (cinatra#2356 — the joined
@@ -250,21 +255,21 @@ export function ConnectorsClient({
             <ToggleGroupItem
               value="all"
               data-conformance-id="connector-connection-filter"
-              className="rounded-none gap-1.5 has-data-[icon=inline-start]:pl-2.5 bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
+              className="rounded-none h-full gap-1.5 group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
             >
               <LayoutGrid className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               All
             </ToggleGroupItem>
             <ToggleGroupItem
               value="connected"
-              className="rounded-none gap-1.5 has-data-[icon=inline-start]:pl-2.5 bg-success/15 text-success hover:bg-success/20 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
+              className="rounded-none h-full gap-1.5 group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-success/15 text-success hover:bg-success/20 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
             >
               <PlugConnected className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Connected
             </ToggleGroupItem>
             <ToggleGroupItem
               value="available"
-              className="rounded-none gap-1.5 has-data-[icon=inline-start]:pl-2.5 bg-destructive/12 text-destructive hover:bg-destructive/20 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
+              className="rounded-none h-full gap-1.5 group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-destructive/12 text-destructive hover:bg-destructive/20 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
             >
               <Unplug className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Disconnected
@@ -327,9 +332,12 @@ export function ConnectorsClient({
           <>
             <ToolbarSeparator />
             <ToolbarGroup>
-              <Button asChild variant="ghost" size="sm">
+              {/* The 32px default size and a 13px + glyph, with 12px of
+                  side padding: the toolbar action of the components
+                  drawing. */}
+              <Button asChild variant="ghost">
                 <Link href="/configuration/marketplace?tab=connector">
-                  <Plus data-icon="inline-start" aria-hidden="true" />
+                  <Plus className="size-[13px]" aria-hidden="true" />
                   Connector
                 </Link>
               </Button>
@@ -347,7 +355,6 @@ export function ConnectorsClient({
             <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
-                size="sm"
                 className="text-muted-foreground"
                 aria-label="Sort connectors"
               >

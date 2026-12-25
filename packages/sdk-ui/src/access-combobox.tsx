@@ -1119,11 +1119,16 @@ function AccessComboboxMultiSelect({
     <Button
       id={id ?? "access"}
       type="button"
-      variant="outline"
+      variant="ghost"
       role="combobox"
       aria-expanded={open}
       disabled={disabled}
-      className="w-auto justify-between bg-surface-strong font-normal"
+      // The scope filter of a list toolbar: the picker trigger of the
+      // components drawing, filled with the input colour at 50% and with a
+      // transparent border at rest (the Input chrome). The ghost button
+      // has the transparent border and no ground of its own in either
+      // mode, so bg-input/50 is the ground in light and dark mode.
+      className="w-auto justify-between bg-input/50 font-normal"
     >
       {renderMultiTriggerLabel()}
       <ChevronDown className="size-4 opacity-50 shrink-0" />

@@ -12,10 +12,14 @@ describe("AccessCombobox multiple-mode trigger", () => {
   it("is filled with the input colour at 50% and has a transparent border", () => {
     const trigger = SRC.match(/const triggerButton = \(\s*<Button\b[\s\S]*?>/);
     expect(trigger).not.toBeNull();
+    // The ghost button: the transparent border of the button base and no
+    // ground of its own, in light and dark mode (the outline button has a
+    // border and a dark:bg-transparent ground).
+    expect(trigger![0]).toMatch(/variant="ghost"/);
     const m = trigger![0].match(/className="([^"]+)"/);
     expect(m).not.toBeNull();
     const c = m![1].split(/\s+/);
-    expect(c).toEqual(expect.arrayContaining(["border-transparent", "bg-input/50", "dark:bg-input/50", "font-normal"]));
+    expect(c).toEqual(expect.arrayContaining(["bg-input/50", "font-normal"]));
     expect(c).not.toContain("bg-surface-strong");
   });
 });
