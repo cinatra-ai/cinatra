@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import Link from "next/link";
 
@@ -28,6 +28,7 @@ import {
 import {
   Field,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
@@ -147,27 +148,11 @@ function ApplyDialog({
   termsUrl: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [tier, setTier] = useState<"free" | "commercial">("free");
-  const [termsAccepted, setTermsAccepted] = useState(false);
-  const [name, setName] = useState(displayName);
 
-  const isValid =
-    termsAccepted &&
-    name.trim().length > 0 &&
-    name.trim().length <= 190;
-
+  // The form keeps its own field state; the dialog unmounts it on close, so a
+  // reopened dialog starts again from the defaults.
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          setTier("free");
-          setTermsAccepted(false);
-          setName(displayName);
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button type="button">Apply for vendor status</Button>
       </DialogTrigger>
@@ -180,64 +165,179 @@ function ApplyDialog({
             inline; commercial tier stays pending until a moderator reviews it.
           </DialogDescription>
         </DialogHeader>
-        <form action={applyVendorApplicationAction}>
-          <Input type="hidden" name="terms_version" value={termsVersion} />
-          <Input type="hidden" name="terms_digest" value={termsDigest} />
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="vendor-display-name">
-                Vendor display name
-              </FieldLabel>
-              <Input
-                id="vendor-display-name"
-                name="display_name"
-                required
-                minLength={1}
-                maxLength={190}
-                autoComplete="off"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. ACME Group"
-              />
-              <FieldDescription>
-                Shown wherever your vendor profile is referenced on the
-                marketplace.
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel>Tier</FieldLabel>
-              <RadioGroup
-                name="tier"
-                value={tier}
-                onValueChange={(value) =>
-                  setTier(value === "commercial" ? "commercial" : "free")
+        <VendorApplicationForm
+          displayName={displayName}
+          termsVersion={termsVersion}
+          termsDigest={termsDigest}
+          termsUrl={termsUrl}
+          cancel={
+            <DialogClose asChild>
+              <Button type="button" variant="ghost">
+                Cancel
+              </Button>
+            </DialogClose>
+          }
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The vendor application form of the "Apply for vendor status" dialog. The
+ * dialog draws it with the default `idPrefix` (the field ids it always had);
+ * the design-fixtures conformance page draws it inline, with a prefix per
+ * copy and a fixed starting state, so its trader question states can be
+ * graded without opening the dialog.
+ */
+export function VendorApplicationForm({
+  displayName,
+  termsVersion,
+  termsDigest,
+  termsUrl,
+  cancel,
+  idPrefix = "",
+  initialTrader = null,
+  initialTraderMissing = false,
+  initialTermsAccepted = false,
+  previewOnly = false,
+}: {
+  displayName: string;
+  termsVersion: string;
+  termsDigest: string;
+  termsUrl: string;
+  cancel: ReactNode;
+  idPrefix?: string;
+  initialTrader?: "yes" | "no" | null;
+  initialTraderMissing?: boolean;
+  initialTermsAccepted?: boolean;
+  /** A drawing of the form only (the conformance page): no submission ever posts. */
+  previewOnly?: boolean;
+}) {
+  const [tier, setTier] = useState<"free" | "commercial">("free");
+  const [termsAccepted, setTermsAccepted] = useState(initialTermsAccepted);
+  const [name, setName] = useState(displayName);
+  // The trader question has no answer at first; the vendor must pick one.
+  const [trader, setTrader] = useState<"yes" | "no" | null>(initialTrader);
+  const [traderMissing, setTraderMissing] = useState(initialTraderMissing);
+
+  const isValid =
+    termsAccepted &&
+    name.trim().length > 0 &&
+    name.trim().length <= 190;
+
+  return (
+    <div
+      onSubmitCapture={(event) => {
+        // The trader question is required. Every submission of the apply
+        // form (a button click, an Enter press, form.requestSubmit()) fires
+        // its submit event through here first: without an answer it is
+        // cancelled, so the form action does not post, and the question
+        // shows its field error.
+        if (previewOnly) {
+          // A preview never files a real application.
+          event.preventDefault();
+          return;
+        }
+        if (trader === null) {
+          event.preventDefault();
+          setTraderMissing(true);
+        }
+      }}
+    >
+      <form action={applyVendorApplicationAction}>
+        <Input type="hidden" name="terms_version" value={termsVersion} />
+        <Input type="hidden" name="terms_digest" value={termsDigest} />
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor={`${idPrefix}vendor-display-name`}>
+              Vendor display name
+            </FieldLabel>
+            <Input
+              id={`${idPrefix}vendor-display-name`}
+              name="display_name"
+              required
+              minLength={1}
+              maxLength={190}
+              autoComplete="off"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. ACME Group"
+            />
+            <FieldDescription>
+              Shown wherever your vendor profile is referenced on the
+              marketplace.
+            </FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel>Tier</FieldLabel>
+            <RadioGroup
+              name="tier"
+              value={tier}
+              onValueChange={(value) =>
+                setTier(value === "commercial" ? "commercial" : "free")
+              }
+            >
+              <Field orientation="horizontal">
+                <RadioGroupItem value="free" id={`${idPrefix}tier-free`} />
+                <FieldLabel htmlFor={`${idPrefix}tier-free`}>
+                  Free — auto-approved
+                </FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <RadioGroupItem value="commercial" id={`${idPrefix}tier-commercial`} />
+                <FieldLabel htmlFor={`${idPrefix}tier-commercial`}>
+                  Commercial — moderator review
+                </FieldLabel>
+              </Field>
+            </RadioGroup>
+          </Field>
+          <Field data-invalid={traderMissing || undefined}>
+            <FieldLabel id={`${idPrefix}vendor-trader-label`}>
+              Do you act as a trader?{" "}
+              <span className="text-destructive" aria-hidden="true">
+                *
+              </span>
+            </FieldLabel>
+            <RadioGroup
+              name="is_trader"
+              aria-labelledby={`${idPrefix}vendor-trader-label`}
+              aria-required="true"
+              aria-invalid={traderMissing || undefined}
+              value={trader ?? ""}
+              onValueChange={(value) => {
+                if (value === "yes" || value === "no") {
+                  setTrader(value);
+                  setTraderMissing(false);
                 }
-              >
-                <Field orientation="horizontal">
-                  <RadioGroupItem value="free" id="tier-free" />
-                  <FieldLabel htmlFor="tier-free">
-                    Free — auto-approved
-                  </FieldLabel>
-                </Field>
-                <Field orientation="horizontal">
-                  <RadioGroupItem value="commercial" id="tier-commercial" />
-                  <FieldLabel htmlFor="tier-commercial">
-                    Commercial — moderator review
-                  </FieldLabel>
-                </Field>
-              </RadioGroup>
-            </Field>
-            <Field orientation="horizontal">
-              <Checkbox
-                id="terms-accepted"
-                name="termsAccepted"
-                checked={termsAccepted}
-                onCheckedChange={(value) =>
-                  setTermsAccepted(value === true)
-                }
-                required
-              />
-              <FieldLabel htmlFor="terms-accepted">
+              }}
+            >
+              <Field orientation="horizontal">
+                <RadioGroupItem value="yes" id={`${idPrefix}vendor-trader-yes`} />
+                <FieldLabel htmlFor={`${idPrefix}vendor-trader-yes`}>Yes</FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <RadioGroupItem value="no" id={`${idPrefix}vendor-trader-no`} />
+                <FieldLabel htmlFor={`${idPrefix}vendor-trader-no`}>No</FieldLabel>
+              </Field>
+            </RadioGroup>
+            {traderMissing ? (
+              <FieldError>Answer whether you act as a trader.</FieldError>
+            ) : null}
+          </Field>
+          <Field orientation="horizontal">
+            <Checkbox
+              id={`${idPrefix}terms-accepted`}
+              name="termsAccepted"
+              checked={termsAccepted}
+              onCheckedChange={(value) =>
+                setTermsAccepted(value === true)
+              }
+              required
+            />
+            <FieldLabel htmlFor={`${idPrefix}terms-accepted`}>
+              {/* One child, so the sentence wraps as text in the flex label. */}
+              <span>
                 I accept the{" "}
                 {termsUrl ? (
                   <Link
@@ -254,21 +354,17 @@ function ApplyDialog({
                   </span>
                 )}
                 .
-              </FieldLabel>
-            </Field>
-          </FieldGroup>
-          <DialogFooter className="mt-4">
-            <DialogClose asChild>
-              <Button type="button" variant="ghost">
-                Cancel
-              </Button>
-            </DialogClose>
-            <Button type="submit" disabled={!isValid}>
-              Submit application
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+              </span>
+            </FieldLabel>
+          </Field>
+        </FieldGroup>
+        <DialogFooter className="mt-4">
+          {cancel}
+          <Button type="submit" disabled={!isValid}>
+            Submit application
+          </Button>
+        </DialogFooter>
+      </form>
+    </div>
   );
 }

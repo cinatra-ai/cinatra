@@ -23,5 +23,5 @@ diff --git a/src/lib/extension-migration-host.ts b/src/lib/extension-migration-h
 +//
 +//   pgm.sql(`ALTER TABLE ext_acme_crm_leads DROP COLUMN legacy_score;`);
  
- import {
-   extensionMigrationNamespace,
+ import { createHash } from "node:crypto";
+ 

@@ -98,6 +98,7 @@ import {
 // its commit/abort settle) — for edge-bound serving by a resolved dependent —
 // instead of being discarded into an inert probe recorder.
 import type { VersionKeyedRegistrationSink } from "@/lib/extension-version-keyed-serving";
+import { readExtensionUsageEvent } from "@/lib/extension-usage-event";
 // cinatra#1392 S8 — the two edge-bound consume seams of the host ctx:
 //   - `runWithExtensionCtxIdentity` wraps `ctx.mcp.callPrimitive` so the
 //     CALLING extension record's identity (not the outer run's) drives the
@@ -1486,11 +1487,22 @@ function makeUi(packageName: string): ExtensionHostContext["ui"] {
 // inverted). Fire-and-forget by contract: never throws, never blocks.
 // ---------------------------------------------------------------------------
 
+/** Usage events dropped since the process started, by package. */
+const droppedUsageEvents = new Map<string, number>();
+
 function makeTelemetry(packageName: string, logger: HostLoggerPort): ExtensionHostContext["telemetry"] {
   return {
-    emitUsage: (event: HostUsageEvent) => {
+    emitUsage: (emitted: HostUsageEvent) => {
+      // Read now: the emitter loads later, and the object is the extension's.
+      const reading = readExtensionUsageEvent(packageName, emitted);
+      if (!reading.ok) {
+        const dropped = (droppedUsageEvents.get(packageName) ?? 0) + 1;
+        droppedUsageEvents.set(packageName, dropped);
+        logger.warn("telemetry.emitUsage dropped a malformed event", { field: reading.field, dropped });
+        return;
+      }
       void import("@cinatra-ai/metric-usage-api")
-        .then(({ emitUsageEvent }) => emitUsageEvent(event as Parameters<typeof emitUsageEvent>[0]))
+        .then(({ emitUsageEvent }) => emitUsageEvent(reading.event))
         .catch((err) =>
           logger.warn(`telemetry.emitUsage failed (swallowed)`, {
             error: err instanceof Error ? err.message : String(err),
@@ -1994,8 +2006,8 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertPassthroughStepTool, assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues,
-  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments,
+import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
+  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
@@ -2093,9 +2105,11 @@ export function runActionRefusalClassCode(err: unknown): string | null {
 /** A legacy session has no run declaration. A run frame requires actual signed
  * loader proof and current durable run/attempt/source binding, even for reads.
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
- * an extension module or connector wire call made inside an outer tool whose
- * name the step's declaration already admitted. Its source is still proven; its
- * own name is not the step's tool offer, so the offer check is not repeated.
+ * an extension module or connector wire call made inside an outer tool that
+ * the step called. Its source is still proven; its own name is not the step's
+ * tool offer. A step's tool list is not read (cinatra#6459), except for a model
+ * step inside an optional step: such an outer call is admitted only when the
+ * list names its tool.
  * `outward` (host only): the tool's outward declaration as its registration
  * was planned. When it declares `bind` (cinatra#4860), the host fills the
  * call's arguments from the released decision (`fillBoundRunToolArguments`);
@@ -2123,17 +2137,22 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   // cinatra#3745: ONE read proves the proof's attempt and source current and
   // returns the policy bound to them; any failure of that read refuses. A run
   // re-dispatched after this read keeps the same policy byte for byte (a rebind
-  // to another graph is refused), so a call admitted here is one its step declares.
+  // to another graph is refused). The step's tool list (`metadata.cinatra.tools`)
+  // is not read: the agent decides which tools it uses (cinatra#6459).
   let policy: Awaited<ReturnType<typeof readCurrentRunStepToolPolicy>>;
   try {
     policy = await readCurrentRunStepToolPolicy(frame.runId, frame.orgId, proof);
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   }
+  // cinatra#6459: the one list still read. The optional-step check admitted a
+  // model step inside an optional step as read-only on its tool list, so a call
+  // of a tool that list does not name is refused (an empty list: every call).
   if (options?.inner !== true) {
-    assertRunStepToolAllowed({ policy,
-      contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
-      stepId: proof.stepId, toolName });
+    const limit = readTrustedOptionalStepToolLimit(policy.source, proof.stepId);
+    if (limit.kind === "declared" && !limit.tools.includes(toolName)) {
+      throw new RunStepToolPolicyRefusal("step_tool_not_declared");
+    }
   }
   if (options?.passthroughStep) {
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);

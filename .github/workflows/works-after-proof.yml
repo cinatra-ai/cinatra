@@ -312,6 +312,13 @@ jobs:
           node-version: '24'
           cache: pnpm
 
+      # The Nango arm takes its Node client from the connector's checkout, not
+      # from core's own dependencies (cinatra#5067), so extensions/ is cloned
+      # before the install.
+      - name: Clone companion extension repos
+        if: ${{ needs.detect.outputs.run == 'true' }}
+        uses: ./.github/actions/clone-extensions
+
       - name: Install dependencies
         if: ${{ needs.detect.outputs.run == 'true' }}
         run: pnpm install --frozen-lockfile

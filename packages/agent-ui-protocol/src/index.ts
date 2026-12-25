@@ -29,7 +29,11 @@ export { AG_UI_EVENT_TYPES } from "./events";
 export {
   LIFECYCLE_CARD_REPLACEMENT_PART_KIND,
   isLifecycleCardReplacementDataPart,
+  GATE_DRAWING_HINT,
+  readDrawingHint,
+  readGateDrawingHint,
 } from "./events";
+export type { GateDrawingHint } from "./events";
 
 export { channelFor } from "./channel";
 

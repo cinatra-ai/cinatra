@@ -47,7 +47,8 @@
  *                     the same gate inlined as a subflow of an orchestrator)
  *                     cannot drift apart unnoticed.
  *                     It also refuses a review step whose targets the run
- *                     cannot supply (cinatra#4150, scanReviewStepTargets).
+ *                     cannot supply (cinatra#4150, scanReviewStepTargets); that
+ *                     rule is also refused at install.
  *   OAS-RUNTIME-014 — a HIDDEN Flow input the run can never carry
  *                     (cinatra#3003). Two notions of "must be supplied" meet
  *                     at dispatch: the RUNTIME demands every input without a
@@ -716,12 +717,13 @@ function scanForToolboxIdsInSource(
 // A model-bridge ApiNode may carry `metadata.cinatra.tools`: the list of the
 // application's tools the step uses. The list is read by the step's id and
 // validated with the flow. Names are checked for their form only; which names
-// the application serves is decided where the tools are served. At run time the
-// list governs the step's actions: it is offered only the tools it names. Skills
-// are not governed by it: every skill of the agent reaches the step, through the
-// read-only skill reader, or as instruction text where the provider would take
-// it through its code-executing container and the list does not name
-// `container_skills` (cinatra#6456).
+// the application serves is decided where the tools are served. Since
+// cinatra#6459 the run's offer does not read the list: the step is offered every
+// tool, built-in tools and skills included. Two readers still read it: the
+// publish decision's binding of an action to its step
+// (run-action-decision-consumption.ts), and a model step inside an optional step
+// (findOptionalStepToolLimit), which the optional-step check admitted as
+// read-only on exactly its list.
 // ---------------------------------------------------------------------------
 
 export type StepToolDeclaration =
@@ -2558,8 +2560,11 @@ export function scanOasForVisibleInputContractFindings(
  * compile checks the document's structure only, so a flow the run could not
  * read (OAS-RUNTIME-016) or that setup could not start
  * (visible_input_setup_omission), or that the flow service would refuse to load
- * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A rule that must refuse an install joins
- * this list; every other rule stays with the review and the lint.
+ * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A
+ * review step the compiler would not make one, or whose targets the run cannot
+ * supply (scanReviewStepTargets, cinatra#4150), would install and lose its
+ * review without a message. A rule that must refuse an install joins this list;
+ * every other rule stays with the review and the lint.
  */
 export function scanOasForInstallFindings(
   parsed: Record<string, unknown>,
@@ -2567,6 +2572,7 @@ export function scanOasForInstallFindings(
 ): ReviewFinding[] {
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
+    ...scanReviewStepTargets(parsed),
     ...scanModelStepsOutsideRunSteps(parsed),
     ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
     ...scanAuthoredCatchConstructs(parsed),
@@ -3097,22 +3103,8 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
   return null;
 }
 
-/**
- * Reads and checks every optional-step declaration of a flow document. `steps`
- * holds the declarations of the root flow's own nodes by node name: the steps
- * the compiled approval policy lists. A declaration in a nested flow is checked
- * the same way; no compiled step carries it.
- */
-export function checkOptionalSteps(
-  document: unknown,
-  readings: OptionalStepToolReadings | undefined,
-): { ok: true; steps: Map<string, CompiledOptionalStep> } | { ok: false; error: string } {
-  const steps = new Map<string, CompiledOptionalStep>();
-  if (!isObj(document) || !declaresOptionalStep(document)) return { ok: true, steps };
-  const rootCinatra = cinatraOf(document);
-  if (rootCinatra && hasOwnKey(rootCinatra, "optional")) {
-    return { ok: false, error: "OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; declare it on the step that may fail" };
-  }
+/** Every component of the document below its root that carries `metadata.cinatra.optional`, with the name it is held by. */
+function collectOptionalDeclarations(document: Obj): Array<{ node: Obj; label: string }> {
   const declared: Array<{ node: Obj; label: string }> = [];
   const collect = (value: unknown, label: string): void => {
     if (Array.isArray(value)) return value.forEach((v) => collect(v, label));
@@ -3129,8 +3121,59 @@ export function checkOptionalSteps(
     }
   };
   collect(document, "");
+  return declared;
+}
+
+/**
+ * cinatra#6459: the tool list the run keeps enforcing for a model step that lies
+ * inside a step declaring `metadata.cinatra.optional` (that step itself
+ * included), found the way checkOptionalSteps reads it. That check admits such a
+ * model step only on its tool list (an empty list included) and only when every
+ * name on it reads, so the run offers and admits the step only the listed tools.
+ * Every other model step's list is not read: `undeclared`, the default offer.
+ * Fail closed: a model step with this id inside an optional step that has no
+ * valid list counts as the empty list, and several such steps give the names
+ * common to all of them.
+ */
+export function findOptionalStepToolLimit(document: unknown, stepId: string): StepToolDeclaration {
+  if (!isObj(document) || typeof stepId !== "string" || stepId === "" || !declaresOptionalStep(document)) {
+    return { kind: "undeclared" };
+  }
+  const lists: string[][] = [];
   const placed = placeNodes(document);
-  for (const { node, label } of declared) {
+  for (const { node } of collectOptionalDeclarations(document)) {
+    const places = placed.get(node) ?? [];
+    for (const scopes of places.length > 0 ? places.map((at) => at.scopes) : [[]]) {
+      for (const { comp } of subtreeOf(node, scopes)) {
+        if (comp.id !== stepId || !isModelBridgeApiNode(comp)) continue;
+        const reading = readStepToolDeclaration(comp);
+        lists.push(reading.kind === "declared" ? reading.tools : []);
+      }
+    }
+  }
+  if (lists.length === 0) return { kind: "undeclared" };
+  const [first, ...rest] = lists;
+  return { kind: "declared", tools: first!.filter((name) => rest.every((list) => list.includes(name))) };
+}
+
+/**
+ * Reads and checks every optional-step declaration of a flow document. `steps`
+ * holds the declarations of the root flow's own nodes by node name: the steps
+ * the compiled approval policy lists. A declaration in a nested flow is checked
+ * the same way; no compiled step carries it.
+ */
+export function checkOptionalSteps(
+  document: unknown,
+  readings: OptionalStepToolReadings | undefined,
+): { ok: true; steps: Map<string, CompiledOptionalStep> } | { ok: false; error: string } {
+  const steps = new Map<string, CompiledOptionalStep>();
+  if (!isObj(document) || !declaresOptionalStep(document)) return { ok: true, steps };
+  const rootCinatra = cinatraOf(document);
+  if (rootCinatra && hasOwnKey(rootCinatra, "optional")) {
+    return { ok: false, error: "OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; declare it on the step that may fail" };
+  }
+  const placed = placeNodes(document);
+  for (const { node, label } of collectOptionalDeclarations(document)) {
     const who = `node ${quoteId(typeof node.id === "string" ? node.id : label)}`;
     const shape = readShape(cinatraOf(node)!.optional);
     if (!shape.ok) return { ok: false, error: `OPTIONAL_MALFORMED: ${who} declares metadata.cinatra.optional that ${shape.reason}` };

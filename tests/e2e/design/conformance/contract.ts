@@ -461,6 +461,17 @@ function cardDriver(fixture: ConformanceCardFixture): SurfaceDriver {
         await expect(compat).toContainText("Incompatible");
       };
       break;
+    case "extension-listing-card-no-logo":
+      // §I.2 (cinatra#4517): the logo tile stays and shows the first letter of
+      // the name; no picture and no kind glyph stands in for the logo. The type
+      // is read by marketplace-card-declared-logo.spec.ts, in both themes.
+      driver.present = async (_page, root) => {
+        await expect(root.locator('[data-testid="extension-listing-card"]')).toBeVisible();
+        const tile = root.locator('[data-slot="extension-card-icon"]');
+        await expect(tile).toHaveText("P");
+        await expect(tile.locator("svg, img")).toHaveCount(0);
+      };
+      break;
   }
 
   return driver;
