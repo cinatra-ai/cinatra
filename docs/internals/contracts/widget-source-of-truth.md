@@ -149,8 +149,8 @@ repos.
 ## The widget theme: colours for the chrome (`/embed/widget-theme.css`)
 
 The widget script stays vendored in the CMS packages. Its colours do not: the
-chrome around the frame (the launcher, the panel header, the frame border)
-takes them from the theme of the instance.
+chrome around the frame (the launcher, the panel, its header and edge, the
+fallback button and notice) takes them from the theme of the instance.
 
 - **Source:** `GET /embed/widget-theme.css`, written by
   `src/lib/embed/widget-theme.ts`. The route is public. It reads one query
@@ -162,11 +162,32 @@ takes them from the theme of the instance.
   `WIDGET_THEME_ROLES` (`--cinatra-widget-*`), each one time, each an opaque
   `#rrggbb` colour. A translucent token is composited on the server.
 - **Format (version 2):** one comment line
-  `/* cinatra-widget-theme format=2 pack=<pack> mode=light,dark */`, the same
-  light rule, then one rule
-  `@media (prefers-color-scheme: dark){:root{...}}` with the dark values of
-  the same roles. The dark values are the dark block of the pack with the
-  shared and dark overrides of the operator on top.
+  `/* cinatra-widget-theme format=2 pack=<pack> mode=light,dark */`, the
+  light rule, then one rule `@media (prefers-color-scheme: dark){:root{...}}`
+  with the dark values of the same roles. The light rule holds the roles of
+  format 1, then the roles that format 2 adds. The dark values are the dark
+  block of the pack with the shared and dark overrides of the operator on
+  top. `widgetThemeRolesOf(format)` gives the roles of each version. One role
+  of format 1 changes its ground in format 2: `--cinatra-widget-launcher-
+  border` is the border composited over the page, as the outline Button draws
+  it over the background (in dark: white at 10% over the background,
+  `#232323`); format 1 composites it over the card, as before.
+- **The roles that format 2 adds (each optional for a consumer):**
+
+  | Role | Value | Stock neutral (light / dark) |
+  | --- | --- | --- |
+  | `--cinatra-widget-ring` | the `--ring` token at its own alpha: the border of a focused control | `#44657f` / `#8fb0cc` |
+  | `--cinatra-widget-ring-halo` | the ring at 30%, composited over the page: the 3px focus halo of the launcher and the fallback button | `#c7d1d9` / `#323c44` |
+  | `--cinatra-widget-edge` | the foreground at 5%, composited over the surface: the panel edge only | `#f3f3f3` / `#222222` |
+  | `--cinatra-widget-ring-halo-header` | the ring at 30%, composited over the header ground: the halo of the header close | `#c0cad2` / `#464f58` |
+  | `--cinatra-widget-hover-header` | the header ground mixed with 5% foreground in oklch (the stock secondary hover): the hover of the header close, whose ghost hover would equal the header (in retro light it is 1.03:1 from it) | `#e7e7e7` / `#2f2f2f` |
+
+  The ring and the halos give the chrome the focus style of Input and Button
+  (`focus-visible:border-ring focus-visible:ring-3
+  focus-visible:ring-ring/30`). The edge is the Popover edge (a 1px ring of
+  the foreground at 5%, no border). A consumer that reads format 2 from an
+  instance without these roles keeps its own fallback for each (the stock
+  value of its mode) and keeps the other values.
 - **Version negotiation:** a consumer asks for the version it reads with
   `?format=2`. Every whole number of 2 or more (decimal digits, 1000 and above
   included) gets the newest version, format 2. A request without the
@@ -185,12 +206,21 @@ takes them from the theme of the instance.
   grammar, keeps the parsed values in its cache, and prints them into its own
   page. It never prints the text of the response.
 - **Whole or not at all:** the light values apply whole or not at all. A light
-  rule with a value that is not `#rrggbb`, a name twice, or a role absent
-  refuses the whole body. The dark values follow the same rule on their own: a
-  dark rule with a value that is not `#rrggbb`, a name twice, or a role absent
-  drops only the dark values. The light values stay, and the dark chrome uses
-  the stock dark values.
-- **When the read fails:** in light, the chrome shows CSS system colours.
+  rule with a value that is not `#rrggbb`, a name twice, or a required role
+  absent refuses the whole body. The dark values follow the same rule on their
+  own: a dark rule with a value that is not `#rrggbb`, a name twice, or a
+  required role absent drops only the dark values; the light values stay, and
+  the dark chrome uses the stock dark values. The roles that format 2 adds are
+  not required: when one is absent, the chrome uses the stock value of its
+  mode for it.
+- **When the read fails:** in light, the chrome shows CSS system colours,
+  except for the ring, the two halos, the panel edge and the hover of the
+  header close, which show their stock neutral values (a system colour gives
+  no ring, edge or hover that reads on its ground). An instance that sends
+  format 2 without one of these roles shows the stock value for that role
+  only: for an instance released before the header hover role, the header
+  close hovers to the stock grey (`#e7e7e7` / `#2f2f2f`) instead of the
+  accent of its theme.
 - **Mode:** the chrome follows the colour scheme that the browser reports to
   the host page (`prefers-color-scheme`). In dark it uses the dark values of
   format 2. When the instance sends format 1, or the read fails, the dark
@@ -202,9 +232,11 @@ takes them from the theme of the instance.
   does not reach the frame. The rest of the application keeps light as its
   default.
 - **Colour literals:** the widget script and the fallback style sheet hold
-  two kinds of colour literal: the stock dark values above, and the black of
-  their box shadows (`rgba(0, 0, 0, …)` with the alpha 0.18 and 0.2). The shadow
-  literals are the only colour literals that are not a theme value.
+  three kinds of colour literal: the stock dark values above, the stock light
+  values of the roles that format 2 adds (as the fallback of each), and the
+  black of their box shadows (`rgba(0, 0, 0, 0.1)`: the panel shadow and the
+  notice shadow). The shadow literals are the only colour literals that are
+  not a theme value.
 
 This is not a return of the retired bundle routes: the route serves colours,
 never code, and the script is still never loaded from the instance.

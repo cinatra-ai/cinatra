@@ -6,6 +6,7 @@ import {
   WIDGET_THEME_FORMAT,
   WIDGET_THEME_ROLES,
   negotiateWidgetThemeFormat,
+  widgetThemeRolesOf,
   renderWidgetThemeCss,
   widgetThemeValues,
 } from "../widget-theme";
@@ -57,7 +58,7 @@ describe("the widget theme", () => {
       expect(Number(match![1])).toBe(WIDGET_THEME_DEFAULT_FORMAT);
       expect(match![2]).toBe(set?.pack ?? "neutral");
       const names = match![3].split(";").map((declaration) => declaration.split(":")[0]);
-      expect(names).toEqual(WIDGET_THEME_ROLES.map((role) => role.property));
+      expect(names).toEqual(widgetThemeRolesOf(1).map((role) => role.property));
     },
   );
 
@@ -147,8 +148,13 @@ describe("the widget theme", () => {
       const roles = WIDGET_THEME_ROLES.map((role) => role.property);
       expect(namesOf(match![2])).toEqual(roles);
       expect(namesOf(match![3])).toEqual(roles);
-      // The light rule of format 2 is the rule of format 1.
-      expect(body).toContain(renderWidgetThemeCss(set, 1).split("\n")[1]);
+      // The light rule of format 2 is the rule of format 1, then the roles that format 2 added. The one
+      // exception: format 2 composites the launcher edge over the page (the outline Button), format 1 over
+      // the card; with an opaque border (the neutral pack) the two are the same.
+      const format1Rule = renderWidgetThemeCss(set, 1).split("\n")[1];
+      const light2Rule = body.split("\n")[1];
+      const noEdge = (rule: string) => rule.replace(/--cinatra-widget-launcher-border:#[0-9a-f]{6}/, "");
+      expect(noEdge(light2Rule).startsWith(noEdge(format1Rule).slice(0, -1) + ";")).toBe(true);
     },
   );
 
@@ -163,9 +169,128 @@ describe("the widget theme", () => {
       "--cinatra-widget-hover-foreground": "#fafafa",
       "--cinatra-widget-frame": "#0a0a0a",
       "--cinatra-widget-launcher": "#171717",
-      "--cinatra-widget-launcher-border": "#2e2e2e",
+      "--cinatra-widget-launcher-border": "#232323",
       "--cinatra-widget-logo": "#fafafa",
+      "--cinatra-widget-ring": "#8fb0cc",
+      "--cinatra-widget-ring-halo": "#323c44",
+      "--cinatra-widget-edge": "#222222",
+      "--cinatra-widget-ring-halo-header": "#464f58",
+      "--cinatra-widget-hover-header": "#2f2f2f",
     });
+  });
+
+  it("adds the halo of the focus ring and the panel edge in format 2 only", () => {
+    const added = ["--cinatra-widget-ring", "--cinatra-widget-ring-halo", "--cinatra-widget-edge", "--cinatra-widget-ring-halo-header",
+      "--cinatra-widget-hover-header"];
+    const format2Only = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
+    expect(format2Only).toEqual(added);
+    for (const set of [null, emptyOperatorTheme("retro")]) {
+      for (const name of added) expect(renderWidgetThemeCss(set, 1)).not.toContain(name);
+    }
+  });
+
+  it("gives the halo as the ring at 30% over the page, where the launcher and the fallback button sit", () => {
+    // focus-visible:ring-ring/30 over the white page, and over the dark page (#0a0a0a).
+    expect(valuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#c7d1d9");
+    expect(darkValuesOf(null)["--cinatra-widget-ring-halo"]).toBe("#323c44");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#b9c0cd");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo"]).toBe("#454a59");
+    // An override of the ring moves the halo with it.
+    expect(valuesOf(withLight("neutral", { "--ring": "#000000" }))["--cinatra-widget-ring-halo"]).toBe("#b2b2b2");
+    // A translucent ring: its own alpha times 30%.
+    expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.5)" }))["--cinatra-widget-ring-halo"]).toBe("#d9d9d9");
+  });
+
+  it("gives the launcher edge in format 2 as the border over the page, as the outline Button", () => {
+    // The dark border is white at 10%: over the dark background, not over the dark card.
+    expect(darkValuesOf(null)["--cinatra-widget-launcher-border"]).toBe("#232323");
+    expect(darkValuesOf(null)["--cinatra-widget-border"]).toBe("#2e2e2e");
+    expect(valuesOf(null)["--cinatra-widget-launcher-border"]).toBe("#e5e5e5");
+    // retro light: a translucent border, over the page in format 2, over the card in format 1 (unchanged).
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-launcher-border"]).toBe("#d2d4d4");
+    expect(renderWidgetThemeCss(emptyOperatorTheme("retro"), 1)).toContain("--cinatra-widget-launcher-border:#d7d9d9");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-launcher-border"]).toBe("#1b1f2f");
+  });
+
+  it("gives the halo of the header close over the header ground", () => {
+    expect(valuesOf(null)["--cinatra-widget-ring-halo-header"]).toBe("#c0cad2");
+    expect(darkValuesOf(null)["--cinatra-widget-ring-halo-header"]).toBe("#464f58");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo-header"]).toBe("#b3bac6");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring-halo-header"]).toBe("#586273");
+    // An override of the header ground moves it.
+    expect(valuesOf(withLight("neutral", { "--muted": "#000000" }))["--cinatra-widget-ring-halo-header"]).toBe("#141e26");
+  });
+
+  it("writes a format 2 body that a consumer still reads when an optional role is absent", () => {
+    // An instance can leave out a role whose token it cannot read, and an older format 2 instance
+    // sends none of the optional roles. The body keeps the strict grammar and every required role,
+    // so the consumer applies the theme and uses its own fallback for the missing role only.
+    const optional = WIDGET_THEME_ROLES.filter((role) => role.since === 2).map((role) => role.property);
+    const required = widgetThemeRolesOf(1).map((role) => role.property);
+    expect(optional.length).toBe(5);
+    const body = renderWidgetThemeCss(null, 2);
+    for (const missing of [...optional.map((name) => [name]), optional]) {
+      const cut = missing.reduce((text, name) => text.replace(new RegExp(`;${name}:#[0-9a-f]{6}`, "g"), ""), body);
+      const match = cut.match(BODY_2_RE);
+      expect(match, `without ${missing.join(", ")}`).not.toBeNull();
+      for (const rule of [match![2], match![3]]) {
+        const names = namesOf(rule);
+        for (const name of required) expect(names).toContain(name);
+        for (const name of missing) expect(names).not.toContain(name);
+      }
+    }
+  });
+
+  it("gives the hover of the header close: the header ground mixed with 5% foreground in oklch", () => {
+    // The header ground is the hover ground (muted = accent; 1.03:1 in retro light), so the ghost hover would not show.
+    // The stock secondary Button hovers its muted ground to color-mix(in oklch, ground, foreground 5%).
+    expect(valuesOf(null)["--cinatra-widget-hover-header"]).toBe("#e7e7e7");
+    expect(darkValuesOf(null)["--cinatra-widget-hover-header"]).toBe("#2f2f2f");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-hover-header"]).toBe("#dcddd7");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-hover-header"]).toBe("#253245");
+    for (const name of ["--cinatra-widget-hover-header"]) expect(renderWidgetThemeCss(null, 1)).not.toContain(name);
+  });
+
+  it("gives the panel edge as the foreground at 5% over the surface, as the Popover ring", () => {
+    expect(valuesOf(null)["--cinatra-widget-edge"]).toBe("#f3f3f3");
+    expect(darkValuesOf(null)["--cinatra-widget-edge"]).toBe("#222222");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-edge"]).toBe("#ececea");
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-edge"]).toBe("#111a2a");
+    expect(valuesOf(withLight("neutral", { "--foreground": "#000000" }))["--cinatra-widget-edge"]).toBe("#f2f2f2");
+  });
+
+  it("adds the ring role in format 2 only, so format 1 keeps its roles", () => {
+    expect(WIDGET_THEME_ROLES.map((role) => role.property)).toContain("--cinatra-widget-ring");
+    expect(widgetThemeRolesOf(1).map((role) => role.property)).not.toContain("--cinatra-widget-ring");
+    expect(widgetThemeRolesOf(2)).toEqual(WIDGET_THEME_ROLES);
+    for (const set of [null, emptyOperatorTheme("neutral"), emptyOperatorTheme("retro")]) {
+      expect(renderWidgetThemeCss(set, 1)).not.toContain("--cinatra-widget-ring");
+      expect(Object.keys(Object.fromEntries(widgetThemeValues(set, "light", 1)))).not.toContain("--cinatra-widget-ring");
+    }
+  });
+
+  it("takes the ring role from the ring token of the pack, in light and in dark", () => {
+    // The stock neutral pack: the ring is the action colour.
+    expect(valuesOf(null)["--cinatra-widget-ring"]).toBe("#44657f");
+    expect(darkValuesOf(null)["--cinatra-widget-ring"]).toBe("#8fb0cc");
+    expect(valuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#364e81");
+    // The retro dark ring is an oklch value; the role is its sRGB hex.
+    expect(darkValuesOf(emptyOperatorTheme("retro"))["--cinatra-widget-ring"]).toBe("#e2e8f0");
+    const body = renderWidgetThemeCss(null, 2);
+    expect(body).toContain(";--cinatra-widget-ring:#44657f;");
+    expect(body).toContain(";--cinatra-widget-ring-halo-header:#c0cad2;--cinatra-widget-hover-header:#e7e7e7}\n");
+    expect(body).toContain(";--cinatra-widget-ring:#8fb0cc;");
+  });
+
+  it("takes an operator override of the ring, and composites a translucent ring over the surface", () => {
+    expect(valuesOf(withLight("neutral", { "--ring": "#102030" }))["--cinatra-widget-ring"]).toBe("#102030");
+    const set = emptyOperatorTheme("neutral");
+    const dark = { ...set, overrides: { ...set.overrides, dark: { "--ring": "#405060" } } };
+    expect(darkValuesOf(dark)["--cinatra-widget-ring"]).toBe("#405060");
+    // Black at 60% over the white card.
+    expect(valuesOf(withLight("neutral", { "--ring": "rgba(0, 0, 0, 0.6)" }))["--cinatra-widget-ring"]).toBe("#666666");
+    // An override the module cannot read keeps the value of the pack.
+    expect(valuesOf(withLight("neutral", { "--ring": "color-mix(in oklch, red, blue)" }))["--cinatra-widget-ring"]).toBe("#44657f");
   });
 
   it("takes an operator override for dark, and a shared one, in the dark values", () => {
