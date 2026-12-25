@@ -301,7 +301,8 @@ export function SchemaConfigConnectorForm({
   // omits nothing.
   const omit = omitFieldKinds && omitFieldKinds.length > 0 ? new Set(omitFieldKinds) : null;
   // Shared form-level state driven by action RESULTS:
-  //  - `listEpoch`: bumped to force every record-list to re-fetch after a write.
+  //  - `listEpoch`: bumped after every action, so record lists and the options of
+  //    dynamic selects are fetched again.
   // Action OUTCOMES (the form-level banner variant + per-row Done/error) now
   // TOAST (cinatra#1109) instead of rendering an in-form Alert. Content-LOAD
   // failures (record-list / dynamic-select fetches) stay inline — they are a
@@ -644,7 +645,7 @@ function SchemaConfigFieldRow({
     case "advisory":
       return <AdvisoryRow field={field} installId={installId} />;
     case "dynamic-select-options":
-      return <DynamicSelectRow field={field} installId={installId} initialValue={initialValues[field.key]} />;
+      return <DynamicSelectRow field={field} installId={installId} listEpoch={listEpoch} initialValue={initialValues[field.key]} />;
     case "boolean":
       return <BooleanRow field={field} initialValue={initialValues[field.key]} />;
     case "number":
@@ -1506,7 +1507,8 @@ function optionsFromResult(result: unknown): FetchedOption[] {
 }
 
 /**
- * A select whose options are ACTION-SOURCED (cinatra#782). On mount it dispatches
+ * A select whose options are ACTION-SOURCED (cinatra#782). On mount and after every
+ * action of the form (a saved key can change what is on offer) it dispatches
  * `optionsAction` through the SAME host action endpoint (`invokeAction`) — no new
  * endpoint — and renders loading / error / empty / populated states. The hidden
  * `input[name=key]` carries the selected value into `collectFormInputs`, mirroring
@@ -1516,10 +1518,12 @@ function optionsFromResult(result: unknown): FetchedOption[] {
 function DynamicSelectRow({
   field,
   installId,
+  listEpoch,
   initialValue,
 }: {
   field: DynamicSelectOptionsField;
   installId: string;
+  listEpoch: number;
   initialValue?: string;
 }) {
   const [options, setOptions] = useState<FetchedOption[] | null>(null);
@@ -1533,10 +1537,11 @@ function DynamicSelectRow({
   // (the openai `listModels` case: the options action calls the live provider
   // and fails on a rejected key, yet the form is still saveable).
   const [value, setValue] = useState<string | undefined>(initialValue || undefined);
-  // Whether the USER has chosen an option. Their in-flight choice outranks the
-  // hydrated value while a (re)load is running — only an unpicked field
-  // re-syncs to a newly hydrated value below.
-  const picked = useRef(false);
+  // The option the USER has chosen. It outranks the hydrated value while a (re)load
+  // is running, and it stays after a reload that still offers it: a save reloads the
+  // options before the page brings the newly saved value. A newly hydrated value ends it.
+  const picked = useRef<string | undefined>(undefined);
+  const loadedFor = useRef(initialValue);
 
   useEffect(() => {
     let active = true;
@@ -1550,11 +1555,14 @@ function DynamicSelectRow({
       // A fresh options load starts from the CURRENT hydrated value, so a
       // re-render carrying newly hydrated values never submits the previous
       // one while the load is in flight (or hangs indefinitely).
-      if (!picked.current) setValue(initialValue || undefined);
+      if (picked.current === undefined) setValue(initialValue || undefined);
       const r = await invokeAction(installId, field.optionsAction, {});
       if (!active) return;
       setLoading(false);
+      if (loadedFor.current !== initialValue) picked.current = undefined;
+      loadedFor.current = initialValue;
       if (!r.ok) {
+        picked.current = undefined;
         setOptions([]);
         // Bounded, non-technical: never the raw action-dispatch text (see the
       // render branch below for why).
@@ -1567,11 +1575,13 @@ function DynamicSelectRow({
       }
       const opts = optionsFromResult(r.result);
       setOptions(opts);
-      // Choose the selected value only from the fetched options: the saved value,
-      // else the declared defaultValue, else the first option. With NO servable
-      // option the saved value is kept as-is rather than cleared — the empty
+      if (!opts.some((o) => o.value === picked.current)) picked.current = undefined;
+      // Choose the selected value only from the fetched options: the user's choice,
+      // else the saved value, else the declared defaultValue, else the first option.
+      // With NO servable option the saved value is kept as-is rather than cleared — the empty
       // state renders no picker either.
       const pick =
+        picked.current ||
         (initialValue && opts.some((o) => o.value === initialValue) && initialValue) ||
         (field.defaultValue && opts.some((o) => o.value === field.defaultValue) && field.defaultValue) ||
         opts[0]?.value;
@@ -1580,7 +1590,7 @@ function DynamicSelectRow({
     return () => {
       active = false;
     };
-  }, [installId, field.optionsAction, field.defaultValue, initialValue]);
+  }, [installId, field.optionsAction, field.defaultValue, initialValue, listEpoch]);
 
   return (
     <Field data-testid={`dynamic-select-${field.optionsAction}`}>
@@ -1618,7 +1628,7 @@ function DynamicSelectRow({
         <Select
           value={value}
           onValueChange={(v) => {
-            picked.current = true;
+            picked.current = v;
             setValue(v);
           }}
         >

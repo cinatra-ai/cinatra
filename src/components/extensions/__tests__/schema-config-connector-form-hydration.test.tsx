@@ -432,3 +432,108 @@ describe("hydrated dynamic-select-options — the saved value survives an option
     expect(submittedValue("defaultModel")).toBe("");
   });
 });
+
+// cinatra#6978: a saved key changes what a select has on offer, so its options are
+// loaded again after every action, whatever the saved value is.
+describe("dynamic-select-options after an action of the form", () => {
+  const surface = surfaceOf({
+    fields: [
+      { kind: "secret", key: "apiKey", label: "API key" },
+      { kind: "dynamic-select-options", key: "model", label: "Model", optionsAction: "listModels", placeholder: "Save a key first." },
+      { kind: "banner", label: "Result", variants: [{ name: "error", tone: "destructive", message: "Not saved." }] },
+      SAVE_ACTION,
+      { kind: "named-action", label: "Clear", actionId: "clear" },
+    ],
+  });
+  /** The models on offer; null when the list cannot be read. */
+  let offered: string[] | null;
+  let saveResult: object;
+
+  const show = (initialValues: Record<string, string>) =>
+    renderForm({ installId: "i1", packageName: "@x/c", surface, initialValues });
+  const settle = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  const press = async (label: string) => {
+    await act(async () => {
+      [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!.click();
+    });
+    await settle();
+  };
+  const picker = () => container.querySelector<HTMLButtonElement>('button[role="combobox"]');
+  /** Chooses the option that starts with the letter, as the keyboard does. */
+  const choose = (letter: string) =>
+    act(async () => {
+      picker()!.dispatchEvent(new KeyboardEvent("keydown", { key: letter, bubbles: true }));
+    });
+
+  beforeEach(() => {
+    offered = [];
+    saveResult = {};
+    stubActions(async (actionId) => {
+      if (actionId !== "listModels") return Response.json({ result: actionId === "save" ? saveResult : {} });
+      if (!offered) return Response.json({ error: "no list" }, { status: 500 });
+      return Response.json({ result: { options: offered.map((value) => ({ value, label: value })) } });
+    });
+  });
+
+  it.each(["", "latest", "beta"])("fills after the first key, and empties after a clear (saved value: %o)", async (saved) => {
+    await show({ model: saved });
+    expect(picker()).toBeNull();
+    offered = ["latest", "alpha", "beta"];
+    await press("Save");
+    expect(picker()).not.toBeNull();
+    expect(submittedValue("model")).toBe(saved || "latest");
+    offered = [];
+    await press("Clear");
+    expect(picker()).toBeNull();
+    expect(container.textContent).toContain("Save a key first.");
+  });
+
+  it("says that the list could not be loaded, and the next save tries again", async () => {
+    offered = null;
+    await show({ model: "beta" });
+    await press("Save");
+    expect(container.querySelector('[data-testid="dynamic-select-error"]')).not.toBeNull();
+    expect(submittedValue("model")).toBe("beta");
+    offered = ["latest", "beta"];
+    await press("Save");
+    expect(container.querySelector('[data-testid="dynamic-select-error"]')).toBeNull();
+    expect(submittedValue("model")).toBe("beta");
+  });
+
+  it("fills also after a save that was refused in part, because its key can be saved", async () => {
+    await show({ model: "latest" });
+    offered = ["latest", "beta"];
+    saveResult = { banner: "error", message: "The model was not changed." };
+    await press("Save");
+    expect(picker()).not.toBeNull();
+  });
+
+  it("keeps the choice of the person while the page still has the former saved value, and then takes the page's", async () => {
+    offered = ["latest", "alpha", "beta"];
+    await show({ model: "latest" });
+    await settle();
+    await choose("b");
+    expect(submittedValue("model")).toBe("beta");
+    await press("Save");
+    expect(submittedValue("model")).toBe("beta");
+    // The page brings what is saved now, here changed by another person.
+    await show({ model: "alpha" });
+    await settle();
+    expect(submittedValue("model")).toBe("alpha");
+    await press("Save");
+    expect(submittedValue("model")).toBe("alpha");
+  });
+
+  it("drops a choice that is no longer on offer", async () => {
+    offered = ["latest", "beta"];
+    await show({ model: "latest" });
+    await settle();
+    await choose("b");
+    offered = ["latest", "alpha"];
+    await press("Save");
+    expect(submittedValue("model")).toBe("latest");
+  });
+});
