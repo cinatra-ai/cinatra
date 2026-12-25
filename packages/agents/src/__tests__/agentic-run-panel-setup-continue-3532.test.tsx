@@ -1041,6 +1041,7 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
       "@cinatra-test/pack-agent-ticking:scrape-schema-review",
       true,
     ],
+    ["a gate whose renderer name ends in the former list step's", "@cinatra-test/pack-agent-former:list-picker", true],
   ] as const) {
     it(`lifts no approval note on ${what}: the run panel lifts none`, async () => {
       if (flagged) {

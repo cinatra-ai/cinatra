@@ -965,6 +965,20 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     expect(payload).toMatchObject({ listIds: ["two", "one"], listNames: ["View two", "View one"] });
   });
 
+  // cinatra#5291: no step is mid-run by the name of one pack's step. A run still
+  // paused under that name has no renderer, and so no Continue either.
+  it("draws no Continue for an unbound step under the former list step's name", async () => {
+    const view = await mountGate({
+      xRenderer: "@cinatra-test/pack-agent-former:list-picker",
+      fieldName: "accountScope",
+      schema: { type: "object" },
+      reviewTaskId: "review-run-3562",
+    });
+
+    await view.findByText(/no renderer configured for this step/);
+    expect(view.queryByRole("button", { name: /Continue/ })).toBeNull();
+  });
+
   it("a report belongs to its own gate: the next gate, whose renderer reports nothing, is not held", async () => {
     const view = await mountGate({ xRenderer: TICKING_RENDERER_ID, fieldName: "accountScope" });
 

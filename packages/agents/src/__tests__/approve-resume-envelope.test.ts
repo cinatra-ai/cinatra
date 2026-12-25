@@ -132,6 +132,7 @@ vi.mock("@/lib/auth-session", async (orig) => ({
 }));
 
 import { approveReviewTaskInternal } from "../review-task-actions";
+import { liftRendererApprovalNote } from "../hitl-gate-submit";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 
 const REF = {
@@ -228,5 +229,12 @@ describe("agent-run resume + WayFlow text-only envelope", () => {
       approveReviewTaskInternal("wayflow-task-r1", "actor-1", { userResponse: "approve" }),
     ).rejects.toThrow(/cross-org run management is unsupported/);
     expect(sendTaskMock).not.toHaveBeenCalled();
+  });
+});
+
+// cinatra#5291: the resume payload is not rewritten by the name of one pack's step.
+describe("a gate under the former list step's name", () => {
+  it("gets no approval note built from its values", () => {
+    expect(liftRendererApprovalNote("@cinatra-test/pack-agent:list-picker", { listIds: ["L1"] })).toBeNull();
   });
 });

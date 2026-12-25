@@ -78,7 +78,7 @@ describe("orchestrator-stepper-panel — per-field setup advance resets input st
     expect(key("t", "@pack:a", "f")).not.toBe(key("t", "@pack:b", "f"));
     expect(key("t", "@pack:a", "f")).not.toBe(key("t", "@pack:a", "g"));
     expect(key("t", "@pack:a", "f")).not.toBe(key("t2", "@pack:a", "f"));
-    expect(key("t", "@pack:rows")).not.toBe(key("t2", "@pack:rows"));
+    expect(key("t", "@pack:list-picker")).not.toBe(key("t2", "@pack:list-picker"));
   });
 
   it("keeps the null-flicker guard on the buffer reset (non-null → non-null transitions only)", () => {

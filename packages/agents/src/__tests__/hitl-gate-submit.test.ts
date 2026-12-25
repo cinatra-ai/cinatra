@@ -275,7 +275,6 @@ describe("liftRendererApprovalNote", () => {
     expect(liftRendererApprovalNote(DECLARED_SETUP, { accountScope: "all" }, NOW)).toEqual({ approvalNote: none });
     // A form with fields of the three once-named names gets the same.
     const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
-    // red-first-expect: to deeply equal { approvalNote: '{}' }
     expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toEqual({ approvalNote: "{}" });
     // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
     expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();

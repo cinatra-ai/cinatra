@@ -114,7 +114,7 @@ const SETUP_OBJECT_ASKING = {
  *  card must not mount where there is no session to reach it with. */
 const COOKIE_BOUND_ASKING = {
   ...ASKING,
-  gate: { ...ASKING.gate, xRenderer: "@example/pack-agent:own-session" },
+  gate: { ...ASKING.gate, xRenderer: "@cinatra-ai/email-outreach-agent:list-picker" },
 };
 
 /** The four hosts the parity ratchet records for this kind. */

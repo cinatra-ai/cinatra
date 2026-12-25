@@ -621,6 +621,8 @@ describe("the server never turns a missing answer into an approval", () => {
     expect(sentText()).toBe(MARKER);
   });
 
+  // The call names no renderer: the code before cinatra#5291 read one for the list step.
+  // red-first-expect: Cannot read properties of undefined (reading 'endsWith')
   it("files join the answer, and never the approval marker in its place", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,

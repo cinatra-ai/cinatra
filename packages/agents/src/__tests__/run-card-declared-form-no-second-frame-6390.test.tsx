@@ -151,7 +151,7 @@ describe("§V.1 — the run card's declared fields sit in its detail region with
     const view = render(
       <GateSurfaceMount
         surface={{ kind: "choice", frames }}
-        gate={{ reviewTaskId: "step-6390", xRenderer: "made-up:rows", fieldName: null }}
+        gate={{ reviewTaskId: "step-6390", xRenderer: "made-up:list-picker", fieldName: null }}
         submitting={false}
         onSend={vi.fn()}
       />,
