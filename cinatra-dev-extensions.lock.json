@@ -235,7 +235,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "87d107a8605e43098b94561b2e6893b5907f9239"
+      "resolvedSha": "6e95539e11ab247da68ca09a135369a369910f73"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
@@ -270,7 +270,7 @@
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "cae412fdf6a7414d3b4342a462ec2ec78cb6dcf9"
+      "resolvedSha": "b570a95afdbf41aad9db167d5921c1c88616cdd1"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",
@@ -285,7 +285,7 @@
     {
       "packageName": "@cinatra-ai/list-curator-agent",
       "repo": "cinatra-ai/list-curator-agent",
-      "resolvedSha": "ac1606ed8f8335662b750f10d4b0ee70f96ef299"
+      "resolvedSha": "8bde4675159c848c5e046e87868f8686466b69e7"
     },
     {
       "packageName": "@cinatra-ai/marketing-icp-artifact",

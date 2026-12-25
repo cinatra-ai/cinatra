@@ -32,7 +32,7 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "cae412fdf6a7414d3b4342a462ec2ec78cb6dcf9",
+      "b570a95afdbf41aad9db167d5921c1c88616cdd1",
     );
   });
 
