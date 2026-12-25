@@ -1511,11 +1511,10 @@ describe("/api/llm-bridge media-input branch: reads the adapter's own statement"
     }
   });
 
-  it("an adapter that is not available when the media road resolves it is refused with 503 before the fetch", async () => {
+  it("the media road reads the adapter the dispatch has found, not a second one", async () => {
     const acme = makeStatingAdapter("acme-media", { mimeTypes: ["audio/mpeg"] });
     mediaInputProviders.add("acme-media");
-    // The dispatch's availability probe sees the adapter; the media road's own
-    // resolution finds none.
+    // A second resolution would find none.
     let resolutions = 0;
     resolveProviderAdapterMock.mockImplementation(
       async (p: LlmProviderId): Promise<unknown> =>
@@ -1526,14 +1525,9 @@ describe("/api/llm-bridge media-input branch: reads the adapter's own statement"
     );
     try {
       const res = await POST(mediaReq("acme-media", "https://example.com/clip.mp3"));
-      expect(res.status).toBe(503);
-      expect(await res.json()).toEqual({
-        error: "preferred_provider_unavailable",
-        code: "PREFERRED-PROVIDER-UNAVAILABLE",
-        requestedProvider: "acme-media",
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-      expect(acme.uploadFile).not.toHaveBeenCalled();
+      expect(res.status).toBe(200);
+      expect(resolutions).toBe(1);
+      expect(acme.uploadFile).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
     }

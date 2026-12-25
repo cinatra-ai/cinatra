@@ -67,6 +67,7 @@ vi.mock("@cinatra-ai/agents", async () => {
 let latest: Record<string, string | null>;
 let instanceDefault: string;
 const generate = vi.fn(async (_input: { model?: string }) => ({ text: "ok" }));
+const generateFromMediaFile = vi.fn(async (_input: { model?: string }) => ({ text: "ok" }));
 
 async function call(body: Record<string, unknown> = {}, token: string | null = "run-token") {
   const { POST } = await import("../route");
@@ -106,7 +107,14 @@ beforeEach(() => {
   instanceDefault = "one";
   llm.resolveAdapter.mockImplementation(async (provider: string) =>
     latest[provider]
-      ? { provider, defaultModel: latest[provider], generate, mediaInput: { mimeTypes: [], urlHosts: ["video.example"] } }
+      ? {
+          provider,
+          defaultModel: latest[provider],
+          generate,
+          uploadFile: async () => ({ id: "file-1" }),
+          generateFromMediaFile,
+          mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["video.example"] },
+        }
       : null,
   );
   llm.resolveRuntime.mockImplementation(async (input?: { preferredProviders?: string[] }) => {
@@ -283,18 +291,104 @@ describe("the provider of a run (cinatra#6978)", () => {
     expect(answer.body).toMatchObject({ code: "CAPABILITY_UNSATISFIABLE", effectiveProvider: "one" });
   });
 
-  it("is the one of the first of two calls at once that find different defaults", async () => {
+  it("is all a call needs: the instance's default may be gone", async () => {
+    await call({ cinatra_llm: { preferredProvider: "two" } });
+    latest.one = null;
+    for (const token of ["run-token", null]) {
+      expect((await call({ cinatra_llm: { preferredProvider: "two" } }, token)).status).toBe(200);
+      expect(sent().provider).toBe("two");
+    }
+    expect(llm.resolveRuntime).not.toHaveBeenCalled();
+  });
+
+  it("is looked for once: a call that finds none reaches no model", async () => {
+    llm.resolveRuntime.mockResolvedValueOnce(null);
+    expect((await call()).body).toMatchObject({ code: "NO_LLM_PROVIDER" });
+    expect(llm.resolveRuntime).toHaveBeenCalledTimes(1);
+    expect(llm.runTask).not.toHaveBeenCalled();
+  });
+
+  /** Answers the first two lookups only when both have been made, with the two given answers. */
+  function atOnce<T>(answers: [T, T]) {
     let open!: () => void;
     const both = new Promise<void>((resolve) => (open = resolve));
-    const defaults = ["one", "two"];
-    llm.resolveRuntime.mockImplementation(async () => {
-      const provider = defaults.shift()!;
-      if (defaults.length === 0) open();
+    let asked = 0;
+    return async () => {
+      const answer = answers[asked++]!;
+      if (asked === 2) open();
       await both;
-      return { provider, model: latest[provider] };
-    });
-    await Promise.all([call(), call()]);
-    const runtimes = llm.runTask.mock.calls.map(([input]) => [(input as { runtime: Runtime }).runtime.provider, input.model]);
-    expect(runtimes[0]).toEqual(runtimes[1]);
+      return answer;
+    };
+  }
+
+  it("is one for two calls at once that find different defaults, and both reach its model", async () => {
+    const find = atOnce<Runtime>([
+      { provider: "one", model: "big-1" },
+      { provider: "two", model: "other-1" },
+    ]);
+    llm.resolveRuntime.mockImplementation(find);
+    const answers = await Promise.all([call(), call()]);
+    expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+    const used = llm.runTask.mock.calls.map(([input]) => [(input as { runtime: Runtime }).runtime.provider, input.model]);
+    expect(used).toHaveLength(2);
+    expect(used[0]).toEqual(used[1]);
+    expect(["one big-1", "two other-1"]).toContain(used[0]!.join(" "));
+  });
+
+  it.each([
+    ["address", "https://video.example/a", generate],
+    ["file", "https://files.example/a", generateFromMediaFile],
+  ])("is one for two media calls at once, by %s, of which one does not find the first provider", async (_road, url, model) => {
+    const fetched = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("x", { headers: { "content-type": "audio/mpeg" } }));
+    const adapterOf = llm.resolveAdapter.getMockImplementation()!;
+    const two = await adapterOf("two");
+    const find = atOnce([null, two]);
+    let lookups = 0;
+    llm.resolveAdapter.mockImplementation((provider: string) =>
+      provider === "two" && lookups++ < 2 ? find() : adapterOf(provider),
+    );
+    const step = { cinatra_llm: { capabilityRequired: "media_input" }, media: { url, kind: "url" } };
+    const answers = await Promise.all([call(step), call(step)]);
+    fetched.mockRestore();
+    expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+    const models = model.mock.calls.map(([input]) => input.model);
+    expect(models).toHaveLength(2);
+    expect(models[0]).toBe(models[1]);
+    expect(["other-1", "third-1"]).toContain(models[0]);
+  });
+});
+
+describe("a call that is refused before it reaches a model (cinatra#6978)", () => {
+  it.each([
+    ["a media address that is not allowed", { ...media(), media: { url: "http://127.0.0.1/a", kind: "url" } }, 400],
+    ["a user envelope that cannot be read", { cinatra_llm: { preferredProvider: "two" }, user_envelope: true }, 400],
+  ])("decides nothing for its run: %s", async (_case, refused, status) => {
+    expect((await call(refused)).status).toBe(status);
+    expect([generate.mock.calls.length, llm.runTask.mock.calls.length]).toEqual([0, 0]);
+    latest.two = "other-2";
+    await call({ cinatra_llm: { preferredProvider: "two" } });
+    expect(sent()).toEqual({ provider: "two", model: "other-2" });
+  });
+
+  it("decides nothing for its run: a media file of a type the provider does not take", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch");
+    const step = { ...media(), media: { url: "https://files.example/a", kind: "url" } };
+    try {
+      fetched.mockResolvedValueOnce(new Response("x", { headers: { "content-type": "text/plain" } }));
+      expect((await call(step)).body.code).toBe("MEDIA-MIME-UNSUPPORTED");
+      expect(generateFromMediaFile).not.toHaveBeenCalled();
+      latest.two = "other-2";
+      fetched.mockResolvedValueOnce(new Response("x", { headers: { "content-type": "audio/mpeg" } }));
+      expect((await call(step)).status).toBe(200);
+      expect(generateFromMediaFile.mock.calls.map(([input]) => input.model)).toEqual(["other-2"]);
+    } finally {
+      fetched.mockRestore();
+    }
+    // The file call has decided for the run.
+    latest.two = "other-3";
+    await call({ cinatra_llm: { preferredProvider: "two" } });
+    expect(sent()).toEqual({ provider: "two", model: "other-2" });
   });
 });

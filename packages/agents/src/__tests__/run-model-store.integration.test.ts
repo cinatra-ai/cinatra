@@ -58,34 +58,40 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#6978: what a run keeps", () => {
-  it("is the first value under each key, for this run only", async () => {
+  it("is the first provider of each request and the first model of each provider, for this run only", async () => {
     const id = await run();
     expect(await store.readRunModels(id)).toEqual({ providers: {}, models: {} });
-    expect(await store.keepForRun(id, { providers: { "/": "one" } })).toEqual({ providers: { "/": "one" }, models: {} });
-    await store.keepForRun(id, { providers: { "/": "two" } });
-    await store.keepForRun(id, { providers: { "two/": "two" } });
-    await store.keepForRun(id, { models: { one: "big-1" } });
-    const kept = { providers: { "/": "one", "two/": "two" }, models: { one: "big-1" } };
-    expect(await store.keepForRun(id, { models: { one: "big-2" } })).toEqual(kept);
-    expect(await store.readRunModels(id)).toEqual(kept);
-    expect((await store.keepForRun(await run(), { models: { one: "big-2" } })).models).toEqual({ one: "big-2" });
+    const first = { provider: "one", model: "big-1" };
+    expect(await store.keepForRun(id, "/", first)).toEqual(first);
+    // The default is a newer model, then another provider, whose model the run never used.
+    expect(await store.keepForRun(id, "/", { provider: "one", model: "big-2" })).toEqual(first);
+    expect(await store.keepForRun(id, "/", { provider: "two", model: "other-1" })).toEqual(first);
+    // Another request leads to the same provider, and one to another provider.
+    expect(await store.keepForRun(id, "one/", { provider: "one", model: "big-2" })).toEqual(first);
+    const other = { provider: "two", model: "other-2" };
+    expect(await store.keepForRun(id, "/native_mcp", other)).toEqual(other);
+    expect(await store.readRunModels(id)).toEqual({
+      providers: { "/": "one", "one/": "one", "/native_mcp": "two" },
+      models: { one: "big-1", two: "other-2" },
+    });
+    const later = { provider: "one", model: "big-2" };
+    expect(await store.keepForRun(await run(), "/", later)).toEqual(later);
   });
 
-  it("is one value per key for calls that arrive at once, and none of them is lost", async () => {
+  it("is one choice for calls that arrive at once, and no choice is lost", async () => {
     // A lock on the table keeps every insert waiting until all calls have been sent.
     const id = await run();
     const gate = new Client({ connectionString: DB_URL });
     await gate.connect();
     await gate.query("BEGIN");
     await gate.query(`LOCK TABLE ${T("agent_run_models")} IN SHARE MODE`);
-    // A default request and one that names the provider, each with another default model, and another provider beside them.
+    // Default requests that find different defaults, and requests that name a provider, each with another model.
     const calls = [
-      store.keepForRun(id, { providers: { "/": "one" } }),
-      store.keepForRun(id, { providers: { "one/": "one" } }),
-      store.keepForRun(id, { models: { one: "big-1" } }),
-      store.keepForRun(id, { models: { one: "big-2" } }),
-      store.keepForRun(id, { models: { one: "big-3" } }),
-      store.keepForRun(id, { models: { two: "other-1" } }),
+      store.keepForRun(id, "/", { provider: "one", model: "big-1" }),
+      store.keepForRun(id, "/", { provider: "two", model: "other-1" }),
+      store.keepForRun(id, "/", { provider: "one", model: "big-2" }),
+      store.keepForRun(id, "one/", { provider: "one", model: "big-3" }),
+      store.keepForRun(id, "two/", { provider: "two", model: "other-2" }),
     ];
     for (let waiting = 0; waiting < calls.length; ) {
       const { rows } = await gate.query(
@@ -96,17 +102,18 @@ describe.skipIf(!HAS_DB)("cinatra#6978: what a run keeps", () => {
     await gate.query("COMMIT");
     await gate.end();
     const answers = await Promise.all(calls);
-    const model = answers[2]!.models.one;
-    expect(answers.slice(2, 5).map((answer) => answer.models.one)).toEqual([model, model, model]);
-    expect(await store.readRunModels(id)).toEqual({
-      providers: { "/": "one", "one/": "one" },
-      models: { one: model, two: "other-1" },
-    });
+    const kept = await store.readRunModels(id);
+    expect(Object.keys(kept.providers).sort()).toEqual(["/", "one/", "two/"]);
+    const keptFor = (request: string) => {
+      const provider = kept.providers[request]!;
+      return { provider, model: kept.models[provider] };
+    };
+    expect(answers).toEqual(["/", "/", "/", "one/", "two/"].map(keptFor));
   });
 
   it("goes with its run", async () => {
     const id = await run();
-    await store.keepForRun(id, { models: { one: "big-1" } });
+    await store.keepForRun(id, "/", { provider: "one", model: "big-1" });
     await query(`DELETE FROM ${T("agent_runs")} WHERE id = $1`, [id]);
     expect((await query(`SELECT 1 FROM ${T("agent_run_models")} WHERE run_id = $1`, [id])).rows).toEqual([]);
   });

@@ -17,20 +17,28 @@ export async function readRunModels(runId: string): Promise<RunModels> {
 }
 
 /**
- * Add `first` to what the run keeps and answer all of it; a value the run already keeps stays. One statement: of two calls
- * at once the second waits for the row of the first and merges into it.
+ * Keep `choice` for `request` unless the run already keeps a provider for it, and the choice's model unless the run
+ * already keeps one for that provider. Answers what the run keeps for the request. One statement: of two calls at once
+ * the second waits for the row of the first. When the first one chose another provider, nothing of the second is kept.
  */
-export async function keepForRun(runId: string, first: Partial<RunModels>): Promise<RunModels> {
+export async function keepForRun(
+  runId: string,
+  request: string,
+  choice: { provider: string; model: string },
+): Promise<{ provider: string; model: string }> {
+  const { providers, models } = agentRunModels;
   const [row] = await db
     .insert(agentRunModels)
-    .values({ runId, ...first })
+    .values({ runId, providers: { [request]: choice.provider }, models: { [choice.provider]: choice.model } })
     .onConflictDoUpdate({
       target: agentRunModels.runId,
       set: {
-        providers: sql`excluded.providers || ${agentRunModels.providers}`,
-        models: sql`excluded.models || ${agentRunModels.models}`,
+        providers: sql`excluded.providers || ${providers}`,
+        models: sql`CASE WHEN COALESCE(${providers} ->> ${request}::text, ${choice.provider}::text) = ${choice.provider}::text
+          THEN excluded.models || ${models} ELSE ${models} END`,
       },
     })
-    .returning({ providers: agentRunModels.providers, models: agentRunModels.models });
-  return row!;
+    .returning({ providers, models });
+  const provider = row!.providers[request]!;
+  return { provider, model: row!.models[provider]! };
 }

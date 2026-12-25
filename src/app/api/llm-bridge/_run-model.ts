@@ -1,5 +1,6 @@
 import { keepForRun, readRunModels } from "@cinatra-ai/agents/run-model-store";
 import type { LlmProvider, OasCinatraLlm } from "@cinatra-ai/agents";
+import type { ResolvedLlmRuntime } from "@cinatra-ai/llm";
 import { resolveCinatraLlmDispatch, type CinatraLlmDispatchOutcome } from "./_llm-dispatch";
 
 export const RUN_MODEL_WITHDRAWN = "RUN_MODEL_WITHDRAWN";
@@ -7,60 +8,68 @@ export const RUN_MODEL_WITHDRAWN = "RUN_MODEL_WITHDRAWN";
 /** The provider and model a run keeps for a call. */
 export type RunModel = { provider: LlmProvider; model: string };
 
+/** Another call of the run has decided the same request for another provider since this one was resolved. */
+export const DECIDED_BY_ANOTHER_CALL = "decided-by-another-call";
+
+type CallModel = {
+  kind: "resolved";
+  dispatch: Exclude<CinatraLlmDispatchOutcome, { kind: "error" }>;
+  /** What the call runs on; null when no provider answers it. */
+  runtime: ResolvedLlmRuntime | null;
+  /**
+   * Makes the choice the run's own and answers what the run keeps, or null for a call that keeps nothing. To be called
+   * directly before the provider is, when nothing can refuse the call any more.
+   */
+  keep: () => Promise<RunModel | null | typeof DECIDED_BY_ANOTHER_CALL>;
+};
+
 /**
- * The dispatch of a call that names no model, with the provider and model its run keeps (cinatra#6978). The text road
- * and the media road both take their model from here.
+ * The one place that decides the provider and model of a call, on the text road and on the media road (cinatra#6978).
  *
- * What a call asks for, a provider or the instance's default and a capability, is resolved once per run. From then on
- * the run asks for exactly that provider, and also for every provider it already uses: when it is not connected, the
- * answer is an error and never another provider. A provider has one model per run.
- *
- * `kept` is null when there is nothing to keep: the dispatch is an error, or no real provider answers.
+ * What a call of a run asks for, a provider or the instance's default and a capability, is resolved once per run. From
+ * then on the run asks for exactly that provider, and also for every provider it already uses: when it is not connected,
+ * the answer is an error and never another provider. A provider has one model per run.
  */
-export async function dispatchForRun(
-  runId: string,
-  cinatraLlm: OasCinatraLlm,
-  ports: {
-    /** The provider's default model right now, or null when it is not connected. */
-    defaultModelOf: (provider: LlmProvider) => Promise<string | null>;
-    /** The provider the instance's default resolves to, or null. */
-    instanceDefault: () => Promise<LlmProvider | null>;
-  },
-): Promise<{ dispatch: CinatraLlmDispatchOutcome; kept: RunModel | null }> {
-  const { defaultModelOf, instanceDefault } = ports;
+export async function resolveCallModel(input: {
+  /** The run whose choices count for this call; null for a call without a run or with a model of its own. */
+  runId: string | null;
+  cinatraLlm: OasCinatraLlm;
+  /** The provider's adapter, or null when it is not connected. */
+  adapterOf: (provider: LlmProvider) => Promise<{ readonly defaultModel: string } | null>;
+  instanceDefault: () => Promise<ResolvedLlmRuntime | null>;
+}): Promise<CallModel | Extract<CinatraLlmDispatchOutcome, { kind: "error" }>> {
+  const { runId, cinatraLlm, adapterOf, instanceDefault } = input;
   const named = cinatraLlm?.preferredProvider;
   const request = `${named ?? ""}/${cinatraLlm?.capabilityRequired ?? ""}`;
 
-  const before = await readRunModels(runId);
-  let provider = (before.providers[request] ?? (named && before.models[named] ? named : undefined)) as
+  const before = runId === null ? { providers: {}, models: {} } : await readRunModels(runId);
+  const decided = (before.providers[request] ?? (named && before.models[named] ? named : undefined)) as
     | LlmProvider
     | undefined;
-  if (!provider) {
-    const dispatch = await resolveCinatraLlmDispatch(
-      cinatraLlm,
-      async (candidate) => (await defaultModelOf(candidate)) !== null,
-    );
-    if (dispatch.kind === "error") return { dispatch, kept: null };
-    const first = dispatch.kind === "dispatch" ? dispatch.effectiveProvider : await instanceDefault();
-    if (!first) return { dispatch, kept: null };
-    provider = (await keepForRun(runId, { providers: { [request]: first } })).providers[request] as LlmProvider;
+  if (decided && !(await adapterOf(decided))) {
+    const body = {
+      error: `This run started with the LLM provider "${decided}", which is not available`,
+      code: "NO_LLM_PROVIDER",
+      provider: decided,
+    };
+    return { kind: "error", status: 503, body };
   }
 
-  const current = await defaultModelOf(provider);
-  if (current === null) {
-    const body = {
-      error: `This run started with the LLM provider "${provider}", which is not available`,
-      code: "NO_LLM_PROVIDER",
-      provider,
-    };
-    return { dispatch: { kind: "error", status: 503, body }, kept: null };
-  }
-  // The same decision as for the first call, with the kept provider as the only one there is.
-  const dispatch = await resolveCinatraLlmDispatch(cinatraLlm, async (candidate) => candidate === provider);
-  if (dispatch.kind === "error") return { dispatch, kept: null };
-  const model =
-    before.models[provider] ?? (await keepForRun(runId, { models: { [provider]: current } })).models[provider]!;
-  return { dispatch, kept: { provider, model } };
+  // A decided request takes the same way as at its first call, with its provider as the only one there is.
+  const dispatch = await resolveCinatraLlmDispatch(cinatraLlm, async (candidate) =>
+    decided ? candidate === decided : (await adapterOf(candidate)) !== null,
+  );
+  if (dispatch.kind === "error") return dispatch;
+  const provider = dispatch.kind === "dispatch" ? dispatch.effectiveProvider : decided;
+  const runtime = provider ? { provider, model: (await adapterOf(provider))!.defaultModel } : await instanceDefault();
+
+  const keep = async () => {
+    // The scripted test runtime is no provider.
+    if (runId === null || runtime === null || runtime.provider === "scripted") return null;
+    const kept = await keepForRun(runId, request, runtime);
+    return kept.provider === runtime.provider ? { provider: runtime.provider, model: kept.model } : DECIDED_BY_ANOTHER_CALL;
+  };
+  return { kind: "resolved", dispatch, runtime, keep };
 }
 
 /**

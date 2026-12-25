@@ -1,5 +1,5 @@
-// The run-model store of the root suite, which has no database (cinatra#6978): the first value under a key stays, as in
-// packages/agents/src/run-model-store.ts. Every decision is made above the store, in src/app/api/llm-bridge/_run-model.ts.
+// The run-model store of the root suite, which has no database (cinatra#6978): the first choice stays, as in
+// packages/agents/src/run-model-store.ts, whose own test runs on a real one.
 type RunModels = { providers: Record<string, string>; models: Record<string, string> };
 
 const rows = new Map<string, RunModels>();
@@ -9,8 +9,10 @@ export async function readRunModels(runId: string): Promise<RunModels> {
   return rowOf(runId);
 }
 
-export async function keepForRun(runId: string, first: Partial<RunModels>): Promise<RunModels> {
-  const kept = rowOf(runId);
-  rows.set(runId, { providers: { ...first.providers, ...kept.providers }, models: { ...first.models, ...kept.models } });
-  return rowOf(runId);
+export async function keepForRun(runId: string, request: string, choice: { provider: string; model: string }) {
+  const row = rowOf(runId);
+  const provider = (row.providers[request] ??= choice.provider);
+  if (provider === choice.provider) row.models[provider] ??= choice.model;
+  rows.set(runId, row);
+  return { provider, model: row.models[provider]! };
 }
