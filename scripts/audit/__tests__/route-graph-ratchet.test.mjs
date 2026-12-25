@@ -17,6 +17,7 @@ import {
 } from "../route-graph-ratchet.mjs";
 // Imported as a namespace so a missing export fails only the case that reads it.
 import * as gate from "../route-graph-ratchet.mjs";
+import { resolveFloorBase } from "../lib/floor-base-guard.mjs";
 import { FIXED_ROUTES, analyzeRoute } from "../../route-graph.mjs";
 // Imported as a namespace for the same reason.
 import * as routeGraph from "../../route-graph.mjs";
@@ -348,17 +349,14 @@ test("the ratchet measures the core count and reports what it leaves out", () =>
 
 // The base the committed baseline is checked against: the gate's own base when
 // it is set, else the commit a merge queue group is built on, else the pull
-// request's base branch, else main. A group must not read main: main can move
-// while the group runs, and the group would be judged against a commit it does
-// not contain. Fails closed when the base does not resolve.
+// request's base branch (the shared resolver of the floor guard), else main. A
+// group must not read main: main can move while the group runs, and the group
+// would be judged against a commit it does not contain. Fails closed when the
+// base does not resolve.
 function baselineBaseRef(env) {
-  if (env.ROUTE_GRAPH_RATCHET_BASE) return env.ROUTE_GRAPH_RATCHET_BASE;
-  if (env.GITHUB_EVENT_NAME === "merge_group") {
-    const base = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")).merge_group?.base_sha;
-    assert.match(base ?? "", /^[0-9a-f]{40}$/, "the merge group names no base commit");
-    return base;
-  }
-  return `origin/${env.GITHUB_BASE_REF || "main"}`;
+  const where = resolveFloorBase("ROUTE_GRAPH_RATCHET_BASE", env);
+  assert.notEqual(where.kind, "invalid", where.reason);
+  return where.kind === "ref" ? where.ref : "origin/main";
 }
 
 test("the baseline's base is the group's own base on a merge group, never main", () => {
@@ -372,6 +370,7 @@ test("the baseline's base is the group's own base on a merge group, never main",
     assert.equal(baselineBaseRef({ ...group, ROUTE_GRAPH_RATCHET_BASE: "abc" }), "abc");
     writeFileSync(event, JSON.stringify({ merge_group: {} }));
     assert.throws(() => baselineBaseRef(group), /names no base commit/);
+    assert.throws(() => baselineBaseRef({ GITHUB_EVENT_NAME: "merge_group" }), /cannot be read/);
     assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "release/1" }), "origin/release/1");
     assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "push" }), "origin/main");
   } finally {

@@ -147,9 +147,11 @@ The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the oth
 It finds the base in this order:
 
 1. `CORE_OUTSIDE_SYSTEM_BASE`;
-2. else the pull request's base branch. If the checkout does not have it, the guard fetches
-   it one commit deep;
-3. else (a push, a merge group or a local run) there is no base, and nothing is compared.
+2. else, on a merge group, the commit the group is built on, from the event file;
+3. else the pull request's base branch;
+4. else (a push or a local run) there is no base, and nothing is compared.
+
+If the checkout does not have the base of 2 or 3, the guard fetches it one commit deep.
 
 Special cases:
 

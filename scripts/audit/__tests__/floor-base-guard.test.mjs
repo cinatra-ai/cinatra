@@ -1,7 +1,7 @@
 // Tests for the shared floor base guard (cinatra#3832): a gate's committed
 // floor is compared with the copy on the base branch, failing closed.
 //
-// red-first-expect: readBaseFloor) is not a function
+// red-first-expect: expected { kind: 'none' } to deeply equal { kind: 'ref',
 //
 // Every comparison runs against a real git fixture (a base commit published as
 // origin/main and a head commit on top), never against a mocked git.
@@ -74,6 +74,24 @@ const compare = (root, headCounts, env, envVar = "DEMO_FLOOR_BASE") =>
     env,
   });
 
+const GROUP_BASE = "0123456789abcdef0123456789abcdef01234567";
+
+/** An event file as the platform writes one; a string is written as it stands. */
+function eventFile(event) {
+  const dir = mkdtempSync(join(tmpdir(), "floor-base-event-"));
+  fixtures.push({ cleanup: () => rmSync(dir, { recursive: true, force: true }) });
+  const file = join(dir, "event.json");
+  writeFileSync(file, typeof event === "string" ? event : JSON.stringify(event));
+  return file;
+}
+
+/** A merge queue group's run built on the commit `sha`: no base branch, only the event names the base. */
+const groupRun = (sha) => ({
+  GITHUB_EVENT_NAME: "merge_group",
+  GITHUB_BASE_REF: "",
+  GITHUB_EVENT_PATH: eventFile({ merge_group: { base_sha: sha, base_ref: "refs/heads/main" } }),
+});
+
 describe("resolveFloorBase — where the base comes from", () => {
   it("takes the gate's own variable first, then the pull request's base branch read as the remote branch", () => {
     expect(resolveFloorBase("DEMO_FLOOR_BASE", { DEMO_FLOOR_BASE: "abc123", GITHUB_BASE_REF: "main" })).toEqual({
@@ -93,7 +111,44 @@ describe("resolveFloorBase — where the base comes from", () => {
   it("is no base on a run that is no pull request", () => {
     expect(resolveFloorBase("DEMO_FLOOR_BASE", {})).toEqual({ kind: "none" });
     expect(resolveFloorBase("DEMO_FLOOR_BASE", { GITHUB_EVENT_NAME: "push" })).toEqual({ kind: "none" });
-    expect(resolveFloorBase(undefined, { GITHUB_EVENT_NAME: "merge_group" })).toEqual({ kind: "none" });
+    // An event file is read on a merge group's run only.
+    const event = eventFile({ merge_group: { base_sha: GROUP_BASE } });
+    expect(resolveFloorBase("DEMO_FLOOR_BASE", { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event })).toEqual({ kind: "none" });
+    expect(resolveFloorBase("DEMO_FLOOR_BASE", { ...PULL_REQUEST_RUN, GITHUB_EVENT_PATH: event })).toEqual({
+      kind: "ref",
+      ref: "origin/main",
+      source: "GITHUB_BASE_REF",
+    });
+  });
+
+  it("on a merge group is the commit the group is built on, read from the event file; the gate's own variable still wins", () => {
+    const group = groupRun(GROUP_BASE);
+    const base = { kind: "ref", ref: GROUP_BASE, source: "merge_group.base_sha" };
+    expect(resolveFloorBase("DEMO_FLOOR_BASE", group)).toEqual(base);
+    expect(resolveFloorBase("DEMO_FLOOR_BASE", { ...group, DEMO_FLOOR_BASE: "" })).toEqual(base);
+    expect(resolveFloorBase(undefined, group)).toEqual(base);
+    expect(resolveFloorBase("DEMO_FLOOR_BASE", { ...group, DEMO_FLOOR_BASE: "abc123" })).toEqual({
+      kind: "ref",
+      ref: "abc123",
+      source: "DEMO_FLOOR_BASE",
+    });
+  });
+
+  it("fails closed on a merge group without a readable event file", () => {
+    const group = { GITHUB_EVENT_NAME: "merge_group" };
+    for (const env of [group, { ...group, GITHUB_EVENT_PATH: "" }, { ...group, GITHUB_EVENT_PATH: join(tmpdir(), "no-such-event.json") }, { ...group, GITHUB_EVENT_PATH: eventFile("not json") }]) {
+      const r = resolveFloorBase("DEMO_FLOOR_BASE", env);
+      expect(r.kind).toBe("invalid");
+      expect(r.reason).toMatch(/merge queue group's .* its event file \(GITHUB_EVENT_PATH\) cannot be read as JSON/);
+    }
+  });
+
+  it("fails closed on a merge group whose base is not 40 hex digits", () => {
+    for (const event of [null, {}, { merge_group: {} }, ...["main", "--output=x", GROUP_BASE.slice(1), `${GROUP_BASE}0`, `${GROUP_BASE}\n`, 7].map((base_sha) => ({ merge_group: { base_sha } }))]) {
+      const r = resolveFloorBase("DEMO_FLOOR_BASE", { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: eventFile(event) });
+      expect(r.kind, JSON.stringify(event)).toBe("invalid");
+      expect(r.reason).toMatch(/names no base commit \(merge_group\.base_sha is missing or not 40 hex digits\)/);
+    }
   });
 
   it("fails closed on a flag-like or malformed reference, and on a pull request's run without a base branch", () => {
@@ -108,6 +163,18 @@ describe("resolveFloorBase — where the base comes from", () => {
 });
 
 describe("compareFloorWithBase — against a git fixture", () => {
+  it("a merge group is compared with the commit it is built on, not with a main that moved", () => {
+    const root = repo({ a: 2 }, { a: 3 });
+    const group = groupRun(fixtureGit(root, ["rev-parse", "HEAD~1"]).trim());
+    // Main moves to a copy that already holds the raised floor.
+    fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    const grew = compare(root, { a: 3 }, group);
+    expect(grew).toMatchObject({ ok: false, status: "grew", growth: ["a (2 -> 3)"] });
+    expect(grew.lines).toHaveLength(2);
+    expect(compare(root, { a: 2 }, group)).toMatchObject({ ok: true, status: "held" });
+    expect(compare(root, { a: 2 }, { GITHUB_EVENT_NAME: "merge_group" })).toMatchObject({ ok: false, status: "unreadable" });
+  });
+
   it("a raised floor FAILS: a raised count and a new key are growth", () => {
     const head = { a: 3, b: 1 };
     const root = repo({ a: 2 }, head);
@@ -267,6 +334,31 @@ describe("the base fetched in a checkout of one commit", () => {
     expect(fixtureGit(f.root, ["for-each-ref", "--format=%(refname)", FETCHED_REF_PREFIX]).trim()).toBe(
       `${FETCHED_REF_PREFIX}main`,
     );
+  });
+
+  it("fetches the base commit of a merge group by its object name, writes no reference, and judges the floor", () => {
+    const f = checkout({ a: 2 }, { a: 3 });
+    const sha = fixtureGit(f.bare, ["rev-parse", "main"]).trim();
+    const group = groupRun(sha);
+    const allRefs = () => fixtureGit(f.root, ["for-each-ref", "--format=%(refname)"]);
+    const before = allRefs();
+    const off = compare(f.root, { a: 1 }, { ...group, [FETCH_SWITCH_VAR]: "0" });
+    expect(off).toMatchObject({ ok: false, status: "unreadable" });
+    expect(off.lines[0]).toMatch(/fetching the base is switched off/);
+    const { result: grew, calls } = withGitSpy(() => compare(f.root, { a: 3 }, group));
+    expect(grew).toMatchObject({ ok: false, status: "grew", growth: ["a (2 -> 3)"], fetched: { remote: "origin", commit: sha } });
+    expect(fetchCalls(calls)).toHaveLength(1);
+    expect(fetchCalls(calls)[0]).toMatch(new RegExp(` fetch --depth=1 --no-tags --no-write-fetch-head --quiet origin ${sha}$`));
+    expect(compare(f.root, { a: 1 }, group)).toMatchObject({ ok: true, status: "held" });
+    expect(allRefs()).toBe(before);
+  });
+
+  it("a merge group's base commit that the remote does not hold FAILS the gate with its reason", () => {
+    const f = checkout({ a: 2 }, { a: 1 });
+    const { result: r, calls } = withGitSpy(() => compare(f.root, { a: 1 }, groupRun(GROUP_BASE)));
+    expect(r).toMatchObject({ ok: false, status: "unreadable" });
+    expect(r.lines[0]).toMatch(new RegExp(`the base "${GROUP_BASE}" did not resolve .*fetching the commit ${GROUP_BASE} from the remote "origin" failed after 2 attempts`));
+    expect(fetchCalls(calls)).toHaveLength(FETCH_ATTEMPTS);
   });
 
   it("a lowered floor PASSES after the fetch", () => {
