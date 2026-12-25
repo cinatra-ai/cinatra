@@ -24,6 +24,8 @@ import path from "node:path";
 import { RUN_ELIGIBILITY_AGENT, RUN_ELIGIBILITY_CONNECTOR, RUN_ELIGIBILITY_MISSING } from "../../../../src/app/design-fixtures/conformance/agent-run-eligibility-fixture-data";
 import { HYDRATION_TIMEOUT_MS } from "../../config/hydration";
 import { TOAST_DRIVER } from "./toast-driver";
+import { THEME_PACK_COOKIE } from "../../../../src/lib/mode";
+import { createSurfaceMemory, surfaceKey, surfaceSkipReason } from "../../config/design-absent-surfaces";
 import { recurrenceSelectorsDriver } from "./scheduling-recurrence-driver";
 import { AGENT_ASSIGNMENT_SKILLS_DRIVER } from "./scope-assignment-skills-driver";
 import {
@@ -279,6 +281,12 @@ type StateAssert = (page: Page, root: Locator) => Promise<void>;
 export type SurfaceDriver = {
   /** Route the surface is mounted on for acceptance. */
   path: string;
+  /**
+   * Set by `awaitingMount`: true once this worker found the surface absent on
+   * two fresh loads, so the caller need not load `path` again. The guard inside
+   * every assertion still skips the test, with the same reason.
+   */
+  knownAbsent?: (page: Page) => Promise<boolean>;
   root: (page: Page) => Locator;
   present: (page: Page, root: Locator) => Promise<void>;
   /**
@@ -459,6 +467,17 @@ function cardDriver(fixture: ConformanceCardFixture): SurfaceDriver {
         const compat = root.locator('[data-slot="extension-card-compat"]');
         await expect(compat).toHaveAttribute("data-compat-state", "incompatible");
         await expect(compat).toContainText("Incompatible");
+      };
+      break;
+    case "extension-listing-card-no-logo":
+      // §I.2 (cinatra#4517): the logo tile stays and shows the first letter of
+      // the name; no picture and no kind glyph stands in for the logo. The type
+      // is read by marketplace-card-declared-logo.spec.ts, in both themes.
+      driver.present = async (_page, root) => {
+        await expect(root.locator('[data-testid="extension-listing-card"]')).toBeVisible();
+        const tile = root.locator('[data-slot="extension-card-icon"]');
+        await expect(tile).toHaveText("P");
+        await expect(tile.locator("svg, img")).toHaveCount(0);
       };
       break;
   }
@@ -2658,6 +2677,9 @@ const HARNESS_ANCHOR_SURFACE_ID = "status-pills";
  */
 const AWAITING_MOUNT_SETTLE_MS = 5_000;
 
+/** What this worker has seen of the awaited surfaces (tests/e2e/config/design-absent-surfaces.ts). */
+const awaitedSurfaces = createSurfaceMemory();
+
 function awaitingMount(
   surfaceId: string,
   driver: SurfaceDriver,
@@ -2669,25 +2691,32 @@ function awaitingMount(
    */
   reason: string = AWAITING_PER_SCOPE_SURFACES,
 ): SurfaceDriver {
+  const keyOf = async (page: Page): Promise<string> => {
+    const cookies = await page.context().cookies();
+    const pack = cookies.find((cookie) => cookie.name === THEME_PACK_COOKIE)?.value ?? "";
+    return surfaceKey(pack, driver.path, surfaceId);
+  };
   const guard = async (page: Page): Promise<void> => {
-    await expect(
-      page.locator(`[data-surface-id="${HARNESS_ANCHOR_SURFACE_ID}"]`).first(),
-      `the conformance harness itself did not render — this is a real failure, never a surface whose mount has not landed yet`,
-    ).toBeAttached({ timeout: AWAITING_MOUNT_SETTLE_MS });
-
-    let mounted = true;
-    try {
-      await page
-        .locator(`[data-surface-id="${surfaceId}"]`)
-        .first()
-        .waitFor({ state: "attached", timeout: AWAITING_MOUNT_SETTLE_MS });
-    } catch {
-      mounted = false;
-    }
-    test.skip(!mounted, `${surfaceId}: ${reason}`);
+    const mounted = await awaitedSurfaces.lookFor(await keyOf(page), {
+      reload: async () => {
+        await page.goto(driver.path, { waitUntil: "domcontentloaded" });
+      },
+      anchor: () =>
+        expect(
+          page.locator(`[data-surface-id="${HARNESS_ANCHOR_SURFACE_ID}"]`).first(),
+          `the conformance harness itself did not render — this is a real failure, never a surface whose mount has not landed yet`,
+        ).toBeAttached({ timeout: AWAITING_MOUNT_SETTLE_MS }),
+      surface: () =>
+        page
+          .locator(`[data-surface-id="${surfaceId}"]`)
+          .first()
+          .waitFor({ state: "attached", timeout: AWAITING_MOUNT_SETTLE_MS }),
+    });
+    test.skip(!mounted, surfaceSkipReason(surfaceId, reason));
   };
   return {
     ...driver,
+    knownAbsent: async (page) => awaitedSurfaces.isAbsent(await keyOf(page)),
     present: async (page, root) => {
       await guard(page);
       await driver.present(page, root);
