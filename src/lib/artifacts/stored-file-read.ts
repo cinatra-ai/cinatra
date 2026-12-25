@@ -239,11 +239,9 @@ async function verifiedRunOfCall(): Promise<string | null> {
 
 /** The run's own read context: its package's admission, its organisation and its actor under its scope ceiling. */
 async function readContextOfRun(runId: string): Promise<ExtensionArtifactReadContext> {
-  const [{ readAgentRunById }, { resolveRunExtensionContext }, { buildActorContextFromRun }] = await Promise.all([
-    import("@cinatra-ai/agents/store"),
-    import("@/lib/extension-run-package"),
-    import("@/lib/authz/build-actor-context-from-run"),
-  ]);
+  const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+  const { resolveRunExtensionContext } = await import("@/lib/extension-run-package");
+  const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
   const run = await readAgentRunById(runId);
   const extension = run
     ? await resolveRunExtensionContext({ templateId: run.templateId, packageVersion: run.packageVersion ?? null })
