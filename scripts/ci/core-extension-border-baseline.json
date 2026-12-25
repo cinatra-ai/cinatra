@@ -128,11 +128,6 @@
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
-      "key": "src/app/campaigns/actions.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
-    },
-    {
-      "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/configuration/development/public-base-url-form.tsx::imports src/components/tailscale-logo.tsx (file tailscale-logo carries tailscale)",
       "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the logo of one vendor. cinatra#4519 removes it."
     },
@@ -3266,42 +3261,12 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/app/campaigns/actions.ts::export clearAnthropicConnectionAction carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/app/campaigns/actions.ts::export clearOpenAIConnectionAction carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/app/campaigns/actions.ts::export saveAnthropicConnectionAction carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/app/campaigns/actions.ts::export saveAnthropicPromptCachingAction carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/app/campaigns/actions.ts::export saveNangoConnectionAction carries nango",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/campaigns/actions.ts::export saveOpenAIConnectionAction carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/app/campaigns/actions.ts::export saveOpenAIPromptCachingAction carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/app/campaigns/actions.ts::export setAnthropicMcpModeAction carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
     },
     {
@@ -3713,11 +3678,6 @@
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/external-mcp-registry.ts::export EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY carries nango",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/logging.ts::export getAnthropicLoggingSettings carries anthropic",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5117 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",

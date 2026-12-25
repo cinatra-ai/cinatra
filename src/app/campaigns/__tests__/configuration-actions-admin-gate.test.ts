@@ -11,17 +11,15 @@
  * Two properties per action:
  *   1. a NON-ADMIN session is refused — the gate redirects (by throw), and
  *   2. the refusal happens BEFORE any effect: no writer runs, and not even the
- *      connector-surface resolution runs (the OpenAI/Anthropic wrappers throw a
- *      descriptive "connector not installed" error when they get that far, so
+ *      connector-surface resolution runs (the OpenAI wrapper throws a
+ *      descriptive "connector not installed" error when it gets that far, so
  *      seeing the REDIRECT instead is itself the ordering proof).
  *
  * The gates raised here were:
  *   - development logging save/clear + the email-safety save — no gate at all;
- *   - the OpenAI connection save/clear — connector `manage` authorization,
+ *   - the OpenAI connection save — connector `manage` authorization,
  *     raised to platform-admin because the surface is `/configuration/llm`;
- *   - the OpenAI prompt-caching save, the Anthropic connection save/clear and
- *     the default-image-provider save — the remaining ungated writers on the
- *     same surface, found by the sweep clause rather than by the named list.
+ *   - the default-image-provider save on the same surface.
  *
  * The module-wide completeness half — "no `/configuration` action was missed" —
  * is the action table in
@@ -52,7 +50,6 @@ const mocks = vi.hoisted(() => ({
   clearAllProviderLogEntries: vi.fn(),
   saveAnthropicLoggingSettings: vi.fn(),
   saveMcpLoggingSettings: vi.fn(),
-  updateOpenAIPromptCaching: vi.fn(),
   getLlmProviderSurface: vi.fn(() => null),
   requireLlmProviderSurface: vi.fn(() => {
     throw new Error("openai surface is not installed/active");
@@ -78,11 +75,6 @@ vi.mock("@/lib/logging", () => ({
 
 vi.mock("@/lib/mcp-logging", () => ({
   saveMcpLoggingSettings: mocks.saveMcpLoggingSettings,
-}));
-
-vi.mock("@/lib/openai-connection-store", () => ({
-  updateOpenAIPromptCaching: mocks.updateOpenAIPromptCaching,
-  readOpenAIConnection: vi.fn(() => null),
 }));
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
@@ -117,29 +109,9 @@ const SWEPT_ACTIONS: Array<{
     invoke: (a) => a.saveOpenAIConnectionAction(new FormData() as never),
   },
   {
-    name: "clearOpenAIConnectionAction",
-    surface: "/configuration/llm",
-    invoke: (a) => a.clearOpenAIConnectionAction(),
-  },
-  {
-    name: "saveOpenAIPromptCachingAction",
-    surface: "/configuration/llm",
-    invoke: (a) => a.saveOpenAIPromptCachingAction(new FormData() as never),
-  },
-  {
     name: "setDefaultImageProviderAction",
     surface: "/configuration/llm",
     invoke: (a) => a.setDefaultImageProviderAction(new FormData() as never),
-  },
-  {
-    name: "saveAnthropicConnectionAction",
-    surface: "/configuration/llm",
-    invoke: (a) => a.saveAnthropicConnectionAction(new FormData() as never),
-  },
-  {
-    name: "clearAnthropicConnectionAction",
-    surface: "/configuration/llm",
-    invoke: (a) => a.clearAnthropicConnectionAction(),
   },
 ];
 
@@ -157,6 +129,27 @@ describe("cinatra#2700 — the formerly session-only /configuration actions refu
     mocks.requireLlmProviderSurface.mockImplementation(() => {
       throw new Error("openai surface is not installed/active");
     });
+  });
+
+  it("exports exactly the expected actions because each can be called from outside and none should stay without a caller", async () => {
+    const actions = await loadActions();
+    expect(Object.keys(actions).sort()).toEqual([
+      "clearDevelopmentLogEntriesAction",
+      "createExternalMcpServerAction",
+      "deleteCampaignAction",
+      "deleteExternalMcpServerAction",
+      "disconnectTwentyConnectionAction",
+      "saveDevExtensionsSettingsAction",
+      "saveDevelopmentLoggingAction",
+      "saveEmailSystemDevelopmentSettingsAction",
+      "saveNangoConnectionAction",
+      "saveOpenAIConnectionAction",
+      "saveTwentyConnectionAction",
+      "saveWordPressInstanceAction",
+      "setDefaultImageProviderAction",
+      "setDefaultLlmProviderAction",
+      "setDefaultProvidersAction",
+    ]);
   });
 
   for (const action of SWEPT_ACTIONS) {
@@ -178,8 +171,7 @@ describe("cinatra#2700 — the formerly session-only /configuration actions refu
     expect(mocks.clearAllProviderLogEntries).not.toHaveBeenCalled();
     expect(mocks.saveAnthropicLoggingSettings).not.toHaveBeenCalled();
     expect(mocks.saveMcpLoggingSettings).not.toHaveBeenCalled();
-    expect(mocks.updateOpenAIPromptCaching).not.toHaveBeenCalled();
-    // The wrappers resolve their connector surface AFTER the gate: a non-admin
+    // The wrapper resolves its connector surface AFTER the gate: a non-admin
     // never reaches the "connector not installed" error, only the redirect.
     expect(mocks.requireLlmProviderSurface).not.toHaveBeenCalled();
   });
@@ -201,9 +193,9 @@ describe("cinatra#2700 — the formerly session-only /configuration actions refu
     // The OpenAI wrapper now gets far enough to resolve its connector surface
     // (and, with none registered in this suite, to fail loudly on that) —
     // proving the gate is the only thing that stopped the non-admin above.
-    await expect(actions.clearOpenAIConnectionAction()).rejects.toThrow(
-      /not installed\/active/,
-    );
+    await expect(
+      actions.saveOpenAIConnectionAction(new FormData() as never),
+    ).rejects.toThrow(/not installed\/active/);
     expect(mocks.requireLlmProviderSurface).toHaveBeenCalledWith("openai");
   });
 });

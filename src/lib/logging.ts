@@ -19,10 +19,9 @@ import {
 } from "@/lib/connector-client-providers";
 import {
   writeConnectorConfigToDatabase,
-  readAnthropicLoggingEnabledFromDatabase,
   ANTHROPIC_LOGGING_CONFIG_KEY,
 } from "@/lib/database";
-import { getLlmProviderSurface, listLlmProviderSurfaces } from "@/lib/llm-provider-surfaces";
+import { listLlmProviderSurfaces } from "@/lib/llm-provider-surfaces";
 
 // Host-owned log directories (static). Connector-owned directories (including
 // Anthropic's, now that its adapter+writer relocated into the anthropic
@@ -42,19 +41,6 @@ function allProviderLogDirectories(): string[] {
     resolveLinkedInConnectionClient()?.getLoggingSettings().directory,
   ].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
   return [...connectorDirs, ...vendorClientDirs, ...HOST_LOG_DIRECTORIES];
-}
-
-export function getAnthropicLoggingSettings() {
-  return {
-    // Read from the PERSISTED authority (#1715 D2) — the same store the
-    // connector-relocated adapter's log writer reads, so the UI display never
-    // diverges from what the writer actually honors.
-    enabled: readAnthropicLoggingEnabledFromDatabase(),
-    // The Anthropic log directory is connector-owned post-relocation (#1715):
-    // resolve it from the live surface. Absent connector ⇒ undefined (no
-    // writer, nothing to display).
-    directory: getLlmProviderSurface("anthropic")?.logDirectory,
-  };
 }
 
 export async function saveAnthropicLoggingSettings(enabled: boolean) {

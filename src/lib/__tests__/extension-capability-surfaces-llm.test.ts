@@ -8,13 +8,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-// cinatra#2700 (epic #2699): the campaign wrappers exercised in the last
-// describe block now open with the PLATFORM-ADMIN gate (`/configuration/llm` is
-// admin-only, and a server action never passes through the segment layout).
-// This suite is about CAPABILITY RESOLUTION, not authorization, so it runs as an
-// admin and lets each wrapper reach the surface lookup it is here to test. The
-// gate itself is covered per action in
-// src/app/campaigns/__tests__/configuration-actions-admin-gate.test.ts.
+// Run as an admin so the OpenAI save reaches the connector lookup.
+// configuration-actions-admin-gate.test.ts covers authorization.
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => ({
     user: { id: "user_1", role: "user,admin" },
@@ -119,16 +114,9 @@ describe("llm-provider-surface resolution", () => {
 });
 
 describe("campaign-action degraded modes (R6)", () => {
-  // The wrapper server actions in src/app/campaigns/actions.ts resolve the
-  // surface at INVOCATION time. Import the module once here (it is heavy);
-  // each wrapper is exercised against an empty registry (absent connector)
-  // and a registered one (FormData passthrough + result propagation).
-  it("openai save/clear wrappers throw the descriptive degraded error when the connector is absent", async () => {
+  it("the OpenAI save wrapper throws the descriptive degraded error when the connector is absent", async () => {
     const actions = await import("@/app/campaigns/actions");
     await expect(actions.saveOpenAIConnectionAction(new FormData())).rejects.toThrow(
-      /openai.*not installed\/active/i,
-    );
-    await expect(actions.clearOpenAIConnectionAction()).rejects.toThrow(
       /openai.*not installed\/active/i,
     );
     // The openai skills-settings wrapper was REMOVED with the connector's
@@ -164,16 +152,10 @@ describe("campaign-action degraded modes (R6)", () => {
     await expect(actions.saveOpenAIConnectionAction(new FormData())).rejects.toBe(redirectErr);
   });
 
-  it("anthropic clear wrapper degrades with the descriptive error; save validates against the surface allow-list", async () => {
-    const actions = await import("@/app/campaigns/actions");
-    await expect(actions.clearAnthropicConnectionAction()).rejects.toThrow(
-      /anthropic.*not installed\/active/i,
-    );
-    const saveAPISettings = vi.fn(async () => {});
-    registerSurface("anthropic", { saveAPISettings });
-    const formData = new FormData();
-    formData.set("apiKey", "sk-ant");
-    await actions.saveAnthropicConnectionAction(formData);
-    expect(saveAPISettings).toHaveBeenCalledWith({ apiKey: "sk-ant" });
+  it("exports no OpenAI clear or Anthropic connection wrappers", async () => {
+    const actions = (await import("@/app/campaigns/actions")) as Record<string, unknown>;
+    expect(actions.clearOpenAIConnectionAction).toBeUndefined();
+    expect(actions.clearAnthropicConnectionAction).toBeUndefined();
+    expect(actions.saveAnthropicConnectionAction).toBeUndefined();
   });
 });
