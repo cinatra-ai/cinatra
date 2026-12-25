@@ -61,6 +61,11 @@ describe("matchesAnyPattern", () => {
     expect(matchesAnyPattern("docker/sandbox/nested/Dockerfile", ["docker/*/Dockerfile"])).toBe(false);
     expect(matchesAnyPattern("docker-compose.exec.yml", ["docker-compose.exec.yml"])).toBe(true);
   });
+  it("matches a folder below ** only under the same name", () => {
+    // The paths are samples: these folders do not exist in the repository.
+    expect(matchesAnyPattern("packages/sample/agent_run/a.ts", ["packages/**/agent_run/*.ts"])).toBe(true);
+    expect(matchesAnyPattern("packages/sample/other/a.ts", ["packages/**/agent_run/*.ts"])).toBe(false);
+  });
 });
 
 describe("selectApplies — the queue's own base..head range", () => {
