@@ -128,7 +128,7 @@ import {
 // are not synced. No-ops when the pin is inactive.
 import { preflightAgentCreation, type AgentCreationPreflightResult } from "../preflight-agent-creation";
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
-import { readOwnSession, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type RoleHintsActor } from "../frame-role-hints";
+import { readOwnSession, resolveOwnPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type RoleHintsActor } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
 import { readReadableRuns } from "../readable-run-ids";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
@@ -442,11 +442,7 @@ async function resolveIsPlatformAdminFromSession(
    */
   actor: { platformRole?: string; userId?: string } | null | undefined,
 ): Promise<boolean> {
-  if (actor && actor.platformRole === "platform_admin") {
-    return true;
-  }
-  const session = await readOwnSession(actor);
-  return session ? isPlatformAdmin(session) : false;
+  return (await resolveOwnPlatformRole(actor)) === "platform_admin";
 }
 
 // ---------------------------------------------------------------------------
@@ -6008,10 +6004,13 @@ export type AgentListItem = AgentRunItem;
 export function createAgentsPrimitiveHandlers() {
   return {
     "agents_list": async (request: PrimitiveRequest<unknown>): Promise<AgentRunItem[]> => {
-      const orgId = await resolveDefaultOrgId();
+      // The caller's own organization, resolved as for `agent_run_list`; without one there is no list.
+      const organizationId = await resolveOrgIdFromSession(request.actor as RoleHintsActor);
+      const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as RoleHintsActor);
+      if (!organizationId && !isAdmin) return [];
       // Only the runs the caller may see (cinatra#6964), the newest 200 of them.
       const page = await readReadableRuns(
-        { organizationId: orgId ?? undefined },
+        { organizationId, skipOrgFilter: isAdmin && !organizationId },
         {
           actor: request.actor as PrimitiveActorContext,
           op: "list",

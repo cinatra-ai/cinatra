@@ -1,6 +1,6 @@
 import "server-only";
 
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { parseOboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -26,7 +26,8 @@ export type RunListReader = {
  *
  * SQL holds no copy of the access rule. Each run is decided by `withRunAccess` and
  * `enforceRunAccess`, on two queries for all runs, whatever their number; only the runs of the page
- * are then read in full. `hidden` names the refused runs passed over for this page, at most one
+ * are then read in full, and each of them is decided once more on what that one statement read, so
+ * that a run closed in between is not handed out. `hidden` names the refused runs passed over for this page, at most one
  * page of them, for the audit and never for the answer.
  */
 export async function readReadableRuns(
@@ -59,26 +60,46 @@ export async function readReadableRuns(
   const orgRole = roles?.orgRole ?? (userId && organizationId ? await resolveOrgRoleForUser(organizationId, userId) : null);
   const standing = orgRole ? { ...roles, orgRole } : roles;
 
-  const readable: string[] = [];
-  const hidden: string[] = [];
-  for (const { agentAuthPolicy, ...row } of candidates) {
+  const mayRead = async ({ agentAuthPolicy, ...row }: (typeof candidates)[number], coOwner: boolean): Promise<boolean> => {
     const run = await withRunAccess(
       { ...row, authPolicy: parseAuthPolicySafe(row.authPolicy), oboCeiling: parseOboCeilingChain(row.oboCeiling) },
       { agentAuthPolicy: parseAuthPolicySafe(agentAuthPolicy) },
-      userId && coOwned.has(row.id) ? [{ userId }] : [],
+      userId && coOwner ? [{ userId }] : [],
     );
     try {
       await enforceRunAccess(run, actor, op, standing);
-      readable.push(run.id);
+      return true;
     } catch (err) {
       if (!(err instanceof AuthzError)) throw err;
-      const onThisPage = readable.length >= page.offset && readable.length < page.offset + limit;
-      if (onThisPage && hidden.length < limit) hidden.push(run.id);
+      return false;
     }
+  };
+
+  const readable: string[] = [];
+  const hidden: string[] = [];
+  for (const row of candidates) {
+    if (await mayRead(row, coOwned.has(row.id))) {
+      readable.push(row.id);
+      continue;
+    }
+    const onThisPage = readable.length >= page.offset && readable.length < page.offset + limit;
+    if (onThisPage && hidden.length < limit) hidden.push(row.id);
   }
 
   const ids = readable.slice(page.offset, page.offset + limit);
-  const rows = ids.length > 0 ? await db.select().from(agentRuns).where(inArray(agentRuns.id, ids)) : [];
-  const byId = new Map(rows.map((row) => [row.id, deserializeRun(row)]));
-  return { items: ids.flatMap((id) => byId.get(id) ?? []), total: readable.length, hidden };
+  const rows = ids.length > 0
+    ? await db
+        .select({ run: agentRuns, agentAuthPolicy: agentTemplates.agentAuthPolicy, coOwner: runCoOwners.userId })
+        .from(agentRuns)
+        .leftJoin(agentTemplates, eq(agentRuns.templateId, agentTemplates.id))
+        .leftJoin(runCoOwners, and(eq(runCoOwners.runId, agentRuns.id), eq(runCoOwners.userId, userId ?? "")))
+        .where(inArray(agentRuns.id, ids))
+    : [];
+  const byId = new Map<string, AgentRunRecord>();
+  for (const { run, agentAuthPolicy, coOwner } of rows) {
+    if (await mayRead({ ...run, agentAuthPolicy }, coOwner !== null)) byId.set(run.id, deserializeRun(run));
+    else if (hidden.length < limit) hidden.push(run.id);
+  }
+  // A run closed or deleted since the first reading is not counted either.
+  return { items: ids.flatMap((id) => byId.get(id) ?? []), total: readable.length - (ids.length - byId.size), hidden };
 }

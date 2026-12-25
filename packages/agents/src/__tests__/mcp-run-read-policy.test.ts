@@ -368,7 +368,8 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
       { ...BASE_RUN, id: "run-b", runBy: "user-3" },
       { ...BASE_RUN, id: "run-c" },
     ];
-    runRows.current = rows.map((row) => ({ ...row, inputParams: "{}" }));
+    // The same rows answer both reads: the access of each run, and then the whole run of the page.
+    runRows.current = rows.map((row) => ({ ...row, inputParams: "{}", run: { ...row, inputParams: "{}" } }));
     authPolicyMock.enforceRunAccess
       .mockRejectedValueOnce(new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "denied" }))
       .mockResolvedValueOnce(undefined)

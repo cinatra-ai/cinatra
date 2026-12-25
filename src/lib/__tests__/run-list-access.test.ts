@@ -36,10 +36,12 @@ const grantsOf = (id: string) => ({
 });
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, eventsOf } = vi.hoisted(() => ({
+const { tables, signedIn, eventsOf, between } = vi.hoisted(() => ({
   eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
   tables: { agent_runs: [], agent_templates: [], run_co_owners: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
+  /** What somebody changes after the access of the runs was read and before a page of them is. */
+  between: { change: () => {} },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -51,6 +53,8 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   betterAuthDb: { execute: async () => ({ rows: [{ organizationId: ORG }] }) },
+  readOrgsWithTeamsForUser: async (id: string) => [{ id: PEOPLE[id]!.org, teams: [] }],
+  readUserIsPlatformAdmin: async (id: string) => id === "platform admin",
   readTeamsForUser: async (id: string) => grantsOf(id).teamIds.map((t) => ({ id: t })),
   readProjectGrantsForUser: async (id: string) => grantsOf(id).projectGrants,
 }));
@@ -72,14 +76,18 @@ vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   logAuditEvent: vi.fn(async () => undefined),
 }));
-vi.mock("@/lib/a2a-auth", () => ({ verifyA2AAccessToken: async () => ({ ok: true }) }));
-vi.mock("@/lib/a2a-server", () => ({ getA2AMount: async () => ({ handle: async () => (async function* () {})() }) }));
-vi.mock("@/app/api/a2a/actor-context-resolver", () => ({
-  resolveA2AActorContext: async () => ({
-    kind: "ok",
-    actorContext: { principalType: "HumanUser", principalId: signedIn.id, organizationId: PEOPLE[signedIn.id]!.org, teamIds: [], policyVersion: "v2" },
+// The route's own resolver of the caller runs. Without a person the caller is the local one of a
+// development instance, the only one that is accepted without an actor.
+vi.mock("@/lib/a2a-auth", () => ({
+  verifyA2AAccessToken: async () => ({
+    ok: true,
+    subject: signedIn.id || "dev-bypass",
+    ...(signedIn.id
+      ? { actorContext: { principalType: "HumanUser", principalId: signedIn.id, organizationId: PEOPLE[signedIn.id]!.org, teamIds: [], policyVersion: "v2" } }
+      : {}),
   }),
 }));
+vi.mock("@/lib/a2a-server", () => ({ getA2AMount: async () => ({ handle: async () => (async function* () {})() }) }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   subscribeToAgUiEvents: eventsOf,
@@ -109,11 +117,27 @@ vi.mock("../../../packages/agents/src/db", async () => {
     return step;
   };
   const withAgent = (r: Row) => ({ ...r, agentAuthPolicy: tables.agent_templates!.find((agent) => agent.id === r.templateId)?.agentAuthPolicy ?? null });
+  const paramsOf = (on: unknown) => new PgDialect().sqlToQuery(on as never).params;
   return {
+    // The oldest organization of the instance, for a road that asks for a default one.
+    agentBuilderPool: { query: async () => ({ rows: [{ id: ORG }] }) },
     db: {
       select: () => ({ from: (t: unknown) => ({
         where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))),
-        leftJoin: () => ({ where: (w: unknown) => answer(() => matching(t, w).map(withAgent)) }),
+        leftJoin: () => ({
+          where: (w: unknown) => answer(() => {
+            const rows = matching(t, w).map(withAgent);
+            between.change();
+            return rows;
+          }),
+          // One statement: the whole run, its agent's access and the asking person's co-ownership.
+          leftJoin: (_: unknown, on: unknown) => ({
+            where: (w: unknown) => answer(() => matching(t, w).map(withAgent).map(({ agentAuthPolicy, ...run }: Row) => ({
+              run, agentAuthPolicy,
+              coOwner: tables.run_co_owners!.find((c) => c.runId === run.id && paramsOf(on).includes(c.userId))?.userId ?? null,
+            }))),
+          }),
+        }),
       }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
     },
@@ -201,6 +225,7 @@ beforeEach(() => {
     id: "run-1", templateId: "tpl-1", orgId: ORG, runBy: "owner", status: "completed", inputParams: JSON.stringify({ note: SECRET }),
     sourceType: "agent_builder", a2aTaskId: "task-1", createdAt: new Date(0), authPolicy: null, projectId: null,
   }];
+  between.change = () => {};
   tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
 });
 
@@ -279,6 +304,60 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
     await save(["owner"]);
     expect(await lists("platform admin")).toEqual(everyList(true));
     expect(await lists("organization member", "platform admin")).toEqual(everyList(false));
+  });
+
+  it("a local caller that names a run by its task id is not taken for the run's owner", async () => {
+    vi.stubEnv("CINATRA_A2A_HTTP_ENABLED", "true");
+    vi.stubEnv("CINATRA_AGUI_EXTERNAL_ENABLED", "true");
+    vi.stubEnv("A2A_DEV_BYPASS", "true");
+    try {
+      for (const selection of [["owner"], ["workspace"]]) {
+        await save(selection);
+        expect(await streamedRuns("")).toEqual([]);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("a run closed while a list is being read is not in the answer, nor its input, nor in the total", async () => {
+    const closed = JSON.stringify(policy(["owner"]));
+    const changes: Record<string, () => void> = {
+      "the run's own access": () => { tables.agent_runs![0]!.authPolicy = closed; },
+      "the access of its agent": () => { tables.agent_templates![0]!.agentAuthPolicy = closed; },
+    };
+    for (const [what, change] of Object.entries(changes)) {
+      tables.agent_runs![0]!.authPolicy = null;
+      expect({ what, ...(await lists("organization member")) }).toEqual({ what, ...everyList(true) });
+      between.change = change;
+      expect({ what, ...(await lists("organization member")) }).toEqual({ what, ...everyList(false) });
+      expect({ what, ...(await lists("owner")) }).toEqual({ what, ...everyList(true) });
+      between.change = () => {};
+    }
+    // The same for a co-owner who is removed in between.
+    tables.agent_templates![0]!.agentAuthPolicy = closed;
+    expect(await lists("co-owner")).toEqual(everyList(true));
+    between.change = () => { tables.run_co_owners = []; };
+    expect(await lists("co-owner")).toEqual(everyList(false));
+  });
+
+  it("the agents page lists the runs of the caller's own organization, not of the oldest one", async () => {
+    Object.assign(tables.agent_runs![0]!, { orgId: OTHER_ORG, runBy: "outsider" });
+    tables.agent_templates![0]!.orgId = OTHER_ORG;
+    expect(await tool("outsider", "agents_list", {})).toMatchObject([{ id: "run-1" }]);
+    expect(await tool("outsider", "agents_list", {}, "organization member")).toMatchObject([{ id: "run-1" }]);
+    expect(await tool("organization member", "agents_list", {})).toEqual([]);
+  });
+
+  it("a platform administrator stays one beside another person's session, and nobody else becomes one", async () => {
+    await save(["owner"]);
+    expect(await lists("platform admin", "organization member")).toEqual(everyList(true));
+    expect(await tool("platform admin", "agent_run_get", { runId: "run-1" }, "organization member")).toMatchObject({ id: "run-1" });
+    expect(await tool("organization member", "agent_run_get", { runId: "run-1" }, "platform admin")).toEqual({ error: expect.any(String) });
+    // A request that states the role of a member, as a widget's credential does, is not raised.
+    signedIn.id = "organization member";
+    const request = { mode: "deterministic", input: { runId: "run-1" }, primitiveName: "agent_run_get", actor: { actorType: "model", source: "agent", userId: "platform admin", orgId: ORG, platformRole: "member" } };
+    expect(await createAgentBuilderPrimitiveHandlers().agent_run_get(request as never)).toEqual({ error: expect.any(String) });
   });
 
   it("a hidden newest run does not end a list of one run a page, and the total does not count it", async () => {

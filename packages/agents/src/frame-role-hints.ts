@@ -32,7 +32,7 @@
 // id; the cookie session is read only when it is the actor's own (cinatra#6964).
 // ---------------------------------------------------------------------------
 
-import { getAuthSession, resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
+import { getAuthSession, isPlatformAdmin, resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
@@ -60,6 +60,29 @@ export async function readOwnSession(actor: { userId?: string } | null | undefin
     return session?.user?.id === actor.userId ? session : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The platform role of the ACTOR: what the verified request says, else the actor's own signed-in
+ * session, else the store for the actor's own user id (cinatra#6964). Another person's session never
+ * gives a role, and never takes one: beside it an administrator stays one. A role the request states
+ * as `member` is not raised from the store (a widget credential states it on purpose). Without a user
+ * id, or after a failed read, there is no role: nobody becomes an administrator by an error.
+ */
+export async function resolveOwnPlatformRole(
+  actor: { platformRole?: string; userId?: string } | null | undefined,
+): Promise<"platform_admin" | "member" | undefined> {
+  if (actor?.platformRole === "platform_admin") return "platform_admin";
+  if (!actor?.userId) return actor?.platformRole === "member" ? "member" : undefined;
+  const session = await readOwnSession(actor);
+  if (session) return isPlatformAdmin(session) ? "platform_admin" : "member";
+  if (actor.platformRole === "member") return "member";
+  try {
+    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await readUserIsPlatformAdmin(actor.userId)) ? "platform_admin" : undefined;
+  } catch {
+    return undefined;
   }
 }
 
