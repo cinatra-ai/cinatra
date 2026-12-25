@@ -153,6 +153,8 @@ describe("one CRM record, one row", () => {
   ])("the same number in %s has its own row", async (_name, patch) => {
     await save(written);
     await save({ ...written, ...patch, name: "Grace" });
+    // A late repair of the first write meets its own row, never the newer one.
+    await save({ ...written });
     expect([...store.values()].map((row) => (row.data as { name: string }).name)).toEqual(["Ada", "Grace"]);
   });
 });
