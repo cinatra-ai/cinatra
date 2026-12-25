@@ -168,6 +168,47 @@ export type ConnectorPreflightResult = {
   skippedOptional: SkippedOptionalConnector[];
 };
 
+/**
+ * Whether a connector the catalog does not list is installed and active for the
+ * run's organization, read from its live install row by the reader the setup and
+ * action surfaces use (`resolveActiveInstallIdForActor`). An archived row, no row
+ * and an unreadable store all answer `false`: the authority below then refuses
+ * by name, as for any connector that is not there.
+ */
+async function isInstalledUnlistedConnector(packageId: string, actor: ActorContext): Promise<boolean> {
+  const { getConnectorRegistryEntryByPackageId } = await import("@/lib/connectors-registry.server");
+  if (getConnectorRegistryEntryByPackageId(packageId)) return false;
+  try {
+    const { resolveActiveInstallIdForActor } = await import("@/lib/extension-install-resolution");
+    // Without the platform-wide standing, which would also find an install that
+    // belongs to another organization.
+    return (await resolveActiveInstallIdForActor(packageId, { ...actor, platformRole: undefined })) !== null;
+  } catch (err) {
+    console.warn(
+      "[agent-run-enqueue] the install of connector %s could not be read; the start is refused:",
+      packageId,
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  }
+}
+
+async function auditInstalledUnlistedConnector(packageId: string, actor: ActorContext): Promise<void> {
+  const { logAuditEvent } = await import("@/lib/authz/audit");
+  await logAuditEvent({
+    organizationId: actor.organizationId,
+    actorPrincipalId: actor.principalId,
+    actorPrincipalType: "human",
+    authSource: "agent",
+    resourceType: "connector_instance",
+    resourceId: packageId,
+    operation: "use",
+    decision: "allowed",
+    policyVersion: "connector-scope-use-policy",
+    metadata: { packageId, requirement: "required", basis: "installed" },
+  });
+}
+
 export async function runConnectorPreflight(
   connectorDependencies: ConnectorDependencyMap | undefined,
   actor: ActorContext | undefined,
@@ -186,6 +227,12 @@ export async function runConnectorPreflight(
     const requirement: "required" | "optional" =
       typeof rawValue === "string" ? "required" : rawValue.requirement;
     if (actor) {
+      // cinatra#4107: a connector outside the catalog has no connection of its
+      // own to ask for, so being installed is what the start can require of it.
+      if (requirement === "required" && mode === "use" && (await isInstalledUnlistedConnector(packageId, actor))) {
+        await auditInstalledUnlistedConnector(packageId, actor);
+        continue;
+      }
       // Run-start connector authority. Route through the canonical helper so
       // every connector decision emits a structured audit event carrying the
       // real requirement; the helper marks an optional deny `skipped: true`.
