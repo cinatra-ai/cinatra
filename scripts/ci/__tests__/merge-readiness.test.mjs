@@ -1321,7 +1321,13 @@ globalThis.fetch = async (url) => {
     return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
-  if (pathname.endsWith("/files")) return reply(200, [fixture.file]);
+  if (pathname.endsWith("/files")) {
+    if (fixture.listedFiles === null) return reply(200, [fixture.file]);
+    // A listing of that many files, served 100 to a page.
+    const from = (Number(searchParams.get("page")) - 1) * 100;
+    const length = Math.max(0, Math.min(100, fixture.listedFiles - from));
+    return reply(200, Array.from({ length }, (_, i) => ({ ...fixture.file, filename: "src/listed-" + (from + i) + ".ts" })));
+  }
   if (pathname.endsWith("/pulls/7")) return reply(200, fixture.pull);
   return reply(404, { message: "not in the fixture" });
 };
@@ -1358,7 +1364,7 @@ esac
     return { PATH: `${bin}:/usr/bin:/bin` };
   }
 
-  function runEvaluator(polls, eventName = "pull_request", row = null) {
+  function runEvaluator(polls, eventName = "pull_request", row = null, listed = null) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
     const queued = eventName === "merge_group";
     try {
@@ -1369,7 +1375,8 @@ esac
         : { pull_request: { number: 7, base: { ref: "main" } } }));
       const { state } = queueTransport();
       const file = row ?? { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
-      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file }));
+      const pull = listed ? { ...state.pull, changed_files: listed.reported } : state.pull;
+      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull, file, listedFiles: listed?.files ?? null }));
       fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
       const run = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "fetch-standin.mjs")).href, SCRIPT], {
@@ -1582,5 +1589,43 @@ esac
     const { status, stdout } = runEvaluator([withDesign("completed", "failure")], "pull_request", row);
     expect(stdout).toContain("merge-readiness: PASS");
     expect(status).toBe(0);
+  });
+
+  // The listed files are counted against the number the pull request reports
+  // (cinatra#6863). `reported` is that number, `files` is what the listing holds.
+  const mismatch = (reported, gave) => `the pull request reports ${reported} changed files and the files listing gave ${gave}`;
+  const judgeFiles = (reported, files) => runEvaluator([allGreen()], "pull_request", null, { reported, files });
+
+  // red-first-expect: a file list shorter than the reported count was judged
+  it("on a pull request: refuses a file list shorter than the count the pull request reports", () => {
+    const { status, stdout, stderr } = judgeFiles(102, 101);
+    expect(status, "a file list shorter than the reported count was judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(102, 101)} \u2014 refusing`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  // red-first-expect: a file list cut at the page limit was judged
+  it("on a pull request: refuses a file listing that is still full at its page limit", () => {
+    const { status, stdout, stderr } = judgeFiles(3100, 3100);
+    expect(status, "a file list cut at the page limit was judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(3100, 3100)} and reached its page limit`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  // red-first-expect: more files than the listing returns were judged
+  it("on a pull request: refuses more changed files than GitHub's listing returns, and names both numbers", () => {
+    const { status, stdout, stderr } = judgeFiles(3001, 3000);
+    expect(status, "more files than the listing returns were judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(3001, 3000)} (it returns at most 3000)`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  it("on a pull request: judges a list that equals the reported count, over several pages and up to 3000 files", () => {
+    for (const count of [101, 3000]) {
+      const { status, stdout, stderr } = judgeFiles(count, count);
+      expect(stderr).not.toContain("::error::");
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    }
   });
 });
