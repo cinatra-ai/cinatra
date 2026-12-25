@@ -54,9 +54,9 @@
  *   - An agent pack without a flow has no compiled declaration and is not read.
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite: a
- * pinned pack that is not checked out fails it. Only in the required-only jobs
- * (`requiredOnlyTree()`, scripts/ci/required-only-root-suite.mjs) a pack pinned
- * for development alone may be absent; it is then named as not read.
+ * pinned pack that is not checked out fails it. Only the tree pruned to the
+ * required extensions passes with fewer: every pack pinned for development
+ * alone is then absent, and each is named as not read.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -291,7 +291,6 @@ import { compileOasAgentJson, type CompiledAgentOas } from "../../../packages/ag
 import { BACKGROUND_JOB_NAMES } from "@/lib/background-jobs-names";
 import { readManifestLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
-import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 /** The cron parser of the agents package, which core checks a recurring schedule with. */
@@ -571,9 +570,6 @@ describe("made-up agents: the schedule a person sets starts the runs, whatever t
 describe("every pinned agent: the schedule a person sets starts its runs", () => {
   // red-first-pin: starts at the person's times, with the inputs of the scheduled run
   it("starts at the person's times, with the inputs of the scheduled run", async () => {
-    // Only a run in the tree pruned to the required extensions may miss a pack pinned for development alone;
-    // everywhere else (the full-tree jobs, a developer's checkout) a missing pinned pack fails, by name.
-    const requiredOnly = requiredOnlyTree();
     const required = new Set<string>(
       (JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")).packages ?? []).map((p: { packageName: string }) => p.packageName),
     );
@@ -602,13 +598,17 @@ describe("every pinned agent: the schedule a person sets starts its runs", () =>
         findings.push(...(await scheduleFindings(name, compiled, manifest)));
       }
     }
+    // One tree may miss packs: the one pruned to the required extensions (scripts/ci/prune-extensions-to-required.mjs),
+    // which misses every pack pinned for development alone. In any other tree a missing pinned pack fails, by name.
+    const devOnly = pinned.map((p) => p.name).filter((name) => !required.has(name));
+    const requiredOnly = missing.length > 0 && JSON.stringify(missing) === JSON.stringify(devOnly);
     process.stdout.write(
       `[schedule-setting] ${count.read} of ${pinned.length} pinned packs read: ${count.agents} agents with a flow (${count.held} with a held step), ` +
         `${count.withoutFlow} agents without one, ${count.notAnAgent} other packs\n` +
-        (requiredOnly ? `[schedule-setting] NOT READ (the tree holds only the required extensions): ${missing.join(", ") || "none"}\n` : ""),
+        (requiredOnly ? `[schedule-setting] NOT READ (the tree holds only the required extensions): ${missing.join(", ")}\n` : ""),
     );
-    expect(missing.filter((name) => !requiredOnly || required.has(name)), "pinned packs that are not checked out").toEqual([]);
-    if (!requiredOnly) expect(count.read).toBe(pinned.length);
+    expect(requiredOnly ? [] : missing, "pinned packs that are not checked out").toEqual([]);
+    expect(count.read).toBe(requiredOnly ? required.size : pinned.length);
     expect(count.agents).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   }, 600_000);
