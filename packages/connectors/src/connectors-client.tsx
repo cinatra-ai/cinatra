@@ -31,6 +31,7 @@ import { iconForSlug } from "@/components/connector-brand-icons";
 import { CinatraLogo } from "@/app/cinatra-logo";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -255,21 +256,21 @@ export function ConnectorsClient({
             <ToggleGroupItem
               value="all"
               data-conformance-id="connector-connection-filter"
-              className="rounded-none h-full gap-1.5 group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
+              className="rounded-none h-full gap-1.5 focus-visible:ring-inset group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
             >
               <LayoutGrid className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               All
             </ToggleGroupItem>
             <ToggleGroupItem
               value="connected"
-              className="rounded-none h-full gap-1.5 group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-success/15 text-success hover:bg-success/20 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
+              className="rounded-none h-full gap-1.5 focus-visible:ring-inset group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-success/15 text-success hover:bg-success/20 data-[state=on]:bg-success data-[state=on]:text-success-foreground data-[state=on]:hover:bg-success"
             >
               <PlugConnected className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Connected
             </ToggleGroupItem>
             <ToggleGroupItem
               value="available"
-              className="rounded-none h-full gap-1.5 group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-destructive/12 text-destructive hover:bg-destructive/20 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
+              className="rounded-none h-full gap-1.5 focus-visible:ring-inset group-data-[spacing=0]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:has-data-[icon=inline-start]:pl-2.5 bg-destructive/12 text-destructive hover:bg-destructive/20 data-[state=on]:bg-destructive data-[state=on]:text-destructive-foreground data-[state=on]:hover:bg-destructive"
             >
               <Unplug className="size-[13px]" data-icon="inline-start" aria-hidden="true" />
               Disconnected
@@ -284,7 +285,7 @@ export function ConnectorsClient({
               "embedded controls: borderless"; the search field keeps its white
               surface), not a standalone bordered Input. `type="text"` keeps
               the browser's own search clear glyph off, so only this ✕ shows. */}
-          <div className="relative w-[180px] lg:w-[260px]">
+          <div className="relative w-[300px]">
             <ToolbarSearchInput
               type="text"
               placeholder="Search connectors"
@@ -386,35 +387,40 @@ export function ConnectorsClient({
         // the reader may see) and offers the remedy for each. This panel
         // carries the SINGLE install CTA; the bottom button is suppressed
         // beneath it (see `showInstallCta`).
-        <section
+        // The stock Empty of the components drawing: centred, the 1px dashed
+        // border (`border` on the stock border-dashed), 48px of padding, the
+        // 3xl radius, an 18px title at 500 and a 14px muted description.
+        <Empty
           data-conformance-id="connector-empty-panel"
           data-state="empty"
           data-testid="connectors-empty-panel"
-          className="soft-panel rounded-card mt-4 flex flex-col items-center justify-center gap-4 py-16 text-center"
+          className="mt-4 border"
         >
-          <h2 className="text-lg font-semibold">No connectors to show</h2>
-          {canReachMarketplace ? (
-            <p className="text-muted-foreground text-sm max-w-md">
-              Nothing is visible in this view. It may be that nothing is
-              installed here yet, that what is installed sits outside the scope
-              you have selected, or that it sits outside what you are allowed
-              to see. Try a wider scope, ask for access to what you cannot see,
-              or install a connector from the marketplace.
-            </p>
-          ) : (
-            // Same panel, no button: the gating that hides both install
-            // buttons hides this one too, and the final clause swaps the
-            // install remedy for the one this reader can actually act on. An
-            // empty panel whose only action leads nowhere would be worse than
-            // none.
-            <p className="text-muted-foreground text-sm max-w-md">
-              Nothing is visible in this view. It may be that nothing is
-              installed here yet, that what is installed sits outside the scope
-              you have selected, or that it sits outside what you are allowed
-              to see. Try a wider scope, or ask an administrator for access —
-              or for an install.
-            </p>
-          )}
+          <EmptyHeader>
+            <EmptyTitle role="heading" aria-level={2}>No connectors to show</EmptyTitle>
+            {canReachMarketplace ? (
+              <EmptyDescription>
+                Nothing is visible in this view. It may be that nothing is
+                installed here yet, that what is installed sits outside the scope
+                you have selected, or that it sits outside what you are allowed
+                to see. Try a wider scope, ask for access to what you cannot see,
+                or install a connector from the marketplace.
+              </EmptyDescription>
+            ) : (
+              // Same panel, no button: the gating that hides both install
+              // buttons hides this one too, and the final clause swaps the
+              // install remedy for the one this reader can actually act on. An
+              // empty panel whose only action leads nowhere would be worse than
+              // none.
+              <EmptyDescription>
+                Nothing is visible in this view. It may be that nothing is
+                installed here yet, that what is installed sits outside the scope
+                you have selected, or that it sits outside what you are allowed
+                to see. Try a wider scope, or ask an administrator for access —
+                or for an install.
+              </EmptyDescription>
+            )}
+          </EmptyHeader>
           {canReachMarketplace ? (
             <Button
               asChild
@@ -427,28 +433,30 @@ export function ConnectorsClient({
               </Link>
             </Button>
           ) : null}
-        </section>
+        </Empty>
       ) : showConnectedEmptyState ? (
         // Connected + 0. The #1092 panel stands, held to the same scope-neutral
         // discipline (cinatra#2357): its title and body no longer claim the
         // reader has connected nothing — what is connected may simply sit
         // outside this scope. Its action is unchanged and is NOT the install
         // CTA, so the bottom button keeps rendering beneath it.
-        <section
+        <Empty
           data-testid="connectors-connected-empty-panel"
-          className="soft-panel rounded-card mt-4 flex flex-col items-center justify-center gap-4 py-16 text-center"
+          className="mt-4 border"
         >
-          <h2 className="text-lg font-semibold">No connected services in this view</h2>
-          <p className="text-muted-foreground text-sm max-w-md">
-            Nothing here is connected. Either nothing is installed in this scope
-            yet, or what is connected sits outside it. Connect a service to
-            start using it across your agents and skills.
-          </p>
+          <EmptyHeader>
+            <EmptyTitle role="heading" aria-level={2}>No connected services in this view</EmptyTitle>
+            <EmptyDescription>
+              Nothing here is connected. Either nothing is installed in this scope
+              yet, or what is connected sits outside it. Connect a service to
+              start using it across your agents and skills.
+            </EmptyDescription>
+          </EmptyHeader>
           <Button type="button" onClick={() => setFilterType("available")}>
             <Plus data-icon="inline-start" aria-hidden="true" />
             Connect a service
           </Button>
-        </section>
+        </Empty>
       ) : (
       // The spec draws the grid with no bottom padding: the closing CTA
       // sits 24px (its own `mt-6`) below the last card row. The grid has no

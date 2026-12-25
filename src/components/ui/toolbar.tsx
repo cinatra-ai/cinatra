@@ -49,9 +49,12 @@ function Toolbar({ className, ...props }: React.ComponentProps<"div">) {
         data-slot="toolbar"
         role="toolbar"
         className={cn(
-          // A full toolbar scrolls sideways on a narrow screen. The bar has
-          // the 2xl radius of the components drawing.
-          "flex min-h-10 w-full items-center overflow-x-auto rounded-2xl border bg-background p-1",
+          // A full toolbar scrolls sideways on a narrow screen. The bar is the
+          // toolbar of the components drawing: the 2xl radius, the toolbar
+          // ground with no border (--toolbar is --surface-muted in the
+          // neutral pack, the ground of bg-muted), 48px high with the 32px
+          // controls (min-h-12, p-2).
+          "flex min-h-12 w-full items-center overflow-x-auto rounded-2xl bg-muted p-2",
           className
         )}
         {...props}

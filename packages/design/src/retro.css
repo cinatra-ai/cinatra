@@ -2058,19 +2058,16 @@
 
   /* Toolbar: the retro toolbar is a ground with no border. It is 48px high,
      and its controls sit 7px from its edge. */
-  :where([data-theme="retro"] [data-slot="toolbar"]).min-h-10 {
+  :where([data-theme="retro"] [data-slot="toolbar"]).min-h-12 {
     min-height: calc(var(--spacing) * 12);
   }
   :where([data-theme="retro"] [data-slot="toolbar"]).rounded-2xl {
     border-radius: var(--radius-chip);
   }
-  :where([data-theme="retro"] [data-slot="toolbar"]).border {
-    border-width: 0;
-  }
-  :where([data-theme="retro"] [data-slot="toolbar"]).bg-background {
+  :where([data-theme="retro"] [data-slot="toolbar"]).bg-muted {
     background-color: var(--toolbar);
   }
-  :where([data-theme="retro"] [data-slot="toolbar"]).p-1 {
+  :where([data-theme="retro"] [data-slot="toolbar"]).p-2 {
     padding: 7px;
   }
   /* Child toolbar: each level is lower, and its ground is nearer to the page
