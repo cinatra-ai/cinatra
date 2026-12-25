@@ -18,13 +18,18 @@
  *     reads on a `metadata.cinatra` value: a property, a text or constant
  *     index, a destructuring, `"key" in`, `Object.hasOwn`. The value is
  *     followed through casts, `??`, `||`, `&&`, `? :`, variables, and the
- *     parameters and results of named functions, also across files by their
- *     import. A computed key is read through its constant, the text list its
- *     loop goes through, or the texts the callers pass;
- *   - each key a zod shape admits at `metadata: { cinatra: { … } }`;
+ *     parameters and results of named functions. A function of another file is
+ *     the one its import leads to (named, default, whole-module and awaited
+ *     dynamic imports; re-exports), not one of the same name elsewhere. A
+ *     computed key is read through its constant, the text list its loop goes
+ *     through, or the texts the callers pass. A key only written or deleted is
+ *     no read;
+ *   - each key a zod shape written in place admits at
+ *     `metadata: z.object({ cinatra: z.object({ … }) })`;
  *   - each key the flow runtime (`docker/wayflow/`, Python) reads on
- *     `.get("cinatra")`, directly, through a variable or through a function
- *     that returns it.
+ *     `.get("cinatra")` or `["cinatra"]`, directly, through a variable or
+ *     through a function of the same file that returns such a variable. A field
+ *     taken from the value is not the value.
  * Test files, fixtures and declaration files are not read. The set covers the
  * flow root and every component of the flow, and holds the keys read when a
  * package is checked, installed or published beside those a run reads.
@@ -32,16 +37,23 @@
  * THE LIST. `scripts/audit/declared-key-lifecycle-gate.recorded.json`:
  * `functions` names the lifecycle functions; `keys` holds for each key either
  *   - `crosses`: entries `{ function, tests: [{ file, name }] }`, or
- *     `{ function, open: "<issue>", note }` for a crossing without a proof
- *     (not proved yet, or known to cancel the setting); or
+ *     `{ function, item, open: "<issue>", note }` for an item without a proof
+ *     (not proved yet, or known to cancel the setting). `item` names the one
+ *     thing that is open. An item that got its proof stays, with its `item` and
+ *     its `tests` in place of `open`; or
  *   - `crossesNone`: a short reason.
  *
  * FAILS ON: a key core reads that is not listed; a listed key core no longer
- * reads; a named test that is not in its file, or is skipped there; a key with
- * neither a crossing nor a reason. On a pull request's run the open items are
+ * reads; a named test that is not in its file, or that can be skipped there
+ * (`skip`, `skipIf`, `runIf`, `todo`, `fails`, on the test or on a block around
+ * it, a skip inside the test; in Python a skip or expected-failure mark on the
+ * test, its class or its file, or a skip call); a key with neither a crossing
+ * nor a reason. On a pull request's run the open items are
  * compared with the base's copy (scripts/audit/lib/floor-base-guard.mjs, own
- * variable DECLARED_KEY_LIFECYCLE_BASE): a new one fails, and one leaves only
- * with a named test for that crossing, or with its key.
+ * variable DECLARED_KEY_LIFECYCLE_BASE): a new one fails; an item of the base
+ * stays on the list while core reads its key; and an open one closes only with
+ * a test the base's list does not name yet, so an older test for the same
+ * crossing does not close it.
  *
  * STATED LIMITS.
  *   - The top key only: the fields inside a key (`llm.preferredModel`,
@@ -49,6 +61,11 @@
  *   - The crossings are a reviewer's judgement: the check does not know that a
  *     listed key crosses a further function, nor that a named test proves what
  *     its entry says. It holds that the question was answered and the test exists.
+ *   - Next stage, because no code of core has the form today: a zod shape kept in
+ *     a constant (`z.object(shape)`), a function that takes the value apart in
+ *     its parameter list (`function plan({ key })`), and a Python function that
+ *     returns `.get("cinatra")` itself and not a variable.
+ *   - A test that a condition registers, or that returns early, is taken as run.
  *   - Not read: a key tested only by a loop over a list (`for (f of LIST) f in
  *     cinatra`, how the validator refuses keys of a former format), a method
  *     that hands the value on, a value kept in an object's field, and a key
@@ -67,7 +84,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-import { pyFlowKeys, tsFlowKeys } from "./lib/declared-flow-keys.mjs";
+import { pyFlowKeys, pyLines, tsFlowKeys } from "./lib/declared-flow-keys.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "declared-key-lifecycle";
@@ -90,7 +107,9 @@ export function scan(root) {
   const listed = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src", "packages", "docker/wayflow"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const files = [...new Set(listed.split("\0"))].filter((f) => f && !NOT_PRODUCT.test(f) && existsSync(join(root, f))).sort();
   const texts = (re) => files.filter((f) => re.test(f)).map((rel) => ({ rel, text: readFileSync(join(root, rel), "utf8") }));
-  const { reads, admits } = tsFlowKeys(texts(TS_FILE));
+  const packages = files.filter((f) => /^packages\/[^/]+\/package\.json$/.test(f)).map((rel) => ({ ...JSON.parse(readFileSync(join(root, rel), "utf8")), dir: dirname(rel) }));
+  const tsconfig = existsSync(join(root, "tsconfig.json")) ? ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(join(root, "tsconfig.json"), "utf8")).config : {};
+  const { reads, admits } = tsFlowKeys(texts(TS_FILE), { paths: tsconfig?.compilerOptions?.paths, packages });
   const keys = new Map();
   for (const map of [reads, admits, pyFlowKeys(texts(PY_FILE))]) {
     for (const [key, at] of map) keys.set(key, [...new Set([...(keys.get(key) ?? []), ...at])].sort());
@@ -113,10 +132,11 @@ export function parseList(text) {
     for (const c of crosses ?? []) {
       if (!Object.hasOwn(raw.functions, c?.function ?? "")) throw new Error(`"${key}" crosses a function the list does not name: ${JSON.stringify(c?.function)}`);
       const open = Object.hasOwn(c, "open");
-      if (open && (!ISSUE_RE.test(c.open) || !isText(c.note))) throw new Error(`the open item "${key} x ${c.function}" needs an issue (such as "cinatra#123") and a note`);
+      if (open && (!ISSUE_RE.test(c.open) || !isText(c.note) || !Object.hasOwn(c, "item"))) throw new Error(`the open item "${key} x ${c.function}" needs its name in "item", an issue (such as "cinatra#123") and a note`);
+      if (Object.hasOwn(c, "item") && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(c.item)) throw new Error(`"${key} x ${c.function}" has an "item" that is not lower-case words joined by "-"`);
       if (open === Array.isArray(c.tests)) throw new Error(`"${key} x ${c.function}" needs either "tests" or "open"`);
       if (!open && (c.tests.length === 0 || c.tests.some((t) => !isText(t?.file) || !isText(t?.name)))) throw new Error(`"${key} x ${c.function}" needs tests, each with "file" and "name"`);
-      const id = `${c.function} ${open ? "open" : "tests"}`;
+      const id = `${c.function}${c.item ? ` (${c.item})` : ""}`;
       if (seen.has(id)) throw new Error(`"${key}" lists ${id} twice`);
       seen.add(id);
     }
@@ -125,46 +145,117 @@ export function parseList(text) {
   return { keys };
 }
 
-const itemsOf = (list, open) => [...list.keys].flatMap(([key, crosses]) => crosses.filter((c) => Object.hasOwn(c, "open") === open).map((c) => ({ key, id: `${key} x ${c.function}` })));
+const itemsOf = (list) => [...list.keys].flatMap(([key, crosses]) => crosses.map((c) => ({ key, id: `${key} x ${c.function}${c.item ? ` (${c.item})` : ""}`, item: c.item, open: Object.hasOwn(c, "open"), tests: (c.tests ?? []).map((t) => `${t.file}\n${t.name}`) })));
 
-/** The base comparison: a new open item, and one removed without a test while core still reads its key. */
+/**
+ * The base comparison: a new open item; an item of the base that is gone while
+ * core still reads its key; and one closed with tests the base already names.
+ */
 export function openChange(read) {
   return (base, head) => {
-    const was = itemsOf(base, true);
-    const now = new Set(itemsOf(head, true).map((o) => o.id));
-    const proved = new Set(itemsOf(head, false).map((o) => o.id));
-    const before = new Set(was.map((o) => o.id));
+    const was = itemsOf(base);
+    const now = new Map(itemsOf(head).map((o) => [o.id, o]));
+    const wasOpen = new Set(was.filter((o) => o.open).map((o) => o.id));
+    const known = new Set(was.flatMap((o) => o.tests));
+    const kept = was.filter((o) => o.item && read.has(o.key));
     return [
-      ...[...now].filter((id) => !before.has(id)).map((id) => `${id} (a new open item: write the test for this crossing and name it)`),
-      ...was.filter((o) => !now.has(o.id) && !proved.has(o.id) && read.has(o.key)).map((o) => `${o.id} (removed without a named test, and core still reads the key)`),
+      ...[...now.values()].filter((o) => o.open && !wasOpen.has(o.id)).map((o) => `${o.id} (a new open item: write the test for this crossing and name it)`),
+      ...kept.filter((o) => !now.has(o.id)).map((o) => `${o.id} (removed, and core still reads the key: an item stays on the list, with the test that proves it)`),
+      ...kept.filter((o) => o.open && now.get(o.id)?.open === false && now.get(o.id).tests.every((t) => known.has(t))).map((o) => `${o.id} (closed without a new test: the base's list names each of its tests already)`),
     ];
   };
 }
 
-/** The names of the tests a file runs: TypeScript `it`/`test` titles written as text, Python `test_` functions. */
+const PY_SKIP = /\bskip(?:if|unless|test)?\b|\bxfail\b|\bexpectedFailure\b/i;
+
+/** The `test_` functions a Python file always runs: of the file itself or of a test class, with no skip on them, their class or their file. */
+function pyTestNames(text) {
+  const names = new Set();
+  const stack = [];
+  let marks = [];
+  const tests = [];
+  for (const { indent, code } of pyLines(text)) {
+    while (stack.length && stack.at(-1).indent >= indent) stack.pop();
+    const up = stack.at(-1);
+    if (code.startsWith("@")) {
+      marks.push(code);
+      continue;
+    }
+    const def = /^(?:async\s+)?def (\w+)/.exec(code);
+    const cls = /^class (\w+)\s*(\()?/.exec(code);
+    if (def || cls) {
+      const isRun = !up || (up.isClass && up.isRun);
+      const it = { indent, name: (def ?? cls)[1], up, isClass: !def, isRun: def ? isRun : isRun && (cls[1].startsWith("Test") || Boolean(cls[2])), off: marks.some((m) => PY_SKIP.test(m)) };
+      stack.push(it);
+      if (def && isRun && it.name.startsWith("test_")) tests.push(it);
+      marks = [];
+      continue;
+    }
+    // A mark or a skip call: of the file, of the class (its set-up functions
+    // included), or of the test it stands in. Another function's is its own.
+    if (/^pytestmark\b/.test(code) ? PY_SKIP.test(code) : /\b(?:pytest\.(?:skip|xfail|importorskip)|\w+\.skipTest|(?:unittest\.)?SkipTest)\b/.test(code)) {
+      if (!up) return names;
+      if (up.isClass || up.name.startsWith("test_")) up.off = true;
+      else if (/^(?:setUp|setup)/.test(up.name)) (up.up ?? up).off = true;
+    }
+  }
+  for (const t of tests) if (!t.off && !t.up?.off && !t.up?.up?.off) names.add(t.name);
+  return names;
+}
+
+const OFF = new Set(["skip", "skipIf", "runIf", "todo", "fails"]);
+
+/** The names of the tests a file always runs: TypeScript `it`/`test` titles written as text, Python `test_` functions. */
 export function testNames(rel, text) {
-  if (rel.endsWith(".py")) return new Set([...text.matchAll(/^[ \t]*(?:async )?def (test_\w+)\(/gm)].map((m) => m[1]));
+  if (rel.endsWith(".py")) return pyTestNames(text);
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, /x$/.test(rel) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const names = new Set();
-  /** `it`, `it.each(…)`, `describe.skip`: the first name and the modifiers of a call. */
-  const chain = (e) => {
-    const mods = [];
-    let n = e;
-    for (;;) {
-      if (ts.isPropertyAccessExpression(n)) {
-        mods.push(n.name.text);
-        n = n.expression;
-      } else if (ts.isCallExpression(n) || ts.isTaggedTemplateExpression(n)) n = n.expression ?? n.tag;
-      else return { root: ts.isIdentifier(n) ? n.text : "", mods };
+  const consts = new Map();
+  const collect = (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) consts.set(n.name.text, n.initializer);
+    ts.forEachChild(n, collect);
+  };
+  collect(sf);
+  /** `it`, `it.each(…)`, `describe.skip`, `cond ? it : it.skip`, or a constant of one: the first name and whether it can be off. */
+  const chain = (e, depth = 0) => {
+    if (ts.isParenthesizedExpression(e)) return chain(e.expression, depth);
+    if (ts.isPropertyAccessExpression(e)) {
+      const c = chain(e.expression, depth);
+      return { root: c.root, off: c.off || OFF.has(e.name.text) };
     }
+    if (ts.isCallExpression(e) || ts.isTaggedTemplateExpression(e)) return chain(e.expression ?? e.tag, depth);
+    if (ts.isConditionalExpression(e)) {
+      const [a, b] = [chain(e.whenTrue, depth), chain(e.whenFalse, depth)];
+      return { root: a.root || b.root, off: a.off || b.off };
+    }
+    if (!ts.isIdentifier(e)) return { root: "", off: false };
+    return consts.has(e.text) && depth < 5 ? chain(consts.get(e.text), depth + 1) : { root: e.text, off: false };
+  };
+  const hasOffOption = (call) => call.arguments.some((a) => ts.isObjectLiteralExpression(a) && a.properties.some((p) => p.name && OFF.has(p.name.getText(sf)) && !(ts.isPropertyAssignment(p) && p.initializer.kind === ts.SyntaxKind.FalseKeyword)));
+  /** A skip the test calls itself: `ctx.skip()`, or `skip()` of its context. */
+  const skipsItself = (call) => {
+    const fn = call.arguments.find((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
+    const ctx = fn?.parameters[0]?.name;
+    if (!ctx) return false;
+    let found = false;
+    const look = (n) => {
+      if (ts.isCallExpression(n)) {
+        const c = n.expression;
+        if (ts.isPropertyAccessExpression(c) && c.name.text === "skip" && c.expression.getText(sf) === ctx.getText(sf)) found = true;
+        if (ts.isIdentifier(c) && c.text === "skip" && ts.isObjectBindingPattern(ctx)) found = true;
+      }
+      ts.forEachChild(n, look);
+    };
+    look(fn.body);
+    return found;
   };
   const visit = (n) => {
     if (ts.isCallExpression(n) && n.arguments[0]) {
-      const { root, mods } = chain(n.expression);
-      const off = mods.includes("skip") || mods.includes("todo");
-      if (root === "describe" && off) return;
+      const { root, off } = chain(n.expression);
+      const isTest = root === "it" || root === "test";
+      if ((isTest || root === "describe" || root === "suite") && (off || hasOffOption(n))) return;
       const title = n.arguments[0];
-      if ((root === "it" || root === "test") && !off && (ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title))) names.add(title.text);
+      if (isTest && (ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)) && !skipsItself(n)) names.add(title.text);
     }
     ts.forEachChild(n, visit);
   };
@@ -204,11 +295,11 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
         tests += 1;
         if (!names.has(file)) names.set(file, existsSync(join(repoRoot, file)) ? testNames(file, readFileSync(join(repoRoot, file), "utf8")) : null);
         const known = names.get(file);
-        if (!known?.has(name)) missing.push(`${key} x ${c.function}: ${known ? `${file} runs no test named "${name}"` : `${file} does not exist`}`);
+        if (!known?.has(name)) missing.push(`${key} x ${c.function}: ${known ? `${file} has no test named "${name}" that always runs` : `${file} does not exist`}`);
       }
     }
   }
-  fail("a named test that does not exist or is skipped", missing);
+  fail("a named test that does not exist or can be skipped", missing);
 
   const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: openChange(keys), repoRoot, env });
   const introduces = !guard.ok && guard.status === "unreadable" && guard.ref && [GATE_REL, LIST_REL].every((path) => {
@@ -221,8 +312,8 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     ok &&= guard.ok;
   }
 
-  const open = itemsOf(list, true);
-  const counts = { keys: keys.size, crossings: open.length + itemsOf(list, false).length, open: open.length, tests };
+  const items = itemsOf(list);
+  const counts = { keys: keys.size, crossings: items.length, open: items.filter((o) => o.open).length, tests };
   lines.push(`${TAG} ${ok ? "OK" : `see ${ISSUE}`}: ${counts.keys} declared key(s) read; ${counts.crossings} crossing(s), ${counts.open} of them open; ${counts.tests} named test(s).`);
   return { ok, lines, counts };
 }

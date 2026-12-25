@@ -1,5 +1,5 @@
 {
-  "note": "Every key a flow can declare under metadata.cinatra and core reads, with the lifecycle functions it crosses (cinatra#6457; see scripts/audit/declared-key-lifecycle-gate.mjs). A crossing names the tests that prove a person's setting still holds, or is an open item with its issue. The open items only shrink. No key read today crosses permissions, notifications or limits.",
+  "note": "Every key a flow can declare under metadata.cinatra and core reads, with the lifecycle functions it crosses (cinatra#6457; see scripts/audit/declared-key-lifecycle-gate.mjs). A crossing names the tests that prove a person's setting still holds, or is an open item with its issue. An open item has a name and only turns into a proven one. No key read today crosses permissions, notifications or limits.",
   "functions": {
     "assigned-skills": "the skills a person assigns to the agent at a scope",
     "run-start-skills": "the skills a person chooses when a run starts",
@@ -56,17 +56,20 @@
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
               "name": "(d) the context a person selects for a run reaches the run, for every slot of every pinned agent that asks a person"
-            },
-            {
-              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(f) the context bound to a slot reaches every model step of every pinned agent that consumes it"
             }
           ]
         },
         {
           "function": "context",
+          "item": "two-slots-of-one-type",
           "open": "cinatra#6457",
           "note": "Two slots that accept one type, the first accumulating: the first takes the context a person bound to the second (src/lib/artifacts/context-allocation-planner.ts). No pinned agent declares it; the lifecycle test reports such an agent."
+        },
+        {
+          "function": "context",
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "The model step gets the ids of the item a person picked and not its text; the lifecycle test proves that the ids arrive."
         }
       ]
     },
@@ -80,6 +83,7 @@
       "crosses": [
         {
           "function": "schedule",
+          "item": "stands-in-for-the-runtime",
           "open": "cinatra#6457",
           "note": "The published value stands in for a missing runtime when the trigger mode is derived; no test declares it."
         }
@@ -89,6 +93,7 @@
       "crosses": [
         {
           "function": "schedule",
+          "item": "risk-class-of-a-gate-step",
           "open": "cinatra#6457",
           "note": "The risk class of a gate step makes the step wait for the schedule; no test declares gate steps."
         }
@@ -129,6 +134,7 @@
       "crosses": [
         {
           "function": "model",
+          "item": "declared-model",
           "open": "cinatra#6993",
           "note": "The declared provider and model are used in place of the default a person set (src/app/api/llm-bridge/route.ts); no setting for one agent exists yet."
         },
@@ -174,21 +180,25 @@
         },
         {
           "function": "assigned-skills",
+          "item": "tool-named-container-skills",
           "open": "cinatra#6457",
           "note": "A model step inside an optional step keeps its tool list; a list that names container_skills while a declared connector serves a tool of that name loses the skills. No pinned agent declares it; the lifecycle test reports such an agent."
         },
         {
           "function": "run-start-skills",
+          "item": "tool-named-container-skills",
           "open": "cinatra#6457",
           "note": "As for the assigned skills."
         },
         {
           "function": "context",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; without the read tool in it, the step gets only the references of the context a person chose. No pinned agent declares it; the lifecycle test reports such an agent."
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "A model step inside an optional step keeps its tool list. Whatever the list names, the step gets only the ids of the item a person picked: no tool of core's server returns the item's text."
         },
         {
           "function": "code-execution",
+          "item": "sandbox-not-listed",
           "open": "cinatra#6457",
           "note": "A model step inside an optional step keeps its tool list; without the sandbox in it, the step has none although a person switched code execution on. Not read by a test."
         },
@@ -203,6 +213,7 @@
         },
         {
           "function": "stop",
+          "item": "stop-while-it-runs",
           "open": "cinatra#6415",
           "note": "A person's Stop while an optional step runs: no test proves that the step's tolerance does not carry the run on."
         }
@@ -282,6 +293,7 @@
       "crosses": [
         {
           "function": "context",
+          "item": "step-the-author-placed",
           "open": "cinatra#6457",
           "note": "The marker of a context step the author placed keeps the loader from adding its own; no test shows that a person's choice arrives through such a step."
         }
@@ -349,8 +361,9 @@
       "crosses": [
         {
           "function": "context",
-          "open": "cinatra#6457",
-          "note": "The declared list replaces the default toolbox of every model step; without cinatra-mcp in it the step has no tool that reads the context a person chose (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). The lifecycle test always offers that toolbox. A list written on the step itself (data.toolbox_ids) acts the same and is a next stage."
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "The declared list replaces the default toolbox of every model step (src/app/api/llm-bridge/route.ts, resolveMcpToolsForDeclaredIds). With or without cinatra-mcp in it, the step gets only the ids of the item a person picked: no tool of that server returns the item's text. A list written on the step itself (data.toolbox_ids) acts the same and is a next stage."
         }
       ]
     },
@@ -384,12 +397,9 @@
         },
         {
           "function": "context",
-          "tests": [
-            {
-              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(f) outside an optional step the bound context reaches a consuming step whatever it lists"
-            }
-          ]
+          "item": "text-of-the-item",
+          "open": "cinatra#7126",
+          "note": "The lifecycle test shows that a step is offered core's server whatever it lists; that is no proof that the item's text arrives, because no tool of that server returns it."
         }
       ]
     },
