@@ -136,6 +136,26 @@ function editDeniedError(kind: ExtensionKind): string {
   return kind === "skill" ? "not_found" : "forbidden";
 }
 
+/**
+ * The answer when a change did not reach the kind's own readers. The cause goes
+ * to the server log only; the screen shows its general "Try again" message.
+ */
+function notHandedOver(
+  action: string,
+  kind: ExtensionKind,
+  resourceId: string,
+  err: unknown,
+): ExtensionPermissionsResult {
+  console.error(
+    "[extensions/permissions-actions] %s: the change is not in force for kind=%s id=%s:",
+    action,
+    kind,
+    resourceId,
+    err instanceof Error ? err.message : err,
+  );
+  return { ok: false, error: "not_in_force" };
+}
+
 // ---------------------------------------------------------------------------
 // Revalidation — single owner so per-call-site mount paths can't drift.
 // ---------------------------------------------------------------------------
@@ -459,20 +479,14 @@ export async function saveExtensionAccessPolicy(
     await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
   }
 
-  // Per-kind post-write side effects (e.g. skill's compatibility projection
-  // back into (level, scope)). Never throws — wrapped to keep the canonical
-  // write durable. Hook failures are logged but not surfaced via this
-  // action's return; install-time callers carry their own warnings[] via
-  // the import action shape.
+  // Hand the stored policy over to the kind's own readers. For a run or a skill
+  // this is what puts the setting in force, so a failure is answered as one.
+  // Saving again repairs it: nothing above returns early on an unchanged policy.
   try {
     await hooks.afterPolicyWrite?.(resourceId, validatedPolicy);
   } catch (err) {
-    console.warn(
-      "[extensions/permissions-actions] afterPolicyWrite hook failed for kind=%s id=%s:",
-      kind,
-      resourceId,
-      err instanceof Error ? err.message : err,
-    );
+    revalidateForKind(kind);
+    return notHandedOver("saveExtensionAccessPolicy", kind, resourceId, err);
   }
 
   revalidateForKind(kind);
@@ -733,18 +747,19 @@ export async function addExtensionCoOwner(
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
-
-  // Mirror to the kind-specific co-owner projection.
+  // The grant and its hand-over to the kind's own table land together or not at
+  // all. A grant stored alone would drop the person from the candidate search
+  // while the screen does not list them, so nobody could add them again.
   try {
-    await hooks.afterCoOwnerAdd?.(resourceId, targetUserId, userId);
-  } catch (err) {
-    console.warn(
-      "[extensions/permissions-actions] afterCoOwnerAdd hook failed for kind=%s id=%s:",
+    await addExtensionCoOwnerStore(
       kind,
       resourceId,
-      err instanceof Error ? err.message : err,
+      targetUserId,
+      userId,
+      hooks.ownCoOwnerTable,
     );
+  } catch (err) {
+    return notHandedOver("addExtensionCoOwner", kind, resourceId, err);
   }
   revalidateForKind(kind);
   return { ok: true };
@@ -770,18 +785,17 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
-
-  // Mirror to the kind-specific co-owner projection.
+  // Together or not at all, as above: a co-owner who removes themselves would
+  // otherwise lose the right to try again while still being let in.
   try {
-    await hooks.afterCoOwnerRemove?.(resourceId, targetUserId);
-  } catch (err) {
-    console.warn(
-      "[extensions/permissions-actions] afterCoOwnerRemove hook failed for kind=%s id=%s:",
+    await removeExtensionCoOwnerStore(
       kind,
       resourceId,
-      err instanceof Error ? err.message : err,
+      targetUserId,
+      hooks.ownCoOwnerTable,
     );
+  } catch (err) {
+    return notHandedOver("removeExtensionCoOwner", kind, resourceId, err);
   }
   revalidateForKind(kind);
   return { ok: true };

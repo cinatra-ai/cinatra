@@ -330,81 +330,45 @@ export async function setExtensionInstalledBy(
   });
 }
 
-export async function addExtensionCoOwner(
-  resourceKind: ExtensionKind,
-  resourceId: string,
-  userId: string,
-  grantedBy: string,
-): Promise<void> {
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_co_owners"
-                 (resource_kind, resource_id, user_id, granted_by)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
-        values: [resourceKind, resourceId, userId, grantedBy],
-      },
-    ],
-  });
-}
-
-export async function removeExtensionCoOwner(
-  resourceKind: ExtensionKind,
-  resourceId: string,
-  userId: string,
-): Promise<void> {
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"
-               WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
-        values: [resourceKind, resourceId, userId],
-      },
-    ],
-  });
-}
-
-/**
- * Snapshot-sync the canonical polymorphic co-owner state into one of the
- * legacy per-kind co-owner tables. This avoids per-event mirror drift:
- * concurrent add/remove on the same (resource, user) can reorder the
- * canonical and legacy writes and leave the legacy table out of sync with
- * canonical.
- *
- * Two-statement sync per call: DELETE anything not in canonical, INSERT
- * anything missing from legacy (idempotent via ON CONFLICT DO NOTHING).
- * Each statement is atomic so even concurrent invocations converge: the
- * legacy table eventually matches the canonical snapshot for the targeted
- * (resource_kind, resource_id).
- *
- * Note: `granted_by` is carried from the polymorphic row so the legacy
- * audit column stays meaningful. `granted_at` falls through to the legacy
- * table's now() default for newly inserted rows (the polymorphic insert
- * timestamp isn't preserved across the projection — that's a deliberate
- * simplification, the canonical timestamp is the source of truth).
- *
- * Remove this helper when readers migrate off the legacy tables.
- */
-export async function syncLegacyCoOwnersFromCanonical(args: {
-  resourceKind: ExtensionKind;
-  resourceId: string;
+/** The kind's own co-owner table, which that kind's readers decide access from. */
+export type KindCoOwnerTable = {
   legacyTable: "run_co_owners" | "skill_co_owners" | "skill_package_co_owners";
   legacyIdColumn: "run_id" | "skill_id" | "package_id";
-}): Promise<void> {
-  const { resourceKind, resourceId, legacyTable, legacyIdColumn } = args;
+};
+
+/**
+ * Write a co-owner change and hand it over to the kind's own table in ONE
+ * transaction, so a failed hand-over leaves neither table changed and the same
+ * change can simply be made again. Without `ownTable` (a kind that reads the
+ * polymorphic table itself) only `change` runs.
+ *
+ * The hand-over is a snapshot sync: DELETE anything not in canonical, INSERT
+ * anything missing (idempotent via ON CONFLICT DO NOTHING), so running it twice
+ * is safe and it also repairs a table left behind earlier. The advisory lock
+ * serializes concurrent changes to the same resource; without it one
+ * transaction's INSERT could bring back a row another one is removing.
+ *
+ * `granted_by` is carried from the polymorphic row so the legacy audit column
+ * stays meaningful. `granted_at` falls through to the legacy table's now()
+ * default for newly inserted rows (the canonical timestamp is the source of
+ * truth).
+ */
+function writeCoOwnersWithHandOver(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  change: { text: string; values: unknown[] } | null,
+  ownTable: KindCoOwnerTable | undefined,
+): void {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  const schemaQ = schema.replaceAll('"', '""');
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
+  const schemaQ = postgresSchema.replaceAll('"', '""');
+  const queries: { text: string; values: unknown[] }[] = change ? [change] : [];
+  if (ownTable) {
+    const { legacyTable, legacyIdColumn } = ownTable;
+    queries.unshift({
+      text: `SELECT pg_advisory_xact_lock(hashtext($1))`,
+      values: [`cinatra-co-owners:${resourceKind}:${resourceId}`],
+    });
+    queries.push(
       // Delete legacy rows whose user is no longer in canonical.
       {
         text: `DELETE FROM "${schemaQ}"."${legacyTable}"
@@ -426,8 +390,60 @@ export async function syncLegacyCoOwnersFromCanonical(args: {
                ON CONFLICT ("${legacyIdColumn}", user_id) DO NOTHING`,
         values: [resourceKind, resourceId],
       },
-    ],
-  });
+    );
+  }
+  runPostgresQueriesSync({ connectionString, queries, transaction: true });
+}
+
+export async function addExtensionCoOwner(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  userId: string,
+  grantedBy: string,
+  ownTable?: KindCoOwnerTable,
+): Promise<void> {
+  writeCoOwnersWithHandOver(
+    resourceKind,
+    resourceId,
+    {
+      text: `INSERT INTO "${postgresSchema.replaceAll('"', '""')}"."extension_co_owners"
+               (resource_kind, resource_id, user_id, granted_by)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
+      values: [resourceKind, resourceId, userId, grantedBy],
+    },
+    ownTable,
+  );
+}
+
+export async function removeExtensionCoOwner(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  userId: string,
+  ownTable?: KindCoOwnerTable,
+): Promise<void> {
+  writeCoOwnersWithHandOver(
+    resourceKind,
+    resourceId,
+    {
+      text: `DELETE FROM "${postgresSchema.replaceAll('"', '""')}"."extension_co_owners"
+             WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
+      values: [resourceKind, resourceId, userId],
+    },
+    ownTable,
+  );
+}
+
+/**
+ * Hand the stored co-owners over to the kind's own table without changing
+ * them. For the install path, which writes them in its own transaction.
+ *
+ * Remove this helper when readers migrate off the legacy tables.
+ */
+export async function syncLegacyCoOwnersFromCanonical(
+  args: { resourceKind: ExtensionKind; resourceId: string } & KindCoOwnerTable,
+): Promise<void> {
+  writeCoOwnersWithHandOver(args.resourceKind, args.resourceId, null, args);
 }
 
 /**

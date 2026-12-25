@@ -124,6 +124,8 @@ const validatePolicyWrite = vi.fn(
   ): Promise<string | null> => null,
 );
 
+const afterPolicyWrite = vi.fn(async (): Promise<void> => undefined);
+
 vi.mock("../permissions-kind-hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../permissions-kind-hooks")>();
   return {
@@ -138,6 +140,7 @@ vi.mock("../permissions-kind-hooks", async (importOriginal) => {
       ...(kind === "connector" || kind === "artifact" || kind === "workflow"
         ? { validatePolicyWrite }
         : {}),
+      afterPolicyWrite,
       selfRemoveRedirect: "/",
     })),
   };
@@ -198,6 +201,18 @@ describe("cinatra#2802 — §V widening routes through the re-anchor primitive",
     expect(reanchorMock.mock.calls[0]![0]).toMatchObject({
       destination: { ownerLevel: "organization", ownerId: ORG_B, organizationId: ORG_B },
     });
+  });
+
+  // Red when the re-anchor branch answers success without its hand-over
+  // (cinatra#6973). No kind on this branch has one today.
+  it("answers with a failure when the hand-over after the move fails", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    afterPolicyWrite.mockRejectedValueOnce(new Error("internal detail"));
+    await expect(save("artifact", policy("workspace"))).resolves.toEqual({
+      ok: false,
+      error: "not_in_force",
+    });
+    await expect(save("artifact", policy("workspace"))).resolves.toEqual({ ok: true });
   });
 });
 

@@ -29,6 +29,7 @@ import {
   hasAdminStandingOverExtension,
   type ExtensionOwnerContext,
 } from "./enforce-extension-access";
+import type { KindCoOwnerTable } from "./permissions-store";
 
 export type ExtensionKind =
   | "agent_run"
@@ -191,44 +192,23 @@ export type ExtensionKindHooks = {
   ) => Promise<string | null | undefined>;
 
   /**
-   * Fires AFTER a successful policy write. Used for kind-specific
-   * projections — e.g. skills also write (level, scope) into the legacy
-   * payload column so matching/visibility readers continue to work until
-   * those callers migrate to the canonical accessPolicy.
+   * Hands a stored policy over to the place this kind's readers decide access
+   * from (the run's own column, the skill's catalog row). Until it has run, the
+   * setting is not in force.
    *
-   * Must not throw — the polymorphic write has already succeeded; failures
-   * here are logged via console.warn. Edit-flow actions
-   * (saveExtensionAccessPolicy / addExtensionCoOwner / removeExtensionCoOwner)
-   * do NOT surface hook failures in their return value — the polymorphic
-   * write is canonical and the legacy mirror is best-effort. Install-time
-   * callers (importAgentTemplate / installGitHubSkillExtension) wrap their
-   * own warnings[] separately for the operator-facing toast pipeline.
+   * Throws when the hand-over did not happen. The edit action
+   * (saveExtensionAccessPolicy) then answers with a failure, and saving again
+   * runs it again, so it must be safe to run twice with the same policy.
+   * Install-time callers (setExtensionInstallAccess) log the failure and go on.
    */
   afterPolicyWrite?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
 
   /**
-   * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
-   * co-owner insert / delete. Mirrors the change into the kind's legacy
-   * co-owner table so existing readers that still query the legacy table per
-   * kind stay in sync.
-   *
-   * Must not throw — the polymorphic write has already succeeded; failures
-   * here are logged via console.warn. Edit-flow actions
-   * (saveExtensionAccessPolicy / addExtensionCoOwner / removeExtensionCoOwner)
-   * do NOT surface hook failures in their return value — the polymorphic
-   * write is canonical and the legacy mirror is best-effort. Install-time
-   * callers (importAgentTemplate / installGitHubSkillExtension) wrap their
-   * own warnings[] separately for the operator-facing toast pipeline.
+   * The kind's own co-owner table, for the kinds whose readers use one instead
+   * of the polymorphic table. The store writes a co-owner change to both in one
+   * transaction, so a change that cannot be handed over is not stored either.
    */
-  afterCoOwnerAdd?: (
-    resourceId: string,
-    targetUserId: string,
-    grantedBy: string,
-  ) => Promise<void>;
-  afterCoOwnerRemove?: (
-    resourceId: string,
-    targetUserId: string,
-  ) => Promise<void>;
+  ownCoOwnerTable?: KindCoOwnerTable;
 
   /**
    * Compatibility dual-write hook for the installer pointer. Mirrors into
@@ -255,7 +235,6 @@ export type ExtensionKindHooks = {
 
 async function agentRunHooks(): Promise<ExtensionKindHooks> {
   const { readAgentRunById, updateAgentRunAuthPolicy } = await import("@cinatra-ai/agents/store");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const run = await readAgentRunById(id);
@@ -281,24 +260,7 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
     afterPolicyWrite: async (id, policy) => {
       await updateAgentRunAuthPolicy(id, policy);
     },
-    // Snapshot-sync from canonical instead of mirroring per event.
-    // This eliminates the add/remove reorder race.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
+    ownCoOwnerTable: { legacyTable: "run_co_owners", legacyIdColumn: "run_id" },
     selfRemoveRedirect: "/agents",
   };
 }
@@ -325,8 +287,7 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
     // effective policy from run.authPolicy ?? agent_templates.agent_auth_policy
     // ?? DEFAULT — the legacy template column. Without this mirror an
     // agent_template access-policy edit made through the generic Permissions
-    // surface never reached enforceRunAccess. Must not throw (best-effort
-    // mirror; the polymorphic write is canonical).
+    // surface never reached enforceRunAccess.
     afterPolicyWrite: async (id, policy) => {
       await updateAgentTemplateAuthPolicy(id, policy);
     },
@@ -341,7 +302,6 @@ async function skillPackageHooks(): Promise<ExtensionKindHooks> {
   } = await import("@cinatra-ai/skills/store");
   // Pure existence lookup — snapshot read (cinatra#1364).
   const { readSkillsCatalogSnapshot } = await import("@cinatra-ai/skills/skill-packages");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const catalog = await readSkillsCatalogSnapshot();
@@ -351,25 +311,10 @@ async function skillPackageHooks(): Promise<ExtensionKindHooks> {
     // `skill_packages.payload->accessPolicy` and the legacy
     // `skill_package_co_owners` table see the same data.
     afterPolicyWrite: async (id, policy) => {
-      await writeSkillPackageAccessPolicy(id, policy);
+      const { ok } = await writeSkillPackageAccessPolicy(id, policy);
+      if (!ok) throw new Error("the skill package is not in the catalog");
     },
-    // Snapshot-sync from canonical.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "skill_package",
-        resourceId: id,
-        legacyTable: "skill_package_co_owners",
-        legacyIdColumn: "package_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "skill_package",
-        resourceId: id,
-        legacyTable: "skill_package_co_owners",
-        legacyIdColumn: "package_id",
-      });
-    },
+    ownCoOwnerTable: { legacyTable: "skill_package_co_owners", legacyIdColumn: "package_id" },
     afterInstallerSet: async (id, installedByUserId) => {
       // setSkillPackageInstalledBy preserves null; matches polymorphic semantics
       await setSkillPackageInstalledBy(id, installedByUserId);
@@ -382,7 +327,6 @@ async function skillHooks(): Promise<ExtensionKindHooks> {
   const { writeSkillAccessPolicy } = await import("@cinatra-ai/skills/store");
   // Pure existence/parent lookups — snapshot read (cinatra#1364).
   const { readSkillsCatalogSnapshot } = await import("@cinatra-ai/skills/skill-packages");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const catalog = await readSkillsCatalogSnapshot();
@@ -521,28 +465,12 @@ async function skillHooks(): Promise<ExtensionKindHooks> {
       // Compatibility projection — keep the legacy (level, scope) tuple in
       // sync with the canonical policy so the matching + visibility readers
       // that have not migrated yet keep producing correct results.
-      await writeSkillAccessPolicy(id, policy);
+      const { ok } = await writeSkillAccessPolicy(id, policy);
+      if (!ok) throw new Error("the skill is not in the catalog");
     },
-    // Dual-write to skill_co_owners so the legacy loader
-    // (loadSkillPermissionsContext) keeps returning the picked co-owners
-    // until it migrates to the polymorphic table. Snapshot-sync from
-    // canonical to avoid add/remove reorder races.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "skill",
-        resourceId: id,
-        legacyTable: "skill_co_owners",
-        legacyIdColumn: "skill_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "skill",
-        resourceId: id,
-        legacyTable: "skill_co_owners",
-        legacyIdColumn: "skill_id",
-      });
-    },
+    // The skill page's loader (loadSkillPermissionsContext) lists co-owners
+    // from this table until it migrates to the polymorphic one.
+    ownCoOwnerTable: { legacyTable: "skill_co_owners", legacyIdColumn: "skill_id" },
     selfRemoveRedirect: "/skills",
   };
 }
@@ -554,7 +482,7 @@ async function skillHooks(): Promise<ExtensionKindHooks> {
 // `installed_extension.id`. There is no per-kind legacy access table, so the
 // hooks are canonical-only: resourceExists reads the installed_extension row,
 // the installer is the implicit editor (already carried via installed_by), and
-// there are no afterPolicyWrite / afterCoOwner* legacy projections.
+// there is no afterPolicyWrite and no ownCoOwnerTable.
 // ---------------------------------------------------------------------------
 
 function installedExtensionAnchoredHooks(
