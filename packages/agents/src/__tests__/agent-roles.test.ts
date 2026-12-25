@@ -50,9 +50,13 @@ describe("agentRoleDirSlug", () => {
 });
 
 describe("declaredNewAgentReviewers — the committed generated list (cinatra#5378)", () => {
-  it("returns exactly what the generator wrote", () => {
+  it("returns exactly the reviewers of new agents the generator wrote, without their kinds", () => {
     expect(agentRoles.declaredNewAgentReviewers).toBeTypeOf("function");
     expect(Array.isArray(agentBindings.GENERATED_NEW_AGENT_REVIEWERS)).toBe(true);
-    expect(agentRoles.declaredNewAgentReviewers()).toEqual(agentBindings.GENERATED_NEW_AGENT_REVIEWERS);
+    // A declaration without kinds reviews agents only (cinatra#6305).
+    const reviewersOfAgents = agentBindings.GENERATED_NEW_AGENT_REVIEWERS.filter((r) =>
+      (r.kinds ?? ["agent"]).includes("agent"),
+    ).map(({ lane, packageName, skipOneStepFlow }) => ({ lane, packageName, skipOneStepFlow }));
+    expect(agentRoles.declaredNewAgentReviewers()).toEqual(reviewersOfAgents);
   });
 });
