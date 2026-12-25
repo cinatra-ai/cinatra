@@ -26,7 +26,7 @@ env:
   TRIAL_RUN_ID: ${{ github.run_id }}
   DOCKER_BUILD_RECORD_UPLOAD: "false"
 jobs:
-  # Source job SHA256: fd4794ce522317ec0a15a98c4886e300da5c932cce1a80043cbd4b6f5ad87458
+  # Source job SHA256: 2e604b429db3357c5447203152c7790c97a6453dd25ae55c359afca7077732fc
   design:
     name: trial / design / ${{ inputs.cohort }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.workload == 'design' && (inputs.cohort == 'standard' || inputs.cohort == 'large') }}
@@ -72,11 +72,11 @@ jobs:
       redis:
         image: redis:8
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -96,11 +96,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for one host port (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -500,7 +500,7 @@ jobs:
           [ -d public ] && cp -r public .next/standalone/public || true
           [ -d migrations ] && cp -r migrations .next/standalone/migrations || true
           cd .next/standalone
-          PORT="$E2E_DESIGN_PORT" HOSTNAME=0.0.0.0 node server.js > /tmp/design-server.log 2>&1 &
+          PORT="$E2E_DESIGN_PORT" HOSTNAME=127.0.0.1 node server.js > /tmp/design-server.log 2>&1 &
           server_pid=$!
           echo "standalone server launched as PID ${server_pid} on port ${E2E_DESIGN_PORT}"
           printf 'DESIGN_SERVER_PID=%s\n' "$server_pid" >> "$GITHUB_ENV"
@@ -597,7 +597,7 @@ jobs:
           TRIAL_JOB_STATUS: ${{ job.status }}
         run: node scripts/ci/hosted-build-size-trial.mjs finish
 
-  # Source job SHA256: 618c3367c24af265606efa52676dd44852b7063da54e5e11110e24090d67eeef
+  # Source job SHA256: 944e56ea2253390290a780b3076ce0646b34fddca674f4c2767a1f56ebcdab4f
   dashboard:
     name: trial / dashboard / ${{ inputs.cohort }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && inputs.workload == 'dashboard' && (inputs.cohort == 'standard' || inputs.cohort == 'large') }}
@@ -630,11 +630,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for one host port (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -646,11 +646,11 @@ jobs:
           username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
           password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -915,7 +915,7 @@ jobs:
 
           cp -r .next/static .next/standalone/.next/static
           [ -d public ] && cp -r public .next/standalone/public || true
-          (cd .next/standalone && PORT=3100 HOSTNAME=0.0.0.0 node server.js > /tmp/dashboard-server.log 2>&1) &
+          (cd .next/standalone && PORT=3100 HOSTNAME=127.0.0.1 node server.js > /tmp/dashboard-server.log 2>&1) &
           echo "standalone server launched as PID $!"
 
           ready=""
