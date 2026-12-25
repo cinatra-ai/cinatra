@@ -16,7 +16,7 @@
     {
       "context": "truthful-attribution-gate / truthful-attribution-gate",
       "workflow": "cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml",
-      "pinned": "9340e8f35b2379834002e5a1ed4430874c5c5f69",
+      "pinned": "b2e09461cb44437e1ea2eb46481582e4e39bd3ce",
       "callerPath": ".github/workflows/truthful-attribution-gate.yml",
       "allowedEvents": ["pull_request", "push", "merge_group"]
     }
