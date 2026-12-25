@@ -36,11 +36,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 
-// The value a build gets: Next's own loader reads next.config.ts in a child
-// process and adds the framework's defaults to it. The child gets this
-// environment and nothing of the test runner's, so it stands for the production
-// build in CI; the last entry keeps Next from adding a developer's .env files.
-function resolvedBuildCache(fsCache) {
+// The value a build gets, and the value next.config.ts itself gives: Next's own
+// loader reads the file in a child process, with and without the framework's
+// defaults. The child gets this environment and nothing of the test runner's, so
+// it stands for the production build in CI; the last entry keeps Next from
+// adding a developer's .env files.
+function buildCache(fsCache) {
   const env = {
     NODE_ENV: "production",
     CI: "true",
@@ -52,13 +53,18 @@ function resolvedBuildCache(fsCache) {
   const program = [
     'const { PHASE_PRODUCTION_BUILD } = require("next/constants");',
     'const loadConfig = require("next/dist/server/config").default;',
-    "loadConfig(PHASE_PRODUCTION_BUILD, process.cwd(), { silent: true }).then((config) =>",
-    '  process.stdout.write("RESOLVED " + config.experimental.turbopackFileSystemCacheForBuild));',
+    "const load = (options) => loadConfig(PHASE_PRODUCTION_BUILD, process.cwd(), { silent: true, ...options });",
+    "const read = (config) => config.experimental.turbopackFileSystemCacheForBuild ?? null;",
+    "Promise.all([load({}), load({ rawConfig: true })]).then(([resolved, file]) => {",
+    "  const own = file.default ?? file;",
+    '  const stated = typeof own === "function" ? own(PHASE_PRODUCTION_BUILD) : own;',
+    '  process.stdout.write("READ " + JSON.stringify({ resolved: read(resolved), stated: read(stated) }));',
+    "});",
   ].join("\n");
   const run = spawnSync(process.execPath, ["-e", program], { cwd: REPO_ROOT, env, encoding: "utf8" });
-  const resolved = run.stdout.match(/RESOLVED (true|false)$/)?.[1];
-  expect(resolved, run.stderr).toBeDefined();
-  return resolved === "true";
+  const found = run.stdout.match(/READ (\{.*\})$/)?.[1];
+  expect(found, run.stderr).toBeDefined();
+  return JSON.parse(found);
 }
 const SCRIPT = path.join(REPO_ROOT, "scripts", "ci", "design-build-cache.sh");
 const WORKFLOW = readFileSync(
@@ -165,10 +171,10 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
   });
 
   it("turns the framework's build cache on in next.config.ts for exactly \"1\"", () => {
-    // red-first-pin: the earlier framework kept this cache off by default, so the resolved values were already the same
-    expect(resolvedBuildCache(undefined)).toBe(false);
-    expect(resolvedBuildCache("1")).toBe(true);
-    expect(resolvedBuildCache("0")).toBe(false);
+    // Stated in every case, so a new default of the framework changes nothing.
+    expect(buildCache(undefined)).toEqual({ resolved: false, stated: false });
+    expect(buildCache("1")).toEqual({ resolved: true, stated: true });
+    expect(buildCache("0")).toEqual({ resolved: false, stated: false });
   }, 60_000);
 });
 

@@ -24,7 +24,6 @@ function loadConfigFor(command: string) {
 
 describe("next.config.ts without SUPABASE_DB_URL", () => {
   it.each(["build", "dev", "start"])("refuses `next %s`", async (command) => {
-    // red-first-pin: the config refused these commands before and still does
     await expect(loadConfigFor(command)).rejects.toThrow("Missing required environment variable: SUPABASE_DB_URL");
   });
 
