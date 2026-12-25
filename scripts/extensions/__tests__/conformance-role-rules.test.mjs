@@ -442,7 +442,7 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
     for (const name of ["uiImportSpecifiers", "isUiImportFile", "isUiSpecifier"]) {
       expect(rules[name], name).toBeTypeOf("function");
     }
-    const rulesSource = readFileSync(join(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
+    const rulesSource = readFileSync(join(REPO_ROOT, "packages/extensions/check/src/conformance-rules.mjs"), "utf8");
     for (const name of rules.UI_PACKAGES) expect(rulesSource.split(`"${name}"`).length - 1, name).toBe(1);
   });
   it("this rule is the one check of the UI imports: core keeps no copy of it, its list or its test (cinatra#3828)", () => {

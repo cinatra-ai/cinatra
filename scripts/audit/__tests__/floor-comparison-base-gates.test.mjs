@@ -30,6 +30,8 @@ const inPlace = (script) => () => [join(SCRIPTS, "audit", script)];
 const copied = (script) => (root) => {
   // `force: false` keeps the floor file the fixture committed.
   cpSync(SCRIPTS, join(root, "scripts"), { recursive: true, force: false, filter: (src) => !src.endsWith("__tests__") });
+  // The scripts read the extension rules from their package.
+  cpSync(join(REPO_ROOT, "packages", "extensions", "check", "src"), join(root, "packages", "extensions", "check", "src"), { recursive: true });
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"), "dir");
   return [join(root, "scripts", "audit", script)];
 };

@@ -171,7 +171,7 @@ function generateFor(packages) {
   const root = mkdtempSync(join(tmpdir(), "extension-manifest-run-"));
   try {
     const noTests = { recursive: true, filter: (src) => !src.endsWith("__tests__") };
-    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src"]) {
+    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src", "packages/extensions/check/src"]) {
       cpSync(join(REPO_ROOT, rel), join(root, rel), noTests);
     }
     symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));

@@ -970,7 +970,15 @@ export function baselineGrowth(base, head) {
 
 /** The lock files that pin the extension packages. */
 export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]);
-const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
+// Where the rules file of a commit lies: in the package folder, or, at a commit
+// from before the move, at the old path.
+const MANIFEST_RULES_RELS = Object.freeze(["packages/extensions/check/src/conformance-rules.mjs", "scripts/extensions/lib/conformance-rules.mjs"]);
+
+/** The rules file at the base `ref`, as `readFileAtBase` answers. */
+function rulesFileAtBase(repoRoot, ref, readFileAtBase) {
+  const first = readFileAtBase(repoRoot, ref, MANIFEST_RULES_RELS[0]);
+  return first.ok ? first : readFileAtBase(repoRoot, ref, MANIFEST_RULES_RELS[1]);
+}
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
 const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -1125,7 +1133,7 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   const { readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const locksEqual = pinLocksEqual(repoRoot, ref, readFileAtBase);
   if (!locksEqual) return [];
-  const rulesAtBase = readFileAtBase(repoRoot, ref, MANIFEST_RULES_REL);
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
   if (!rulesAtBase.ok) return [];
   const tmp = mkdtempSync(join(tmpdir(), "conformance-base-rules-"));
   try {
@@ -1191,7 +1199,7 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
   if (result.status === "grew" && result.ref && result.baseFloor) {
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
     const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
-    const rulesAtBase = readFileAtBase(repoRoot, result.ref, MANIFEST_RULES_REL);
+    const rulesAtBase = rulesFileAtBase(repoRoot, result.ref, readFileAtBase);
     const seeded = newRuleKeys({
       base: result.baseFloor,
       head,

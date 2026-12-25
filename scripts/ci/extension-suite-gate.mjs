@@ -221,7 +221,7 @@ import {
   redactRemote,
   remoteAddressHoldsUserPart,
 } from "../audit/lib/floor-base-guard.mjs";
-import { RULE_DAYS } from "../extensions/lib/conformance-rules.mjs";
+import { RULE_DAYS } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { matchesBranchFilter } from "./merge-readiness.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1326,6 +1326,13 @@ export const RULE_GRACE_DAYS = 30;
 export const SHARED_RULE_FILES = Object.freeze(["scripts/extensions/lib/conformance-rules.mjs", "scripts/extensions/conformance-gate.mjs"]);
 
 /**
+ * The rules file of the package folder. At a commit whose rules file at the old
+ * path imports it, it is one of the shared rule files too; an older commit does
+ * not hold it, and there the old path holds the rules.
+ */
+export const PACKAGE_RULES_FILE = "packages/extensions/check/src/conformance-rules.mjs";
+
+/**
  * The names of the rules a text of SHARED_RULE_FILES holds: the string after a `rule:` key, and each
  * string value of a `<NAME>_RULES = Object.freeze({ ... })` map (the two forms these files use).
  * Whole-line comments are not read. The days of RULE_DAYS are another form, so a name that only
@@ -1349,10 +1356,12 @@ export function ruleNamesIn(text) {
 export function readSharedRules({ repoRoot, sha, run = gitStrict }) {
   const names = new Set();
   const where = sha === "HEAD" ? "core's checkout" : `the pinned commit ${String(sha).slice(0, 12)} of core`;
-  for (const file of SHARED_RULE_FILES) {
+  const files = [...SHARED_RULE_FILES];
+  for (const file of files) {
     try {
       const text = sha === "HEAD" ? fs.readFileSync(path.join(repoRoot, file), "utf8") : run(repoRoot, ["show", `${sha}:${file}`]);
       for (const name of ruleNamesIn(text)) names.add(name);
+      if (text.includes(`${PACKAGE_RULES_FILE}"`) && !files.includes(PACKAGE_RULES_FILE)) files.push(PACKAGE_RULES_FILE);
     } catch (e) {
       return { ok: false, reason: `the shared rules (${file}) cannot be read at ${where} (${saidBy(e)})` };
     }

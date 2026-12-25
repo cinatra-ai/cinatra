@@ -1,0 +1,361 @@
+// The extension check package (packages/extensions/check): the shared rules over
+// a list of files. It names no other package of this repository, starts no
+// process, reads no disk and needs no network, and the values written into it
+// are those of the SDK.
+
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, packageTree, readLicenseMarker, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const PACKAGE_DIR = join(REPO_ROOT, "packages", "extensions", "check");
+const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8"));
+
+const bytes = (text) => new TextEncoder().encode(text);
+const fileList = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: bytes(text) }));
+
+const connector = {
+  "package.json": JSON.stringify({
+    name: "@example-org/made-up-connector",
+    version: "0.1.0",
+    license: "MIT",
+    files: ["src", "cinatra", "logo.svg"],
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", logo: "./logo.svg" },
+  }),
+  "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+  "src/index.ts": "export const made = 1;\n",
+  "logo.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+};
+
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function onDisk(files) {
+  const root = mkdtempSync(join(tmpdir(), "extension-check-"));
+  roots.push(root);
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  return root;
+}
+
+const rulesOf = (result) => result.findings.map((f) => f.rule).sort();
+
+/** The specifiers of the static imports and re-exports of a module text. */
+const importsOf = (code) => [...code.matchAll(/^(?:import|export)\b(?:[^;"']*?\bfrom)?\s*(["'])([^"'\n]+)\1/gm)].map((m) => m[2]);
+
+describe("the extension check package stands alone", () => {
+  // `node:module` stays: the TypeScript parser is loaded through it, on demand.
+  it("imports no Node module for files, processes or network, and nothing from outside its folder but the parser", () => {
+    const allowed = new Set(["node:module", "node:path"]);
+    const modules = readdirSync(PACKAGE_DIR, { recursive: true })
+      .map(String)
+      .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
+    expect(modules.length).toBeGreaterThanOrEqual(5);
+    for (const rel of modules) {
+      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8").replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "");
+      for (const specifier of importsOf(code)) {
+        const inside = specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
+        expect(inside || allowed.has(specifier), `${rel} imports ${specifier}`).toBe(true);
+      }
+      expect(code.match(/\bimport\(|\brequire\(\s*["'`](?!typescript["'`])|\bprocess\.|\bfetch\(/g), rel).toBeNull();
+    }
+  });
+
+  it("sees an import from outside the folder in each form", () => {
+    const code = ['import a from "../x.mjs";', "export * from '../../y.mjs';", 'import "z";', 'import {\n  b,\n} from "@scope/w";'].join("\n");
+    expect(importsOf(code)).toEqual(["../x.mjs", "../../y.mjs", "z", "@scope/w"]);
+  });
+
+  it("names no other package of this repository, and the parser at one exact version, the one core installs", () => {
+    const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
+    expect(names).toEqual(["typescript"]);
+    const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
+    expect(manifest.dependencies.typescript).toBe(installed);
+  });
+
+  it("writes in the values of the SDK sources", () => {
+    const live = loadLiveRules(REPO_ROOT);
+    expect(live.ok).toBe(true);
+    const written = builtInRules();
+    for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
+    // Every value the rules read is written, except the one the caller hands in.
+    const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
+    for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
+      if (name !== "llmProviders") expect(Object.keys(written), name).toContain(name);
+    }
+    expect(Object.keys(written)).not.toContain("llmProviders");
+  });
+});
+
+describe("the list of known providers is handed in by the caller", () => {
+  const found = (provider, options) =>
+    checkExtensionFiles(
+      fileList({
+        "package.json": JSON.stringify({ name: "@example-org/made-up-connector", cinatra: { kind: "connector", llmProvider: { provider } } }),
+      }),
+      options,
+    ).findings.filter((f) => f.rule === "manifest.llm-provider-provider" || f.rule === "manifest.llm-provider-list-not-given");
+
+  it("refuses a provider outside the list", () => {
+    const [finding, ...rest] = found("another-provider", { llmProviders: ["made-up-provider"] });
+    expect(rest).toEqual([]);
+    expect(finding.rule).toBe("manifest.llm-provider-provider");
+    expect(finding.detail).toContain("must be one of made-up-provider");
+  });
+
+  it("passes a provider inside the list", () => {
+    expect(found("made-up-provider", { llmProviders: ["made-up-provider"] })).toEqual([]);
+  });
+
+  it("says that no list was given, and refuses no provider name for it", () => {
+    for (const options of [undefined, { llmProviders: [] }]) {
+      const [finding, ...rest] = found("another-provider", options);
+      expect(rest).toEqual([]);
+      expect(finding.rule).toBe("manifest.llm-provider-list-not-given");
+      expect(finding.severity).toBe("advisory");
+      expect(finding.detail).toContain("the list of known providers was not given");
+    }
+  });
+
+  it("still refuses a provider that is not a name, without a list", () => {
+    expect(found(7, undefined).map((f) => f.rule)).toEqual(["manifest.llm-provider-provider", "manifest.llm-provider-list-not-given"]);
+  });
+
+  it("says nothing about the list for a package that declares no provider", () => {
+    expect(rulesOf(checkExtensionFiles(fileList(connector)))).not.toContain("manifest.llm-provider-list-not-given");
+  });
+});
+
+describe("the entry checks a package that has no folder", () => {
+  it("finds nothing about the manifest files of a complete connector", () => {
+    const found = rulesOf(checkExtensionFiles(fileList(connector)));
+    expect(found.filter((rule) => rule.startsWith("manifest.") && !rule.endsWith("-advisory"))).toEqual([]);
+  });
+
+  it("finds a missing file of the list", () => {
+    const { "cinatra/config.json": _config, ...without } = connector;
+    expect(rulesOf(checkExtensionFiles(fileList(without)))).toContain("manifest.connector-missing-access-config");
+  });
+
+  it("takes the published files from the caller; without them every file of the list ships", () => {
+    expect(rulesOf(checkExtensionFiles(fileList(connector)))).not.toContain("manifest.logo-out-of-scope");
+    const published = Object.keys(connector).filter((rel) => rel !== "logo.svg");
+    expect(rulesOf(checkExtensionFiles(fileList(connector), { publishedPaths: published }))).toContain("manifest.logo-out-of-scope");
+  });
+
+  it("judges the package as the kind the caller accepted", () => {
+    expect(rulesOf(checkExtensionFiles(fileList({ "package.json": "{\"name\":\"@example-org/x\"}" }), { expectedKind: "connector" }))).toContain(
+      "manifest.connector-missing-access-config",
+    );
+  });
+
+  it("throws for a list it cannot read, never an empty result", () => {
+    expect(() => checkExtensionFiles([])).toThrow(ScannerError);
+    expect(() => checkExtensionFiles(fileList({ "package.json": "{" }))).toThrow(ScannerError);
+  });
+});
+
+describe("a file list and a folder give the manifest rules the same answers", () => {
+  const variants = {
+    complete: connector,
+    "no access config": Object.fromEntries(Object.entries(connector).filter(([rel]) => rel !== "cinatra/config.json")),
+    "no logo file": Object.fromEntries(Object.entries(connector).filter(([rel]) => rel !== "logo.svg")),
+    "a logo outside the package": { ...connector, "package.json": connector["package.json"].replace("./logo.svg", "../logo.svg") },
+  };
+  for (const [label, files] of Object.entries(variants)) {
+    it(label, () => {
+      const rules = builtInRules();
+      const pkg = JSON.parse(files["package.json"]);
+      const read = (findings) => findings.map((f) => `${f.rule} ${f.file}`).sort();
+      expect(read(checkManifestOfList(packageTree(fileList(files)), pkg, rules))).toEqual(read(checkManifest(onDisk(files), pkg, rules)));
+    });
+  }
+});
+
+// The same cases as the submission rule of the marketplace, so that both give
+// one answer. Its cases about the archive itself (a link, a path twice, a path
+// outside the package folder) belong to the unpacking step, not to a file list.
+const MISSING = "manifest.license-missing";
+const LIST = "manifest.license-list";
+const TOO_LONG = "manifest.license-too-long";
+const UNCLEAR = "manifest.license-unclear";
+const NO_TEXT = "manifest.license-file-missing";
+const TOO_LARGE = "manifest.license-file-too-large";
+const MIB = 1024 * 1024;
+
+const one = (license) => ({ license });
+const list = (...licenses) => ({ licenses });
+const own = { LICENSE: "Terms." };
+const eula = { "EULA.txt": "Terms." };
+const file = (path, data = "Terms.") => ({ [path]: data });
+const mark = (...head) => Uint8Array.from(head);
+const U = one("UNLICENSED");
+const SEE = one("SEE LICENSE IN EULA.txt");
+
+// [what it shows, the fields of package.json, the files, the finding or null]
+const LICENSE_CASES = [
+  // nothing that a person can see
+  ["no field", {}, own, MISSING],
+  ["null", one(null), own, MISSING],
+  ["null, and a list", { license: null, licenses: ["MIT"] }, {}, LIST],
+  ["empty, and a list", { license: "", licenses: ["MIT"] }, {}, MISSING],
+  ["number", one(5), own, MISSING],
+  ["true", one(true), own, MISSING],
+  ["false", one(false), own, MISSING],
+  ["empty list", one([]), own, MISSING],
+  ["object without a type", one({ url: "https://example.com" }), own, MISSING],
+  ["object, type is a list", one({ type: ["MIT"] }), own, MISSING],
+  ["tab and line break", one("\t\n"), own, MISSING],
+  ["no-break and zero-width space", one("\u{A0}\u{200B}\u{FEFF}"), own, MISSING],
+  ["Hangul filler", one("\u{3164}"), own, MISSING],
+  ["other filler letters", one("\u{115F}\u{1160}\u{FFA0}\u{2800}"), own, MISSING],
+  ["a combining mark alone", one("\u{301}"), own, MISSING],
+  ["list, all entries empty", list("", null), own, MISSING],
+
+  // every other text
+  ["MIT", one("MIT"), {}, null],
+  ["blanks around it", one(" MIT\n"), {}, null],
+  ["object form", one({ type: "MIT", url: "x" }), {}, null],
+  ["expression", one("(MIT OR(Apache-2.0)) AND ISC"), {}, null],
+  ["Unlicense is a license", one("Unlicense"), {}, null],
+  ["The Unlicense, in an expression", one("MIT OR Unlicense"), {}, null],
+  ["a reference with the word in it", one("LicenseRef-Unlicensed OR MIT"), {}, null],
+  ["prose", one("Freeware; see the licence on our site"), {}, null],
+  ["words that begin alike", one("See license information; UNLICENSEDX"), {}, null],
+  ["not Latin", one("\u041B\u0438\u0446\u0435\u043D\u0437\u0438\u044F Acme"), {}, null],
+  ["255 bytes", one("a".repeat(255)), {}, null],
+  ["256 bytes", one("a".repeat(256)), {}, TOO_LONG],
+  ["128 letters of two bytes", one("\u00E4".repeat(128)), {}, TOO_LONG],
+  ["blanks do not count as length", one(`${" ".repeat(300)}MIT`), {}, null],
+
+  // a list is not a declaration
+  ["a list in license", one(["MIT", "ISC"]), own, LIST],
+  ["a list of one in license", one(["MIT"]), own, LIST],
+  ["a list in the old licenses field", list("MIT", "ISC"), own, LIST],
+  ["list, second entry invisible", list("MIT", "\u{3164}"), own, LIST],
+  ["list, nested list", list("MIT", ["MIT"]), own, LIST],
+
+  // a whole value inside another text
+  ["OR", one("MIT OR UNLICENSED"), own, UNCLEAR],
+  ["OR and a bracket, no space", one("MIT OR(UNLICENSED)"), own, UNCLEAR],
+  ["bracket around it", one("(UNLICENSED)"), own, UNCLEAR],
+  ["quotes around it", one('"UNLICENSED"'), own, UNCLEAR],
+  ["slash", one("MIT/UNLICENCED"), own, UNCLEAR],
+  ["tab and line break as separators", one("MIT\tOR\nunlicensed"), own, UNCLEAR],
+  ["no-break space as separator", one("MIT\u{A0}OR\u{A0}UNLICENSED"), own, UNCLEAR],
+  ["full stop", one("UNLICENSED."), own, UNCLEAR],
+  ["invisible letter inside", one("UNLI\u{200B}CENSED"), own, UNCLEAR],
+  ["filler behind it", one("UNLICENSED\u{3164}"), own, UNCLEAR],
+  ["file phrase behind OR", one("MIT OR SEE LICENSE IN EULA.txt"), eula, UNCLEAR],
+  ["file phrase in brackets", one("(SEE LICENSE IN EULA.txt)"), eula, UNCLEAR],
+  ["file phrase in prose", one("Commercial, see licence in EULA.txt"), eula, UNCLEAR],
+  ["reference beside the whole value", one("LicenseRef-A OR(UNLICENSED)"), own, UNCLEAR],
+
+  // UNLICENSED
+  ["UNLICENSED, no file", U, {}, NO_TEXT],
+  ["UNLICENCED, no file", one("UNLICENCED"), {}, NO_TEXT],
+  ["small letters, no file", one("unlicensed"), {}, NO_TEXT],
+  ["UNLICENSED, LICENSE", U, own, null],
+  ["UNLICENCED, LICENSE", one("UNLICENCED"), own, null],
+  ["zero-width space behind it", one("UNLICENSED\u{200B}"), own, null],
+  ["License.TXT", U, file("License.TXT"), null],
+  ["copying", U, file("copying"), null],
+  ["LICENCE is no known name", U, file("LICENCE"), NO_TEXT],
+  ["LICENSE in a folder", U, file("docs/LICENSE"), NO_TEXT],
+  ["empty file", U, file("LICENSE", ""), NO_TEXT],
+  ["filler letters only", U, file("LICENSE", "\u{3164}\n\u{2800}"), null],
+  ["UTF-8 byte order mark only", U, file("LICENSE", mark(0xef, 0xbb, 0xbf)), NO_TEXT],
+  ["UTF-16 byte order mark only", U, file("LICENSE", mark(0xff, 0xfe)), NO_TEXT],
+  ["the other UTF-16 mark only", U, file("LICENSE", mark(0xfe, 0xff)), NO_TEXT],
+  ["byte order mark and blanks", U, file("LICENSE", mark(0xef, 0xbb, 0xbf, 0x20, 0x09, 0x0d, 0x0a)), NO_TEXT],
+  ["UTF-16 mark and blanks", U, file("LICENSE", mark(0xff, 0xfe, 0x20, 0x00, 0x0d, 0x00, 0x0a, 0x00)), NO_TEXT],
+  ["byte order mark and text", U, file("LICENSE", mark(0xef, 0xbb, 0xbf, 0x54)), null],
+  ["UTF-16 mark and text", U, file("LICENSE", mark(0xff, 0xfe, 0x54, 0x00)), null],
+  ["an old encoding", U, file("LICENSE", mark(0xcb, 0xe8, 0xf6)), null],
+  ["named file, mark only", SEE, file("EULA.txt", mark(0xef, 0xbb, 0xbf)), NO_TEXT],
+  ["named file, mark and text", SEE, file("EULA.txt", mark(0xef, 0xbb, 0xbf, 0x54)), null],
+  ["exactly 1 MiB", U, file("LICENSE", "T".padEnd(MIB)), null],
+  ["over 1 MiB", U, file("LICENSE", "T".padEnd(MIB + 1)), TOO_LARGE],
+  ["over 1 MiB, and a good one", U, { LICENSE: "T".padEnd(MIB + 1), COPYING: "Terms." }, null],
+
+  // SEE LICENSE IN <file>
+  ["named file present", SEE, eula, null],
+  ["named file absent", SEE, own, NO_TEXT],
+  ["other spelling, small letters", one("see licence in EULA.txt"), eula, null],
+  ["tab and line break in the phrase", one("SEE\tLICENSE  IN\nEULA.txt"), eula, null],
+  ["no file named", one("SEE LICENSE IN"), own, UNCLEAR],
+  ['name with "and", whole', one("SEE LICENSE IN Terms and Conditions.txt"), file("Terms and Conditions.txt"), null],
+  ['name with "and", only a part', one("SEE LICENSE IN Terms and Conditions.txt"), file("Terms"), NO_TEXT],
+  ["text behind the name", one("SEE LICENSE IN EULA.txt OR MIT"), eula, NO_TEXT],
+  ["two phrases", one("SEE LICENSE IN EULA.txt OR SEE LICENSE IN B"), eula, NO_TEXT],
+  ["name with brackets", one("SEE LICENSE IN EULA (EU).txt"), file("EULA (EU).txt"), null],
+  ["name in <>", one("SEE LICENSE IN <EULA.txt>"), eula, NO_TEXT],
+  ["name in quotes", one('SEE LICENSE IN "./EULA.txt"'), eula, UNCLEAR],
+  ["one quote only", one('SEE LICENSE IN "EULA.txt'), eula, NO_TEXT],
+  ["name with an apostrophe", one("SEE LICENSE IN Acme's terms"), file("Acme's terms"), null],
+  ["file called UNLICENSED", one("SEE LICENSE IN UNLICENSED"), file("UNLICENSED"), null],
+  ["folder", one("SEE LICENSE IN legal/EULA.txt"), file("legal/EULA.txt"), UNCLEAR],
+  ["the folder itself", one("SEE LICENSE IN legal"), file("legal/EULA.txt"), NO_TEXT],
+  ["path out of the package", one("SEE LICENSE IN ../EULA.txt"), eula, UNCLEAR],
+  ["path from the root", one("SEE LICENSE IN /EULA.txt"), eula, UNCLEAR],
+  ["wrong case", one("SEE LICENSE IN eula.txt"), eula, NO_TEXT],
+  ["web address", one("SEE LICENSE IN https://example.com"), own, UNCLEAR],
+  ["named file is blank", SEE, file("EULA.txt", " \n"), NO_TEXT],
+  ["named file over 1 MiB", SEE, file("EULA.txt", "a".repeat(MIB + 1)), TOO_LARGE],
+  ["the name with ./", one("SEE LICENSE IN ./EULA.txt"), eula, null],
+  ["twice ./", one("SEE LICENSE IN ././EULA.txt"), eula, UNCLEAR],
+  ["a dot segment inside", one("SEE LICENSE IN legal/./EULA.txt"), file("legal/EULA.txt"), UNCLEAR],
+  ["backslash", one("SEE LICENSE IN legal\\EULA.txt"), file("legal/EULA.txt"), UNCLEAR],
+  ["only a dot", one("SEE LICENSE IN ."), own, UNCLEAR],
+  ["only two dots", one("SEE LICENSE IN .."), own, UNCLEAR],
+  ["package.json", one("SEE LICENSE IN package.json"), {}, NO_TEXT],
+  ["package.json in a folder", one("SEE LICENSE IN docs/package.json"), file("docs/package.json"), UNCLEAR],
+  [".env", one("SEE LICENSE IN .env.local"), file(".env.local"), NO_TEXT],
+  ["a name of digits", one("SEE LICENSE IN 2026"), file("2026"), null],
+  ["NUL bytes only", SEE, file("EULA.txt", "\0\0 \n"), NO_TEXT],
+  [".env in a folder", one("SEE LICENSE IN config/.env.local"), file("config/.env.local"), UNCLEAR],
+  ["Package.json", one("SEE LICENSE IN Package.json"), file("Package.json"), NO_TEXT],
+  ["cinatra/oas.json", one("SEE LICENSE IN cinatra/oas.json"), file("cinatra/oas.json"), UNCLEAR],
+
+  // the old field, when it holds no list
+  ["the old field as one string", { licenses: "MIT" }, {}, null],
+  ["the old field as one object", { licenses: { type: "UNLICENSED" } }, {}, NO_TEXT],
+];
+
+describe("the license declaration of a package", () => {
+  const found = (fields, files) =>
+    checkExtensionFiles([
+      { path: "package.json", bytes: bytes(JSON.stringify({ name: "@example-org/x", ...fields })) },
+      ...Object.entries(files).map(([path, data]) => ({ path, bytes: typeof data === "string" ? bytes(data) : data })),
+    ]).findings.filter((f) => f.rule.startsWith("manifest.license-"));
+
+  it.each(LICENSE_CASES)("%s", (_label, fields, files, expected) => {
+    expect(found(fields, files).map((f) => f.rule)).toEqual(expected === null ? [] : [expected]);
+  });
+
+  it("says how to write a list as one text", () => {
+    expect(found(one(["MIT", "ISC"]), {})[0].detail).toContain('"MIT OR ISC"');
+  });
+
+  it("says what a name with a folder lacks", () => {
+    expect(found(one("SEE LICENSE IN docs/LICENSE"), file("docs/LICENSE"))[0].detail).toContain("not a name with a folder");
+    expect(readLicenseMarker("SEE LICENSE IN ")).toEqual({ kind: "unclear", why: "no-file" });
+    expect(readLicenseMarker("SEE LICENSE IN terms OR conditions AND notes.txt")).toEqual({ kind: "see-file", file: "terms OR conditions AND notes.txt" });
+  });
+
+  it("reads the text only from a file that the package publishes", () => {
+    const files = [
+      { path: "package.json", bytes: bytes(JSON.stringify({ license: "UNLICENSED" })) },
+      { path: "LICENSE", bytes: bytes("Terms.") },
+    ];
+    expect(rulesOf(checkExtensionFiles(files, { publishedPaths: ["package.json"] }))).toContain("manifest.license-file-missing");
+    expect(rulesOf(checkExtensionFiles(files, { publishedPaths: ["package.json", "LICENSE"] }))).not.toContain("manifest.license-file-missing");
+  });
+});

@@ -754,8 +754,8 @@ describe("a caller is too old by the rule it lacks, not by the calendar", () => 
     expect(allRules.ok, allRules.reason).toBe(true);
     const dated = Object.values(allDays).flat();
     const { undated } = need("ruleDueDays")({ names: allRules.names, ruleDays: allDays, headTime: ANY_LATER_TIME });
-    expect(undated, "add each of these rules to RULE_DAYS of scripts/extensions/lib/conformance-rules.mjs, once, under the UTC day it came to core's main").toEqual([]);
-    expect(dated.filter((name) => !allRules.names.has(name)), "remove each of these names from RULE_DAYS of scripts/extensions/lib/conformance-rules.mjs: core has no such rule").toEqual([]);
+    expect(undated, "add each of these rules to RULE_DAYS of packages/extensions/check/src/conformance-rules.mjs, once, under the UTC day it came to core's main").toEqual([]);
+    expect(dated.filter((name) => !allRules.names.has(name)), "remove each of these names from RULE_DAYS of packages/extensions/check/src/conformance-rules.mjs: core has no such rule").toEqual([]);
   });
 
   it("fails closed on a rule with no day, a day that is none, a day given twice and a day after core's commit", () => {
@@ -790,5 +790,19 @@ describe("a caller is too old by the rule it lacks, not by the calendar", () => 
     expect(without.reason).toContain(checkFile);
     const empty = makeRepo({ [rulesFile]: "export {};\n", [checkFile]: "export {};\n" });
     expect(read({ repoRoot: empty, sha: "HEAD" })).toMatchObject({ ok: false, reason: expect.stringContaining("name no rule") });
+  });
+
+  it("reads the package rules file at a commit whose old rules file imports it, and fails when it is not there", () => {
+    const read = need("readSharedRules");
+    const [rulesFile, checkFile] = gate.SHARED_RULE_FILES;
+    const moved = gate.PACKAGE_RULES_FILE;
+    const reExport = `export * from "../../../${moved}";\n`;
+    const dir = makeRepo({ [rulesFile]: reExport, [checkFile]: "export {};\n", [moved]: 'export const MOVED_RULES = Object.freeze({ one: "a.moved" });\n' });
+    expect([...read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) }).names]).toEqual(["a.moved"]);
+    git(dir, ["rm", "-q", moved]);
+    git(dir, ["commit", "-q", "-m", "without the package file"]);
+    const without = read({ repoRoot: dir, sha: git(dir, ["rev-parse", "HEAD"]) });
+    expect(without.ok).toBe(false);
+    expect(without.reason).toContain(moved);
   });
 });
