@@ -395,3 +395,48 @@ describe("cinatra#6401: the artifact read returns the published fields a type de
     }
   });
 });
+
+// cinatra#7136: a published field may be a LIST OF RECORDS. The type names the
+// field, the record keys and which key is an address.
+describe("cinatra#7136: the artifact read returns a declared list of records", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      postings: {
+        type: "array",
+        items: { type: "object", properties: { board: { type: "string" }, link: { type: "string" } } },
+      },
+    },
+    additionalProperties: true,
+    "x-cinatra-published": { postings: { board: "text", link: "address" } },
+  };
+
+  async function read(postings: unknown) {
+    await registerType(PACK, NOTICE, schema);
+    const { getArtifact } = await import("../artifact-service");
+    getObjectById.mockReturnValue(row(NOTICE, { postings }));
+    return getArtifact({ artifactId: "row-1", orgId: "org1" }) as Record<string, unknown> | null;
+  }
+
+  it("returns each record with its declared keys and a safe address only", async () => {
+    const summary = await read([
+      { board: "north", link: "https://boards.example.com/1", token: "not-published" },
+      { board: "south", link: "javascript:alert(1)" },
+      { board: "", link: "" },
+      "no record",
+    ]);
+    expect(summary?.postings).toEqual([
+      { board: "north", link: "https://boards.example.com/1" },
+      { board: "south" },
+    ]);
+  });
+
+  it("returns a list of fifty whole and leaves a longer one out, never cut", async () => {
+    const list = (count: number) => Array.from({ length: count }, (_, i) => ({ board: `b${i}` }));
+    expect(await read(list(50))).toHaveProperty("postings", list(50));
+    vi.resetModules();
+    const over = await read(list(51));
+    expect(over).not.toBeNull();
+    expect(over).not.toHaveProperty("postings");
+  });
+});
