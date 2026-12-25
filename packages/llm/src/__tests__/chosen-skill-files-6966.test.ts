@@ -14,12 +14,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const store = vi.hoisted(() => ({
   head: { activeRevisionId: "rev-b" as string | null, contentDigest: "digest-b", content: "" },
   installedGet: vi.fn(),
+  /** SKILL.md of revision A. */
+  chosenRouter: "",
 }));
 
 vi.mock("@/lib/database", () => ({
   readSkillActiveRevisionFromDatabase: () => store.head,
   readSkillRevisionContentForRollback: (_skillId: string, revisionId: string) =>
-    revisionId === "rev-a" ? { revisionId, contentDigest: "digest-a", content: ROUTER_A } : null,
+    revisionId === "rev-a" ? { revisionId, contentDigest: "digest-a", content: store.chosenRouter } : null,
 }));
 vi.mock("@cinatra-ai/skills", () => ({ readSkillFileContent: (p: string) => fsp.readFile(p, "utf8") }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
@@ -62,6 +64,7 @@ beforeEach(() => {
     ["rev-a", stored({ "SKILL.md": ROUTER_A, "references/guide.md": "FILE-TEXT-A", "references/only-in-a.md": "ONLY-IN-A" })],
     ["rev-b", stored({ "SKILL.md": ROUTER_B, "references/guide.md": "STORED-TEXT-B" })],
   ]);
+  store.chosenRouter = ROUTER_A;
   readFiles.mockClear();
   store.installedGet.mockImplementation(async (id: string) => ({
     id,
@@ -165,6 +168,92 @@ describe("a chosen revision's files reach the model on every delivery", () => {
     rmSync(path.join(dir, "references", "guide.md"));
     symlinkSync(outside, path.join(dir, "references", "guide.md"));
     expect((await cat(await mounted("rev-a"), "references/guide.md")).stdout).toBe("FILE-TEXT-A");
+  });
+});
+
+const MIB = 1024 * 1024;
+
+/** The skill holds exactly these files, as the chosen revision or as the folder of a followed skill. */
+function skillHolds(way: "chosen" | "followed", files: Record<string, string>): string | null {
+  if (way === "chosen") {
+    store.chosenRouter = files["SKILL.md"]!;
+    revisions.set("rev-a", stored(files));
+    return "rev-a";
+  }
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
+  // The folder lists in name order, so SKILL.md comes late on every file system.
+  const readdir = fsp.readdir.bind(fsp) as unknown as (...args: unknown[]) => Promise<Array<{ name: string }>>;
+  vi.spyOn(fsp, "readdir").mockImplementation((async (...args: unknown[]) =>
+    (await readdir(...args)).sort((a, b) => (a.name < b.name ? -1 : 1))) as never);
+  store.installedGet.mockImplementation(async (id: string) => ({
+    id,
+    name: "guide",
+    slug: "guide-skill",
+    description: "d",
+    body: files["SKILL.md"],
+    content: files["SKILL.md"],
+    sourcePath: path.join(dir, "SKILL.md"),
+  }));
+  return null;
+}
+
+// red-first-pin: chosen: a skill reader turned into text keeps SKILL.md at the limit of bytes
+// red-first-pin: chosen: a skill reader turned into text keeps SKILL.md at the limit of files
+// red-first-pin: followed: instruction text over its budget drops the whole skill by name, whatever the file is called
+// red-first-pin: followed: the skill reader has no limit and reads both files
+describe.each(["chosen", "followed"] as const)("SKILL.md comes first under a limit", (way) => {
+  afterEach(() => void vi.restoreAllMocks());
+  const ROUTER = "# Router\nRead `A.md`.\n";
+  const FULL_A = { "A.md": "x".repeat(4 * MIB), "SKILL.md": ROUTER, "small.md": "y" };
+  const MANY_A = {
+    ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`A${String(i).padStart(3, "0")}.md`, "x"])),
+    "SKILL.md": ROUTER,
+  };
+
+  it(`${way}: the sandbox copy counts the bytes of SKILL.md before those of A.md`, async () => {
+    const copy = await sandboxCopy(await mounted(skillHolds(way, FULL_A)));
+    expect(Object.keys(copy)).toEqual(["SKILL.md", "small.md"]);
+    expect(copy["SKILL.md"]).toBe(ROUTER);
+  });
+
+  it(`${way}: the sandbox copy takes SKILL.md before the file limit is reached`, async () => {
+    const copy = await sandboxCopy(await mounted(skillHolds(way, MANY_A)));
+    expect(Object.keys(copy)).toHaveLength(128);
+    expect(copy["SKILL.md"]).toBe(ROUTER);
+  });
+
+  it.each([
+    ["bytes", FULL_A],
+    ["files", MANY_A],
+  ])(`${way}: a skill reader turned into text keeps SKILL.md at the limit of %s`, async (_limit, files) => {
+    const { systemContext, dropped } = await inlineSkillReaderShells({ tools: [await mounted(skillHolds(way, files))] });
+    expect(systemContext).toContain(ROUTER.trim());
+    expect(dropped).toEqual([]);
+  });
+
+  it(`${way}: a SKILL.md over the byte limit stops the sandbox copy and names the skill and the limit`, async () => {
+    const tool = await mounted(skillHolds(way, { "SKILL.md": "x".repeat(4 * MIB + 1), "small.md": "y" }));
+    const failure = await sandboxCopy(tool).then(() => "delivered", (e: Error) => e.message);
+    expect(failure).toContain(`The SKILL.md of the skill "${SKILL}"`);
+    expect(failure).toContain(`at most ${4 * MIB} bytes`);
+    // Turned into text, the skill is dropped by name, as every skill over the text budget is.
+    const asReaderText = await inlineSkillReaderShells({ tools: [tool] });
+    expect(asReaderText.dropped).toMatchObject([{ skillId: SKILL, reason: "inline_budget_exhausted" }]);
+  });
+
+  it(`${way}: instruction text over its budget drops the whole skill by name, whatever the file is called`, async () => {
+    const pin = skillHolds(way, { "A.md": "x".repeat(480), "SKILL.md": ROUTER });
+    const { systemContext, dropped } = await asText(pin, readFiles, 500);
+    expect(systemContext).toBe("");
+    expect(dropped).toMatchObject([{ skillId: SKILL, reason: "inline_budget_exhausted" }]);
+  });
+
+  it(`${way}: the skill reader has no limit and reads both files`, async () => {
+    const tool = await mounted(skillHolds(way, FULL_A));
+    expect((await cat(tool, "SKILL.md")).stdout).toBe(ROUTER);
+    expect((await cat(tool, "A.md")).stdout).toHaveLength(4 * MIB);
   });
 });
 

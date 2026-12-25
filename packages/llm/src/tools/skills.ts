@@ -379,7 +379,7 @@ export function createLocalSkillShellTool(options: {
         slug: s.slug,
         description: s.description,
         resolveFiles: () =>
-          resolveStagedSkillFiles(s.directoryPath as string, s.pinned),
+          resolveStagedSkillFiles(s.directoryPath as string, s.pinned, s.id),
         ...(onSkillRead ? { onRead: onSkillRead } : {}),
       })),
     execute: async (action): Promise<Array<{ stdout: string; stderr: string; outcome: { type: "exit"; exitCode: number } | { type: "timeout" } }>> => {
@@ -832,11 +832,26 @@ async function executeLocalSkillCommand(
 const MAX_STAGED_FILES_PER_SKILL = 128;
 const MAX_STAGED_BYTES_PER_SKILL = 4 * 1024 * 1024;
 
+/** A skill whose SKILL.md alone is over the byte bound of a staged copy: there is nothing to deliver without it. */
+class SkillRouterTooLargeError extends Error {
+  constructor(skillId: string, bytes: number) {
+    super(
+      `The SKILL.md of the skill "${skillId}" is ${bytes} bytes; a skill's copy for a step may hold at most ` +
+        `${MAX_STAGED_BYTES_PER_SKILL} bytes. The skill is not delivered without its SKILL.md.`,
+    );
+    this.name = "SkillRouterTooLargeError";
+  }
+}
+
 /**
  * Resolve a skill directory into staged snapshot files (content + sha256),
  * lazily at stage time. Regular files only (symlinks are skipped — a staged
  * snapshot must not follow links out of the catalog directory); bounded by
  * file count and total bytes; deterministic order (sorted relative paths).
+ *
+ * SKILL.md is taken and counted first, so no other file can push it over a
+ * bound; if it is over the byte bound on its own, this throws. Any other file
+ * over a bound is left out.
  *
  * A skill the run pinned to a revision is staged from that revision's stored
  * files under the same bounds; its directory is not read (cinatra#6966).
@@ -844,12 +859,19 @@ const MAX_STAGED_BYTES_PER_SKILL = 4 * 1024 * 1024;
 export async function resolveStagedSkillFiles(
   directoryPath: string,
   pinned?: PinnedSkillRevision,
+  skillId: string = path.basename(directoryPath),
 ): Promise<SandboxStagedSkillFile[]> {
-  const collected: Array<{ rel: string; read: () => string | Promise<string> }> = [];
+  type Candidate = { rel: string; read: () => string | Promise<string> };
+  const routers: Candidate[] = [];
+  const others: Candidate[] = [];
+  const full = () => routers.length + others.length >= MAX_STAGED_FILES_PER_SKILL;
   const walk = async (dir: string, relBase: string): Promise<void> => {
     const entries = await fsPromises.readdir(dir, { withFileTypes: true });
+    if (!relBase && entries.some((e) => e.name === SKILL_ROUTER_FILE && e.isFile())) {
+      routers.push({ rel: SKILL_ROUTER_FILE, read: () => readSkillFileContent(path.join(dir, SKILL_ROUTER_FILE)) });
+    }
     for (const entry of entries) {
-      if (collected.length >= MAX_STAGED_FILES_PER_SKILL) return;
+      if (full()) return;
       const abs = path.join(dir, entry.name);
       const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
       // Dirent#isSymbolicLink: symlinks are skipped as such (never followed),
@@ -857,28 +879,31 @@ export async function resolveStagedSkillFiles(
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await walk(abs, rel);
-      } else if (entry.isFile()) {
-        collected.push({ rel, read: () => readSkillFileContent(abs) });
+      } else if (entry.isFile() && rel !== SKILL_ROUTER_FILE) {
+        others.push({ rel, read: () => readSkillFileContent(abs) });
       }
     }
   };
   if (pinned) {
-    // SKILL.md first, so the file bound can never cut it.
-    const paths = [SKILL_ROUTER_FILE, ...[...pinned.files.keys()].sort()];
-    for (const rel of paths.slice(0, MAX_STAGED_FILES_PER_SKILL)) {
-      collected.push({ rel, read: () => pinnedFileText(pinned, rel) as string });
+    routers.push({ rel: SKILL_ROUTER_FILE, read: () => pinned.body });
+    for (const rel of [...pinned.files.keys()].sort()) {
+      if (full()) break;
+      others.push({ rel, read: () => pinnedFileText(pinned, rel) as string });
     }
   } else {
     await walk(directoryPath, "");
   }
-  collected.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const byPath = (a: { rel: string }, b: { rel: string }) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
 
   const files: SandboxStagedSkillFile[] = [];
   let totalBytes = 0;
-  for (const f of collected) {
+  for (const f of [...routers, ...others.sort(byPath)]) {
     const content = await f.read();
     const bytes = Buffer.byteLength(content, "utf8");
-    if (totalBytes + bytes > MAX_STAGED_BYTES_PER_SKILL) continue;
+    if (totalBytes + bytes > MAX_STAGED_BYTES_PER_SKILL) {
+      if (f.rel === SKILL_ROUTER_FILE) throw new SkillRouterTooLargeError(skillId, bytes);
+      continue;
+    }
     totalBytes += bytes;
     files.push({
       path: f.rel,
@@ -886,7 +911,7 @@ export async function resolveStagedSkillFiles(
       digest: createHash("sha256").update(content, "utf8").digest("hex"),
     });
   }
-  return files;
+  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 // ---------------------------------------------------------------------------
@@ -1351,8 +1376,17 @@ export async function inlineSkillReaderShells(input: {
 
   const budgetBytes = input.budgetBytes ?? resolveInlineSkillBudgetBytes(process.env);
   const units: InlineExpansionUnit[] = [];
+  const tooLarge: InjectedSkillDrop[] = [];
   for (const staged of readers.flatMap((t) => t.stagedSkills ?? [])) {
-    const files = await staged.resolveFiles();
+    let files: SandboxStagedSkillFile[];
+    try {
+      files = await staged.resolveFiles();
+    } catch (error) {
+      if (!(error instanceof SkillRouterTooLargeError)) throw error;
+      // Instruction text drops a skill that is over its size, by name; it does not stop the step.
+      tooLarge.push({ skillId: staged.skillId, rank: "declared_dependency", reason: "inline_budget_exhausted" });
+      continue;
+    }
     const body = files.find((f) => f.path === "SKILL.md")?.content ?? null;
     const byPath = new Map(files.map((f) => [f.path, f.content]));
     const references = body
@@ -1371,6 +1405,6 @@ export async function inlineSkillReaderShells(input: {
       deliveryMode: "system_prompt_inline" as const,
       invocationAttributable: false,
     })),
-    dropped: plan.dropped,
+    dropped: [...tooLarge, ...plan.dropped],
   };
 }
