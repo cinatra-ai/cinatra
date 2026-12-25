@@ -71,8 +71,15 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.14.0: added optional `annotations` on `HostMcpToolRegistration` (the
  *   `mcp.registerTool` argument), the type `ExtensionMcpToolConfig` already
  *   carries: the five tool markings of the MCP standard, passed to
- *   `tools/list` unchanged (cinatra#6423). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.14.0" as const;
+ *   `tools/list` unchanged (cinatra#6423).
+ * 2.15.0: added the types of the `model-price-list` capability —
+ *   `ModelPriceListProvider` and `ModelPriceListRow`: an extension supplies a
+ *   price list of models, and the host reads it (cinatra#5066).
+ * 2.16.0: added optional `providerPackageName` on the `routing` argument of
+ *   `HostEmailRoutingService.saveSentEmailObject` — the package of the
+ *   provider that sent; the host keeps it on the sent-email record
+ *   (cinatra#5121). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.16.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
