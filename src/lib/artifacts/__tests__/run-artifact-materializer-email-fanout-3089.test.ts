@@ -25,14 +25,6 @@
  *   L1 the ledger reads and the reuse row the entry relies on, as SQL
  *   E1 the ledger's path CHECK admits the fan-out's path in the fresh-install
  *      bootstrap and in the operator-upgrade migration, whose down narrows back
- *   P1 a message bound to an approved revision records the fan-out row under
- *      the message identity, writes no artifact and no claim, and a retry
- *      returns the same row
- *   P2 one binding per message: a second revision (other text, so another
- *      content hash) is refused, also when two binds run at once
- *   P3 a run outside the organization, or a type no pack claims, binds nothing
- *   P4 the stored revision decides: a revision of another artifact or
- *      organization, and a text that is not the stored text, bind nothing
  */
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -595,5 +587,12 @@ describe("cinatra#3089 — materializeFanoutMessageRevision on the ledgered writ
     );
     expect(downSql.join("\n")).not.toContain("email_fanout'");
     expect(downSql.join("\n")).not.toMatch(/DELETE/i);
+  });
+});
+
+describe("cinatra#4860 — the binder of an approved mail body", () => {
+  it("is gone with the send that called it", async () => {
+    const materializer = await import("../run-artifact-materializer");
+    expect(Object.keys(materializer)).not.toContain("bindFanoutMessageRevision");
   });
 });

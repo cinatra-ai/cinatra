@@ -4,6 +4,8 @@
 // resolve the connector facades through the capability registry at call time
 // and DEGRADE per feature when no provider is registered.
 
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -286,5 +288,11 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
     failingReads.on = true;
     expect(resolveBlogSystem()).toBeNull();
+  });
+});
+
+describe("email-system resolution (cinatra#4860)", () => {
+  it("has no reader of its own in core: the transport provider module went with the campaign send", () => {
+    expect(existsSync(path.resolve(__dirname, "../email-transport-provider.ts"))).toBe(false);
   });
 });

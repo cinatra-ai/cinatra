@@ -2,6 +2,8 @@
 // none (the chooser of cinatra#5125). Made-up provider names: the choice must
 // work for a provider of ANY name.
 
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -92,5 +94,11 @@ describe.each(FAMILIES)("$name", ({ capability, make, resolve }) => {
     const good = make();
     registerCapabilityProvider(capability, { packageName: "@zeta/courier", impl: good });
     expect(resolve()).toBe(good);
+  });
+});
+
+describe("the email-system family (cinatra#4860)", () => {
+  it("has no facade in core any more, so this file covers the CRM ones alone", () => {
+    expect(existsSync(path.resolve(__dirname, "../email-transport-provider.ts"))).toBe(false);
   });
 });

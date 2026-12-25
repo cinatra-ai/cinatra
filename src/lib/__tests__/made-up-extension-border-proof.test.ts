@@ -304,7 +304,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -4396,4 +4396,10 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
+  it("the transport provider module is gone, so that point asks the generic chooser", () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+  });
 });
