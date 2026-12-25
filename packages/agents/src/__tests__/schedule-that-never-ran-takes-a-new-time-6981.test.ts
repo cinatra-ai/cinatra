@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   missing: [] as string[],
   askedFor: [] as unknown[],
   duringCheck: null as null | (() => Promise<unknown>),
+  beforeClaim: null as null | (() => unknown),
   checkFails: false,
   consumed: null as null | Record<string, unknown>,
 }));
@@ -55,8 +56,13 @@ vi.mock("../trigger-store", () => ({
 }));
 vi.mock("../trigger-claim", async (orig) => ({
   ...(await orig<typeof import("../trigger-claim")>()),
-  withTriggerClaim: async (_run: string, body: (live: unknown) => Promise<unknown>) =>
-    body(state.trigger ? { ...state.trigger } : null),
+  // `beforeClaim` is what happens while the next claimant waits: another one has the claim first.
+  withTriggerClaim: async (_run: string, body: (live: unknown) => Promise<unknown>) => {
+    const hook = state.beforeClaim;
+    state.beforeClaim = null;
+    if (hook) await hook();
+    return body(state.trigger ? { ...state.trigger } : null);
+  },
 }));
 vi.mock("../trigger-schedule-proposal-store", () => ({
   ProposalAlreadyConsumedError: class extends Error {},
@@ -164,7 +170,7 @@ beforeEach(async () => {
   for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
   Object.assign(state, {
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", runBy: "user-1", orgId: "org-1", inputParams: {} },
-    trigger: null, jobs: [], starts: [], missing: [], askedFor: [], duringCheck: null, checkFails: false, consumed: null,
+    trigger: null, jobs: [], starts: [], missing: [], askedFor: [], duringCheck: null, beforeClaim: null, checkFails: false, consumed: null,
   });
   expect(await setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: FIRST.slice(0, 16), timezone: "UTC" })).toMatchObject({ ok: true });
 });
@@ -244,16 +250,70 @@ describe("a one-off that did run", () => {
   });
 });
 
-describe("the time passes while the check for the connection is running", () => {
-  // The card's save, and the road of the run page's form and of the trigger tool.
-  const ROADS: Array<[string, (iso: string) => Promise<{ ok: boolean }>]> = [
-    ["the card", save],
-    [
-      "the form and the tool",
-      (iso) => setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: iso.slice(0, 16), timezone: "UTC" }),
-    ],
-  ];
+const setter = (source: "ui" | "mcp", over: Partial<Parameters<typeof setRunTriggerForActor>[1]> = {}) => (iso: string) =>
+  setRunTriggerForActor({ ...OWNER, source }, { runId: RUN, triggerType: "scheduled", scheduledAt: iso.slice(0, 16), timezone: "UTC", ...over });
+/** The card's save, the run page's form (`setRunTrigger`) and the trigger tool (`trigger_config_set`). */
+const ROADS: Array<[string, (iso: string) => Promise<{ ok: boolean; error?: string }>]> = [
+  ["the card", save],
+  ["the form", setter("ui")],
+  ["the tool", setter("mcp")],
+];
 
+describe("the release has the claim first and the replacement waits for it", () => {
+  const FIRED = /already (fired|been released)/;
+  const releaseFirst = () => {
+    state.beforeClaim = () => clockTo("2027-01-12T10:00:01.000Z");
+  };
+
+  it.each(ROADS)("%s: the new time is refused in words, and nothing of the fired schedule changes -6981", async (_road, set) => {
+    releaseFirst();
+    expect(await set(SECOND)).toEqual({ ok: false, error: expect.stringMatching(FIRED) });
+    expect(state.starts).toEqual([FIRST]);
+    expect(state.trigger).toMatchObject({ triggerType: "scheduled", scheduledAt: new Date(FIRST), releasedAt: expect.any(Date) });
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([FIRST]);
+  });
+
+  it.each([
+    ["recurring", { triggerType: "recurring" as const, scheduledAt: undefined, cronExpression: "0 12 * * *" }],
+    ["right after setup", { triggerType: "immediate" as const, scheduledAt: undefined }],
+  ])("a replacement by %s is refused as well -6981", async (_kind, over) => {
+    releaseFirst();
+    expect(await setter("mcp", over)(SECOND)).toEqual({ ok: false, error: expect.stringMatching(FIRED) });
+    expect(state.starts).toEqual([FIRST]);
+    expect(state.trigger).toMatchObject({ triggerType: "scheduled", scheduledAt: new Date(FIRST) });
+  });
+
+  it.each(ROADS)("%s: a release refused for a missing connection leaves the new time free -6981", async (_road, set) => {
+    state.missing = ["Made-up CRM"];
+    releaseFirst();
+    expect(await set(SECOND)).toMatchObject({ ok: true });
+    state.missing = [];
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([SECOND]);
+  });
+});
+
+describe("what else changes while a replacement waits for the claim", () => {
+  it.each(ROADS)("%s: a new time that passes meanwhile is refused, and the old time stays -6981", async (_road, set) => {
+    state.beforeClaim = () => vi.setSystemTime(Date.parse("2027-01-12T08:30:00.000Z"));
+    expect(await set("2027-01-12T08:20:00.000Z")).toEqual({ ok: false, error: "scheduledAt must be in the future" });
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([FIRST]);
+  });
+
+  it.each([
+    ["ended", "completed", /already finished/],
+    ["came to wait inside its flow", "waiting_trigger", /paused at a trigger step/],
+  ])("a run that %s meanwhile keeps its schedule when it is asked to start now -6981", async (_what, status, words) => {
+    state.beforeClaim = () => void (state.run.status = status);
+    expect(await setter("ui", { triggerType: "immediate", scheduledAt: undefined })(SECOND)).toEqual({ ok: false, error: expect.stringMatching(words) });
+    expect(state.trigger).toMatchObject({ triggerType: "scheduled", scheduledAt: new Date(FIRST), releasedAt: null });
+    expect(state.jobs.filter((job) => job.at === "waiting")).toHaveLength(1);
+  });
+});
+
+describe("the time passes while the check for the connection is running", () => {
   it.each(ROADS)("%s: a new time is refused in words, and is taken once the start was refused -6981", async (_road, set) => {
     state.missing = ["Made-up CRM"];
     let during: unknown;
@@ -282,7 +342,7 @@ describe("the time passes while the check for the connection is running", () => 
     state.trigger!.jobSchedulerId = laterStartJobId(RUN);
     let during: unknown;
     state.duringCheck = async () => {
-      during = await ROADS[1][1](SECOND);
+      during = await ROADS[2][1](SECOND);
     };
     await clockTo("2027-01-13T12:00:00.000Z");
     expect(during).toMatchObject({ ok: true });

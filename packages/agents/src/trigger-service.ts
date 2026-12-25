@@ -598,6 +598,49 @@ async function dispatchImmediateNow(
 // ---------------------------------------------------------------------------
 // setRunTriggerForActor — configure a trigger for `runId` on behalf of `actor`.
 // ---------------------------------------------------------------------------
+// THE QUESTIONS `setRunTriggerForActor` ASKS TWICE (cinatra#6981): once before
+// it waits for the claim, as the cheap refusal, and once under the claim, before
+// it cancels or writes anything. Each is one function, so the two cannot differ.
+
+/** An immediate start is refused by a run that is over, or that waits inside its own flow. */
+function immediateRefusalByRun(args: SetTriggerForActorArgs, runStatus: string): string | null {
+  if (args.triggerType !== "immediate") return null;
+  if (TERMINAL_RUN_STATUSES.has(runStatus)) {
+    return "This run has already finished — it can't be run again. Start a new run instead.";
+  }
+  if (runStatus === "waiting_trigger") {
+    return "This run is already in progress and paused at a trigger step inside its flow. It resumes on its own — it can't be restarted from here.";
+  }
+  return null;
+}
+
+/** A one-off that has fired takes no change; the same immediate arm asked again is none. */
+function firedOneOffRefusal(args: SetTriggerForActorArgs, row: TriggerRecord | null): string | null {
+  if (!row || row.triggerType === "recurring" || !row.releasedAt) return null;
+  const replaysTheSameImmediateArm =
+    args.triggerType === "immediate" &&
+    row.triggerType === "immediate" &&
+    // AND IT CARRIES NO SCHEDULE. `scheduledAt` and `cronExpression` are the two
+    // fields that make a request a schedule, and the upsert persists them onto
+    // the row whatever the type says. An "immediate" request carrying one is not
+    // the replay this exemption is for, so it is refused with the rest — the
+    // exemption stays exactly "run now, again", which names no moment and
+    // rewrites nothing (`timezone` is only ever read to interpret those two).
+    !args.scheduledAt &&
+    !args.cronExpression &&
+    args.enabled !== false;
+  if (replaysTheSameImmediateArm) return null;
+  // ONE SENTENCE FOR BOTH KINDS. The reader is told the same thing whichever
+  // one-off they set, because it is the same fact about the same moment — and
+  // the sentence names the next action that does work.
+  return "This run's schedule has already fired, so it can't be changed. Start a new run to schedule it again.";
+}
+
+/** Less than a second ahead is refused by the queue registration too (./trigger-schedule). */
+function timeRefusal(scheduledAtMs: number): string | null {
+  return scheduledAtMs - Date.now() < 1000 ? "scheduledAt must be in the future" : null;
+}
+
 /**
  * Configure a trigger for `runId` on behalf of `actor`.
  *
@@ -645,14 +688,7 @@ export async function setRunTriggerForActor(
   //
   // Scheduled/recurring are never gated here: their row is a future-fire
   // schedule, meaningful independently of this run's own outcome.
-  if (args.triggerType === "immediate" && TERMINAL_RUN_STATUSES.has(run.status)) {
-    return {
-      ok: false,
-      error:
-        "This run has already finished — it can't be run again. Start a new run instead.",
-    };
-  }
-
+  //
   // IMMEDIATE IN-FLIGHT-WAIT GATE (cinatra#2523, codex round-1 finding).
   //
   // `waiting_trigger` is an IN-FLIGHT run paused at a TriggerWaitNode inside its
@@ -661,13 +697,8 @@ export async function setRunTriggerForActor(
   // upsert below — would cancel the scheduler that owns the resume and overwrite
   // the row with an immediate trigger that enqueues no release job, stranding a
   // live run. Refuse before any write instead.
-  if (args.triggerType === "immediate" && run.status === "waiting_trigger") {
-    return {
-      ok: false,
-      error:
-        "This run is already in progress and paused at a trigger step inside its flow. It resumes on its own — it can't be restarted from here.",
-    };
-  }
+  const refusedByRun = immediateRefusalByRun(args, run.status);
+  if (refusedByRun) return { ok: false, error: refusedByRun };
 
   // CONFIGURATION-NEEDS RUN GATE — IMMEDIATE trigger surface (cinatra #1057
   // ruling (b)): an immediate trigger dispatches NOW (transitions the run to
@@ -745,9 +776,8 @@ export async function setRunTriggerForActor(
     if (Number.isNaN(ts)) {
       return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
     }
-    if (ts <= Date.now()) {
-      return { ok: false, error: "scheduledAt must be in the future" };
-    }
+    const refusedByTime = timeRefusal(ts);
+    if (refusedByTime) return { ok: false, error: refusedByTime };
   }
 
   // A ONE-OFF THAT HAS FIRED CANNOT BE CHANGED (cinatra#2928).
@@ -769,14 +799,11 @@ export async function setRunTriggerForActor(
   // is a different act and is deliberately not refused here: clearing a
   // schedule that has already run is tidying, not a claim about a past moment.
   //
-  // THE WINDOW IS REAL AND IT IS NOT CLOSED HERE. A one-off can fire between
-  // this read and the cancel/upsert below, exactly as it can between the
-  // terminal-run gate (cinatra#2482) and the in-flight gate (cinatra#2523) that
-  // stand above it — this function holds no lock on the trigger row and takes
-  // none. Closing it needs a conditional write (`released_at IS NULL`) or a row
-  // lock, which reshapes the trigger service rather than adding a refusal to
-  // it. What this guard removes is the ordinary case: a person changing a
-  // schedule they can see has already run.
+  // THIS READ IS THE CHEAP REFUSAL, NOT THE BOUNDARY (cinatra#6981). A one-off
+  // can fire between this read and the cancel/upsert below, so the same question
+  // is asked again on the row the claim hands in, for every caller. The release
+  // job stamps the row under the same claim: whichever comes first, the other
+  // one sees it.
   //
   // A RECURRING schedule is deliberately NOT refused: its future ticks are still
   // ahead of it, and a change applies to them. Ticks already fired are separate
@@ -809,33 +836,8 @@ export async function setRunTriggerForActor(
   // `scheduled` row asked for an immediate arm is NOT this case and stays
   // refused, exactly as cinatra#2928 shipped it.
   const beforeChange = await readRunTriggerByRunId(args.runId);
-  const replaysTheSameImmediateArm =
-    args.triggerType === "immediate" &&
-    beforeChange?.triggerType === "immediate" &&
-    // AND IT CARRIES NO SCHEDULE. `scheduledAt` and `cronExpression` are the two
-    // fields that make a request a schedule, and the upsert below persists them
-    // onto the row whatever the type says. An "immediate" request carrying one
-    // is not the replay this exemption is for, so it is refused with the rest —
-    // the exemption stays exactly "run now, again", which names no moment and
-    // rewrites nothing (`timezone` is only ever read to interpret those two).
-    !args.scheduledAt &&
-    !args.cronExpression &&
-    args.enabled !== false;
-  if (
-    beforeChange &&
-    beforeChange.triggerType !== "recurring" &&
-    beforeChange.releasedAt &&
-    !replaysTheSameImmediateArm
-  ) {
-    // ONE SENTENCE FOR BOTH KINDS. The reader is told the same thing whichever
-    // one-off they set, because it is the same fact about the same moment — and
-    // the sentence names the next action that does work.
-    return {
-      ok: false,
-      error:
-        "This run's schedule has already fired, so it can't be changed. Start a new run to schedule it again.",
-    };
-  }
+  const refusedAsFired = firedOneOffRefusal(args, beforeChange);
+  if (refusedAsFired) return { ok: false, error: refusedAsFired };
 
   // A STOPPED RECURRING SCHEDULE CANNOT BE CHANGED EITHER (cinatra#2972).
   //
@@ -906,7 +908,20 @@ export async function setRunTriggerForActor(
         if (existing?.stoppedAt) {
           return { ok: false, error: SAVE_SCHEDULE_REFUSALS.stopped };
         }
-
+        // AND SO DOES EVERY OTHER QUESTION ASKED BEFORE THE CLAIM (cinatra#6981),
+        // whoever the caller is. While this call waited, the one-off can have
+        // fired, the run can have ended or come to wait inside its flow, and the
+        // new time can have passed. Each would cost a schedule: a new time over a
+        // fired row never starts, and a passed time takes the old one down first.
+        const refusedNow =
+          firedOneOffRefusal(args, existing) ??
+          (args.triggerType === "immediate"
+            ? immediateRefusalByRun(args, (await readAgentRunById(args.runId))?.status ?? run.status)
+            : null) ??
+          (args.triggerType === "scheduled" && args.scheduledAt
+            ? timeRefusal(naiveDatetimeToUtcMs(args.scheduledAt, tz))
+            : null);
+        if (refusedNow) return { ok: false, error: refusedNow };
 
         const oldJobSchedulerId = existing?.jobSchedulerId ?? null;
         const oldTriggerType = existing?.triggerType ?? null;
