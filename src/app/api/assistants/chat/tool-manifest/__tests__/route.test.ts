@@ -756,6 +756,14 @@ describe("one snapshot", () => {
     expect(sessions[1]).toMatch(/^assistant-turn:/);
   });
 
+  it("both roads ask for the assigned skills under the assistant's own package, not the skill namespace", async () => {
+    await get();
+    const asked = reads.resolveAssistantAssignedSkillIds.mock.calls.map(
+      (call) => (call[0] as { agentId: string }).agentId,
+    );
+    expect(asked).toEqual(["@cinatra-ai/cinatra-assistant", "@cinatra-ai/cinatra-assistant"]);
+  });
+
   it("different inputs on the two roads give two reads and reports that differ", async () => {
     // Only the thread carries an assignment, so the two roads resolve two
     // different catalog id lists.

@@ -93,6 +93,8 @@ describe("upsertBuiltInAssistantAgentTemplate", () => {
   });
 });
 
+// The read is new under this name: the code before it has no such function.
+// red-first-expect: readAssistantRecordByPrincipalId is not a function
 describe("readAssistantRecordByPrincipalId", () => {
   function chain(rows: Array<{ assistantConfig: string | null; packageName: string }>) {
     const whereCall = vi.fn();
