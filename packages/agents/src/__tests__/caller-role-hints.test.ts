@@ -1,20 +1,14 @@
 /**
- * The standing a run's access check gets (platform role, organization, teams,
- * project grants) is the caller's own, for every tool that loads or lists runs,
+ * The access check of a run sees the caller's own platform role, organization,
+ * teams and project grants, for every tool that loads or lists runs,
  * and the organization of a listed, saved or copied agent is the caller's own.
  *
- * Real here: the tools, `resolveRoleHintsFromSession` and the role function
- * behind it. Stand-ins: the session, the membership reads, the stored role and
- * the run store, which records the standing it is given.
- *
- * This case passes before the change and with it:
- * red-first-pin: a caller that carries its resolved standing is checked with it
+ * Real here: the tools, `resolveRoleHintsFromSession`, the role function behind
+ * it, and the function that builds what the access decision reads from the
+ * caller and the standing a tool hands on. Stand-ins: the session, the
+ * membership reads, the stored role and the run store.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-type Hints =
-  | { platformRole?: string; actorOrganizationId?: string | null; teamIds?: string[]; projectGrants?: unknown[] }
-  | undefined;
 
 const ADMIN = "user-admin";
 const MEMBER = "user-member";
@@ -22,7 +16,8 @@ const ORG = "org-1";
 
 const state = vi.hoisted(() => ({
   session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string } },
-  hints: [] as unknown[],
+  /** What each access check was handed: the caller and the standing. */
+  checks: [] as Array<{ actor: unknown; hints: unknown }>,
   listQueries: [] as Array<{ organizationId?: string; skipOrgFilter?: boolean }>,
   created: [] as Array<{ orgId?: string }>,
 }));
@@ -41,16 +36,16 @@ vi.mock("@/lib/better-auth-db", () => ({
 }));
 vi.mock("../auth-policy", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auth-policy")>()),
-  enforceRunAccess: vi.fn(async (_run: unknown, _actor: unknown, _op: unknown, hints: unknown) => {
-    state.hints.push(hints);
+  enforceRunAccess: vi.fn(async (_run: unknown, actor: unknown, _op: unknown, hints: unknown) => {
+    state.checks.push({ actor, hints });
   }),
 }));
 vi.mock("../store", async (importOriginal) => {
   const row = { id: "run-1", templateId: "tpl-1", orgId: "org-1", status: "completed", inputParams: "{}", startedAt: null, createdAt: new Date(0) };
   return {
     ...(await importOriginal<typeof import("../store")>()),
-    readAgentRunById: vi.fn(async (_id: string, _actor: unknown, hints: unknown) => {
-      state.hints.push(hints);
+    readAgentRunById: vi.fn(async (_id: string, actor: unknown, hints: unknown) => {
+      state.checks.push({ actor, hints });
       return null;
     }),
     readAgentRunsByTemplateRaw: vi.fn(async () => ({ items: [row], total: 1 })),
@@ -69,6 +64,7 @@ vi.mock("../store", async (importOriginal) => {
   };
 });
 
+import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveStartProbeRoleHints } from "../frame-role-hints";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../mcp/handlers";
@@ -87,10 +83,15 @@ async function call(name: string, actor: Record<string, unknown>, input: Record<
   );
 }
 
-async function hintsOf(name: string, input: Record<string, unknown>, actor: Record<string, unknown>): Promise<Hints> {
+/** What the access decision reads about the caller, for a run of `ORG`; every check of the call must agree. */
+async function judgedAs(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   await call(name, actor, input);
-  expect(state.hints.length, `${name} reaches the access check`).toBeGreaterThan(0);
-  return state.hints[0] as Hints;
+  const [first, ...more] = state.checks.map(({ actor: handed, hints }) =>
+    buildActorContextFromPrimitive(handed as never, ORG, hints as never),
+  );
+  expect(first, `${name} reaches the access check`).toBeDefined();
+  for (const other of more) expect(other).toEqual(first);
+  return first!;
 }
 
 const RUN_TOOLS: Array<[label: string, name: string, input: Record<string, unknown>]> = [
@@ -105,12 +106,13 @@ const RUN_TOOLS: Array<[label: string, name: string, input: Record<string, unkno
   ["agent_runs_stop", "agent_runs_stop", { runIds: ["run-1"] }],
   ["agent_run_hitl_prompts_list", "agent_run_hitl_prompts_list", {}],
   ["agent_run_hitl_prompts_exclude", "agent_run_hitl_prompts_exclude", { ids: ["prompt-1"] }],
+  ["agents_list", "agents_list", {}],
   ["email_outreach_recipients_update", "email_outreach_recipients_update", { removedRecipients: [] }],
 ];
 
 beforeEach(() => {
   state.session = null;
-  state.hints = [];
+  state.checks = [];
   state.listQueries = [];
   state.created = [];
 });
@@ -119,9 +121,10 @@ describe.each(RUN_TOOLS)("%s checks a run with the caller's own standing", (_lab
   // Catches: this tool asking for the standing without naming its caller.
   it("a member beside an administrator's session has their own role, organization and teams", async () => {
     signIn(ADMIN);
-    expect(await hintsOf(name, input, { userId: MEMBER, orgId: ORG })).toMatchObject({
+    expect(await judgedAs(name, input, { userId: MEMBER, orgId: ORG })).toMatchObject({
+      principalId: MEMBER,
       platformRole: "member",
-      actorOrganizationId: ORG,
+      organizationId: ORG,
       teamIds: [`team-of-${MEMBER}`],
     });
   });
@@ -129,20 +132,27 @@ describe.each(RUN_TOOLS)("%s checks a run with the caller's own standing", (_lab
   // Catches: the session's role winning over the role the caller states.
   it("an administrator with a member credential is a member beside their own session", async () => {
     signIn(ADMIN);
-    expect((await hintsOf(name, input, { userId: ADMIN, orgId: ORG, platformRole: "member" }))?.platformRole).toBe("member");
+    expect(await judgedAs(name, input, { userId: ADMIN, orgId: ORG, platformRole: "member" })).toMatchObject({
+      principalId: ADMIN,
+      platformRole: "member",
+      teamIds: [`team-of-${ADMIN}`],
+    });
   });
 
   // Catches: an administrator losing the role because somebody else is signed in.
   it("an administrator beside a member's session keeps the role", async () => {
     signIn(MEMBER);
-    expect((await hintsOf(name, input, { userId: ADMIN, orgId: ORG }))?.platformRole).toBe("platform_admin");
+    expect(await judgedAs(name, input, { userId: ADMIN, orgId: ORG })).toMatchObject({
+      principalId: ADMIN,
+      platformRole: "platform_admin",
+      teamIds: [`team-of-${ADMIN}`],
+    });
   });
 
   // Catches: lending the standing of a session to a caller nobody is named in.
   it("a caller without a user id has no role and no teams beside an administrator's session", async () => {
     signIn(ADMIN);
-    const hints = await hintsOf(name, input, { orgId: ORG });
-    expect([hints?.platformRole === "platform_admin", hints?.teamIds ?? []]).toEqual([false, []]);
+    expect(await judgedAs(name, input, { orgId: ORG })).toMatchObject({ platformRole: "member", organizationId: ORG, teamIds: [] });
   });
 });
 
@@ -158,18 +168,31 @@ it("the start of an agent is checked with the caller's own platform role", async
   expect(await roleAtStart({})).toBe("member");
 });
 
-describe("a standing the caller carries", () => {
+describe.each(RUN_TOOLS)("%s checks a run with the standing the caller carries", (_label, name, input) => {
+  const grant = { projectId: "project-carried", effectiveRole: "read", accessSource: "user" };
+  const carried = { userId: MEMBER, orgId: ORG, teamIds: ["team-carried"], projectGrants: [grant] };
+
+  // Catches: replacing a standing that is already resolved by a second reading.
   it("a caller that carries its resolved standing is checked with it", async () => {
-    const carried = { userId: MEMBER, orgId: ORG, platformRole: "member", teamIds: ["team-carried"], projectGrants: [] };
-    const { resolveRoleHintsFromSession } = await import("../mcp/handlers");
-    expect((await resolveRoleHintsFromSession(carried))?.teamIds).toEqual(["team-carried"]);
+    signIn(ADMIN);
+    expect(await judgedAs(name, input, { ...carried, platformRole: "member" })).toMatchObject({
+      platformRole: "member",
+      teamIds: ["team-carried"],
+      projectGrants: [grant],
+    });
   });
 
   // Catches: replacing what another agent carries by memberships read for the person it names.
   it("another agent beside a session keeps what it carries", async () => {
     signIn(ADMIN);
-    const agent = { actorType: "a2a", source: "a2a", userId: MEMBER, orgId: ORG, teamIds: ["team-carried"] };
-    expect(await hintsOf("agent_run_get", { runId: "run-1" }, agent)).toEqual({ platformRole: "member" });
+    // Without its project grants the standing is not resolved, so the carried teams must reach the check with the caller.
+    const agent = { actorType: "a2a", source: "a2a", userId: MEMBER, orgId: ORG, teamIds: ["team-carried"], projectIds: ["project-carried"] };
+    expect(await judgedAs(name, input, agent)).toMatchObject({
+      platformRole: "member",
+      organizationId: ORG,
+      teamIds: ["team-carried"],
+      projectIds: ["project-carried"],
+    });
   });
 });
 

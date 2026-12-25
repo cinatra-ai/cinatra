@@ -128,7 +128,10 @@ vi.mock("../agent-run-serde", async (orig) => ({
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn() as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({
+  resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  ...authPolicyMock,
+}));
 
 // ---------------------------------------------------------------------------
 // Other transitive deps that must not hit real impls

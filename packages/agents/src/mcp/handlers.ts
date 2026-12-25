@@ -240,7 +240,7 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, resolveEffectivePolicy, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
@@ -337,6 +337,39 @@ export function emitReadDenialAudit(actor: PrimitiveActorContext, resourceId: st
     decision: "denied",
     policyVersion: POLICY_VERSION,
   });
+}
+
+/**
+ * The rows of a list of runs that the actor may read, with the agents of the
+ * page. Every tool that lists runs goes through here: each row is judged like a
+ * single run (its own access setting, else its agent's, else owner-only, and its
+ * co-owners), and a denied row is left out and recorded. Each agent is read once;
+ * co-owners are read only for a run of somebody else, since a run's own person
+ * needs none.
+ */
+async function readableRuns<T extends Pick<AgentRunRecord, "id" | "templateId" | "runBy" | "orgId" | "authPolicy">>(
+  rows: T[],
+  actor: PrimitiveActorContext,
+  roles: ActorRoleHints | undefined,
+): Promise<{ items: T[]; templates: Map<string, AgentTemplateRecord | null> }> {
+  const templateIds = [...new Set(rows.map((row) => row.templateId))];
+  const templates = new Map(
+    await Promise.all(templateIds.map(async (id) => [id, await readAgentTemplateById(id)] as const)),
+  );
+  const items: T[] = [];
+  for (const row of rows) {
+    const effectivePolicy = resolveEffectivePolicy(row, templates.get(row.templateId));
+    const isOwn = !!actor.userId && row.runBy === actor.userId;
+    const coOwnerUserIds = isOwn ? [] : await resolveRunCoOwnerUserIds(row.id);
+    try {
+      await enforceRunAccess({ ...row, effectivePolicy, coOwnerUserIds }, actor, "read", roles);
+      items.push(row);
+    } catch (rowErr) {
+      if (!(rowErr instanceof AuthzError)) throw rowErr;
+      emitReadDenialAudit(actor, row.id);
+    }
+  }
+  return { items, templates };
 }
 
 // ---------------------------------------------------------------------------
@@ -1778,11 +1811,7 @@ async function handleAgentBuilderRunList(
       assertProjectReadAccess(actorForGate, projectId);
     }
 
-    // when templateId is provided, use the raw store
-    // variant (no enforcement) and apply per-row enforceRunAccess explicitly
-    // so we can implement empty-list semantics: denied rows are dropped
-    // (not propagated as errors) and each denial emits a logAuditEvent.
-    // When templateId is omitted (cross-template list), keep the legacy path.
+    // Both reads below give unjudged rows; `readableRuns` judges each one.
     // forward resolved role hints so admin users see
     // non-owned runs in their list results.
     let result: { items: Array<{ id: string; templateId: string; status: string; inputParams: Record<string, unknown>; startedAt: Date | null; completedAt: Date | null }>; total: number };
@@ -1800,32 +1829,7 @@ async function handleAgentBuilderRunList(
         // is ON (default).
         projectId,
       });
-      const allowedItems: typeof rawPage.items = [];
-      for (const row of rawPage.items) {
-        try {
-          const coOwnerUserIds = await resolveRunCoOwnerUserIds(row.id);
-          const template = await readAgentTemplateById(row.templateId);
-          const effectivePolicy = template?.agentAuthPolicy ?? null;
-          await enforceRunAccess(
-            { ...row, effectivePolicy, coOwnerUserIds },
-            actor,
-            "read",
-            roles,
-);
-          allowedItems.push(row);
-        } catch (rowErr) {
-          if (rowErr instanceof AuthzError) {
-            // Empty-list semantics: drop the row + emit per-row denial audit.
-            emitReadDenialAudit(actor, row.id);
-            continue;
-          }
-          throw rowErr;
-        }
-      }
-      // use the unfiltered DB total so callers can
-      // paginate correctly. Using allowedItems.length would cause page 2 to
-      // report total=N<limit and look like the final page even when the DB has
-      // more rows. Capture rawPage.total before filtering.
+      const { items: allowedItems } = await readableRuns(rawPage.items, actor, roles);
       // total reflects post-filter row count (matches the
       // empty-list contract asserted by mcp-run-read-policy Test 4). When all
       // rows are denied this returns { items: [], total: 0 } plus per-row
@@ -1834,10 +1838,6 @@ async function handleAgentBuilderRunList(
       // items.length < limit rather than relying on a fixed unfiltered total.
       result = { items: allowedItems, total: allowedItems.length };
     } else {
-      // The else-branch (cross-template / templateIds)
-      // called readAgentRuns without per-row enforceRunAccess, leaking
-      // run rows across policy boundaries to any org member. Apply the same
-      // per-row enforcement loop used by the templateId branch above.
       const actor = request.actor as PrimitiveActorContext;
       const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
       const rawPage = await readAgentRuns({
@@ -1853,23 +1853,7 @@ async function handleAgentBuilderRunList(
         // template / templateIds branch too.
         projectId,
       });
-      const allowedItems: typeof rawPage.items = [];
-      for (const row of rawPage.items) {
-        try {
-          const coOwnerUserIds = await resolveRunCoOwnerUserIds(row.id);
-          const template = await readAgentTemplateById(row.templateId);
-          const effectivePolicy = row.authPolicy ?? template?.agentAuthPolicy ?? null;
-          await enforceRunAccess({ ...row, effectivePolicy, coOwnerUserIds }, actor, "read", roles);
-          allowedItems.push(row);
-        } catch (rowErr) {
-          if (rowErr instanceof AuthzError) {
-            emitReadDenialAudit(actor, row.id);
-            continue;
-          }
-          throw rowErr;
-        }
-      }
-      // Use unfiltered DB total so pagination math stays consistent.
+      const { items: allowedItems } = await readableRuns(rawPage.items, actor, roles);
       // total reflects post-filter row count (matches the
       // empty-list contract asserted by mcp-run-read-policy Test 4). When all
       // rows are denied this returns { items: [], total: 0 } plus per-row
@@ -6126,16 +6110,11 @@ export function createAgentsPrimitiveHandlers() {
       const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as RoleHintsActor);
       if (!organizationId && !isAdmin) return [];
       const page = await readAgentRuns({ limit: 200, organizationId, /* @admin-cross-org */ skipOrgFilter: !organizationId });
+      const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+      const { items, templates } = await readableRuns(page.items, request.actor as PrimitiveActorContext, roles);
 
-      // Batch-load templates so we can resolve display names and package-based hrefs.
-      const uniqueTemplateIds = [...new Set(page.items.map((r) => r.templateId))];
-      const templateEntries = await Promise.all(
-        uniqueTemplateIds.map(async (id) => [id, await readAgentTemplateById(id)] as const),
-);
-      const templateMap = new Map(templateEntries);
-
-      return page.items.map((run): AgentRunItem => {
-        const template = templateMap.get(run.templateId) ?? null;
+      return items.map((run): AgentRunItem => {
+        const template = templates.get(run.templateId) ?? null;
         const agentType = template?.name ?? "Agent";
         return {
           id: run.id,
