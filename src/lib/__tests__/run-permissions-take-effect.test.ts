@@ -6,6 +6,9 @@
  * run, the agent store, the run tools and the access decision. Doubles: the database handle under
  * the agent store (it holds the rows and applies the values a statement names), the canonical
  * policy table, the memberships and the signed-in person. All people and agents are made up.
+ *
+ * Limit: the runs have ended. The stop tool decides the access before it looks at the state of the
+ * run, so the test shows who may stop a run, not that a run that is still going stops.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -157,6 +160,17 @@ describe("the access a person sets on a run (cinatra#6457)", () => {
   it("each selection of the screen decides who reads, finds and stops the run, for each agent", async () => {
     for (const agent of AGENTS) {
       for (const { selection, read, stop } of SELECTIONS) {
+        // Start from an access with other people, so a save that is lost cannot look like this one.
+        const before = selection[0] === "owner" ? [`org:${ORG}`] : ["owner"];
+        const people = selection[0] === "owner" ? EVERYONE_IN_THE_ORGANIZATION : ["owner"];
+        tables.agent_runs.find((run) => run.id === runOf(agent))!.authPolicy = JSON.stringify(policy(before));
+        const start = await whoCan(runOf(agent));
+        expect({ agent: agent.id, selection, before, ...start }).toEqual({
+          agent: agent.id, selection, before, reads: people, finds: people, stops: people,
+        });
+        // "admin" lets nobody else stop the run; reading and finding it show that save.
+        expect(start).not.toEqual({ reads: read, finds: read, stops: stop });
+
         await save(runOf(agent), selection);
         expect({ agent: agent.id, selection, ...(await whoCan(runOf(agent))) }).toEqual({
           agent: agent.id, selection, reads: read, finds: read, stops: stop,
