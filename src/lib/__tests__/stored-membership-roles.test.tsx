@@ -34,14 +34,17 @@ import { NewProjectForm } from "@/app/projects/new/new-project-form";
 import { renameTeamSlugAction } from "@/app/teams/[teamId]/settings/actions";
 import { readTeamCreatableOrganizationsForUser } from "@/lib/better-auth-db";
 
-const STORED: Array<[string, "owner" | "admin" | "member"]> = [
-  ["owner", "owner"],
-  ["admin", "admin"],
-  ["member", "member"],
-  ["owner,admin", "owner"],
-  ["admin,owner", "owner"],
-  ["member, admin", "admin"],
-  ["member,guest", "member"],
+/** The stored text, the roles of the organization in it, highest first. */
+const STORED: Array<[string, Array<"owner" | "admin" | "member">]> = [
+  ["owner", ["owner"]],
+  ["admin", ["admin"]],
+  ["member", ["member"]],
+  ["owner,admin", ["owner", "admin"]],
+  ["admin,owner", ["owner", "admin"]],
+  ["member, admin", ["admin", "member"]],
+  ["member,guest", ["member"]],
+  ["member,platform_admin", ["member"]],
+  ["admin,org_owner", ["admin"]],
 ];
 
 let stored = "";
@@ -81,10 +84,11 @@ function form(entries: Record<string, string>): FormData {
   return data;
 }
 
-describe.each(STORED)("a membership stored as %j", (role, highest) => {
+describe.each(STORED)("a membership stored as %j", (text, roles) => {
+  const highest = roles[0];
   const manages = highest !== "member";
   beforeEach(() => {
-    stored = role;
+    stored = text;
   });
 
   it("offers the organization for a new team to its owners and administrators", async () => {
@@ -93,13 +97,14 @@ describe.each(STORED)("a membership stored as %j", (role, highest) => {
     );
   });
 
-  it("counts with its highest role for a new project of the organization", async () => {
+  it("gives exactly the roles of the organization for a new project of the organization", async () => {
     const action = formAction(await NewProjectPage({}));
     await expect(
       action!(form({ name: "Plan", ownerLevel: "organization", organizationId: "org-1" })),
     ).rejects.toThrow("redirect /projects/");
     const [, actor, , hints] = enforceResourceAccess.mock.calls[0];
-    expect(actor.roles).toContain(highest);
+    // "user" is the role of the signed-in account itself.
+    expect(actor.roles).toEqual(["user", ...roles]);
     expect(hints).toEqual({
       orgRole: { owner: "org_owner", admin: "org_admin", member: "member" }[highest],
       actorOrganizationId: "org-1",

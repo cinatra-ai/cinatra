@@ -18,7 +18,8 @@ function normalizeSlug(input: string): string {
 
 import { requireAuthSession } from "@/lib/auth-session";
 import { actorFromSession, type ActorRoleHints } from "@/lib/authz/build-actor-context";
-import { betterAuthDb, storedMembershipRoles, teamMemberRoleColumnExists } from "@/lib/better-auth-db";
+import { mapMembershipRoleToOrgRole, storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
+import { betterAuthDb, teamMemberRoleColumnExists } from "@/lib/better-auth-db";
 import { projectsDb, projects } from "@/lib/projects-store";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
@@ -153,12 +154,9 @@ async function createProjectAction(formData: FormData) {
 
   if (ownerLevel === "organization" && organizationId && orgMemberRole) {
     // Organization admin checks expect actor.roles to contain "owner" or "admin".
-    const orgMemberRoles = storedMembershipRoles(orgMemberRole);
-    enrichedRoles.push(...orgMemberRoles);
+    enrichedRoles.push(...storedMembershipRoles(orgMemberRole));
     const mappedOrgRole: ActorRoleHints["orgRole"] =
-      orgMemberRoles.includes("owner") ? "org_owner" :
-      orgMemberRoles.includes("admin") ? "org_admin" :
-      "member";
+      mapMembershipRoleToOrgRole(orgMemberRole) ?? "member";
     roleHintsOverride = { orgRole: mappedOrgRole, actorOrganizationId: organizationId };
   }
 

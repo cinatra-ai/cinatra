@@ -11,7 +11,8 @@ import {
   type OrgWriteTx,
 } from "@cinatra-ai/org-write-kernel";
 
-import { betterAuthDb, storedMembershipRoles } from "@/lib/better-auth-db";
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
+import { betterAuthDb } from "@/lib/better-auth-db";
 import { resolveOrganizationLifecycleEligibility } from "@/lib/organization-lifecycle";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";

@@ -11,7 +11,8 @@ import {
 } from "@cinatra-ai/org-write-kernel";
 import { TERMINAL_RUN_STATUSES } from "@cinatra-ai/agents/run-status";
 
-import { betterAuthDb, storedMembershipRoles } from "@/lib/better-auth-db";
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
+import { betterAuthDb } from "@/lib/better-auth-db";
 import { resolveOrganizationLifecycleEligibility } from "@/lib/organization-lifecycle";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { roleHasPermission } from "@/lib/authz/policies";

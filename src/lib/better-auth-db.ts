@@ -1,3 +1,4 @@
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
 import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
   withAssistantNamespaceLock,
@@ -1083,18 +1084,6 @@ export async function readOrgsWithTeamsForUserActiveOnly(
   userId: string,
 ): Promise<Array<{ id: string; name: string; teams: Array<{ id: string; name: string }> }>> {
   return readOrgsWithTeamsForUserImpl(userId, { activeOnly: true });
-}
-
-/**
- * The roles in a stored organization membership. Better Auth stores several
- * roles of one person as comma-joined text ("owner,admin"), so the whole text is
- * never compared with one role.
- */
-export function storedMembershipRoles(stored: string | null | undefined): string[] {
-  return (stored ?? "")
-    .split(",")
-    .map((role) => role.trim())
-    .filter(Boolean);
 }
 
 export async function readTeamCreatableOrganizationsForUser(

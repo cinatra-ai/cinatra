@@ -42,6 +42,7 @@
 // downstream authz deny.
 // ---------------------------------------------------------------------------
 
+import { mapMembershipRoleToOrgRole, type McpOrgRole } from "./auth-plugins";
 import type { ServiceAccountActorIdentity } from "./service-accounts";
 
 export type ActorIdentityPool = {
@@ -502,24 +503,14 @@ export async function composeBearerActorContext(input: {
 // context-build time so `mcpRequestContextStorage.orgRole` carries it natively
 // to MCP handlers (issue: gates previously re-resolved it on demand per gate).
 //
-// Mapping mirrors `cachedResolveOrgRole` in src/lib/auth-session.ts exactly:
-// better-auth membership `owner` → "org_owner", `admin` → "org_admin",
-// `member` → "member", anything else / no row → undefined. Non-fatal on DB
+// The stored role is read by `mapMembershipRoleToOrgRole`, which
+// `cachedResolveOrgRole` in src/lib/auth-session.ts uses too; no row or no
+// known role → undefined. Non-fatal on DB
 // error → undefined; downstream gates keep their on-demand
 // `resolveOrgRoleForUser` fallback, so a failed lookup never widens access.
 // ---------------------------------------------------------------------------
 
-export type McpOrgRole = "org_owner" | "org_admin" | "member";
-
-/** Pure better-auth membership-role → kernel orgRole mapping. */
-export function mapMembershipRoleToOrgRole(
-  raw: string | null | undefined,
-): McpOrgRole | undefined {
-  if (raw === "owner") return "org_owner";
-  if (raw === "admin") return "org_admin";
-  if (raw === "member") return "member";
-  return undefined;
-}
+export { mapMembershipRoleToOrgRole };
 
 /**
  * Read the membership row for (orgId, userId) and map its role. Callers must

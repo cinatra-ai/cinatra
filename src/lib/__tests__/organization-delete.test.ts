@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { TERMINAL_RUN_STATUSES } from "@cinatra-ai/agents/run-status";
@@ -50,7 +51,8 @@ function fakeExecute(query: unknown): Promise<{ rows: FakeRow[]; rowCount: numbe
   if (text.includes("FOR UPDATE")) {
     return Promise.resolve({ rows: orgRow ? [orgRow] : [], rowCount: orgRow ? 1 : 0 });
   }
-  if (text.includes("AS actor_role")) {
+  // Only the membership of this actor in this organization has an answer.
+  if (text === OWNER_QUERY && isDeepStrictEqual(rendered.params, [ORG, ACTOR])) {
     return Promise.resolve({
       rows: actorRole === null ? [] : [{ actor_role: actorRole }],
       rowCount: actorRole === null ? 0 : 1,
@@ -122,6 +124,8 @@ import {
 const ORG = "org_target";
 const SCHEMA = (process.env.SUPABASE_SCHEMA?.trim() || "cinatra").replaceAll('"', '""');
 const ACTOR = "user_owner";
+const OWNER_QUERY =
+  'SELECT role AS actor_role FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2 LIMIT 1';
 
 const ZERO_COUNTS: FakeRow = {
   teams: "0",

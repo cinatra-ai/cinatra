@@ -20,7 +20,8 @@ import {
   requireAuthSession,
   resolveOrgRoleForUser,
 } from "@/lib/auth-session";
-import { betterAuthDb, storedMembershipRoles, teamMemberRoleColumnExists } from "@/lib/better-auth-db";
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
+import { betterAuthDb, teamMemberRoleColumnExists } from "@/lib/better-auth-db";
 
 import { canManageTeamMembers } from "./team-member-authority";
 
