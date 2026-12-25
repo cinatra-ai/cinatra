@@ -139,11 +139,10 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
     }
   });
 
-  it("turns the framework's build cache on in next.config.ts for exactly \"1\"", () => {
+  it("states the framework's build cache in next.config.ts, on for exactly \"1\"", () => {
     const config = readFileSync(path.join(REPO_ROOT, "next.config.ts"), "utf8");
-    expect(config).toMatch(
-      /\.\.\.\(process\.env\.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1"\s*\?\s*\{ turbopackFileSystemCacheForBuild: true \}\s*:\s*\{\}\)/,
-    );
+    // Stated for every build: the framework turns this cache on when the config is silent.
+    expect(config).toMatch(/^ {4}turbopackFileSystemCacheForBuild: process\.env\.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",$/m);
   });
 });
 

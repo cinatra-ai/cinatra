@@ -111,8 +111,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # Generate Next's route types so knip resolves the App Router entry graph
-      # the same way the typecheck job does (.next/types/*).
+      # the same way the typecheck job does (.next/types/*). typegen loads
+      # next.config, which requires this placeholder at module-eval.
       - name: Generate route types (next typegen)
+        env:
+          SUPABASE_DB_URL: postgresql://build:build@127.0.0.1:5432/build
         run: pnpm exec next typegen
 
       # `--no-exit-code` keeps this report-only: findings are surfaced, never gated.

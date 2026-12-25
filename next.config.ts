@@ -310,19 +310,20 @@ const nextConfig: NextConfig = {
     // Turbopack BUILD filesystem cache — opt-IN, for the design suite
     // (cinatra#3771).
     //
-    // The Next release this repository pins keeps
-    // `turbopackFileSystemCacheForBuild` off by default and reads it from this
+    // The Next release this repository pins turns
+    // `turbopackFileSystemCacheForBuild` on by default and reads it from this
     // config alone: no environment variable and no `next build` flag reaches
-    // it. So a CI job that keeps `.next/cache` between builds keeps nothing a
-    // later build can reuse unless the config turns it on. The design suite's
+    // it. The cache of one build is about 1.8 GB, and only a job that keeps
+    // `.next/cache` between builds has a use for it. The design suite's
     // self-hosted build sets CINATRA_TURBOPACK_BUILD_FS_CACHE=1 and keeps the
     // cache between jobs (scripts/ci/design-build-cache.sh). Every other build
-    // leaves it unset, and only "1" spreads the option in, so an untouched
-    // build resolves the same config as before.
+    // leaves it unset, and anything but "1" states the option as off.
     // ---------------------------------------------------------------------
-    ...(process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1"
-      ? { turbopackFileSystemCacheForBuild: true }
-      : {}),
+    turbopackFileSystemCacheForBuild: process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",
+    // The dev server would otherwise ask an outside advisory service at each start
+    // and print upgrade instructions for coding agents. Renovate raises the
+    // framework here.
+    agentUpgrade: false,
     // cinatra#2607 constrained-host build knob — see the block above this
     // config object. Spread in ONLY when set, so an untouched build's resolved
     // config is unchanged.
