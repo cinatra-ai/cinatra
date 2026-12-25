@@ -565,6 +565,8 @@ export type HostChosenCapabilityProvider =
  * discriminates; `occurredAt` is ISO-8601; `idempotencyKey` dedupes at-least-once
  * emission. The strict shape rejects malformed events at compile time rather than
  * letting them silently fail downstream.
+ * The host reads the declared fields of the event's kind and nothing else, and
+ * it keeps `idempotencyKey` apart per extension and per kind.
  */
 export type HostLlmUsageEvent = {
   source: "llm";
@@ -604,10 +606,10 @@ export type HostApolloUsageEvent = {
  * The event has no provider field: the host records it under the package name
  * of the extension that emits it.
  *
- * The host checks the event when `emitUsage` is called. An event that breaks a
- * rule below is dropped and counted in the host's log; `emitUsage` does not
- * throw for it. A text is not empty, has no leading or trailing space and no
- * control character.
+ * The host checks the event when `emitUsage` is called, and reads the fields
+ * below only. An event that breaks a rule is dropped and counted in the host's
+ * log; `emitUsage` does not throw for it. A text is not empty, has no leading
+ * or trailing space, no control character and no half of a surrogate pair.
  *
  * An older host ignores this event without a message, so an extension that
  * emits it declares an `sdkAbiRange` from 2.16.0 on.
@@ -618,11 +620,14 @@ export type HostServiceUsageEvent = {
   operation: string;
   /** What the service bills for, for example `credit`. At most 64 characters. */
   unit: string;
-  /** How many of that unit the call used. Finite and not negative. */
+  /**
+   * How many of that unit the call used: a number from 0 to
+   * 9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`); it need not be whole.
+   */
   quantity: number;
   /**
    * The cost of the call in US dollars: not negative and below 10,000, stored
-   * with eight decimals. `null` means that the cost is not known; the host then
+   * rounded to eight decimals. `null` means that the cost is not known; the host then
    * shows it as unknown. Never send 0 for an unknown cost.
    */
   costUsd: number | null;
@@ -633,7 +638,10 @@ export type HostServiceUsageEvent = {
    * counts per extension. At most 200 characters.
    */
   idempotencyKey: string;
-  /** ISO-8601 date and time with `Z` or an offset. */
+  /**
+   * ISO-8601 date and time with `Z` or an offset, for a day that exists, from
+   * the year 2000 to at most one day ahead of the host's clock.
+   */
   occurredAt: string;
 };
 
