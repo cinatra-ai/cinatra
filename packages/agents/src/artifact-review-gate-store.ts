@@ -97,6 +97,7 @@ import {
   reviewTargetKey,
   MAX_REVIEW_TARGETS,
   type ArtifactReviewTarget,
+  type WaivedReviewTarget,
 } from "@/lib/artifacts/artifact-review-target";
 import type {
   GatePinnedOutcome,
@@ -228,7 +229,7 @@ export async function emitArtifactReviewGate(input: {
    *  checked under the run row's share lock in the gate's own transaction; a lost token writes nothing and throws
    *  SendFenceLostError. */
   sendFence?: import("./run-status").SendFence;
-}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan): Promise<EmitReviewGateResult> {
+}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan, waived: readonly WaivedReviewTarget[] = []): Promise<EmitReviewGateResult> {
   const normalized = normalizeReviewTargets(input.targets);
   if (!normalized.ok) {
     throw new ArtifactReviewGateError("invalid-targets", normalized.error);
@@ -242,7 +243,8 @@ export async function emitArtifactReviewGate(input: {
         reviewTargetKey(pinned[0]) !== reviewTargetKey(leg.targets[0])) {
       throw new ArtifactReviewGateError("invalid-targets", "The declared review plan does not bind this exact gate.");
     }
-    Object.assign(pinned[0], { declaredReviewPlan: canonical });
+    // cinatra#6846: a waived artifact opens no gate, so the step's own gates record it for the answer.
+    Object.assign(pinned[0], { declaredReviewPlan: canonical, ...(waived.length > 0 ? { waivedTargets: waived } : {}) });
   }
   // Only NEW gates must be singleton. An exact replay of a grandfathered gate
   // is a read, not a mint: keep its original pins, status and decision untouched.
@@ -364,13 +366,16 @@ async function publishCallInFlight(tx: GateStoreExecutor, runId: string): Promis
 
 /** All required singleton rows become visible together. A later refusal or
  * crash rolls back the earlier inserts using the store's existing transaction.
- * Replays cannot change a previously frozen plan or accept a different revision. */
+ * Replays cannot change a previously frozen plan or accept a different revision,
+ * and the waived artifacts stay the ones recorded when the rows were inserted. */
 export async function emitDeclaredReviewGateFamily(input: {
   runId: string; orgId: string; reviewTaskId: string; targets: unknown;
   /** cinatra#4762: the raising attempt's reset generation; every leg carries it (see emitArtifactReviewGate). */
   runGeneration?: number | null;
   /** cinatra#5983: every leg carries the sender's token (see emitArtifactReviewGate). */
   sendFence?: import("./run-status").SendFence;
+  /** cinatra#6846: the step's artifacts whose review is waived; every leg records them. */
+  waivedTargets?: readonly WaivedReviewTarget[];
 }): Promise<void> {
   const plan = declaredReviewPlan(input);
   if (!plan) throw new ArtifactReviewGateError("invalid-targets", "The declared review set cannot form exact singleton legs.");
@@ -389,7 +394,7 @@ export async function emitDeclaredReviewGateFamily(input: {
       }
     }
     for (const leg of plan.legs) {
-      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan);
+      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan, input.waivedTargets);
     }
   });
 }

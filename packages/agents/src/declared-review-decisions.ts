@@ -12,7 +12,7 @@ import "server-only";
 
 import { eq } from "drizzle-orm";
 
-import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
+import { baseReviewTaskId, pinnedWaivedReviewTargets } from "@/lib/artifacts/artifact-review-target";
 import type { ReviewedArtifact } from "@/lib/artifacts/artifact-review-rejection";
 import { readRegenerateNote } from "@/lib/lifecycle/lifecycle-policy";
 import { db } from "./db";
@@ -69,6 +69,10 @@ async function decidedOn(gate: SettledGate, target: Target): Promise<ReviewedArt
  * made again, else the revision last reviewed, not approved, with the person's note.
  * Of the request's findings only the note is read (`readRegenerateNote`): a picture's
  * prompt is recorded beside it for the step that makes the picture, not for the flow.
+ *
+ * An artifact whose review was waived while the step reviewed others has no leg. The
+ * step's gates recorded it when they opened (`waivedTargets`), and it is stated as
+ * waived at its own place in the step's order.
  */
 export async function readReviewedArtifacts(input: {
   runId: string; reviewTaskId: string;
@@ -106,6 +110,10 @@ export async function readReviewedArtifacts(input: {
         });
       }
     }
+  }
+  // Each leg of such a step gave one entry, so the places, taken in order, are the step's own.
+  for (const { place, ...target } of pinnedWaivedReviewTargets(legs[0]?.pinnedTargets)) {
+    reviewed.splice(place, 0, { ...target, decision: "waived", comment: null });
   }
   return reviewed;
 }

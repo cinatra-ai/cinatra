@@ -178,6 +178,20 @@ describe("H1 atomic original-pause membership", () => {
     await emitDeclaredReviewGateFamily(familyInput());
     expect(JSON.stringify([...storage.rows])).toBe(before);
   });
+  // red-first-expect: AssertionError
+  it("every gate records the step's waived artifacts beside the plan, and a retry never rewrites them (cinatra#6846)", async () => {
+    const waived = { artifactId: "waived", representationRevisionId: "waived-r1", place: 1 };
+    await emitDeclaredReviewGateFamily({ ...familyInput(), waivedTargets: [waived] });
+    const before = JSON.stringify([...storage.rows]);
+    expect(storage.rows.size).toBe(2);
+    for (const row of storage.rows.values()) {
+      const [pin] = row.pinnedTargets as Array<{ waivedTargets?: unknown; declaredReviewPlan?: { legs: unknown[] } }>;
+      expect(pin.waivedTargets).toEqual([waived]);
+      expect(pin.declaredReviewPlan?.legs).toHaveLength(2);
+    }
+    await emitDeclaredReviewGateFamily(familyInput());
+    expect(JSON.stringify([...storage.rows])).toBe(before);
+  });
   it("a crash after the first insert rolls back and an exact retry recovers both", async () => {
     storage.setCrashAfter(1);
     await expect(emitDeclaredReviewGateFamily(familyInput())).rejects.toThrow("interrupted");

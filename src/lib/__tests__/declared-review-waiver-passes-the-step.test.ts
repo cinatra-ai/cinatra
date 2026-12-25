@@ -171,6 +171,8 @@ const TEST_AUTHORITY = { orgId: "org-made-up", can: () => true };
 // THE PERSON'S SETTING on the review policy screen, as the organization rule the
 // policy store resolves: `forbidden` is the waiver, `silent` is no rule at all.
 let orgBound: PolicyBound = "silent";
+// The rule for one artifact, where a test gives a step's artifacts different ones.
+const boundOf = new Map<string, PolicyBound>();
 // The run each decision may look for a person's waiver of (cinatra#6436).
 const askedFor: Array<string | null> = [];
 
@@ -187,13 +189,13 @@ function bindSeam() {
       }
       return decideDeclaredReview({
         binding,
-        perTarget: binding.targets.map(() =>
+        perTarget: binding.targets.map((target) =>
           decideReviewPolicy({
             artifactType: "made-up-note",
             destinationClass: DECLARED_REVIEW_DESTINATION_CLASS,
             originKind: DECLARED_REVIEW_ORIGIN_KIND,
             humanPresent: false,
-            orgRule: { bound: orgBound },
+            orgRule: { bound: boundOf.get(target.artifactId) ?? orgBound },
           }),
         ),
       });
@@ -317,6 +319,7 @@ describe("a review waived on the lifecycle screen passes a declared review step 
   afterEach(() => {
     delete (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam;
     orgBound = "silent";
+    boundOf.clear();
     publishHold.latest = null;
   });
 
@@ -490,6 +493,20 @@ describe("a review waived on the lifecycle screen passes a declared review step 
     expect(parked()).toHaveLength(1);
   });
 
+  // red-first-expect: AssertionError
+  it("waived for some artifacts only: the others are reviewed, and their reviews are told which were waived and where (cinatra#6846)", async () => {
+    const notes = ["note-1", "note-2", "note-3"].map((id) => ({ artifactId: id, representationRevisionId: `${id}-rev-1` }));
+    boundOf.set("note-2", "forbidden");
+    await runToTheReviewStep({ notes });
+
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    expect(parked()).toHaveLength(1);
+    expect(emitSpy.mock.calls.map(([input]) => [input.reviewTaskId, input.targets, input.waivedTargets])).toEqual([
+      ["wayflow-task-review", [notes[0]], [{ ...notes[1], place: 1 }]],
+      ["wayflow-task-review#2", [notes[2]], [{ ...notes[1], place: 1 }]],
+    ]);
+  });
+
   it("a decline that is not the waiver (an unusable marker) keeps the ordinary human gate", async () => {
     orgBound = "forbidden";
     await runToTheReviewStep({ notes: "not a target set" });
@@ -545,6 +562,19 @@ describe("the review core tells the person's waiver from every other decline (ci
 
   it("a set the waiver covers only in part is not a waiver", () => {
     expect(decide(["forbidden", "silent"], ["review"])).toMatchObject({ review: false, waived: false });
+  });
+
+  // red-first-expect: AssertionError
+  it("a set waived in part names the waived artifact, with its place in the step's order (cinatra#6846)", () => {
+    expect(decide(["forbidden", "silent"])).toMatchObject({ review: true, targets: [TWO[1]], waivedTargets: [{ ...TWO[0], place: 0 }] });
+    expect(decide(["silent", "forbidden"])).toMatchObject({ review: true, targets: [TWO[0]], waivedTargets: [{ ...TWO[1], place: 1 }] });
+  });
+
+  it("an artifact dropped by the agent's own declared skip is not named as waived, and a set reviewed whole names none (cinatra#6846)", () => {
+    for (const decision of [decide(["required", "silent"], ["review"]), decide(["silent", "silent"])]) {
+      expect(decision.review).toBe(true);
+      expect(decision).not.toHaveProperty("waivedTargets");
+    }
   });
 
   it("an unusable marker is not a waiver", () => {
