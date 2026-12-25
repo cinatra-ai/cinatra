@@ -62,12 +62,12 @@ describe("the markings of core's skill and extension tools", () => {
       skills_personal_list_for_agent: reads("List an agent's personal skills"),
       skills_personal_get: reads("Read a personal skill"),
       skills_match_schedule_get: reads("Read the skill match schedule"),
-      // These answer a question, but reach the catalog sync, which writes and can queue another job on a repeat.
-      skills_packages_list: writes("List skill packages", NOT_REPEATABLE),
-      skills_installed_list: writes("List installed skills", NOT_REPEATABLE),
-      skills_installed_get: writes("Read an installed skill", NOT_REPEATABLE),
-      skills_installed_resolve_for_agent: writes("Resolve an agent's skills", NOT_REPEATABLE),
-      skills_recommend_for_task: writes("Recommend skills for a task", NOT_REPEATABLE),
+      skills_packages_list: reads("List skill packages"),
+      skills_installed_list: reads("List installed skills"),
+      skills_installed_get: reads("Read an installed skill"),
+      skills_installed_resolve_for_agent: reads("Resolve an agent's skills"),
+      skills_recommend_for_task: reads("Recommend skills for a task"),
+      // Answers with a count, but reaches the catalog sync, which writes and can queue another job on a repeat.
       skills_matches_refresh: writes("Refresh skill matches", NOT_REPEATABLE),
       // These change something on purpose.
       skills_personal_upsert: writes("Save a personal skill", NOT_REPEATABLE),
