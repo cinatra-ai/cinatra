@@ -18,8 +18,6 @@ const PKG = "@example/provider-connector";
 
 const state = vi.hoisted(() => ({
   installed: [] as InstalledRow[],
-  // The older table: what an organization stored for a connector without a record of its own.
-  older: null as string | null,
   // What the image ships for the connector, as the file of the package states it.
   shipped: null as unknown,
   statements: [] as string[],
@@ -40,7 +38,6 @@ vi.mock("@/lib/postgres-async", () => ({
     queries.map(({ text, values: [packageName, orgId] }) => {
       if (state.databaseDown) throw new Error("the database does not answer");
       state.statements.push(text);
-      if (text.includes('"connector_access_policy"')) return { rows: state.older ? [{ visibility: state.older }] : [] };
       return {
         rows: state.installed.filter(
           (row) => row.package_name === packageName && [orgId, null].includes(row.organization_id),
@@ -189,7 +186,7 @@ const project = (projectId: string): ConnectorUseSubject => ({ kind: "project", 
 const ask = (subject: ConnectorUseSubject) => mayUseConnector({ packageName: PKG, orgId: ORG, subject });
 
 beforeEach(() => {
-  Object.assign(state, { installed: [], older: null, shipped: null, statements: [], databaseDown: false });
+  Object.assign(state, { installed: [], shipped: null, statements: [], databaseDown: false });
   state.whilePersonIsRead = () => {};
   const nobody = { role: null, teams: [], projects: [] };
   state.users = {
@@ -305,14 +302,10 @@ describe("mayUseConnector: everyone in an area", () => {
 });
 
 describe("mayUseConnector: an area of another organization", () => {
-  const older = (ownerLevel: string, ownerId: string) => ({ organizationId: null, ownerLevel, ownerId });
-
   it("is rejected, also with a rule open to all or to that very area", async () => {
     state.projects = {
       stored: { organizationId: "org-2", ownerLevel: "organization", ownerId: ORG },
-      "by-owner": older("organization", "org-2"),
-      "by-team": older("team", "foreign"),
-      "by-person": older("user", "member"),
+      "without one": { organizationId: null, ownerLevel: "organization", ownerId: ORG },
     };
     for (const subject of [team("foreign"), team("deleted"), project("deleted"), ...Object.keys(state.projects).map(project)]) {
       for (const token of ["workspace", "team:foreign", "project:stored"]) {
@@ -320,12 +313,6 @@ describe("mayUseConnector: an area of another organization", () => {
         await expect(ask(subject)).rejects.toThrow("does not belong to the organization");
       }
     }
-  });
-
-  it("an older project without a stored organization counts by its owner", async () => {
-    state.projects = { "by-owner": older("organization", ORG), "by-team": older("team", "sales") };
-    state.installed = rule(["workspace"]);
-    for (const id of Object.keys(state.projects)) expect(await ask(project(id))).toEqual({ allowed: true });
   });
 });
 
@@ -400,12 +387,11 @@ describe("mayUseConnector: only a live record counts", () => {
       state.installed = rule(["workspace"], over);
       expect(await ask(organization)).toEqual({ allowed: true });
       state.installed = rule(["workspace"], { ...over, status: "archived" });
-      state.older = "workspace";
       state.shipped = ships("default", "workspace");
       for (const subject of everybody) {
         expect(await ask(subject)).toMatchObject({ allowed: false, reason: "not_installed" });
       }
-      Object.assign(state, { older: null, shipped: null });
+      state.shipped = null;
     }
   });
 
@@ -495,7 +481,6 @@ describe("mayUseConnector: a connector that ships with the image", () => {
       for (const subject of subjects) expect(await ask(subject)).toEqual({ allowed: true });
       expect(await ask(person("outsider"))).toMatchObject({ allowed: false, reason: "not_a_member" });
       ship("default", "admin");
-      state.older = "workspace"; // the older table opens nothing
       for (const subject of subjects) {
         expect(await ask(subject)).toEqual({
           allowed: false,
@@ -506,19 +491,6 @@ describe("mayUseConnector: a connector that ships with the image", () => {
       ship("only", "admin");
       for (const subject of subjects) {
         expect(await ask(subject)).toEqual({ allowed: false, reason: "administrators_only", accessGivenBy: null });
-      }
-      expect(await ask(person("admin"))).toEqual({ allowed: true });
-      state.older = null;
-    }
-  });
-
-  it("stays with the administrators when the organization stored that, also beside a wider rule", async () => {
-    state.shipped = ships("default", "workspace");
-    state.older = "admin";
-    for (const installed of [[], rule(null, SHIPPED), rule(["workspace"], SHIPPED)]) {
-      state.installed = installed;
-      for (const subject of subjects) {
-        expect(await ask(subject)).toMatchObject({ allowed: false, reason: "administrators_only" });
       }
       expect(await ask(person("admin"))).toEqual({ allowed: true });
     }
@@ -565,7 +537,6 @@ describe("mayUseConnector: every combination of what can be stored", () => {
     cached: Declared;
     shipped: keyof typeof SHIPS;
     policy: keyof typeof POLICIES;
-    older: "admin" | "workspace" | null;
   };
   const keys = <T extends object>(values: T) => Object.keys(values) as Array<keyof T>;
   const PEOPLE = ["member", "admin", "operator"] as const;
@@ -576,12 +547,11 @@ describe("mayUseConnector: every combination of what can be stored", () => {
     for (const owner of keys(OWNERS))
       for (const cached of keys(DECLARED))
         for (const shipped of keys(SHIPS))
-          for (const policy of keys(POLICIES))
-            for (const older of [null, "admin", "workspace"] as const) {
-              // Without a record there is nothing that hangs off one.
-              if (record === "absent" && (owner !== "platform" || cached !== "none" || policy !== "none")) continue;
-              all.push({ record, owner, cached, shipped, policy, older });
-            }
+          for (const policy of keys(POLICIES)) {
+            // Without a record there is nothing that hangs off one.
+            if (record === "absent" && (owner !== "platform" || cached !== "none" || policy !== "none")) continue;
+            all.push({ record, owner, cached, shipped, policy });
+          }
 
   /** What the rule says: who is let in, or why nobody is. */
   function expected(c: Combination): "rejects" | "not installed" | { people: string[]; areas: boolean } {
@@ -612,7 +582,6 @@ describe("mayUseConnector: every combination of what can be stored", () => {
     ];
     // What narrows it.
     if (c.shipped === "only administrators" || (live && c.cached === "only administrators")) answers.push(administrators);
-    if (c.older === "admin" && (!live || c.owner === "platform")) answers.push(administrators);
     // A connector fixed to administrators and without a stored rule has "admin"
     // as its rule, of whatever the record belongs to.
     if (live && c.policy === "none" && c.owner !== "platform" && c.shipped === "only administrators") {
@@ -628,7 +597,6 @@ describe("mayUseConnector: every combination of what can be stored", () => {
     const tokens = POLICIES[c.policy];
     state.databaseDown = c.record === "error";
     state.shipped = SHIPS[c.shipped];
-    state.older = c.older;
     state.installed =
       c.record === "absent"
         ? []
@@ -650,7 +618,7 @@ describe("mayUseConnector: every combination of what can be stored", () => {
   }
 
   it("follows the rule in each one, for each person and each area", async () => {
-    expect(all).toHaveLength(2715);
+    expect(all).toHaveLength(905);
     const wrong: unknown[] = [];
     for (const c of all) {
       store(c);

@@ -80,16 +80,6 @@ async function readPerson(userId: string, orgId: string): Promise<ActorContext |
   return orgRole || actor.platformRole === "platform_admin" ? actor : null;
 }
 
-/** A project's organization is its stored one; where none is stored, the one its
- *  owner belongs to (the column may be empty on an older row). */
-async function projectIsInOrganization(projectId: string, orgId: string): Promise<boolean> {
-  const [project] = await readProjectOrganizationFacts([projectId]);
-  if (!project) return false;
-  if (project.organizationId) return project.organizationId === orgId;
-  if (project.ownerLevel === "organization") return project.ownerId === orgId;
-  return project.ownerLevel === "team" && (await readTeamForOrg(project.ownerId, orgId)) !== null;
-}
-
 async function requireOrganization(orgId: string): Promise<void> {
   const [organization] = await betterAuthDb
     .select({ id: betterAuthOrganizations.id })
@@ -106,7 +96,7 @@ async function requireAreaInOrganization(area: Area, orgId: string): Promise<voi
   const inside =
     area.kind === "team"
       ? (await readTeamForOrg(area.teamId, orgId)) !== null
-      : await projectIsInOrganization(area.projectId, orgId);
+      : (await readProjectOrganizationFacts([area.projectId]))[0]?.organizationId === orgId;
   if (!inside) throw new Error(`mayUseConnector: the ${area.kind} does not belong to the organization`);
 }
 
@@ -146,12 +136,12 @@ type AccessRule = {
  *  admit; none when it is not installed there. Throws when one cannot be read. */
 async function readAccessRules(packageName: string, orgId: string): Promise<AccessRule[]> {
   try {
-    const { records, olderVisibility } = await readLiveConnectorRecord(orgId, packageName);
+    const records = await readLiveConnectorRecord(orgId, packageName);
     const shipped = requireReadableCatalogAccessDeclaration(packageName);
     if (records === "removed") return [];
-    if (records !== "absent") return records.map((record) => accessRuleOf(record, shipped, olderVisibility));
+    if (records !== "absent") return records.map((record) => accessRuleOf(record, shipped));
     // No record at all: only a connector that ships with the image is there.
-    return shipped ? [accessRuleOf(null, shipped, olderVisibility)] : [];
+    return shipped ? [accessRuleOf(null, shipped)] : [];
   } catch (cause) {
     throw new Error(`The access rule of ${packageName} could not be read.`, { cause });
   }
@@ -160,7 +150,6 @@ async function readAccessRules(packageName: string, orgId: string): Promise<Acce
 function accessRuleOf(
   live: LiveConnectorRecord | null,
   shipped: ResolvedConnectorAccessDeclaration | null,
-  olderVisibility: string | null,
 ): AccessRule {
   // Each source can only narrow. A declaration that fixes the connector to
   // administrators holds, whichever of the two states it and whatever is stored.
@@ -169,18 +158,12 @@ function accessRuleOf(
   const [declaration] = declarations;
   const declared = fixed || !declaration ? "admin" : connectorAccessVisibilityTier(declaration);
 
-  // The older table holds what an organization stored for a connector that ships
-  // with the image, and takes no new entries. "admin" there closes the connector
-  // on top of its rule; nothing there opens one.
-  const ships = !live || live.shipped;
-  const closed = ships && olderVisibility !== null && olderVisibility !== "workspace";
-
   const openTo = live?.policy?.runDataVisibility ?? [declared];
   const admits = (actor: ActorContext): boolean => {
-    if ((fixed || closed) && !isOrgAdmin(actor)) return false;
+    if (fixed && !isOrgAdmin(actor)) return false;
     // A connector that ships with the image and has no rule of its own follows
     // its declaration, and the administrators of each organization may use it.
-    if (!live || (ships && !live.policy)) return declared === "workspace" || isOrgAdmin(actor);
+    if (!live || (live.shipped && !live.policy)) return declared === "workspace" || isOrgAdmin(actor);
     return evaluateExtensionAccess({
       kind: "connector",
       policy: live.policy ?? {
@@ -198,7 +181,7 @@ function accessRuleOf(
   };
 
   return {
-    openTo: closed ? ["admin"] : openTo,
+    openTo,
     fixedToAdministrators: fixed,
     openedBy: live?.owner.organizationId ? "organization_admin" : "platform_admin",
     admits,

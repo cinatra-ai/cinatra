@@ -459,16 +459,15 @@ describe.skipIf(!HAS_DB)("cinatra#2697 AC-3 — bundled/system connectors keep t
   it("the LIVE record is the platform anchor for both organizations, until it is archived (cinatra#7121)", async () => {
     const id = await installBundledPlatformAnchor();
     for (const org of [ORG_A, ORG_B]) {
-      expect(await liveRecord.readLiveConnectorRecord(org, BUNDLED_PKG), org).toMatchObject({
-        records: [{ shipped: true, resourceId: id, policy: null, coOwnerUserIds: [] }],
-        olderVisibility: null,
-      });
+      expect(await liveRecord.readLiveConnectorRecord(org, BUNDLED_PKG), org).toMatchObject([
+        { shipped: true, resourceId: id, policy: null, coOwnerUserIds: [] },
+      ]);
     }
     await lifecycle.transitionExtensionLifecycle(id, "archive", {
       actor: { source: "dispatcher", userId: "u-7121" },
       reason: "cinatra#7121 fixture",
     });
-    expect(await liveRecord.readLiveConnectorRecord(ORG_A, BUNDLED_PKG)).toMatchObject({ records: "removed" });
+    expect(await liveRecord.readLiveConnectorRecord(ORG_A, BUNDLED_PKG)).toBe("removed");
   });
 
   it("a non-bundled PLATFORM connector is still refused at the install chokepoint", async () => {
@@ -492,20 +491,20 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
   it("an organization's archived record is removed for it, and changes nothing for the other one", async () => {
     const rowA = await installConnectorAtAnchor(orgAnchor(ORG_A), BOTH_PKG);
     const rowB = await installConnectorAtAnchor(orgAnchor(ORG_B), BOTH_PKG);
-    expect(await live(ORG_A, BOTH_PKG)).toMatchObject({ records: [{ shipped: false, resourceId: rowA }] });
+    expect(await live(ORG_A, BOTH_PKG)).toMatchObject([{ shipped: false, resourceId: rowA }]);
     await lifecycle.transitionExtensionLifecycle(rowA, "archive", {
       actor: { source: "dispatcher", userId: "u-7121" },
       reason: "cinatra#7121 fixture",
     });
-    expect(await live(ORG_A, BOTH_PKG)).toMatchObject({ records: "removed" });
-    expect(await live(ORG_B, BOTH_PKG)).toMatchObject({ records: [{ resourceId: rowB }] });
+    expect(await live(ORG_A, BOTH_PKG)).toBe("removed");
+    expect(await live(ORG_B, BOTH_PKG)).toMatchObject([{ resourceId: rowB }]);
     // The page still asks which record's rule governs, whatever its state.
     expect(syncResolver.resolveConnectorCanonicalAccessSync(ORG_A, BOTH_PKG)).toMatchObject({
       status: "found",
       access: { resourceId: rowA },
     });
     await lifecycle.deleteScopedCanonicalRow(rowA);
-    expect(await live(ORG_A, BOTH_PKG)).toMatchObject({ records: "absent" });
+    expect(await live(ORG_A, BOTH_PKG)).toBe("absent");
   });
 
   it("the writers store the rule and the declaration as objects, never as the text of one", async () => {
@@ -524,9 +523,9 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
       [id],
     );
     expect(rows).toEqual([{ declaration: "object", policy: "object" }]);
-    expect(await live(ORG_A, WS_PKG)).toMatchObject({
-      records: [{ accessDeclaration: { scope: "workspace" }, policy: { runDataVisibility: ["workspace"] } }],
-    });
+    expect(await live(ORG_A, WS_PKG)).toMatchObject([
+      { accessDeclaration: { scope: "workspace" }, policy: { runDataVisibility: ["workspace"] } },
+    ]);
   });
 
   it("a stored rule comes with the record, and one that is not a rule is an error", async () => {
@@ -545,7 +544,7 @@ describe.skipIf(!HAS_DB)("cinatra#7121 — the live connector record", () => {
       runExecuteVisibility: tokens,
       allowRunSharing: false,
     });
-    expect(await live(ORG_A, WS_PKG)).toMatchObject({ records: [{ policy: { runDataVisibility: tokens } }] });
+    expect(await live(ORG_A, WS_PKG)).toMatchObject([{ policy: { runDataVisibility: tokens } }]);
     for (const policy of [{ runDataVisibility: "nobody" }, {}, null, JSON.stringify({ runDataVisibility: tokens })]) {
       await store(policy);
       await expect(live(ORG_A, WS_PKG)).rejects.toThrow();
