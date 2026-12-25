@@ -106,6 +106,42 @@ async function readCtx(deps?: unknown[]) {
   };
 }
 
+/** One revision of an item: its bytes on the disk, their blob, resource and representation rows. */
+async function seedRevision(input: {
+  artifactId: string;
+  orgId: string;
+  revisionId: string;
+  revision: number;
+  bytes: Buffer;
+  mime: string;
+}) {
+  const s = q(SCHEMA);
+  const { artifactId, orgId, revisionId, bytes, mime } = input;
+  const blobId = `blob-${revisionId}`;
+  const resourceId = `res-${revisionId}`;
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  const storageKey = `orgs/${orgId}/artifacts/${artifactId}/versions/${revisionId}/${blobId}.bin`;
+  const abs = join(dataRoot, storageKey);
+  await mkdir(join(abs, ".."), { recursive: true });
+  await writeFile(abs, bytes);
+  await admin.query(
+    `INSERT INTO "${s}"."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
+     VALUES ($1,$2,'local-disk',$3,$4,$5,$6,$7)`,
+    [blobId, orgId, storageKey, sha, bytes.length, mime, PERSON],
+  );
+  await admin.query(
+    `INSERT INTO "${s}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
+     VALUES ($1,$2,'blob',$3,$4,$5,$6::jsonb,$7)`,
+    [resourceId, orgId, sha, mime, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON],
+  );
+  await admin.query(
+    `INSERT INTO "${s}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
+     VALUES ($1,$2,$3,$4,$5,'file',$6)`,
+    [revisionId, orgId, artifactId, resourceId, input.revision, PERSON],
+  );
+  return abs;
+}
+
 /** One artifact row, with the substance a content read resolves through. */
 async function seedArtifact(input: {
   id: string;
@@ -123,29 +159,14 @@ async function seedArtifact(input: {
   const mime = input.file?.mime ?? "text/markdown";
   if (input.text !== undefined || input.file) {
     const revisionId = `rev-${input.id}`;
-    const blobId = `blob-${input.id}`;
-    const resourceId = `res-${input.id}`;
-    const bytes = input.file?.bytes ?? Buffer.from(input.text ?? "", "utf8");
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    const storageKey = `orgs/${input.orgId}/artifacts/${input.id}/versions/${revisionId}/${blobId}.bin`;
-    const abs = join(dataRoot, storageKey);
-    await mkdir(join(abs, ".."), { recursive: true });
-    await writeFile(abs, bytes);
-    await admin.query(
-      `INSERT INTO "${s}"."artifact_blobs" (id, org_id, storage_backend, storage_key, sha256, size_bytes, mime_detected, created_by)
-       VALUES ($1,$2,'local-disk',$3,$4,$5,$7,$6)`,
-      [blobId, input.orgId, storageKey, sha, bytes.length, PERSON, mime],
-    );
-    await admin.query(
-      `INSERT INTO "${s}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, metadata, created_by)
-       VALUES ($1,$2,'blob',$3,$7,$4,$5::jsonb,$6)`,
-      [resourceId, input.orgId, sha, bytes.length, JSON.stringify({ blobId, storageKey }), PERSON, mime],
-    );
-    await admin.query(
-      `INSERT INTO "${s}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
-       VALUES ($1,$2,$3,$4,1,'file',$5)`,
-      [revisionId, input.orgId, input.id, resourceId, PERSON],
-    );
+    await seedRevision({
+      artifactId: input.id,
+      orgId: input.orgId,
+      revisionId,
+      revision: 1,
+      bytes: input.file?.bytes ?? Buffer.from(input.text ?? "", "utf8"),
+      mime,
+    });
     latestRevision = revisionId;
   }
   await admin.query(
@@ -432,7 +453,19 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       );
     }
 
-    it("hands over the stored bytes, unchanged, of the latest and of a named version", async () => {
+    it("hands over the stored bytes, unchanged, of the latest and of an older version", async () => {
+      const older = Buffer.from([...PNG.subarray(0, 8), 7, 7]);
+      await seedRevision({
+        artifactId: "file-ok",
+        orgId: ORG,
+        revisionId: "rev-file-ok-older",
+        revision: 0,
+        bytes: older,
+        mime: "image/png",
+      });
+      const old = await readFile("file-ok", { representationRevisionId: "rev-file-ok-older" });
+      expect(Buffer.from(old.bytes).equals(older)).toBe(true);
+      expect(old.representationRevisionId).toBe("rev-file-ok-older");
       const file = await readFile("file-ok");
       expect(Buffer.from(file.bytes).equals(PNG)).toBe(true);
       expect(file).toMatchObject({
@@ -470,6 +503,49 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
         operation: "stored_file_read",
         metadata: { extension: CALLER, reader: READER, reason: code },
       });
+    });
+
+    it.each([
+      ["shorter than its record", PNG.subarray(0, 6)],
+      ["of the recorded size with other bytes", Buffer.alloc(10, 1)],
+    ])("refuses a file that is %s", async (name, onDisk) => {
+      const revisionId = `rev-damaged-${name.length}`;
+      const bytes = Buffer.from([...PNG.subarray(0, 8), 9, name.length]);
+      const path = await seedRevision({ artifactId: "file-ok", orgId: ORG, revisionId, revision: name.length, bytes, mime: "image/png" });
+      await writeFile(path, onDisk);
+      await expect(readFile("file-ok", { representationRevisionId: revisionId })).rejects.toMatchObject({
+        code: "damaged",
+        message: "The stored file cannot be read: its stored bytes are not the recorded file.",
+      });
+    });
+
+    it("records every refusal in the audit log itself, also the next one within a minute", async () => {
+      const { extensionStoredFileRead } = await import("@/lib/artifacts/stored-file-read");
+      const runId = `run-${randomUUID()}`;
+      const { audit: _injected, ...ctx } = await readCtx();
+      for (const [artifactId, connector] of [
+        ["file-never-was", "@fixture-org/one-connector"],
+        ["file-other-org", "@fixture-org/one-connector"],
+        ["file-other-org", "@fixture-org/two-connector"],
+        ["file-other-org", "@fixture-org/two-connector"],
+      ] as const) {
+        await expect(
+          extensionStoredFileRead(
+            { ...ctx, runId, actor: member, actorPrincipalId: PERSON, reader: { packageName: connector, version: null } },
+            { artifactId, mimeTypes: ["image/png"], maxBytes: 1024 },
+          ),
+        ).rejects.toMatchObject({ code: "not-found" });
+      }
+      const { rows } = await admin.query(
+        `SELECT resource_id, decision, metadata FROM "${q(SCHEMA)}"."audit_events" WHERE run_id = $1 AND operation = 'stored_file_read'`,
+        [runId],
+      );
+      expect(rows.map((r) => `${r.decision} ${r.resource_id} ${r.metadata.reader}`).sort()).toEqual([
+        "denied file-never-was @fixture-org/one-connector",
+        "denied file-other-org @fixture-org/one-connector",
+        "denied file-other-org @fixture-org/two-connector",
+        "denied file-other-org @fixture-org/two-connector",
+      ]);
     });
 
     it("refuses an item outside the run's scope ceiling, as if it did not exist", async () => {

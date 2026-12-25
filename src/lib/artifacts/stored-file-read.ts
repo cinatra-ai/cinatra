@@ -1,5 +1,7 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
+
 // THE BYTES OF ONE STORED BINARY FILE, FOR A CONNECTOR'S TOOL (cinatra#4893).
 //
 // `ctx.mcp.readStoredFile` answers from here. A tool that has to hand a file to
@@ -14,11 +16,12 @@ import "server-only";
 // declares as dependencies at its pinned version. Outside a run there is
 // nothing to judge by and the read is refused.
 //
-// WHAT IS HANDED OVER. A whole file or a refusal, never a cut one: the caller
-// names the exact media types it takes and its byte limit, the host's own
-// maximum applies on top, and a text form is refused because text has its own
-// read. Every read, allowed or refused after the run is known, is audited with
-// the run's package and the reading connector.
+// WHAT IS HANDED OVER. The recorded file, whole, or a refusal: the caller names
+// the exact media types it takes and its byte limit, the host's own maximum
+// applies on top, a text form is refused because text has its own read, and
+// bytes that are not the recorded file are refused. Every read of a known run,
+// allowed or refused, is audited with the reading connector and, once known,
+// the run's package.
 
 import type {
   HostStoredFile,
@@ -113,114 +116,151 @@ function statedRefusal(e: unknown): StoredFileRefusal {
   return new StoredFileRefusal("read-failed", "the read failed.");
 }
 
+/** What is known of the run a read is judged by; a refusal is recorded with whatever is known by then. */
+type KnownRun = {
+  runId: string;
+  orgId?: string;
+  actorPrincipalId?: string;
+  admission?: ExtensionArtifactReadContext["admission"];
+};
+
 /**
- * The admitted read: the row (organisation, actor, declared type), then the
- * live version, its type, its size, and only then its bytes.
+ * THE ONE EXIT of a read whose run is known: it records the read, allowed or
+ * refused, and states a refusal. `record_every`: each refusal is a decision of
+ * its own, about its own item and connector, so none is dropped as a repeat.
  */
-export async function extensionStoredFileRead(
-  ctx: ExtensionArtifactReadContext & { reader: StoredFileReader },
-  input: HostStoredFileRequest,
+async function recordedRead(
+  known: KnownRun,
+  reader: StoredFileReader,
+  request: HostStoredFileRequest,
+  audit: ExtensionArtifactReadContext["audit"],
+  read: () => Promise<{ file: HostStoredFile; objectType: string }>,
 ): Promise<HostStoredFile> {
-  const audit =
-    ctx.audit ??
+  const write =
+    audit ??
     (async (event: Record<string, unknown>) => {
       const { logAuditEvent } = await import("@/lib/authz/audit");
       await logAuditEvent(event as Parameters<typeof logAuditEvent>[0]);
     });
-  let artifactId: string | undefined;
+  const named: unknown = request?.artifactId;
   const record = (decision: "allowed" | "denied", facts: Record<string, unknown>) =>
-    audit({
-      organizationId: ctx.orgId,
-      actorPrincipalId: ctx.actorPrincipalId ?? undefined,
+    write({
+      organizationId: known.orgId,
+      actorPrincipalId: known.actorPrincipalId,
       actorPrincipalType: "a2a",
       authSource: "agent",
       resourceType: "artifact",
       operation: "stored_file_read",
-      runId: ctx.runId,
-      ...(artifactId !== undefined ? { resourceId: artifactId } : {}),
+      runId: known.runId,
+      ...(typeof named === "string" && named.trim() !== "" ? { resourceId: named } : {}),
       decision,
+      deniedCooldown: "record_every",
       metadata: {
-        extension: ctx.admission.packageName,
-        extensionVersion: ctx.admission.packageVersion,
-        admittedPackages: ctx.admission.admittedPackages,
-        declarationDigest: ctx.admission.declarationDigest,
-        reader: ctx.reader.packageName,
-        readerVersion: ctx.reader.version,
+        ...(known.admission
+          ? {
+              extension: known.admission.packageName,
+              extensionVersion: known.admission.packageVersion,
+              admittedPackages: known.admission.admittedPackages,
+              declarationDigest: known.admission.declarationDigest,
+            }
+          : {}),
+        reader: reader.packageName,
+        readerVersion: reader.version,
         ...facts,
       },
     }).catch(() => {});
-
   try {
-    const request = checkedRequest(input);
-    artifactId = request.artifactId;
-    // The same admitted row read the other artifact reads go through; this read
-    // writes its own audit event.
-    const artifact = await extensionArtifactGet({ ...ctx, audit: async () => {} }, { artifactId });
-    const revisionId = request.representationRevisionId ?? artifact.latestRepresentationRevisionId;
-    if (!revisionId) throw new StoredFileRefusal("no-file", "the item holds no file.");
-    const { resolveArtifactVersionForServe } = await import("./artifact-read");
-    const resolved = resolveArtifactVersionForServe({
-      orgId: ctx.orgId,
-      artifactId,
-      representationRevisionId: revisionId,
-      liveOnly: true,
-    });
-    if (!resolved) {
-      throw new StoredFileRefusal("no-file", "the named version of the item holds no file.");
-    }
-    const mimeType = bareMime(resolved.mime);
-    if (isExtensionArtifactTextMime(mimeType)) {
-      throw new StoredFileRefusal("not-binary", `its type is ${mimeType}, which is text and not a binary file.`);
-    }
-    if (!request.mimeTypes.includes(mimeType)) {
-      throw new StoredFileRefusal(
-        "type-not-accepted",
-        `its type is ${mimeType}, and the tool takes ${request.mimeTypes.join(", ")}.`,
-      );
-    }
-    const refuseOver = (size: number) => {
-      if (size > request.maxBytes) {
-        throw new StoredFileRefusal(
-          "too-large",
-          `it is ${size} bytes large, and the limit is ${request.maxBytes} bytes.`,
-        );
-      }
-    };
-    refuseOver(Number(resolved.sizeBytes));
-
-    const { createLocalDiskBlobStore } = await import("./local-disk-blob-store");
-    // One byte past the limit at most, so a recorded size that is wrong is found
-    // without reading the whole file.
-    const handle = await createLocalDiskBlobStore().openRangeByStorageKey({
-      orgId: ctx.orgId,
-      storageKey: resolved.storageKey,
-      start: 0,
-      end: request.maxBytes,
-    });
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of handle.stream) chunks.push(chunk);
-    refuseOver(handle.totalSize);
-    const bytes = new Uint8Array(Buffer.concat(chunks));
-    if (bytes.byteLength === 0) throw new StoredFileRefusal("no-file", "the file is empty.");
-    if (bytes.byteLength !== handle.totalSize) throw new Error("the stored file was read incompletely");
+    const { file, objectType } = await read();
     await record("allowed", {
-      objectType: artifact.objectType,
-      representationRevisionId: revisionId,
-      mimeType,
-      bytesRead: bytes.byteLength,
+      objectType,
+      representationRevisionId: file.representationRevisionId,
+      mimeType: file.mimeType,
+      bytesRead: file.sizeBytes,
     });
-    return {
-      artifactId,
-      representationRevisionId: revisionId,
-      mimeType,
-      sizeBytes: bytes.byteLength,
-      bytes,
-    };
+    return file;
   } catch (e) {
     const stated = statedRefusal(e);
     await record("denied", { reason: stated.code });
     throw stated;
   }
+}
+
+/**
+ * The admitted read: the row (organisation, actor, declared type), then the
+ * live version, its type, its size, and only then its bytes, which must be the
+ * recorded file: its size and its digest.
+ */
+async function admittedRead(
+  ctx: ExtensionArtifactReadContext,
+  input: HostStoredFileRequest,
+): Promise<{ file: HostStoredFile; objectType: string }> {
+  const request = checkedRequest(input);
+  const { artifactId } = request;
+  // The same admitted row read the other artifact reads go through; this read
+  // writes its own audit event.
+  const artifact = await extensionArtifactGet({ ...ctx, audit: async () => {} }, { artifactId });
+  const revisionId = request.representationRevisionId ?? artifact.latestRepresentationRevisionId;
+  if (!revisionId) throw new StoredFileRefusal("no-file", "the item holds no file.");
+  const { resolveArtifactVersionForServe } = await import("./artifact-read");
+  const resolved = resolveArtifactVersionForServe({
+    orgId: ctx.orgId,
+    artifactId,
+    representationRevisionId: revisionId,
+    liveOnly: true,
+  });
+  if (!resolved) throw new StoredFileRefusal("no-file", "the named version of the item holds no file.");
+  const mimeType = bareMime(resolved.mime);
+  if (isExtensionArtifactTextMime(mimeType)) {
+    throw new StoredFileRefusal("not-binary", `its type is ${mimeType}, which is text and not a binary file.`);
+  }
+  if (!request.mimeTypes.includes(mimeType)) {
+    throw new StoredFileRefusal(
+      "type-not-accepted",
+      `its type is ${mimeType}, and the tool takes ${request.mimeTypes.join(", ")}.`,
+    );
+  }
+  const { sizeBytes, sha256 } = resolved;
+  if (sizeBytes > request.maxBytes) {
+    throw new StoredFileRefusal(
+      "too-large",
+      `it is ${sizeBytes} bytes large, and the limit is ${request.maxBytes} bytes.`,
+    );
+  }
+  if (!(sizeBytes > 0)) throw new StoredFileRefusal("no-file", "the file is empty.");
+
+  const { createLocalDiskBlobStore } = await import("./local-disk-blob-store");
+  // The recorded size bounds the read, so a file that grew on the disk is not
+  // read past it.
+  const handle = await createLocalDiskBlobStore().openRangeByStorageKey({
+    orgId: ctx.orgId,
+    storageKey: resolved.storageKey,
+    start: 0,
+    end: sizeBytes - 1,
+  });
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of handle.stream) chunks.push(chunk);
+  const bytes = new Uint8Array(Buffer.concat(chunks));
+  if (
+    handle.totalSize !== sizeBytes ||
+    bytes.byteLength !== sizeBytes ||
+    (sha256 !== undefined && createHash("sha256").update(bytes).digest("hex") !== sha256)
+  ) {
+    throw new StoredFileRefusal("damaged", "its stored bytes are not the recorded file.");
+  }
+  return {
+    file: { artifactId, representationRevisionId: revisionId, mimeType, sizeBytes, bytes },
+    objectType: artifact.objectType,
+  };
+}
+
+/** The stored-file read under a context that is already resolved. */
+export function extensionStoredFileRead(
+  ctx: ExtensionArtifactReadContext & { reader: StoredFileReader },
+  request: HostStoredFileRequest,
+): Promise<HostStoredFile> {
+  const { runId, orgId, admission } = ctx;
+  const known = { runId, orgId, admission, actorPrincipalId: ctx.actorPrincipalId ?? undefined };
+  return recordedRead(known, ctx.reader, request, ctx.audit, () => admittedRead(ctx, request));
 }
 
 /**
@@ -238,27 +278,25 @@ async function verifiedRunOfCall(): Promise<string | null> {
 }
 
 /** The run's own read context: its package's admission, its organisation and its actor under its scope ceiling. */
-async function readContextOfRun(runId: string): Promise<ExtensionArtifactReadContext> {
+async function readContextOfRun(known: KnownRun): Promise<ExtensionArtifactReadContext> {
   const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+  const run = await readAgentRunById(known.runId);
+  if (!run) throw new StoredFileRefusal("no-run", "the run of this call could not be found.");
+  known.orgId = run.orgId;
+  known.actorPrincipalId = run.runBy ?? undefined;
   const { resolveRunExtensionContext } = await import("@/lib/extension-run-package");
+  const extension = await resolveRunExtensionContext({
+    templateId: run.templateId,
+    packageVersion: run.packageVersion ?? null,
+  });
+  if (!extension) throw new StoredFileRefusal("no-run", "the agent of this run could not be identified.");
+  const admission = resolveArtifactDependencyAdmission({ ...extension, orgId: run.orgId });
+  known.admission = admission;
   const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
-  const run = await readAgentRunById(runId);
-  const extension = run
-    ? await resolveRunExtensionContext({ templateId: run.templateId, packageVersion: run.packageVersion ?? null })
-    : null;
-  if (!run || !extension) {
-    throw new StoredFileRefusal("no-run", "the agent of this run could not be identified.");
-  }
   const actor = await buildActorContextFromRun({ id: run.id, runBy: run.runBy, orgId: run.orgId });
   // The run's scope ceiling narrows the actor, as on the run's other tool calls.
   if (run.oboCeiling) actor.oboCeiling = run.oboCeiling;
-  return {
-    admission: resolveArtifactDependencyAdmission({ ...extension, orgId: run.orgId }),
-    orgId: run.orgId,
-    runId: run.id,
-    actor,
-    actorPrincipalId: run.runBy,
-  };
+  return { admission, orgId: run.orgId, runId: run.id, actor, actorPrincipalId: run.runBy };
 }
 
 /** `ctx.mcp.readStoredFile` for one connector: the run of the call, then the admitted read. */
@@ -267,14 +305,12 @@ export async function readStoredFileForCall(
   request: HostStoredFileRequest,
 ): Promise<HostStoredFile> {
   const runId = await verifiedRunOfCall();
+  // No run is known here, so there is nothing to record the refusal under.
   if (runId === null) {
     throw new StoredFileRefusal("no-run", "a file is handed to a tool only during an agent run.");
   }
-  let ctx: ExtensionArtifactReadContext;
-  try {
-    ctx = await readContextOfRun(runId);
-  } catch (e) {
-    throw statedRefusal(e);
-  }
-  return extensionStoredFileRead({ ...ctx, reader }, request);
+  const known: KnownRun = { runId };
+  return recordedRead(known, reader, request, undefined, async () =>
+    admittedRead(await readContextOfRun(known), request),
+  );
 }

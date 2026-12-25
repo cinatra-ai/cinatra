@@ -141,6 +141,28 @@ describe("ctx.mcp.readStoredFile", () => {
     h.runExtension.mockResolvedValue(null);
     await expect(read(agentRun("run-1"))).rejects.toMatchObject({ code: "no-run" });
     expect(h.getArtifact).not.toHaveBeenCalled();
+    // The run is known, so the refusal is recorded with what is known of it.
+    expect(h.audit).toHaveBeenCalledTimes(1);
+    expect(h.audit.mock.calls[0]![0]).toMatchObject({
+      decision: "denied",
+      runId: "run-1",
+      organizationId: "org-a",
+      actorPrincipalId: "person-1",
+      resourceId: "pic-1",
+      metadata: { reader: CONNECTOR, reason: "no-run" },
+    });
+  });
+
+  it.each([
+    ["the run has no record", () => h.readRun.mockResolvedValue(null), "no-run"],
+    ["the run cannot be read", () => h.readRun.mockRejectedValue(new Error("db")), "read-failed"],
+    ["the run's person cannot be resolved", () => h.actorFromRun.mockRejectedValue(new Error("db")), "read-failed"],
+    ["the run's declarations cannot be read", () => h.admission.mockImplementation(() => { throw new Error("db"); }), "read-failed"],
+  ])("records the refusal when %s", async (_name, arrange, code) => {
+    arrange();
+    await expect(read(agentRun("run-1"))).rejects.toMatchObject({ code });
+    expect(h.audit).toHaveBeenCalledTimes(1);
+    expect(h.audit.mock.calls[0]![0]).toMatchObject({ decision: "denied", runId: "run-1", metadata: { reason: code } });
   });
 
   it("tells the tool nothing of a store failure's own text", async () => {
@@ -152,11 +174,15 @@ describe("ctx.mcp.readStoredFile", () => {
     expect(h.audit.mock.calls[0]![0]).toMatchObject({ decision: "denied", metadata: { reason: "read-failed" } });
   });
 
-  it("refuses a file that is larger on disk than its record says, and names both sizes", async () => {
-    h.openRange.mockImplementation(fileOf(5000, new Uint8Array(1001)));
+  it.each([
+    ["shorter than its record says", 5, BYTES.slice(0, 5)],
+    ["longer than its record says", 5000, BYTES],
+    ["cut while it is read", BYTES.length, BYTES.slice(0, 5)],
+  ])("refuses a file that is %s", async (_name, onDisk, bytes) => {
+    h.openRange.mockImplementation(fileOf(onDisk, bytes));
     await expect(read(agentRun("run-1"))).rejects.toMatchObject({
-      code: "too-large",
-      message: "The stored file cannot be read: it is 5000 bytes large, and the limit is 1000 bytes.",
+      code: "damaged",
+      message: "The stored file cannot be read: its stored bytes are not the recorded file.",
     });
   });
 
