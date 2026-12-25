@@ -17,6 +17,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 // from the bootstrap leaf that declares it so the store and the DDL cannot drift.
 import { AGENT_RUN_HITL_GATES_TABLE } from "@/lib/artifacts/artifact-review-gate-schema";
 import { db, agentBuilderPool } from "./db";
+import { deleteTemplateRunHoldsStatement } from "./run-held-calls";
 // The force-delete run pre-clean lives in its own vertical slice; the
 // teardown run-id cap it defines is shared with `purgeAgentTemplateAtomic`.
 import { MAX_REPORTED_TEARDOWN_RUN_IDS } from "./store-force-delete-runs";
@@ -3994,6 +3995,7 @@ export async function purgeAgentTemplateAtomic(
         ),
       );
     }
+    await tx.execute(deleteTemplateRunHoldsStatement({ schema: schemaName, templateId }));
 
     // The 5 RESTRICT-FK source tables (agent_runs cascade-deletes its own
     // children: run_messages, hitl_prompts, run_co_owners, ...).

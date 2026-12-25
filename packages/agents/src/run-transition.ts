@@ -42,6 +42,7 @@ import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: ze
 import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
 import { assertSendFence, sendFenceLost, sendFenceHolds } from "./run-send-fence";
+import { endRunHoldsStatement } from "./run-held-calls";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
 // transaction; the required `authority` param is the compile-time ratchet that
@@ -603,6 +604,8 @@ async function settleLeaseInTx(
   );
   // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction.
   await tx.execute(sql`DELETE FROM ${sql.identifier(orgWriteLeaseSchemaName())}.agent_run_waiting_conversations WHERE run_id = ${runId}`);
+  // cinatra#6468: nor does it make a call any more; its held calls close in the same transaction.
+  await tx.execute(endRunHoldsStatement({ schema: orgWriteLeaseSchemaName(), runId }));
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
@@ -1215,6 +1218,7 @@ export async function transitionRunStatus(
     // cinatra#4150: the reset won at its generation; the attempt it ended leaves no open publish decision.
     if (meta?.resetGeneration !== undefined) {
       await endResetAttemptDecisionsInTx(guardedTx, runId, meta.resetGeneration);
+      await guardedTx.execute(endRunHoldsStatement({ schema: orgWriteLeaseSchemaName(), runId }));
     }
     // cinatra#4762: the edge ended its attempt; that attempt leaves no parked publish decision.
     if (meta?.endParkedDecisions === true && meta.attemptGeneration !== undefined) {
