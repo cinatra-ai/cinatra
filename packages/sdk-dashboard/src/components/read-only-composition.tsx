@@ -39,6 +39,21 @@
 // is an ADDRESS: it carries no credential, and it adds no toolbar, filter,
 // modal, drag or save.
 
+// THE LIBRARY'S OWN STYLESHEET TRAVELS WITH THE COMPOSITION (cinatra#3092).
+// The dashboards shell loads it (`dashboards-client-shell.tsx`), but a display
+// draws this composition on pages outside that shell (`/artifacts/<id>`, the
+// review island), where nothing else loads it. Without it every `dc:` class is
+// inert: the card does not fill its grid cell, and the loading, error and empty
+// readings, sized by those classes, draw as nothing under the title bar.
+//
+// AND SO DO THE APPLICATION'S TOKENS, after it: without them the library paints
+// its own white (or slate) card, which does not follow the page's mode. It is
+// the one mapping the dashboards shell loads too, and it holds everything this
+// composition needs to be drawn right on its own. The same file leaves out the
+// refresh button of a portlet: this is a view, and it has no control.
+import "drizzle-cube/client/styles.css";
+import "./dashboard-tokens.css";
+
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CubeProvider, DashboardGridSurface, DashboardProvider } from "drizzle-cube/client";
