@@ -464,20 +464,21 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
         updateRunTriggerScheduleForActor({ userId, source: "ui" }, { runId: runId!, schedule: { kind: "scheduled", runAt: iso(Date.now() + HOUR).slice(0, -1), timezone: "UTC" } });
       const timeComes = async () => { forward(HOUR + 1_000); await reach(Date.now()); };
 
-      for (const connector of ["first-connector", "second-connector"]) {
+      for (const [connector, read] of [["first-connector", false], ["second-connector", true], ["third-connector", true]] as const) {
         h.missing = [connector];
         await timeComes();
         expect(h.executed, connector).toEqual([]);
         expect(await runOf(runId!), connector).toMatchObject({ status: "armed" });
-        // One entry, renewed in place: the same id, unread again, with the present time, and announced.
+        // One unread entry. One nobody read keeps its id and time; one that was read is a new entry, which is announced.
         const [now, ...others] = await told();
         expect(others, connector).toEqual([]);
-        expect(now, connector).toMatchObject({ title: `Set up connections for "${packageName}":`, read_at: null, connector, ...(entry.id ? { id: entry.id } : {}) });
-        expect(now.created_at.getTime(), connector).toBeGreaterThan(entry.created_at?.getTime() ?? 0);
+        expect(now, connector).toMatchObject({ title: `Set up connections for "${packageName}":`, read_at: null, connector });
+        expect(now.id === entry.id, connector).toBe(connector === "second-connector");
+        expect(now.created_at.getTime() === entry.created_at?.getTime(), connector).toBe(connector === "second-connector");
         await page.query("SELECT 1");
-        expect(announced.splice(0), connector).toEqual([now.id]);
+        expect(announced.splice(0), connector).toEqual(now.id === entry.id ? [] : [now.id]);
         entry = now;
-        await sql(`UPDATE "${SCHEMA}"."notifications" SET read_at = now() WHERE user_id = $1`, [PERSON]);
+        if (read) await sql(`UPDATE "${SCHEMA}"."notifications" SET read_at = now() WHERE user_id = $1`, [PERSON]);
 
         // The card still changes the schedule, for the owner only.
         expect(await card(runId!), connector).toMatchObject({ phase: "settled", canSave: true, released: false, firedOnce: false });
@@ -495,6 +496,61 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
       expect(await card(runId!)).toMatchObject({ canSave: false, released: true, firedOnce: true });
       expect(await save(PERSON)).toMatchObject({ ok: false });
     }).finally(() => page.end());
+  }, 120_000);
+
+  it("a new time that cannot be set leaves the waiting schedule as it was, before its time and after it", async () => {
+    const { call } = await scene("not-replaced");
+    const { readRunTriggerByRunId } = await import("../trigger-store");
+    await withClock(async (forward) => {
+      const { runId } = await call(Date.now() + HOUR);
+      const rowNow = async () => {
+        const { triggerType, scheduledAt, enabled, releasedAt } = (await readRunTriggerByRunId(runId!))!;
+        return { triggerType, scheduledAt, enabled, releasedAt };
+      };
+      const before = await rowNow();
+      const due = () => [...h.jobs.values()].filter((job) => !job.delivered).map((job) => Math.round((job.due - before.scheduledAt!.getTime()) / 1_000));
+      /** Each write of the replacement fails, before and after it lands. */
+      const eachFails = async (left: number[]) => {
+        for (const step of ["job", "row", "last row"] as const) {
+          for (const landed of [false, true]) {
+            const write = step === "job" ? "job" : "row";
+            if (step === "last row") h.after.row = () => { h.fail = { write, landed }; };
+            else h.fail = { write, landed };
+            const change = setTime(runId!, Date.now() + 5 * HOUR);
+            if (write === "job") expect(await change).toEqual({ ok: false, error: `schedule failed: the write "job" failed` });
+            else await expect(change).rejects.toThrow(`the write "row" failed`);
+            expect(h.fail, step).toBeNull();
+            expect(await rowNow(), step).toEqual(before);
+            expect(due(), step).toEqual(left);
+          }
+        }
+        // A time nearer than the least notice is refused before anything is written.
+        const jobs = new Map(h.jobs);
+        forward(1_500 - (Date.now() % 1_000));
+        expect(await setTime(runId!, Math.ceil(Date.now() / 1_000) * 1_000)).toEqual({ ok: false, error: "scheduledAt must be in the future" });
+        expect(await rowNow()).toEqual(before);
+        expect(h.jobs).toEqual(jobs);
+      };
+      await eachFails([0]);
+      // The time of the waiting schedule comes while its replacement fails: its job cannot be set again, and the answer says so.
+      const other = await call(Date.now() + HOUR, { key: "comes-meanwhile" });
+      h.fail = { write: "job", landed: false };
+      h.after.job = () => forward(HOUR);
+      expect(await setTime(other.runId!, Date.now() + 5 * HOUR)).toEqual({ ok: false, error: expect.stringContaining("The previous schedule could not be set again.") });
+      expect(await readRunTriggerByRunId(other.runId!)).toMatchObject({ enabled: true, releasedAt: null, scheduledAt: new Date(other.startAt!) });
+      forward(-HOUR);
+      h.missing = ["first-connector"];
+      forward(HOUR);
+      await reach(Date.now());
+      expect(h.executed).toEqual([]);
+      await eachFails([]);
+
+      h.missing = [];
+      expect(await setTime(runId!, Date.now() + HOUR)).toMatchObject({ ok: true });
+      forward(HOUR + 2_000);
+      await reach(Date.now());
+      expect(h.executed).toEqual([runId]);
+    });
   }, 120_000);
 
   it("each write of the schedule fails, before and after it lands, and the undo works or fails: the answer is always a failure", async () => {

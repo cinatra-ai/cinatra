@@ -195,8 +195,9 @@ export function reconcileConfigurationNeedsNotifications(input: {
 /**
  * Tell one person NOW that an agent waits for its connections: a waiting run of
  * theirs came to its time and was not started. It is the same one entry per
- * agent as below, renewed in place: unread again, with the present time and the
- * connections that are missing now. A failure is the caller's to handle.
+ * agent as below. An unread one stays where it is and names the connections that
+ * are missing now; one that was read is replaced by a new one. A failure is the
+ * caller's to handle.
  */
 export async function renewAgentConfigurationNeedsNotification(userId: string, agent: GatedAgent): Promise<void> {
   await import("@/lib/notifications-host");

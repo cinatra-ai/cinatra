@@ -5,3 +5,8 @@
  * its run go only while the run's schedule row names it (./trigger-release-job).
  */
 export const laterStartJobId = (runId: string): string => `later-start-release-${runId}`;
+
+/** The id of every other schedule's job or scheduler (./trigger-schedule). */
+export function triggerReleaseJobId(runId: string): string {
+  return `trigger-release-${runId}`;
+}

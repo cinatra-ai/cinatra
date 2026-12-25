@@ -564,7 +564,7 @@ describe("a stop landing between the re-ask and a failed schedule install", () =
     expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
   });
 
-  it("an ORDINARY failed schedule still cleans up — the guard is narrow", async () => {
+  it("an ORDINARY failed schedule puts the previous one back (cinatra#6834)", async () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue(armedRecurring());
     schedule.scheduleTrigger.mockRejectedValueOnce(new Error("redis is down"));
 
@@ -573,7 +573,30 @@ describe("a stop landing between the re-ask and a failed schedule install", () =
       schedule: WEEKDAYS_AT_8,
     });
 
-    expect(result.ok).toBe(false);
-    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
+    expect(result).toEqual({ ok: false, error: "schedule failed: redis is down" });
+    expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+    expect(schedule.scheduleTrigger).toHaveBeenLastCalledWith(expect.objectContaining({ triggerType: "recurring", cronExpression: "0 9 * * 1-5" }));
+    expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenLastCalledWith(
+      expect.objectContaining({ triggerType: "recurring", cronExpression: "0 9 * * 1-5", jobSchedulerId: "sched-NEW" }),
+    );
+  });
+
+  it("says so when the previous schedule cannot be set again, and keeps its row to change (cinatra#6834)", async () => {
+    triggerStore.readRunTriggerByRunId.mockResolvedValue(armedRecurring());
+    schedule.scheduleTrigger.mockRejectedValue(new Error("redis is down"));
+
+    const result = await updateRunTriggerScheduleForActor(owner, {
+      runId: RUN_ID,
+      schedule: WEEKDAYS_AT_8,
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "schedule failed: redis is down. The previous schedule could not be set again. Set this run's schedule again.",
+    });
+    expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+    expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cronExpression: "0 9 * * 1-5", jobSchedulerId: "sched-OLD" }),
+    );
   });
 });

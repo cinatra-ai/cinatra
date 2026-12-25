@@ -78,7 +78,7 @@ export {
   // meaning "the statement committed".
   deleteHoldNotificationForUserAsync,
   deleteHoldNotificationByParkAsync,
-  // cinatra#6834 — one entry told again in place: same id, unread, present time.
+  // cinatra#6834 — one entry per key: an unread one is brought up to date, a read one replaced.
   renewNotificationForUserAsync,
 } from "./service";
 

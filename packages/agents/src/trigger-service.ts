@@ -24,6 +24,7 @@ import {
   type TriggerRecord,
 } from "./trigger-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { triggerReleaseJobId } from "./later-start-job";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
 // hold every other interactive run-start does.
@@ -49,6 +50,7 @@ import { markTriggerReleased } from "./trigger-gate";
 // a schedule saved from the card and one armed from the form cannot differ.
 import {
   buildCron,
+  LEAST_SCHEDULE_NOTICE_MS,
   SAVE_SCHEDULE_REFUSALS,
   mayChangeRunSchedule,
   oneOffHasFired,
@@ -745,7 +747,8 @@ export async function setRunTriggerForActor(
     if (Number.isNaN(ts)) {
       return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
     }
-    if (ts <= Date.now()) {
+    // The scheduler's own least notice, asked before anything is written (cinatra#6834).
+    if (ts - Date.now() < LEAST_SCHEDULE_NOTICE_MS) {
       return { ok: false, error: "scheduledAt must be in the future" };
     }
   }
@@ -878,10 +881,12 @@ export async function setRunTriggerForActor(
   const authority = await verifySessionAuthority(actor.userId, run.orgId);
   let scheduleResult: { jobSchedulerId: string | null } = { jobSchedulerId: null };
   let refusal: SetTriggerForActorResult | null;
+  // The schedule whose job this call took away, and when. Until the replacement stands, a failure puts it back.
+  let replaced: { prior: TriggerRecord; at: number } | null = null;
   try {
     refusal = await withTriggerClaim(
       args.runId,
-      async (existing): Promise<SetTriggerForActorResult | null> => {
+      (claimed) => (async (existing: TriggerRecord | null): Promise<SetTriggerForActorResult | null> => {
 
         // RE-ASK THE CALLER'S GUARD ON *THIS* READ (cinatra#2788).
         //
@@ -937,6 +942,8 @@ export async function setRunTriggerForActor(
           }
         }
 
+        if (existing) replaced = { prior: existing, at: Date.now() };
+
         // Upsert (no jobSchedulerId yet — set after scheduling).
         // NOTE: do NOT pass `releasedAt` — the store omits it from the SET clause
         // when undefined, preserving any prior value (matches the immediate-trigger
@@ -976,6 +983,8 @@ export async function setRunTriggerForActor(
             );
             return { ok: false, error: SAVE_SCHEDULE_REFUSALS.stopped };
           }
+          // A REPLACEMENT THAT FAILS LEAVES THE PREVIOUS SCHEDULE (cinatra#6834): thrown, so the one place below puts it back.
+          if (existing) throw new ReplacementFailed(`schedule failed: ${(err as Error).message}`);
           await deleteRunTriggerByRunId(args.runId).catch((cleanupErr) => {
             console.error(
               "[setRunTriggerForActor] cleanup after schedule failure failed",
@@ -1127,7 +1136,11 @@ export async function setRunTriggerForActor(
         }
 
         return null;
-      },
+      })(claimed).catch(async (err: unknown): Promise<SetTriggerForActorResult> => {
+        const putBack = replaced === null || (await putScheduleBack(replaced, args.triggerType));
+        if (!(err instanceof ReplacementFailed)) throw err;
+        return { ok: false, error: putBack ? err.message : `${err.message}. ${PREVIOUS_SCHEDULE_NOT_BACK}` };
+      }),
     );
   } catch (err) {
     if (err instanceof TriggerClaimUnavailableError) {
@@ -1320,6 +1333,47 @@ async function settledRunStatusForSchedule(
   // run nobody can name is not.
   const live = await readAgentRunById(runId).catch(() => null);
   return live?.status ?? null;
+}
+
+/** A schedule that could not replace the one before it. */
+class ReplacementFailed extends Error {}
+
+const PREVIOUS_SCHEDULE_NOT_BACK =
+  "The previous schedule could not be set again. Set this run's schedule again.";
+
+/**
+ * Put back the schedule a failed replacement took away (cinatra#6834), under the same
+ * claim. A job of the failed one is taken away first: the queue can hold it though the
+ * call reported a failure. A schedule that was still to come when its job was taken gets
+ * its job again; when its time came meanwhile, that is refused like any time too near. A
+ * one-off whose time was over had no job left to give: it waits for a new time as before.
+ * The row is written back also when the job is not, so the person keeps a schedule to
+ * change. False when the schedule is not as it was; the failure is logged.
+ */
+async function putScheduleBack(
+  { prior, at }: { prior: TriggerRecord; at: number },
+  failedType: TriggerRecord["triggerType"],
+): Promise<boolean> {
+  let back = true;
+  let { jobSchedulerId } = prior;
+  const { runId, triggerType, scheduledAt, cronExpression, timezone, enabled } = prior;
+  const toCome = triggerType === "recurring" || (scheduledAt !== null && scheduledAt.getTime() > at);
+  try {
+    await cancelTriggerSchedule({ jobSchedulerId: triggerReleaseJobId(runId), triggerType: failedType });
+    if (jobSchedulerId && toCome) {
+      ({ jobSchedulerId } = await scheduleTrigger({ runId, triggerType, scheduledAt: scheduledAt ?? undefined, cronExpression: cronExpression ?? undefined, timezone }));
+    }
+  } catch (err) {
+    back = false;
+    console.error("[setRunTriggerForActor] the previous schedule could not be registered again, for run", runId, err);
+  }
+  try {
+    await createOrUpdateRunTrigger({ runId, triggerType, scheduledAt, cronExpression, timezone, enabled, jobSchedulerId });
+  } catch (err) {
+    back = false;
+    console.error("[setRunTriggerForActor] the previous schedule could not be written back, for run", runId, err);
+  }
+  return back;
 }
 
 /**

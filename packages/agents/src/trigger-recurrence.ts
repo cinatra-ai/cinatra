@@ -708,6 +708,9 @@ export const SAVE_SCHEDULE_REFUSALS = {
     "Something else is changing this schedule right now. Nothing was changed — please try again in a moment.",
 } as const;
 
+/** The least notice of a one-off's time. The service asks it before it writes, the scheduler when it sets the job. */
+export const LEAST_SCHEDULE_NOTICE_MS = 1_000;
+
 /**
  * HAS THIS ONE-OFF FIRED? The one reading for the run page, the card, the save
  * and the tool (cinatra#6834): the stamp the release job writes when it opens

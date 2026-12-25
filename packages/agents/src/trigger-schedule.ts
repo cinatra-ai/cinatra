@@ -5,6 +5,8 @@ import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
 import { markTriggerReleased } from "./trigger-gate";
+import { triggerReleaseJobId } from "./later-start-job";
+import { LEAST_SCHEDULE_NOTICE_MS } from "./trigger-recurrence";
 
 // ---------------------------------------------------------------------------
 // trigger-schedule
@@ -32,10 +34,6 @@ export type ScheduleTriggerArgs = {
 
 export type ScheduleResult = { jobSchedulerId: string | null };
 
-function jobSchedulerIdFor(runId: string): string {
-  return `trigger-release-${runId}`;
-}
-
 /**
  * Configure the BullMQ side of the trigger.
  *
@@ -59,16 +57,15 @@ export async function scheduleTrigger(
       throw new Error("scheduledAt is required for scheduled triggers");
     }
     // Clamp to zero to avoid negative delay from clock drift between the
-    // service-layer validation and here. Use a 1-second floor: a scheduledAt
-    // that is effectively "now" (delay < 1000 ms) should have been rejected by
-    // the service layer's `<= Date.now()` guard; if it slipped through, treat
-    // it as a past-time error to avoid ambiguous "fire immediately" semantics.
+    // service-layer validation and here. The service refuses the same least
+    // notice before it writes; a time that came too near since then is a
+    // past-time error, to avoid ambiguous "fire immediately" semantics.
     const rawDelay = args.scheduledAt.getTime() - Date.now();
-    if (rawDelay < 1000) {
+    if (rawDelay < LEAST_SCHEDULE_NOTICE_MS) {
       throw new Error("scheduled time is in the past or too close to now");
     }
     const delay = rawDelay;
-    const id = jobSchedulerIdFor(args.runId);
+    const id = triggerReleaseJobId(args.runId);
     // ATTEMPTS + BACKOFF, MATCHING THE RECURRING SCHEDULER BELOW (cinatra#2981).
     // This delayed job is a one-off schedule's ONLY
     // chance to fire, and BullMQ's default is a single attempt — so any failure
@@ -98,7 +95,7 @@ export async function scheduleTrigger(
       throw new Error("cronExpression is required for recurring triggers");
     }
     const runtime = await ensureBackgroundJobRuntime();
-    const id = jobSchedulerIdFor(args.runId);
+    const id = triggerReleaseJobId(args.runId);
     await runtime.queue.upsertJobScheduler(
       id,
       { pattern: args.cronExpression, tz: args.timezone },
