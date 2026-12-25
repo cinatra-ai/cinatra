@@ -506,7 +506,7 @@ type HostExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
   /** DEV-ONLY (cinatra#1238): attach a freshly dev-minted Twenty workspace API
    * key through the SANCTIONED save so the bearer RESOLVER can mint it. The
    * twenty-connector's raw Nango import alone leaves `resolveBearer` failing
-   * closed (`gateExternalMcpConnectionUse` needs an `externalMcp` connection
+   * closed (the use-gate needs an `externalMcp` connection
    * identity + grant that only the sanctioned path seeds). Runs
    * `saveTwentyConnection` bound to the seeded dev actor, then verifies the gated
    * resolver returns a bearer. Never throws; `resolved:false` on any failure.
@@ -1165,7 +1165,9 @@ export function registerHostConnectorServices(): void {
     // boundary other than the upstream MCP call itself.
     getServerById: getExternalMcpServerById,
     listServers: listExternalMcpServers,
-    resolveBearer: resolveExternalMcpServerBearer,
+    // The row only: whose call it is comes from the host's trusted context,
+    // never from the connector (cinatra#7169).
+    resolveBearer: (row) => resolveExternalMcpServerBearer(row),
     // --- mcp-server-connector setup-page surface (cinatra#612) --------------
     // The carved "MCP Servers" connector binds these into its deps slot and
     // passes them straight into `<form action={…}>`, so they are published as
@@ -1792,12 +1794,12 @@ export function registerHostConnectorServices(): void {
   // storage stay HOST-SIDE (authz stays core — #975); the relocated vendor
   // clients resolve outcome records only. Identity-row internals never cross
   // the boundary: the host seam's `NangoConnectionIdentity | null` returns
-  // fold to `{ identityResolved } / { gated }` booleans (`null` == the
-  // pre-#967 ungated fallback — the import-era semantics, preserved). A
-  // use-gate DENY propagates fail-closed out of the enforce members
-  // (classifiable via `isConnectionUseDenied`); `authorizeWorkerConnectionUse`
-  // is the actor-less worker gate (no seeding; no-identity AND deny both fold
-  // to a bare `false` — the youtube-api scraper-mint pattern);
+  // fold to `{ identityResolved } / { gated }` booleans. Every member judges
+  // the person and organization of the current CALL (cinatra#7169); a refusal
+  // propagates out of the enforce members (classifiable via
+  // `isConnectionUseDenied`), so `gated` is always true.
+  // `authorizeWorkerConnectionUse` is the boolean form (no seeding;
+  // no-identity AND refusal both fold to a bare `false`);
   // `resolveTrustedSessionBinding` is the only sanctioned FRESH-binding
   // source (validated session, never request input). NOTE this id is in the
   // host's RESERVED_SYSTEM_CAPABILITIES (extension-host-context.ts): a
@@ -1809,10 +1811,10 @@ export function registerHostConnectorServices(): void {
       identityResolved: (await resolveOrSeedInstanceIdentity(input)) !== null,
     }),
     enforceInstanceConnectionUse: async (input) => ({
-      gated: (await enforceInstanceConnectionUse(input)) !== null,
+      gated: Boolean(await enforceInstanceConnectionUse(input)),
     }),
     enforcePerUserInstanceConnectionUse: async (input) => ({
-      gated: (await enforcePerUserInstanceConnectionUse(input)) !== null,
+      gated: Boolean(await enforcePerUserInstanceConnectionUse(input)),
     }),
     authorizeWorkerConnectionUse,
     resolveTrustedSessionBinding,

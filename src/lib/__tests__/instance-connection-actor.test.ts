@@ -1,16 +1,13 @@
-// cinatra#967 (W3 residue of #952/#953): the shared instance-flow gating
-// seam for the wordpress/drupal/linkedin(-mcp) connector consumers. Proves:
-//   1. identity is SEEDED (self-heal) when absent — using the supplied
-//      {orgId, runBy} binding, else falling back to the single-tenant
-//      default owner/org;
-//   2. the actor is THREADED through `enforceConnectionUse` (HumanUser when
-//      the binding names the identity's own owner, else an InternalWorker
-//      bound to the identity's owner/org — never a fabricated human);
-//   3. a deny propagates (fail-closed) and an allow/deny is always audited
-//      via the underlying `enforceConnectionUse` seam;
-//   4. an instance with NO resolvable owner (no binding, no single-tenant
-//      default) skips gating entirely — never a regression on top of the
-//      pre-#967 ungated behavior.
+// cinatra#967 / cinatra#7169: the shared gating seam of the instance-connection
+// connectors. Proves:
+//   1. identity is SEEDED (self-heal) when absent — from the supplied
+//      {orgId, runBy} binding, else for the installation's ONLY organization;
+//   2. the use is decided for the current CALL (person + organization), and
+//      nothing is seeded or used without one;
+//   3. a refusal propagates;
+//   4. a connection whose owner cannot be derived is refused.
+// The decision itself is tested against a real database in
+// connection-use-for-call.integration.test.ts.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
@@ -27,11 +24,22 @@ vi.mock("@/lib/connection-identity-seam", () => ({
   ConnectionIdentityConflictError,
 }));
 
-const enforceConnectionUse = vi.fn(async (..._args: unknown[]) => ({ allowed: true }));
+const CALL = { userId: "caller-1", organizationId: "org-1" };
+class DeniedShape extends Error {
+  readonly connectionUseDenied = true as const;
+}
+const enforceConnectionUseForCall = vi.fn();
+const requireConnectionCall = vi.fn();
+const refuseConnectionForCall = vi.fn();
 vi.mock("@/lib/connection-use-gate", () => ({
-  enforceConnectionUse: (...a: unknown[]) => enforceConnectionUse(...a),
-  connectionSubjectUserId: (actor: { principalType: string; principalId: string; runAsUserId?: string }) =>
-    actor.principalType === "HumanUser" ? actor.principalId : actor.runAsUserId,
+  enforceConnectionUseForCall: (...a: unknown[]) => enforceConnectionUseForCall(...a),
+  requireConnectionCall: () => requireConnectionCall(),
+  refuseConnectionForCall: (...a: unknown[]) => refuseConnectionForCall(...a),
+}));
+
+const countOrganizationsUpToTwo = vi.fn();
+vi.mock("@/lib/better-auth-db", () => ({
+  countOrganizationsUpToTwo: () => countOrganizationsUpToTwo(),
 }));
 
 const resolveSingleTenantContentEditorIdentity = vi.fn();
@@ -47,7 +55,6 @@ vi.mock("@/lib/auth-session", () => ({
 
 import {
   resolveOrSeedInstanceIdentity,
-  buildInstanceActor,
   enforceInstanceConnectionUse,
   resolveOrSeedPerUserInstanceIdentity,
   enforcePerUserInstanceConnectionUse,
@@ -72,7 +79,12 @@ function identity(over: Partial<NangoConnectionIdentity> = {}): NangoConnectionI
 
 beforeEach(() => {
   vi.clearAllMocks();
-  enforceConnectionUse.mockResolvedValue({ allowed: true });
+  enforceConnectionUseForCall.mockResolvedValue({ allowed: true });
+  requireConnectionCall.mockResolvedValue(CALL);
+  refuseConnectionForCall.mockImplementation(async (input: { message: string }) => {
+    throw new DeniedShape(input.message);
+  });
+  countOrganizationsUpToTwo.mockResolvedValue(1);
 });
 
 describe("resolveOrSeedInstanceIdentity", () => {
@@ -139,13 +151,24 @@ describe("resolveOrSeedInstanceIdentity", () => {
     expect(resolveSingleTenantContentEditorIdentity).toHaveBeenCalled();
   });
 
-  it("returns null (never blocks) when no owner can be resolved at all — the pre-#967 ungated fallback", async () => {
+  it("returns null when no owner can be resolved at all", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(null);
     resolveSingleTenantContentEditorIdentity.mockResolvedValue(null);
 
     const result = await resolveOrSeedInstanceIdentity({ connectorKey: "wordpress", connectionId: "conn-1" });
 
     expect(result).toBeNull();
+    expect(registerSavedConnectionIdentity).not.toHaveBeenCalled();
+  });
+
+  it("attributes a connection without a binding to no organization when there are several", async () => {
+    readNangoConnectionByNaturalKey.mockResolvedValue(null);
+    countOrganizationsUpToTwo.mockResolvedValue(2);
+
+    await expect(
+      resolveOrSeedInstanceIdentity({ connectorKey: "wordpress", connectionId: "conn-1" }),
+    ).resolves.toBeNull();
+    expect(resolveSingleTenantContentEditorIdentity).not.toHaveBeenCalled();
     expect(registerSavedConnectionIdentity).not.toHaveBeenCalled();
   });
 
@@ -160,80 +183,53 @@ describe("resolveOrSeedInstanceIdentity", () => {
   });
 });
 
-describe("buildInstanceActor", () => {
-  it("builds a HumanUser actor when the binding's runBy IS the identity's recorded owner", () => {
-    const actor = buildInstanceActor({
-      identity: identity({ ownerUserId: "user-1" }),
-      binding: { orgId: "org-1", runBy: "user-1" },
-      source: "wordpress-api",
-    });
-
-    expect(actor).toMatchObject({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" });
-  });
-
-  it("builds an org-bound InternalWorker with NO runAsUserId (never a fabricated ownership claim) when the binding does not name the identity's owner", () => {
-    const actor = buildInstanceActor({
-      identity: identity({ ownerUserId: "other-owner", organizationId: "org-9" }),
-      binding: undefined,
-      source: "wordpress-api",
-    });
-
-    expect(actor.principalType).toBe("InternalWorker");
-    expect(actor.organizationId).toBe("org-9");
-    // Load-bearing (codex round-0 finding): asserting `runAsUserId:
-    // identity.ownerUserId` would trip the gate's OWN short-circuit and
-    // self-authorize against ANY existing row — a tautology, not
-    // authorization. The worker must be authorized by the REAL workspace
-    // grant, not a fabricated ownership claim.
-    expect((actor as { runAsUserId?: string }).runAsUserId).toBeUndefined();
-  });
-});
-
 describe("enforceInstanceConnectionUse", () => {
-  it("threads the actor through enforceConnectionUse and returns the identity on allow", async () => {
+  const input = {
+    connectorKey: "wordpress",
+    connectionId: "conn-1",
+    binding: { orgId: "org-1", runBy: "user-1" },
+    source: "instance-client",
+  };
+
+  it("decides for the person and organization of the call, not for the configuring administrator", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(identity({ ownerUserId: "user-1" }));
 
-    const result = await enforceInstanceConnectionUse({
-      connectorKey: "wordpress",
-      connectionId: "conn-1",
-      binding: { orgId: "org-1", runBy: "user-1" },
-      source: "wordpress-api",
+    await expect(enforceInstanceConnectionUse({ ...input, runId: "run-1" })).resolves.toMatchObject({
+      id: "identity-1",
     });
-
-    expect(result?.id).toBe("identity-1");
-    expect(enforceConnectionUse).toHaveBeenCalledTimes(1);
-    const call = (enforceConnectionUse.mock.calls[0] as unknown[])[0] as {
-      actor: { principalType: string; principalId: string };
-      subjectUserId?: string;
-      source?: string;
-    };
-    expect(call.actor).toMatchObject({ principalType: "HumanUser", principalId: "user-1" });
-    expect(call.subjectUserId).toBe("user-1");
-    expect(call.source).toBe("wordpress-api");
+    expect(enforceConnectionUseForCall).toHaveBeenCalledTimes(1);
+    expect(enforceConnectionUseForCall).toHaveBeenCalledWith({
+      identity: identity({ createdAt: expect.any(Date) as never }),
+      call: CALL,
+      runId: "run-1",
+      source: "instance-client",
+    });
   });
 
-  it("propagates a deny (fails closed) — the underlying gate audits before throwing", async () => {
+  it("propagates a refusal", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(identity());
-    class Denied extends Error {}
-    enforceConnectionUse.mockRejectedValueOnce(new Denied("denied"));
+    enforceConnectionUseForCall.mockRejectedValueOnce(new DeniedShape("denied"));
 
-    await expect(
-      enforceInstanceConnectionUse({ connectorKey: "wordpress", connectionId: "conn-1", source: "wordpress-api" }),
-    ).rejects.toThrow(Denied);
+    await expect(enforceInstanceConnectionUse(input)).rejects.toThrow(DeniedShape);
   });
 
-  it("skips gating (returns null, never calls enforceConnectionUse) when no identity could be resolved/seeded", async () => {
+  it("seeds and uses nothing for a call without a person or an organization", async () => {
+    readNangoConnectionByNaturalKey.mockResolvedValue(null);
+    requireConnectionCall.mockRejectedValueOnce(new DeniedShape("no call"));
+
+    await expect(enforceInstanceConnectionUse(input)).rejects.toThrow(DeniedShape);
+    expect(registerSavedConnectionIdentity).not.toHaveBeenCalled();
+    expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
+  });
+
+  it("refuses a connection whose owner cannot be derived and says who has to save it again", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(null);
     resolveSingleTenantContentEditorIdentity.mockResolvedValue(null);
 
-    const result = await enforceInstanceConnectionUse({
-      connectorKey: "wordpress",
-      connectionId: "conn-1",
-      source: "wordpress-api",
-    });
-
-    expect(result).toBeNull();
-    expect(enforceConnectionUse).not.toHaveBeenCalled();
+    await expect(
+      enforceInstanceConnectionUse({ ...input, binding: undefined }),
+    ).rejects.toThrow("An administrator of the organization has to save the connection again.");
+    expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });
 });
 
@@ -257,8 +253,10 @@ describe("per-user (org-less) instance identity — cinatra#967 LinkedIn scope:u
     expect(result?.organizationId).toBeNull();
   });
 
-  it("enforcePerUserInstanceConnectionUse threads a HumanUser actor (never a worker) matching the live userId", async () => {
+  it("decides a person's own connection for that person's call", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(identity({ ownerUserId: "user-42", organizationId: null }));
+    const call = { userId: "user-42", organizationId: "org-1" };
+    requireConnectionCall.mockResolvedValue(call);
 
     await enforcePerUserInstanceConnectionUse({
       connectorKey: "linkedin",
@@ -266,14 +264,20 @@ describe("per-user (org-less) instance identity — cinatra#967 LinkedIn scope:u
       userId: "user-42",
       source: "linkedin-api",
     });
+    expect(enforceConnectionUseForCall.mock.calls[0][0]).toMatchObject({ call, source: "linkedin-api" });
+  });
 
-    const call = (enforceConnectionUse.mock.calls[0] as unknown[])[0] as {
-      actor: { principalType: string; principalId: string };
-      subjectUserId?: string;
-      source?: string;
-    };
-    expect(call.actor).toMatchObject({ principalType: "HumanUser", principalId: "user-42" });
-    expect(call.subjectUserId).toBe("user-42");
+  it("refuses another person's connection before anything is read or seeded", async () => {
+    await expect(
+      enforcePerUserInstanceConnectionUse({
+        connectorKey: "linkedin",
+        connectionId: "li-conn",
+        userId: "user-42",
+        source: "linkedin-api",
+      }),
+    ).rejects.toThrow(DeniedShape);
+    expect(readNangoConnectionByNaturalKey).not.toHaveBeenCalled();
+    expect(registerSavedConnectionIdentity).not.toHaveBeenCalled();
   });
 
   it("a foreign-row conflict during per-user seeding FAILS CLOSED (propagates)", async () => {
@@ -291,14 +295,6 @@ describe("per-user (org-less) instance identity — cinatra#967 LinkedIn scope:u
 // cross-boundary deny classifier the `@cinatra-ai/host:instance-connection-gate`
 // capability service publishes to relocated vendor clients.
 // ---------------------------------------------------------------------------
-
-/** The host use-gate deny, shaped structurally (the marker field is what the
- * classifier keys on — the real `ConnectionUseDeniedError` carries it as a
- * class field; this test module mocks `@/lib/connection-use-gate`, so the
- * marker is reproduced here). */
-class DeniedShape extends Error {
-  readonly connectionUseDenied = true as const;
-}
 
 describe("isConnectionUseDeniedError (cross-boundary deny classifier)", () => {
   it("classifies an Error carrying the connectionUseDenied marker as a deny", () => {
@@ -326,7 +322,7 @@ describe("isConnectionUseDeniedError (cross-boundary deny classifier)", () => {
   });
 });
 
-describe("authorizeWorkerConnectionUse (actor-less worker gate — the youtube-api scraper-mint pattern)", () => {
+describe("authorizeWorkerConnectionUse (the boolean form of the gate)", () => {
   it("fails CLOSED (false) when NO identity row exists — never seeds one", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(null);
 
@@ -339,40 +335,30 @@ describe("authorizeWorkerConnectionUse (actor-less worker gate — the youtube-a
     expect(result).toBe(false);
     expect(registerSavedConnectionIdentity).not.toHaveBeenCalled();
     expect(resolveSingleTenantContentEditorIdentity).not.toHaveBeenCalled();
-    expect(enforceConnectionUse).not.toHaveBeenCalled();
+    expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });
 
-  it("threads an ORG-BOUND InternalWorker actor (no runAsUserId, no subjectUserId) and authorizes on allow", async () => {
+  it("decides for the current call", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(identity({ organizationId: "org-7" }));
 
-    const result = await authorizeWorkerConnectionUse({
-      connectorKey: "youtube",
-      connectionId: "yt-conn",
-      source: "media-feeds-scraper",
+    await expect(
+      authorizeWorkerConnectionUse({
+        connectorKey: "youtube",
+        connectionId: "yt-conn",
+        source: "media-feeds-scraper",
+        runId: "run-1",
+      }),
+    ).resolves.toBe(true);
+    expect(enforceConnectionUseForCall).toHaveBeenCalledWith({
+      identity: expect.objectContaining({ organizationId: "org-7" }),
       runId: "run-1",
+      source: "media-feeds-scraper",
     });
-
-    expect(result).toBe(true);
-    const call = (enforceConnectionUse.mock.calls[0] as unknown[])[0] as {
-      actor: { principalType: string; principalId: string; organizationId?: string; runAsUserId?: string };
-      subjectUserId?: string;
-      runId?: string;
-      source?: string;
-    };
-    expect(call.actor).toMatchObject({
-      principalType: "InternalWorker",
-      principalId: "worker:media-feeds-scraper",
-      organizationId: "org-7",
-    });
-    expect(call.actor.runAsUserId).toBeUndefined();
-    expect(call.subjectUserId).toBeUndefined();
-    expect(call.runId).toBe("run-1");
-    expect(call.source).toBe("media-feeds-scraper");
   });
 
   it("folds a use-gate DENY to a bare false (the gate audited before throwing) — falsy so `if (await …)` reads a deny correctly", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(identity());
-    enforceConnectionUse.mockRejectedValueOnce(new DeniedShape("denied"));
+    enforceConnectionUseForCall.mockRejectedValueOnce(new DeniedShape("denied"));
 
     const result = await authorizeWorkerConnectionUse({
       connectorKey: "youtube",
@@ -385,7 +371,7 @@ describe("authorizeWorkerConnectionUse (actor-less worker gate — the youtube-a
 
   it("rethrows an UNEXPECTED error fail-loud (never folded to a boolean)", async () => {
     readNangoConnectionByNaturalKey.mockResolvedValue(identity());
-    enforceConnectionUse.mockRejectedValueOnce(new Error("db down"));
+    enforceConnectionUseForCall.mockRejectedValueOnce(new Error("db down"));
 
     await expect(
       authorizeWorkerConnectionUse({

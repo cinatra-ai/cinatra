@@ -1289,6 +1289,16 @@ export async function readUserIsOrgMember(
   return rows.length > 0;
 }
 
+/** How many organizations the installation has, counted up to two: enough to
+ * tell "the only one" from "one of several". */
+export async function countOrganizationsUpToTwo(): Promise<number> {
+  const rows = await betterAuthDb
+    .select({ id: betterAuthOrganizations.id })
+    .from(betterAuthOrganizations)
+    .limit(2);
+  return rows.length;
+}
+
 /**
  * Resolve display rows (name/email) for a set of user ids — the Guests list
  * shows people, not raw ids. Returns only the ids that exist.

@@ -187,6 +187,19 @@ describe("credential wiring", () => {
     expect(options.requestInit).toBeUndefined();
   });
 
+  it("leaves out a server whose connection the caller may not use, without contacting it", async () => {
+    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "A"), row("b", "B")]);
+    resolveExternalMcpServerBearer
+      .mockRejectedValueOnce(Object.assign(new Error("not allowed"), { connectionUseDenied: true }))
+      .mockResolvedValueOnce("tok-b");
+    script = [{ tools: [{ name: "b_tool" }] }];
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const { fetchExternalMcpToolNames } = await load();
+    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["b_tool"]);
+    expect(transportCtorCalls.map(([url]) => String(url))).toEqual(["https://peer-b.example/mcp"]);
+  });
+
   it("proceeds without auth when the identity store throws", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
     resolveExternalMcpServerBearer.mockRejectedValue(new Error("nango down"));

@@ -17,7 +17,9 @@
 //   - the connection identity store + the identity seam: live rows unique per
 //     natural key, soft delete, a conflicting owner refused;
 //   - the use gate: allows a connection whose live identity carries the
-//     workspace grant the sanctioned save seeds;
+//     workspace grant the sanctioned save seeds, for a call of a person in the
+//     connection's organization — the call is read by the REAL
+//     `resolveConnectionCall` from the frame the boot shell sets;
 //   - Twenty: `docker exec … generate-api-key` mints a fresh key, the REST
 //     probe answers 200 for a key Twenty knows and 401 otherwise.
 //
@@ -94,6 +96,8 @@ const h = vi.hoisted(() => {
     publicBaseUrl: { value: null as string | null },
     surfaces: { registry: null as unknown, nango: null as unknown },
     hookPath: { value: "" },
+    /** What the hook got for each key it asked for. */
+    hookKeys: [] as Array<"key" | "none" | "refused">,
   };
 });
 
@@ -269,6 +273,16 @@ vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
         throw Object.create(original.ConnectionUseDeniedError.prototype);
       }
     },
+    enforceConnectionUseForCall: async (input: {
+      identity: { id: string; organizationId: string | null };
+      call?: { userId: string; organizationId: string };
+    }) => {
+      const resolveCall = original.resolveConnectionCall as () => Promise<typeof input.call | null>;
+      const call = input.call ?? (await resolveCall());
+      if (!call || call.organizationId !== input.identity.organizationId || !h.grants.has(input.identity.id)) {
+        throw Object.create(original.ConnectionUseDeniedError.prototype);
+      }
+    },
   };
 });
 
@@ -385,6 +399,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  h.hookKeys.length = 0;
   h.db.users.length = 0;
   h.db.members.length = 0;
   h.db.servers.clear();
@@ -441,7 +456,16 @@ async function boot(): Promise<void> {
     deleteServer: reg.deleteExternalMcpServer,
     getServerById: reg.getExternalMcpServerById,
     listServers: reg.listExternalMcpServers,
-    resolveBearer: reg.resolveExternalMcpServerBearer,
+    resolveBearer: async (row: Parameters<typeof reg.resolveExternalMcpServerBearer>[0]) => {
+      try {
+        const key = await reg.resolveExternalMcpServerBearer(row);
+        h.hookKeys.push(key ? "key" : "none");
+        return key;
+      } catch (err) {
+        h.hookKeys.push("refused");
+        throw err;
+      }
+    },
     nangoProviderConfigKey: reg.EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
     devAttachTwentyBearer: (input: { instanceUrl: string; apiKey: string }) =>
       reg.devAttachTwentyBearerFromMintedKey(input),
@@ -517,10 +541,14 @@ function twentyOwner(): { ownerUserId: string; organizationId: string | null } |
 
 /** The gated resolver — the one a run's list picker reaches — mints a working key. */
 async function resolvesWorkingKey(): Promise<boolean> {
+  // Asked for as a signed-in call of the connection's owner.
+  const owner = twentyOwner();
+  if (!owner?.organizationId) return false;
+  const call = { userId: owner.ownerUserId, organizationId: owner.organizationId };
   const reg = await import("@/lib/external-mcp-registry");
   const row = reg.getExternalMcpServerByIdFresh("twenty-workspace");
   if (!row) return false;
-  const key = await reg.resolveExternalMcpServerBearer(row);
+  const key = await reg.resolveExternalMcpServerBearer(row, call);
   return key != null && h.twenty.validKeys.has(key);
 }
 
@@ -581,10 +609,14 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     expect(await resolvesWorkingKey()).toBe(true);
     expect(h.twenty.minted).toBe(1);
 
+    h.hookKeys.length = 0;
     await boot();
     await boot();
     expect(twentyOwner()).toEqual({ ownerUserId: ADMIN_ID, organizationId: ORG });
     expect(h.twenty.minted).toBe(1);
+    // The hook runs as the owner of the connections the boot makes, so it can
+    // check the connection it made earlier (cinatra#7169).
+    expect(new Set(h.hookKeys)).toEqual(new Set(["key"]));
   });
 
   it("a connection another person owns is never handed over — the foreign-owner guard still refuses", async () => {

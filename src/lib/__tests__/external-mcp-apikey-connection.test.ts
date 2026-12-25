@@ -54,19 +54,17 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   softDeleteNangoConnection: (...a: unknown[]) => softDeleteNangoConnection(...a),
 }));
 
-// Use-gate + trusted-context mocks for the bearer-resolution subject-threading
-// tests (cinatra#1407 — a user row mints only for its owner).
-const enforceConnectionUse = vi.fn();
-class ConnectionUseDeniedError extends Error {}
+// The use decision itself is tested against a real database
+// (connection-use-for-call.integration.test.ts); here only what the resolver
+// hands to it and does with its answer.
+const enforceConnectionUseForCall = vi.fn();
+class ConnectionUseDeniedError extends Error {
+  readonly connectionUseDenied = true as const;
+}
 vi.mock("@/lib/connection-use-gate", () => ({
-  enforceConnectionUse: (...a: unknown[]) => enforceConnectionUse(...a),
-  ConnectionUseDeniedError,
+  enforceConnectionUseForCall: (...a: unknown[]) => enforceConnectionUseForCall(...a),
 }));
 vi.mock("@/lib/authz/actor-context", () => ({ POLICY_VERSION: 1 }));
-const resolveExtensionActorSummary = vi.fn();
-vi.mock("@/lib/extension-host-actor", () => ({
-  resolveExtensionActorSummary: (...a: unknown[]) => resolveExtensionActorSummary(...a),
-}));
 
 import {
   importExternalMcpApiKeyConnection,
@@ -91,8 +89,7 @@ beforeEach(() => {
   readNangoConnectionByNaturalKey.mockResolvedValue({ id: "id-row", ownerUserId: "owner1", organizationId: null });
   softDeleteNangoConnection.mockResolvedValue(undefined);
   deleteNangoConnection.mockResolvedValue(undefined);
-  enforceConnectionUse.mockResolvedValue(undefined);
-  resolveExtensionActorSummary.mockResolvedValue({ userId: "owner1", organizationId: null, orgRole: null });
+  enforceConnectionUseForCall.mockResolvedValue({ allowed: true });
 });
 
 function bearerRow(scope: string): ExternalMcpServerRecord {
@@ -114,32 +111,35 @@ function bearerRow(scope: string): ExternalMcpServerRecord {
   };
 }
 
-describe("resolveExternalMcpServerBearer — user-scoped rows mint ONLY for their owner (cinatra#1407)", () => {
-  it("threads the current human subject for a USER row so the owner's own call mints (OWN short-circuit)", async () => {
-    resolveExtensionActorSummary.mockResolvedValue({ userId: "owner1", organizationId: null, orgRole: null });
-    const bearer = await resolveExternalMcpServerBearer(bearerRow("user"));
-    expect(bearer).toBe(KEY);
-    expect(enforceConnectionUse).toHaveBeenCalledTimes(1);
-    expect(enforceConnectionUse.mock.calls[0][0]).toMatchObject({ subjectUserId: "owner1" });
+describe("resolveExternalMcpServerBearer — the call decides (cinatra#7169)", () => {
+  it.each(["user", "workspace", "global"])("asks the use-gate for the current call on a %s row", async (scope) => {
+    await expect(resolveExternalMcpServerBearer(bearerRow(scope))).resolves.toBe(KEY);
+    expect(enforceConnectionUseForCall).toHaveBeenCalledTimes(1);
+    expect(enforceConnectionUseForCall).toHaveBeenCalledWith({
+      identity: { id: "id-row", ownerUserId: "owner1", organizationId: null },
+      call: undefined,
+      source: "external-mcp-registry",
+    });
   });
 
-  it("a GLOBAL row keeps subjectUserId undefined (org/workspace grant path, unchanged) and never consults the subject resolver", async () => {
-    const bearer = await resolveExternalMcpServerBearer(bearerRow("global"));
-    expect(bearer).toBe(KEY);
-    expect(enforceConnectionUse.mock.calls[0][0].subjectUserId).toBeUndefined();
-    expect(resolveExtensionActorSummary).not.toHaveBeenCalled();
+  it("hands on the person and organization a host caller already holds", async () => {
+    const call = { userId: "u2", organizationId: "org-2" };
+    await resolveExternalMcpServerBearer(bearerRow("global"), call);
+    expect(enforceConnectionUseForCall.mock.calls[0][0]).toMatchObject({ call });
   });
 
-  it("a USER row with NO trusted subject falls through (subjectUserId undefined → owner grant denies)", async () => {
-    resolveExtensionActorSummary.mockResolvedValue(null);
-    await resolveExternalMcpServerBearer(bearerRow("user"));
-    expect(enforceConnectionUse.mock.calls[0][0].subjectUserId).toBeUndefined();
+  it("throws the refusal and reads no key", async () => {
+    enforceConnectionUseForCall.mockRejectedValue(new ConnectionUseDeniedError("denied"));
+    await expect(resolveExternalMcpServerBearer(bearerRow("user"))).rejects.toMatchObject({
+      connectionUseDenied: true,
+    });
+    expect(getNangoCredentials).not.toHaveBeenCalled();
   });
 
-  it("returns null (no bearer) when the use-gate DENIES", async () => {
-    enforceConnectionUse.mockRejectedValue(new ConnectionUseDeniedError("denied"));
-    const bearer = await resolveExternalMcpServerBearer(bearerRow("user"));
-    expect(bearer).toBeNull();
+  it("returns null without asking when the row's connection has no identity", async () => {
+    readNangoConnectionByNaturalKey.mockResolvedValue(null);
+    await expect(resolveExternalMcpServerBearer(bearerRow("user"))).resolves.toBeNull();
+    expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });
 });
 
@@ -156,7 +156,7 @@ describe("importExternalMcpApiKeyConnection", () => {
       CONN,
       { forceRefresh: true },
     );
-    // Without this identity `gateExternalMcpConnectionUse` fails closed → no bearer.
+    // Without this identity the resolver mints no bearer.
     expect(registerSavedConnectionIdentity).toHaveBeenCalledWith({
       connectorKey: "externalMcp",
       connectionId: CONN,
@@ -272,7 +272,7 @@ describe("a KEYLESS external-MCP registration (cinatra#3485)", () => {
     const keyless: ExternalMcpServerRecord = { ...bearerRow("user"), nangoConnectionId: null };
     expect(await resolveExternalMcpServerBearer(keyless)).toBeNull();
     expect(getNangoCredentials).not.toHaveBeenCalled();
-    expect(enforceConnectionUse).not.toHaveBeenCalled();
+    expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });
 
   it("its identity is retired IDENTITY-ONLY, by its own row id, and no credential is ever asked for", async () => {

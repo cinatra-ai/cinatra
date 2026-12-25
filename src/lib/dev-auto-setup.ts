@@ -45,10 +45,12 @@ import type {
   ExtensionDevSetupStatus,
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   devReownRefusedFixtureConnection,
+  getDevInstallConnectionOwner,
   setDevActorForExternalMcp,
 } from "@/lib/external-mcp-registry";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
@@ -386,6 +388,32 @@ function buildDevSetupContext(packageName: string): ExtensionDevSetupContext {
 type DevSetupHookResult = { packageName: string; status: ExtensionDevSetupStatus };
 
 /**
+ * Run a connector's hook as the owner of the connections this boot makes (the
+ * fixture account, or the first administrator). A boot is nobody's call, and a
+ * saved connection is used only for a person in an organization
+ * (cinatra#7169); a hook checks the connections it made. Without an owner the
+ * hook runs without a person, and no connection is used.
+ */
+async function asInstallConnectionOwner<T>(run: () => T | Promise<T>): Promise<T> {
+  const owner = getDevInstallConnectionOwner();
+  if (!owner) return run();
+  const { withActorContext } = await import("@cinatra-ai/llm");
+  return withActorContext(
+    {
+      principalType: "HumanUser",
+      principalId: owner.userId,
+      organizationId: owner.organizationId,
+      teamIds: [],
+      projectGrants: [],
+      projectIds: [],
+      authSource: "worker",
+      policyVersion: POLICY_VERSION,
+    },
+    run,
+  );
+}
+
+/**
  * Discover + invoke every connector `cinatra.devSetup` hook idempotently.
  * Soft-fail per connector: a missing generated loader, an import failure, a
  * missing/malformed hook, or a throwing `runDevSetup` is captured as an
@@ -453,7 +481,10 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
     }
     let status: ExtensionDevSetupStatus;
     try {
-      status = await mod.runDevSetup(buildDevSetupContext(ext.packageName));
+      const hook = mod;
+      status = await asInstallConnectionOwner(() =>
+        hook.runDevSetup(buildDevSetupContext(ext.packageName)),
+      );
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a
       // status). A throw is a contract violation — and its message can carry

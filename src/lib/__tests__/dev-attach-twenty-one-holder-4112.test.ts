@@ -143,6 +143,15 @@ vi.mock("@/lib/connection-use-gate", () => {
       if (gate.throwOther) throw new Error(`gate store unavailable ${SECRET}`);
       if (!grants.has(input.identity.id)) throw new ConnectionUseDeniedError("denied");
     },
+    enforceConnectionUseForCall: async (input: {
+      identity: { id: string; organizationId: string | null };
+      call?: { userId: string; organizationId: string };
+    }) => {
+      if (gate.throwOther) throw new Error(`gate store unavailable ${SECRET}`);
+      if (!grants.has(input.identity.id) || input.call?.organizationId !== input.identity.organizationId) {
+        throw new ConnectionUseDeniedError("denied");
+      }
+    },
   };
 });
 vi.mock("@/lib/authz/actor-context", () => ({ POLICY_VERSION: "test" }));

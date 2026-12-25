@@ -20,10 +20,14 @@ import "server-only";
 // — the exact hazard the W3 residue tracker documented. So
 // `resolveOrSeedInstanceIdentity` self-heals (idempotent) at every use: read
 // the identity row, and if absent, seed it now (using the instance's own
-// {orgId, runBy} binding when known, else the single-tenant default
-// owner/org) before gating. When NO owner can be resolved at all, the
-// identity stays unseeded and the caller falls back to the pre-existing
-// ungated read — never a new regression on top of the pre-#967 behavior.
+// {orgId, runBy} binding when known, else the owner of the installation's only
+// organization) before gating. When NO owner can be resolved at all, the
+// connection is refused until an administrator saves it again (cinatra#7169).
+//
+// THE CALL DECIDES (cinatra#7169): seeding only records whose connection it
+// is. Whether it may be USED is judged for the person and the organization of
+// the call, read from the host's trusted context — never for the configuring
+// administrator or for a worker bound to the connection's own organization.
 //
 // LAZY IMPORTS (same rationale as `github-api.ts`/`external-mcp-registry.ts`):
 // this module is imported at the TOP of every wordpress/drupal/linkedin
@@ -34,8 +38,7 @@ import "server-only";
 // never resolve/gate a connection.
 // ---------------------------------------------------------------------------
 
-import type { ActorContext } from "@/lib/authz";
-import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 
 /** The per-instance {orgId, runBy} multi-tenant binding (cinatra#274),
@@ -52,21 +55,30 @@ function completeBinding(
   return orgId && runBy ? { orgId, runBy } : undefined;
 }
 
+/** The owner of a connection saved without a binding, on an installation with
+ * exactly ONE organization. With more than one, whose connection it is cannot
+ * be known, so it is never attributed to one of them (cinatra#7169). */
+async function resolveOnlyOrganizationOwner(): Promise<{ orgId: string; runBy: string } | null> {
+  const { countOrganizationsUpToTwo } = await import("@/lib/better-auth-db");
+  if ((await countOrganizationsUpToTwo()) !== 1) return null;
+  const { resolveSingleTenantContentEditorIdentity } = await import(
+    "@/lib/content-editor-run-identity"
+  );
+  return resolveSingleTenantContentEditorIdentity();
+}
+
 /**
  * Idempotently resolve the identity row for an instance-flow connection,
  * seeding it (self-heal) when absent and an owner can be resolved. Returns
  * `null` only when no identity row exists AND none could be seeded — the
- * caller then skips gating entirely (pre-#967 ungated behavior, unchanged).
+ * use of such a connection is refused (`enforceInstanceConnectionUse`).
  *
  * Seeds with the `"workspace"` grant (org-shared BY CONSTRUCTION), mirroring
  * `core__0015`'s Phase A legacy-`scope:"app"` seed and the external-MCP
  * instance-global seed: these wordpress/drupal/(org-)linkedin connections are
  * INSTALL-level, single-tenant-org credentials — not personal per-user
  * connections — so the connecting admin's org can genuinely use them, not
- * just the resolved owner. This is load-bearing for `buildInstanceActor`
- * below: an InternalWorker with no live actor is authorized by the REAL
- * workspace-visibility grant, never by a fabricated ownership claim (codex
- * round-0 finding).
+ * just the resolved owner.
  *
  * A foreign-row conflict (or an unresolvable connector→package mapping)
  * FAILS CLOSED (propagates) — it is a genuine anomaly, not "not yet seeded";
@@ -86,10 +98,7 @@ export async function resolveOrSeedInstanceIdentity(input: {
   const existing = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (existing) return existing;
 
-  const { resolveSingleTenantContentEditorIdentity } = await import(
-    "@/lib/content-editor-run-identity"
-  );
-  const owner = completeBinding(binding) ?? (await resolveSingleTenantContentEditorIdentity());
+  const owner = completeBinding(binding) ?? (await resolveOnlyOrganizationOwner());
   if (!owner) return null;
 
   const { registerSavedConnectionIdentity } = await import("@/lib/connection-identity-seam");
@@ -102,52 +111,26 @@ export async function resolveOrSeedInstanceIdentity(input: {
   });
 }
 
-/**
- * Build the ActorContext for an instance-flow credential use:
- *   • the configuring admin (HumanUser) when the resolved binding's `runBy`
- *     IS the identity's recorded owner — an honest first-party actor, never
- *     fabricated for someone else's row;
- *   • otherwise an InternalWorker bound to the identity's ORG only (mirrors
- *     the youtube-api scraper-mint pattern EXACTLY — no `runAsUserId`). A
- *     worker with `runAsUserId: identity.ownerUserId` would trip the gate's
- *     OWN short-circuit and self-authorize against ANY existing identity
- *     row regardless of whether a trusted binding/session actually named
- *     that owner — a tautology, not authorization (codex round-0 finding).
- *     The org-bound worker is instead authorized by the REAL workspace grant
- *     `resolveOrSeedInstanceIdentity` seeds (or the pre-existing
- *     `core__0015` legacy grant for rows seeded before #967).
- */
-export function buildInstanceActor(input: {
-  identity: NangoConnectionIdentity;
-  binding?: InstanceOwnerBinding;
+/** Refusal of a connection whose owner is not known and cannot be derived. */
+async function refuseUnownedConnection(input: {
+  connectorKey: string;
   source: string;
-}): ActorContext {
-  const { identity, binding, source } = input;
-  const owner = completeBinding(binding);
-  if (owner && owner.runBy === identity.ownerUserId) {
-    return {
-      principalType: "HumanUser",
-      principalId: owner.runBy,
-      organizationId: identity.organizationId ?? owner.orgId,
-      authSource: "worker",
-      policyVersion: POLICY_VERSION,
-    };
-  }
-  return {
-    principalType: "InternalWorker",
-    principalId: `worker:${source}`,
-    organizationId: identity.organizationId ?? undefined,
-    authSource: "worker",
-    policyVersion: POLICY_VERSION,
-  };
+  runId?: string;
+}, call: ConnectionCall): Promise<never> {
+  const { refuseConnectionForCall } = await import("@/lib/connection-use-gate");
+  return refuseConnectionForCall({
+    ...input,
+    call,
+    message:
+      `It is not recorded which organization this ${input.connectorKey} connection belongs to. ` +
+      "An administrator of the organization has to save the connection again.",
+  });
 }
 
 /**
- * Resolve-or-seed the identity, then gate + audit the use through the W2
- * `enforceConnectionUse` seam (allow AND deny are both audited; deny is
- * awaited before any throw — same invariant as every other gated caller).
- * Returns `null` when no identity could be resolved/seeded — the caller
- * falls back to the pre-#967 ungated read (never a regression).
+ * Resolve-or-seed the identity, then decide, audit and enforce the use for the
+ * current call. Throws `ConnectionUseDeniedError` on a refusal, also when no
+ * identity can be resolved or seeded.
  */
 export async function enforceInstanceConnectionUse(input: {
   connectorKey: string;
@@ -155,20 +138,16 @@ export async function enforceInstanceConnectionUse(input: {
   binding?: InstanceOwnerBinding;
   source: string;
   runId?: string;
-}): Promise<NangoConnectionIdentity | null> {
-  const identity = await resolveOrSeedInstanceIdentity(input);
-  if (!identity) return null;
-  const actor = buildInstanceActor({ identity, binding: input.binding, source: input.source });
-  const { enforceConnectionUse, connectionSubjectUserId } = await import(
+}): Promise<NangoConnectionIdentity> {
+  const { enforceConnectionUseForCall, requireConnectionCall } = await import(
     "@/lib/connection-use-gate"
   );
-  await enforceConnectionUse({
-    identity,
-    actor,
-    subjectUserId: connectionSubjectUserId(actor),
-    runId: input.runId,
-    source: input.source,
-  });
+  // A call without a person or an organization records no owner either.
+  const call = await requireConnectionCall();
+  const identity =
+    (await resolveOrSeedInstanceIdentity(input)) ??
+    (await refuseUnownedConnection(input, call));
+  await enforceConnectionUseForCall({ identity, call, runId: input.runId, source: input.source });
   return identity;
 }
 
@@ -177,9 +156,8 @@ export async function enforceInstanceConnectionUse(input: {
 // personal profile connections, addressed by an actual live `userId` rather
 // than a resolved tenant {orgId, runBy} binding. Strictly per-actor: seeded
 // with a NULL organization (mirrors the `only:"user"` class documented on
-// `packages/google-oauth-connection/src/index.ts`'s own w3-residue pin), and
-// the acting HumanUser IS the identity owner by construction (freshly seeded
-// with that exact ownerUserId, or previously seeded the same way).
+// `packages/google-oauth-connection/src/index.ts`'s own w3-residue pin). The
+// person asked for has to be the person of the call (cinatra#7169).
 // ---------------------------------------------------------------------------
 
 export async function resolveOrSeedPerUserInstanceIdentity(input: {
@@ -211,26 +189,23 @@ export async function enforcePerUserInstanceConnectionUse(input: {
   userId: string;
   source: string;
   runId?: string;
-}): Promise<NangoConnectionIdentity | null> {
-  const identity = await resolveOrSeedPerUserInstanceIdentity(input);
-  if (!identity) return null;
-  const actor: ActorContext = {
-    principalType: "HumanUser",
-    principalId: input.userId,
-    organizationId: identity.organizationId ?? undefined,
-    authSource: "worker",
-    policyVersion: POLICY_VERSION,
-  };
-  const { enforceConnectionUse, connectionSubjectUserId } = await import(
-    "@/lib/connection-use-gate"
-  );
-  await enforceConnectionUse({
-    identity,
-    actor,
-    subjectUserId: connectionSubjectUserId(actor),
-    runId: input.runId,
-    source: input.source,
-  });
+}): Promise<NangoConnectionIdentity> {
+  const { enforceConnectionUseForCall, refuseConnectionForCall, requireConnectionCall } =
+    await import("@/lib/connection-use-gate");
+  const call = await requireConnectionCall();
+  if (call.userId !== input.userId) {
+    return refuseConnectionForCall({
+      connectorKey: input.connectorKey,
+      source: input.source,
+      runId: input.runId,
+      call,
+      message: `This ${input.connectorKey} connection belongs to another person, who alone can use it.`,
+    });
+  }
+  const identity =
+    (await resolveOrSeedPerUserInstanceIdentity(input)) ??
+    (await refuseUnownedConnection(input, call));
+  await enforceConnectionUseForCall({ identity, call, runId: input.runId, source: input.source });
   return identity;
 }
 
@@ -254,20 +229,15 @@ export function isConnectionUseDeniedError(err: unknown): boolean {
 }
 
 /**
- * The actor-less in-process WORKER gate (#975 Wave 3 / epic #978): the
- * youtube-api scraper-mint pattern generalized for any relocated vendor
- * client whose consumer is an in-process host service with no live actor.
+ * The boolean form of the gate (#975 Wave 3 / epic #978), for a vendor client
+ * that itself knows no actor. The name is the published contract's; the
+ * decision is for the current CALL like everywhere else (cinatra#7169).
  *
  * NO seeding (unlike `enforceInstanceConnectionUse`): a connection with no
- * identity row FAILS CLOSED to `false` — the actor-less global reader must
- * never self-heal an ownership claim it cannot ground. A use-gate DENY also
- * folds to `false` (the deny audit row is durably written by the gate before
- * it throws); any OTHER error propagates fail-loud. Returns a BARE boolean —
- * a result record would be truthy even when unauthorized, so `if (await …)`
- * would misread a deny (codex round-0 finding). The `InternalWorker` actor
- * is bound to the identity row's ORGANIZATION only (never a fabricated human
- * / `runAsUserId` — see the `buildInstanceActor` note), so the cross-org
- * guard and workspace grants evaluate correctly.
+ * identity row is `false`, and so is a refusal (its audit row is written
+ * before). Any OTHER error propagates. Returns a BARE boolean: a result record
+ * would be truthy even when unauthorized, so `if (await …)` would misread a
+ * refusal.
  */
 export async function authorizeWorkerConnectionUse(input: {
   connectorKey: string;
@@ -280,22 +250,9 @@ export async function authorizeWorkerConnectionUse(input: {
   );
   const identity = await readNangoConnectionByNaturalKey(input.connectorKey, input.connectionId);
   if (!identity) return false;
-  const actor: ActorContext = {
-    principalType: "InternalWorker",
-    principalId: `worker:${input.source}`,
-    organizationId: identity.organizationId ?? undefined,
-    authSource: "worker",
-    policyVersion: POLICY_VERSION,
-  };
-  const { enforceConnectionUse } = await import("@/lib/connection-use-gate");
+  const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
   try {
-    await enforceConnectionUse({
-      identity,
-      actor,
-      subjectUserId: undefined,
-      runId: input.runId,
-      source: input.source,
-    });
+    await enforceConnectionUseForCall({ identity, runId: input.runId, source: input.source });
   } catch (err) {
     if (isConnectionUseDeniedError(err)) return false;
     throw err;

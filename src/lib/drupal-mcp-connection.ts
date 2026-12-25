@@ -125,10 +125,8 @@ export async function getDrupalMcpInstanceStatuses(): Promise<DrupalMcpInstanceS
     }
     // Owner-aware resolver routing (cinatra#967, W3 residue): resolve
     // (self-heal seeding when absent) the instance's identity row and gate +
-    // audit this credential use through the W2 use-gate, with the
-    // configuring admin (or an org-bound InternalWorker) threaded as the
-    // acting actor. An instance whose identity cannot be resolved/seeded at
-    // all falls back to the pre-#967 ungated probe — never a regression. A
+    // audit this credential use through the use-gate for the person and
+    // organization of the call (cinatra#7169). A
     // DENIED gate must not abort the WHOLE status sweep (other instances'
     // statuses are independent) — surface it as 'auth_error', the same
     // status code path a live 401/403 from the site itself would classify
