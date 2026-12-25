@@ -13,9 +13,9 @@ if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
   };
 }
 
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "@/lib/cinatra-toast";
 import { UndoToastHost } from "@/components/data-safety/undo-toast";
@@ -49,6 +49,11 @@ export function Providers({
   // "dark" that the document root declares. The toast library knows these two
   // names and "system" only, and the mode is resolved already.
   const mode = useMode();
+  // The embedded conversation stands in a frame on a customer's site. The
+  // command menu and the impersonation banner lead to app pages, so neither is
+  // mounted there (cinatra#6985).
+  const inCustomerFrame = usePathname() === "/embed/assistant";
+  const PageSearch = inCustomerFrame ? Fragment : SearchProvider;
 
   return (
     // Mode and theme are two axes (cinatra#4727): next-themes owns the MODE only
@@ -58,7 +63,7 @@ export function Providers({
     <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
     <FieldRendererInit />
     <TooltipProvider delayDuration={200}>
-    <SearchProvider>
+    <PageSearch>
     <AuthUIProvider
       authClient={authClient}
       changeEmail
@@ -95,7 +100,7 @@ export function Providers({
         <Link href={href === "/configuration/workspace/settings" ? "/configuration/workspace" : href} {...props} />
       )}
     >
-      <ImpersonationBanner />
+      {inCustomerFrame ? null : <ImpersonationBanner />}
       {children}
       {/* The toaster is the stock component. The toast wrapper
           (packages/sdk-ui/src/toast.ts) makes Copy and Close, and a rule in
@@ -105,7 +110,7 @@ export function Providers({
           available app-wide. */}
       <UndoToastHost />
     </AuthUIProvider>
-    </SearchProvider>
+    </PageSearch>
     </TooltipProvider>
     </ThemeProvider>
   );
