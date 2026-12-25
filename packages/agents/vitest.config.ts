@@ -133,7 +133,7 @@ export default defineConfig({
       // loadVerdaccioConfigAsync with the host-app's identity reader +
       // decryptor; the stub re-exports loadVerdaccioConfigAsync directly so
       // tests that mock @cinatra-ai/registries automatically intercept the
-      // wrapper path too. publishToRegistry tests rely on this cascade.
+      // wrapper path too.
       "@/lib/verdaccio-config": path.join(
         __dirname,
         "src/__tests__/__mocks__/verdaccio-config.ts",
