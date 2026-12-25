@@ -25,7 +25,7 @@ const EDGE = [
   "border-[length:var(--extension-card-border-width,0px)]",
   "border-line",
   "ring-[length:var(--extension-card-ring-width,1px)]",
-  "ring-foreground/5",
+  "ring-card-ring",
   "shadow-[var(--extension-card-shadow,var(--shadow-sm))]",
 ];
 
@@ -57,7 +57,7 @@ for (const [which, SRC] of Object.entries(FILES)) {
 
     it("draws the listing name at 500, upright", () => {
       // The app clamps 2 lines, the sdk-ui mirror 3; the clamp is not part of this change.
-      const name = SRC.match(/"(line-clamp-2 min-w-0 font-display[^"]*)"/)?.[1] ?? "";
+      const name = SRC.match(/"(line-clamp-(?:2|\[var\(--extension-sdk-name-lines,2\)\]) min-w-0 font-display[^"]*)"/)?.[1] ?? "";
       expect(name.split(/\s+/)).toEqual(expect.arrayContaining([
         "[font-weight:var(--extension-name-weight,var(--font-weight-medium))]",
         "[font-style:var(--extension-name-style,normal)]",
@@ -81,10 +81,22 @@ for (const [which, SRC] of Object.entries(FILES)) {
       expect(SRC).not.toContain("text-sm leading-relaxed text-muted-foreground");
     });
 
-    it("draws the listing banner at 88px with a 2-line name clamp", () => {
-      expect(SRC).toContain('"relative flex min-h-[88px] items-center gap-3 p-[14px]"');
+    it("draws the listing banner at 88px with a 2-line name clamp (sdk-ui: retro keeps 96px and 3 lines)", () => {
+      if (which === "app") {
+        expect(SRC).toContain('"relative flex min-h-[88px] items-center gap-3 p-[14px]"');
+        expect(SRC).toMatch(/"line-clamp-2 min-w-0 font-display/);
+      } else {
+        expect(SRC).toContain('"relative flex min-h-[var(--extension-sdk-banner-min-h,88px)] items-center gap-3 p-[14px]"');
+        expect(SRC).toMatch(/"line-clamp-\[var\(--extension-sdk-name-lines,2\)\] min-w-0 font-display/);
+        // The shortened name carries the full name as a title.
+        expect(SRC).toMatch(/data-slot="extension-card-name"[\s\S]{0,600}title=\{name\}/);
+      }
       expect(SRC).not.toContain("min-h-[96px]");
-      expect(SRC).toMatch(/"line-clamp-2 min-w-0 font-display/);
+    });
+
+    it("draws the status badge at the 12px badge size of the primitive", () => {
+      expect(SRC).toContain("[font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)]");
+      expect(SRC).not.toContain("text-badge-2xs");
     });
 
     it("falls back to the kind emblem when the logo image fails to load", () => {
@@ -111,6 +123,29 @@ describe("the retro pack keeps the retro extension card", () => {
       "--extension-listing-desc-leading: var(--leading-normal);",
       "--extension-price-weight: var(--font-weight-bold);",
       "--extension-meta-size: var(--text-badge-xs);",
+      "--extension-card-button-height: calc(var(--spacing) * 7);",
+      "--extension-card-button-gap: calc(var(--spacing) * 1);",
+      "--extension-card-button-icon-pad: calc(var(--spacing) * 2);",
+      "--extension-sdk-banner-min-h: 96px;",
+      "--extension-sdk-name-lines: 3;",
+      "--extension-actions-top: calc(var(--spacing) * 3);",
+      "--extension-actions-gap: calc(var(--spacing) * 2);",
+      "--extension-cta-gap: calc(var(--spacing) * 2);",
+      "--extension-byline-gap: calc(var(--spacing) * 1.5);",
+      "--extension-byline-leading: var(--leading-tight);",
+      "--extension-vendor-weight: var(--font-weight-semibold);",
+      "--extension-badge-size: var(--text-badge-2xs);",
+      "--extension-badge-tracking: var(--badge-tracking);",
+      "--extension-actions-pad-y: calc(var(--spacing) * 4);",
+      "--extension-strip-size: var(--text-xs);",
+      "--extension-strip-pad-y: calc(var(--spacing) * 2.5);",
+      "--extension-eyebrow-font: var(--font-mono);",
+      "--extension-eyebrow-size: var(--text-badge-xs);",
+      "--extension-eyebrow-weight: var(--font-weight-bold);",
+      "--extension-eyebrow-case: uppercase;",
+      "--extension-eyebrow-tracking: var(--tracking-wider);",
+      "--extension-picker-ground: var(--color-background);",
+      "--extension-picker-edge: var(--color-line);",
     ]) expect(PACK).toContain(decl);
   });
 });
@@ -150,21 +185,85 @@ describe("the marketplace listing card and the installed card", () => {
     expect(LISTING.match(/\[font-size:var\(--extension-meta-size,var\(--text-xs\)\)\]/g)?.length).toBe(5);
   });
 
-  it("draws the card buttons at the default 32px size", () => {
-    expect(NODES).not.toContain('size="sm"');
-    expect(SWITCHER.match(/export function InstallPanelOpenButton[\s\S]*?<\/Button>/)?.[0]).not.toContain('size="sm"');
-    expect(FORM).not.toContain('size="sm"');
-    expect(MODAL).not.toContain('<Button size="sm" variant="link" className="underline">');
+  it("draws every card button at 32px (retro 28px through the variables)", () => {
+    // Every button and link-button that P22 named on the cards and their
+    // install, update and detail controls carries the card button height and
+    // gap; none keeps size sm.
+    const CB = "h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))]";
+    const read = (...p: string[]) => readFileSync(join(ROOT, ...p), "utf8");
+    const SCREENS = ["packages", "extensions", "src", "screens"];
+    const sites: [string, number][] = [
+      [NODES, 4],
+      [SWITCHER, 2],
+      [FORM, 1],
+      [MODAL, 2],
+      [read(...SCREENS, "extension-install-scope-panel.tsx"), 1],
+      [read(...SCREENS, "registry-catalog-screen.tsx"), 1],
+      [read(...SCREENS, "update-plan-flow.tsx"), 1],
+      [read("src", "components", "extensions", "agent-all-card.tsx"), 3],
+    ];
+    for (const [src, n] of sites) expect(src.split("CARD_BUTTON").length - 1 + (src.split(CB).length - 1)).toBeGreaterThanOrEqual(n);
+    for (const f of [NODES, SWITCHER, FORM]) expect(f).not.toContain('size="sm"');
+    expect(MODAL).not.toContain('<Button size="sm" variant="link"');
+    expect(MODAL).not.toContain('buttonVariants({ variant: linkTrigger.variant, size: "sm" })');
+    expect(read(...SCREENS, "extension-install-scope-panel.tsx").match(/function InstallPanelSubmitButton[\s\S]*?<\/Button>/)?.[0]).not.toContain('size="sm"');
+    expect(read(...SCREENS, "update-plan-flow.tsx").match(/function CancelPlanButton[\s\S]*?<\/Button>/)?.[0]).not.toContain('size="sm"');
+    expect(read("src", "components", "extensions", "agent-all-card.tsx")).not.toMatch(/size="sm"|size: "sm"/);
+    const regRow = read(...SCREENS, "registry-catalog-screen.tsx").match(/const renderCardActions[\s\S]*?<\/Button>/)?.[0] ?? "";
+    expect(regRow).not.toContain('size="sm"');
+    for (const f of [NODES, SWITCHER, FORM, MODAL]) expect(f).toContain(CB);
   });
+
+  it("draws the card body gaps of the card page", () => {
+    expect(LISTING).toContain('"mt-[var(--extension-actions-top,11px)] flex flex-col items-center gap-[var(--extension-actions-gap,9px)]"');
+    expect(LISTING).toContain("flex min-w-0 flex-row flex-wrap items-center justify-center gap-[var(--extension-cta-gap,10px)]");
+    for (const f of [LISTING, INSTALLED]) expect(f).toContain("gap-[var(--extension-byline-gap,5px)] overflow-hidden whitespace-nowrap text-xs [line-height:var(--extension-byline-leading,1.2)] text-current");
+  });
+
+  it("draws the vendor link at weight 500", () => {
+    expect(LISTING.match(/\[font-weight:var\(--extension-vendor-weight,var\(--font-weight-medium\)\)\]/g)?.length).toBe(2);
+  });
+
+  it("draws the installed right panel 176px with 14px 16px padding and the needs-review strip at 14px", () => {
+    expect(INSTALLED).toContain("md:w-[176px]");
+    expect(INSTALLED).toContain("px-4 py-[var(--extension-actions-pad-y,14px)]");
+    expect(INSTALLED).toContain("[font-size:var(--extension-strip-size,var(--text-sm))]");
+    expect(INSTALLED).toContain("py-[var(--extension-strip-pad-y,9px)]");
+  });
+
+  it("draws the status indicator at the 12px badge size", () => {
+    const IND = readFileSync(join(ROOT, "src", "components", "extensions", "installed-status-indicator.tsx"), "utf8");
+    expect(IND).toContain("[font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)]");
+    expect(IND).not.toMatch(/"[^"]*text-badge-2xs[^"]*"/);
+  });
+
+  it("draws the install side: the eyebrow is 12px sans, the picker is a filled field without an edge", () => {
+    const PANEL = readFileSync(join(ROOT, "packages", "extensions", "src", "screens", "extension-install-scope-panel.tsx"), "utf8");
+    expect(PANEL).toContain("[font-family:var(--extension-eyebrow-font,var(--font-sans))] [font-size:var(--extension-eyebrow-size,var(--text-xs))] [font-weight:var(--extension-eyebrow-weight,var(--font-weight-medium))] [text-transform:var(--extension-eyebrow-case,none)] [letter-spacing:var(--extension-eyebrow-tracking,normal)]");
+    expect(PANEL).toContain('triggerClassName="bg-[var(--extension-picker-ground,color-mix(in_oklab,var(--input)_50%,transparent))] border-[var(--extension-picker-edge,transparent)]"');
+    const COMBO = readFileSync(join(ROOT, "packages", "sdk-ui", "src", "access-combobox.tsx"), "utf8");
+    expect(COMBO).toContain('className={cn("w-full justify-between rounded-control border-line font-normal", triggerClassName)}');
+  });
+
 
   it("the installed card draws the ring and keeps shadow-sm, no border", () => {
     const roots = [...INSTALLED.matchAll(/"(flex flex-col overflow-hidden rounded-card[^"]*)"/g)].map((m) => m[1].split(/\s+/));
     expect(roots.length).toBe(2);
     for (const r of roots) {
-      expect(r).toEqual(expect.arrayContaining(["border-[length:var(--extension-card-border-width,0px)]", "border-line", "ring-[length:var(--extension-card-ring-width,1px)]", "ring-foreground/5", "shadow-sm"]));
+      expect(r).toEqual(expect.arrayContaining(["border-[length:var(--extension-card-border-width,0px)]", "border-line", "ring-[length:var(--extension-card-ring-width,1px)]", "ring-card-ring", "shadow-sm"]));
       expect(r).not.toContain("border");
     }
     expect(INSTALLED).toContain("[line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]");
+  });
+});
+
+describe("the card ring in dark mode", () => {
+  it("is the foreground at 5% in light and 10% in dark, through a mode token", () => {
+    const TOKENS = readFileSync(join(ROOT, "packages", "design", "src", "tokens.css"), "utf8");
+    const THEME = readFileSync(join(ROOT, "packages", "design", "src", "theme.css"), "utf8");
+    expect(TOKENS).toMatch(/:where\(:root\),\s*\[data-mode="light"\] \{\s*--card-ring-alpha: 5%;/);
+    expect(TOKENS).toMatch(/:where\(\.dark\),\s*\[data-mode="dark"\] \{\s*--card-ring-alpha: 10%;/);
+    expect(THEME).toContain("--color-card-ring: color-mix(in oklab, var(--foreground) var(--card-ring-alpha), transparent);");
   });
 });
 
