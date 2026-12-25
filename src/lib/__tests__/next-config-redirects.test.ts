@@ -16,7 +16,9 @@
  *      built at runtime so this file does not trip the route-banned gate)
  *   - /entity/skills*  → /skills* (4 mapped rules, permanent)
  *   - /profile/skills* → /skills* (3 legacy rules, permanent)
- *   - no source or destination spells a connector short name (cinatra#5367)
+ *   - no redirect spells out one connector's address (cinatra#5367). This case
+ *     alone loads the configuration and reads what `redirects()` returns, as
+ *     `next-config-referrer-policy-3712.test.ts` does for `headers()`.
  *
  * Workflow approval notifications cover an emit-time body contract —
  * see `workflow-notifier-body-for.test.ts`. The two files are complementary
@@ -25,13 +27,12 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { PHASE_PRODUCTION_SERVER } from "next/constants";
 
 type Redirect = { source: string; destination: string; permanent: boolean };
 
-const CONFIG_TEXT = readFileSync(resolve(__dirname, "../../../next.config.ts"), "utf-8");
-
 function loadRedirects(): Redirect[] {
-  const text = CONFIG_TEXT;
+  const text = readFileSync(resolve(__dirname, "../../../next.config.ts"), "utf-8");
   // Match every `{ source: "...", destination: "...", permanent: ... }` block
   // inside the redirects array. Conservative regex — does not handle nested
   // object literals or non-string destinations, but the redirect block
@@ -51,19 +52,33 @@ function findRedirect(source: string): Redirect | undefined {
   return REDIRECTS.find((r) => r.source === source);
 }
 
+/**
+ * True when an address spells out one connector: under `/connectors`, a literal
+ * scope segment followed by a literal package segment. A segment that starts a
+ * parameter or a pattern (`:`, `(`, `*`, `{`) is not literal.
+ */
+function namesOneConnector(address: string): boolean {
+  const path = address.replace(/^[a-z]+:\/\/[^/]+/i, "").split(/[?#]/)[0];
+  const [, area, scope = "", name = ""] = path.split("/");
+  return area === "connectors" && [scope, name].every((segment) => /^[^:(*{]/.test(segment));
+}
+
 describe("next.config.ts redirects — behavioral table", () => {
   it("loads at least one redirect (sanity)", () => {
     expect(REDIRECTS.length).toBeGreaterThan(5);
   });
 
-  it("no source or destination spells a connector short name (core names no extension)", () => {
-    // Read off every `source` and `destination` string in the file, so that a
-    // rule with more fields than the plain triples above is read too.
-    const addresses = [...CONFIG_TEXT.matchAll(/\b(?:source|destination):\s*["'`]([^"'`]*)["'`]/g)].map(
-      (m) => m[1],
-    );
-    expect(addresses.length).toBeGreaterThan(5);
-    expect(addresses.filter((address) => /[a-z0-9]-connector(?![a-z0-9-])/.test(address))).toEqual([]);
+  it("no redirect spells out one connector's address (core names no extension)", async () => {
+    // Routes with parameters in those places, and routes outside the area, are fine.
+    for (const address of ["/connectors/:scope/:name/:path*", "/connectors/acme/:name", "/help/add-connector"]) {
+      expect(namesOneConnector(address), address).toBe(false);
+    }
+    expect(namesOneConnector("/connectors/acme/sample-connector/:path*")).toBe(true);
+
+    const config = (await import("../../../next.config")).default(PHASE_PRODUCTION_SERVER);
+    const rules = await config.redirects!();
+    expect(rules.length).toBeGreaterThan(5);
+    expect(rules.flatMap((rule) => [rule.source, rule.destination]).filter(namesOneConnector)).toEqual([]);
   });
 
   describe("legacy admin-route redirects (branch-state-aware)", () => {
