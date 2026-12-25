@@ -782,6 +782,43 @@ describe("fixed engine source and subprocess boundary", () => {
       expect(() => f.reader("boundary", [], GROUP)).not.toThrow(/fixture-token/);
     } finally { f.dispose(); }
   });
+
+  /** The message of a failed engine call whose process ended with these properties. */
+  function failure(kind, properties) {
+    const f = fixture();
+    try {
+      f.state.error = Object.assign(new Error("Command failed: engine"), properties);
+      f.reader(kind, [], GROUP);
+    } catch (error) { return error.message; } finally { f.dispose(); }
+    throw new Error("the engine call did not fail");
+  }
+  const FAILED = kind => `merge-readiness: queue ${kind} engine refused or could not complete`;
+  const BOUNDARY = "verification-boundary: refused: direct/list comment read differs";
+
+  it("shows the engine's own refusal line", () => {
+    expect(failure("boundary", { stderr: `${BOUNDARY}\n` })).toBe(`${FAILED("boundary")}: ${BOUNDARY}`);
+    const finding = "truthful-attribution [queue-approved-head] pull request #7: no approval stands";
+    expect(failure("attribution", { stderr: `::notice::truthful-attribution [gate-suite-audit-stale] old\n::warning::${finding}\n::warning::truthful-attribution [second] x\n` }))
+      .toBe(`${FAILED("attribution")}: ${finding}`);
+    expect(failure("attribution", { stderr: "[truthful-attribution-gate] gate failed: no base\n" }))
+      .toBe(`${FAILED("attribution")}: [truthful-attribution-gate] gate failed: no base`);
+  });
+  it("shows nothing else of the engine's output", () => {
+    const secret = "ghs_" + "a".repeat(36), body = "a comment body verification-boundary: refused: quoted";
+    expect(failure("boundary", { stderr: `${secret}\n${body}\n${BOUNDARY}\n${secret}\n`, stdout: secret })).toBe(`${FAILED("boundary")}: ${BOUNDARY}`);
+    for (const kind of ["boundary", "attribution"]) expect(failure(kind, { stderr: `${secret}\n${body}\n`, stdout: `${BOUNDARY}\n` })).toBe(FAILED(kind));
+    expect(failure("boundary", { stderr: `${BOUNDARY} fixture-token\n` })).toBe(`${FAILED("boundary")}: ${BOUNDARY} ***`);
+  });
+  it("removes control characters from the refusal line and cuts it to 300 characters", () => {
+    expect(failure("boundary", { stderr: "verification-boundary: refused: a\u001b[31mb%0A::error::c\u2028d\u202e\r\n" }))
+      .toBe(`${FAILED("boundary")}: verification-boundary: refused: a[31mb::error::cd`);
+    const long = failure("boundary", { stderr: `${BOUNDARY}${"x".repeat(1000)}\n` });
+    expect(long).toHaveLength(`${FAILED("boundary")}: `.length + 300);
+  });
+  it("names a timeout, and adds nothing when the engine wrote no error output", () => {
+    expect(failure("boundary", { code: "ETIMEDOUT", stderr: `${BOUNDARY}\n` })).toBe(`${FAILED("boundary")} (timeout: no answer within 90 seconds)`);
+    for (const properties of [{}, { stderr: "" }, { stderr: null }]) expect(failure("boundary", properties)).toBe(FAILED("boundary"));
+  });
 });
 
 // The engine pins are read as YAML values, so a quoted and an unquoted SHA are the same pin.

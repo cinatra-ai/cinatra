@@ -286,7 +286,7 @@ export function resolveBaseRef({ eventName, payload }) {
 }
 
 /* Queue authority comes only from the immutable, separately checked-out engine. */
-export const QUEUE_ENGINE_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
+export const QUEUE_ENGINE_PIN = "9340e8f35b2379834002e5a1ed4430874c5c5f69";
 export const QUEUE_ENGINE_DIRECTORY = ".merge-readiness-engine";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -341,6 +341,22 @@ function engineEnvironment(token) {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", PYTHONDONTWRITEBYTECODE: "1" };
 }
 
+// The one kind of stderr line of each engine that is shown: its own refusal. The attribution engine annotates an
+// error finding as a warning (its warnings are notices), and names a crash after its own name.
+const ENGINE_REFUSAL = {
+  attribution: /^(?:::warning::(?=truthful-attribution \[)|(?=\[truthful-attribution-gate\] gate failed:))(.*)$/s,
+  boundary: /^(verification-boundary: refused: .*)$/s,
+};
+
+/** Why an engine call failed: a timeout by name, or the engine's first refusal line. Nothing else of its output is shown. */
+function engineFailure(kind, error, token) {
+  if (error?.code === "ETIMEDOUT") return " (timeout: no answer within 90 seconds)";
+  const lines = typeof error?.stderr === "string" ? error.stderr.split("\n") : [];
+  const line = lines.map(text => ENGINE_REFUSAL[kind].exec(text)?.[1]).find(Boolean);
+  if (line === undefined) return "";
+  return `: ${line.replaceAll(token, "***").replace(/%0[AD]|[\p{Cc}\p{Cf}\u2028\u2029]/giu, "").trim().slice(0, 300)}`;
+}
+
 export function createQueueEngineReader(repoRoot, token, execute = execFileSync) {
   const root = path.resolve(repoRoot), engine = path.join(root, QUEUE_ENGINE_DIRECTORY);
   const options = { cwd: root, env: engineEnvironment(token), encoding: "utf8", timeout: 90_000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] };
@@ -358,7 +374,7 @@ export function createQueueEngineReader(repoRoot, token, execute = execFileSync)
     requireQueue(script !== null, "unknown engine operation");
     let raw;
     try { raw = execute(kind === "attribution" ? process.execPath : "python3", [path.join(engine, "scripts", script), ...args], options); }
-    catch { throw new Error(`merge-readiness: queue ${kind} engine refused or could not complete`); }
+    catch (error) { throw new Error(`merge-readiness: queue ${kind} engine refused or could not complete${engineFailure(kind, error, token)}`); }
     verify();
     requireQueue(git(root, "rev-parse", "HEAD") === groupHead, "checkout changed during engine read");
     try { return JSON.parse(raw); } catch { throw new Error(`merge-readiness: queue ${kind} result is not one JSON document`); }

@@ -29,7 +29,7 @@ import { parse as parseYaml } from "yaml";
 import { QUEUE_ENGINE_DIRECTORY, QUEUE_ENGINE_PIN } from "../merge-readiness.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const EXPECTED_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
+const EXPECTED_PIN = "9340e8f35b2379834002e5a1ed4430874c5c5f69";
 
 const CALLER_PATH = ".github/workflows/truthful-attribution-gate.yml";
 const REVERIFY_PATH = ".github/workflows/attribution-record-reverify.yml";
