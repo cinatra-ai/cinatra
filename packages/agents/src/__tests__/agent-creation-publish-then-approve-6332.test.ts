@@ -291,7 +291,13 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   return answer(res, 200, { ...pkg, "dist-tags": distTags });
 }
 
+// The builds' folders are compared before and after, so this file has a temporary folder of its own: other test files
+// build proposals at the same time.
+const sharedTmp = process.env.TMPDIR;
+let ownTmp = "";
 beforeAll(async () => {
+  ownTmp = await mkdtemp(path.join(tmpdir(), "publish-then-approve-"));
+  process.env.TMPDIR = ownTmp;
   registry.server = createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => registry.server!.listen(0, "127.0.0.1", resolve));
   state.registryUrl = `http://127.0.0.1:${(registry.server.address() as AddressInfo).port}`;
@@ -299,6 +305,9 @@ beforeAll(async () => {
 afterAll(async () => {
   registry.server?.closeAllConnections();
   registry.server?.close();
+  if (sharedTmp === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = sharedTmp;
+  await rm(ownTmp, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -618,6 +627,60 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(decided.code).toBe("proposal_build_failed");
     expect(state.rows.get(row.id as string)!.status).toBe("proposed");
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  describe("a proposal an agent run files (cinatra#6472)", () => {
+    const fileFromRun = (input: Record<string, unknown>) =>
+      handleAgentCreationRequestPropose(call("agent_creation_request_propose", input, { ...author, delegatedRestricted: true }),
+        { publishAtApproval: true }) as Promise<Answer>;
+
+    // red-first-expect: to deeply equal []
+    it("writes nothing to the registry until an administrator approves; the approval publishes and installs it", async () => {
+      const foldersBefore = await proposalFolders();
+      const out = await fileFromRun(proposal("lantern-notes-agent", "0.1.0"));
+
+      expect(registry.puts).toEqual([]);
+      expect(packument("@fixture-ns/lantern-notes-agent")).toBeUndefined();
+      expect(out.structuredContent?.buildError).toBeUndefined();
+      expect(rowOf(out)).toMatchObject({ status: "proposed", publishResult: null });
+      expect(await proposalFolders()).toEqual(foldersBefore);
+
+      const decided = await decide(rowOf(out), "approve", admin);
+      expect(decided.error).toBeUndefined();
+      expect(registry.puts).toEqual(["@fixture-ns/lantern-notes-agent"]);
+      expect(packument("@fixture-ns/lantern-notes-agent")?.["dist-tags"]).toEqual({ proposed: "0.1.0", latest: "0.1.0" });
+      expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
+        expect.objectContaining({ packageName: "@fixture-ns/lantern-notes-agent", version: "0.1.0" }));
+      expect(rowOf(out).status).toBe("published");
+    });
+
+    it("writes nothing for a rejected proposal", async () => {
+      const out = await fileFromRun(proposal("lantern-notes-agent", "0.1.0"));
+      await decide(rowOf(out), "reject", admin);
+      expect(rowOf(out).status).toBe("rejected");
+      expect(registry.puts).toEqual([]);
+    });
+
+    // red-first-pin: still answers every build refusal when it is filed: flow, licence, name, version taken, size
+    it("still answers every build refusal when it is filed: flow, licence, name, version taken, size", async () => {
+      const refusalOf = async (input: Record<string, unknown>) => (await fileFromRun(input)).structuredContent?.buildError?.code;
+      const base = proposal("lantern-notes-agent", "0.1.0");
+      expect(await refusalOf({ ...base, oas: { agentspec_version: "26.1.0", component_type: "Flow", name: "x" } })).toBe("proposal_build_failed");
+      expect(await refusalOf({ ...base, packageJson: { ...(base.packageJson as object), license: "GPL-3.0-only" } })).toBe("proposal_license_refused");
+      installedRows.readInstalledExtensionsByPackageName.mockResolvedValueOnce([]).mockResolvedValueOnce([{ status: "active" }]);
+      expect(await refusalOf(base)).toBe("proposal_name_taken");
+      const limit = proposalBuildLimits.tarballBytes;
+      proposalBuildLimits.tarballBytes = 10;
+      try {
+        expect(await refusalOf(base)).toBe("proposal_build_failed");
+      } finally {
+        proposalBuildLimits.tarballBytes = limit;
+      }
+      expect(registry.puts).toEqual([]);
+      await propose(base, author);
+      expect(await refusalOf(base)).toBe("proposal_version_taken");
+      expect(registry.puts).toEqual(["@fixture-ns/lantern-notes-agent"]);
+    });
   });
 
   it("a registry that refuses the write leaves no record on the row; the member is not shown the registry's answer", async () => {

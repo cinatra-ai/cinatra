@@ -76,6 +76,9 @@ tools that stay refused on an agent run's frame whatever a person decides.
 Such a tool decides for a person, grants access or runs an organization-wide
 job. The list does not decide whether a call writes: the marking (and today's
 recorded list) already holds these calls. The list only refuses more of them.
+One entry is no outward tool: filing an agent proposal writes to the host's own
+review queue (cinatra#6472), so only a flow step on the deterministic passthrough
+files one for a run.
 It is consulted beside the hold function `needsRecordedDecision`, never beside
 a reading of the marking, and its branch refuses the call without asking a
 person. The check does not read it as an item, and a test keeps that shape

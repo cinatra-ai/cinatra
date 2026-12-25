@@ -2016,8 +2016,8 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
-  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
+import { assertFiledAnswerArguments, assertPassthroughStepTool, claimRunCallOnce, consumeRunActionDecision, readBoundRunActionValues,
+  readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit, returnRunCallOnce,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
@@ -2126,10 +2126,12 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * a tool without `bind` is prepared exactly as before.
  * `passthroughStep` (host only, cinatra#3745): the tool's own declaration, when a flow step calls it without a model.
  * The step of the bound flow must itself call this tool (`data.tool`), and the arguments of a "publishing" call are
- * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in. */
+ * the ones the host builds from the released decision (`readReviewedStepArguments`), never the ones that came in.
+ * "model-answer" (cinatra#6472) is the host's own word, never a tool's declaration: the arguments must be what the
+ * flow's model step answered in this run (`assertFiledAnswerArguments`). */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
   options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null;
-    readonly passthroughStep?: PlannedPassthroughStep }): Promise<unknown> {
+    readonly passthroughStep?: PlannedPassthroughStep | "model-answer" }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
   // Capture before the first asynchronous source lookup; the effect and CHECK
@@ -2168,6 +2170,11 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
     assertPassthroughStepTool(policy.source, proof.stepId, toolName);
     if (options.passthroughStep === "publishing") {
       return reviewedPassthroughArguments(frame, frame.runId, frame.orgId, proof, toolName, frozenArguments);
+    }
+    if (options.passthroughStep === "model-answer") {
+      await assertFiledAnswerArguments({ source: policy.source, runId: frame.runId,
+        executionAttemptId: proof.executionAttemptId, stepId: proof.stepId, toolName,
+        sent: frozenArguments });
     }
   }
   if (bound === null) return frozenArguments;
@@ -2540,4 +2547,13 @@ export async function consumePassthroughOutwardCall(toolName: string, args: unkn
     owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
     subject: null, args });
   return consumeOutwardRunAction(checked);
+}
+
+/** cinatra#6472: take the run's one claim for a passthrough call that a run makes once, on the request's own frame.
+ * The answer gives the claim back; it is called only when the call is known to have filed nothing. */
+export async function claimPassthroughCallOnce(toolName: string): Promise<() => Promise<void>> {
+  const { runId, orgId, authority, proof } = checkOutwardRunAction({ frame: mcpRequestContextStorage.getStore(), toolName,
+    owner: { kind: "host", packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION } });
+  const claimId = await claimRunCallOnce({ runId, orgId, authority, proof, toolName });
+  return () => returnRunCallOnce({ runId, orgId, authority, toolName, claimId });
 }

@@ -30,7 +30,7 @@ const REASON = "outward_effect_requires_recorded_decision";
 // An invented tool name outside the rule's name list.
 const DECLARED_TOOL = "example_outward_tool";
 
-// The 13 names of the rule's list, as its census test names them.
+// The 12 names of the rule's list, as its census test names them.
 const LISTED_NAMES = [
   "email_send",
   "gmail_email_send",
@@ -40,7 +40,6 @@ const LISTED_NAMES = [
   "agent_source_publish",
   "artifact_source_publish",
   "skill_source_publish",
-  "agent_creation_request_propose",
   "agent_creation_request_decide",
   "agent_creation_request_retry_publish",
   "agent_run_resume",

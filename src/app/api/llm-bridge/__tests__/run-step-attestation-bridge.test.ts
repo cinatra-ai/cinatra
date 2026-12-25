@@ -68,6 +68,8 @@ const {
   readTrustedStepToolDeclarationMock,
   readTrustedOptionalStepToolLimitMock,
   listAgentRunServedToolNamesMock,
+  openFiledAnswerMock,
+  rememberFiledAnswerMock,
 } = vi.hoisted(() => ({
   runResolvedSkillAwareDeterministicLlmTaskMock: vi.fn<
     (input: Record<string, unknown>) => Promise<{ text: string; artifacts: unknown[] }>
@@ -112,6 +114,8 @@ const {
   readTrustedStepToolDeclarationMock: vi.fn(),
   readTrustedOptionalStepToolLimitMock: vi.fn(),
   listAgentRunServedToolNamesMock: vi.fn(async (_runId: string): Promise<string[]> => []),
+  openFiledAnswerMock: vi.fn(async (_input: Record<string, unknown>): Promise<string | null> => null),
+  rememberFiledAnswerMock: vi.fn(async (_input: Record<string, unknown>): Promise<void> => {}),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -139,6 +143,8 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: (...args: unknown[]) => readCurrentRunStepToolPolicyMock(...args),
   readTrustedStepToolDeclaration: readTrustedStepToolDeclarationMock,
   readTrustedOptionalStepToolLimit: readTrustedOptionalStepToolLimitMock,
+  openFiledAnswer: openFiledAnswerMock,
+  rememberFiledAnswer: rememberFiledAnswerMock,
 }));
 vi.mock("@/lib/agent-run-context-durable", () => ({
   writeDurableRunContextBinding: writeDurableRunContextBindingMock,
@@ -1026,4 +1032,63 @@ afterAll(() => {
   vi.doUnmock("@/lib/mcp-server");
   vi.doUnmock("@cinatra-ai/agents");
   vi.resetModules();
+});
+
+// cinatra#6472: the answer of a proven model step goes to the recorder, which keeps it only for a step that files it.
+describe("the answer of a model step is recorded for the step that files it", () => {
+  const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
+  beforeEach(() => {
+    openFiledAnswerMock.mockReset().mockResolvedValue("invocation-1");
+    rememberFiledAnswerMock.mockReset().mockResolvedValue(undefined);
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockClear();
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: '{"draft":"the text"}', artifacts: [] });
+  });
+
+  // red-first-expect: to be called with arguments
+  it("hands over the run, the proven step, the bound source and the answer, and answers the step unchanged", async () => {
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ draft: "the text" });
+    expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id,
+      executionAttemptId: ATTEMPT, stepId: NODE, invocation: "invocation-1", answer: { draft: "the text" } });
+  });
+
+  // red-first-expect: to be called with arguments
+  it("opens the record before the model is reached", async () => {
+    await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(openFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id, executionAttemptId: ATTEMPT, stepId: NODE });
+    expect(openFiledAnswerMock).toHaveBeenCalledBefore(runResolvedSkillAwareDeterministicLlmTaskMock);
+  });
+
+  // red-first-expect: expected 200 to be 503
+  it("does not ask the model when the record cannot be opened, since an earlier answer may still stand", async () => {
+    openFiledAnswerMock.mockRejectedValue(new Error("the record store is down under test"));
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ code: "filed_answer_unavailable" });
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: records nothing for a step whose answer no step files
+  it("records nothing for a step whose answer no step files", async () => {
+    openFiledAnswerMock.mockResolvedValue(null);
+    expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }))).status).toBe(200);
+    expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: records nothing for a call without a verified source
+  it("records nothing for a call without a verified source", async () => {
+    expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...stepHeaders() }))).status).toBe(200);
+    expect(openFiledAnswerMock).not.toHaveBeenCalled();
+    expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a record that cannot be written does not fail the model step
+  it("a record that cannot be written does not fail the model step", async () => {
+    rememberFiledAnswerMock.mockRejectedValue(new Error("the record store is down under test"));
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ draft: "the text" });
+  });
 });

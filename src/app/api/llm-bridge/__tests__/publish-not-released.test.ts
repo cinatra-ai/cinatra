@@ -195,6 +195,7 @@ vi.mock("../../../../../packages/agents/src/store", () => ({
   // The executing source is the run's own, and its step declares no tool list (cinatra#6042 cases below).
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  openFiledAnswer: async () => null,
   readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
   readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
 }));

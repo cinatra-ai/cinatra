@@ -16,7 +16,6 @@
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/author-run-proposal.test.ts
  */
-// red-first-expect: expected { ok: true
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -119,6 +118,8 @@ describe("cinatra#6322: an author run files its draft as a proposal", () => {
     });
     // The run's owner files it, and never through the administrator's instant grant.
     expect(req.actor).toMatchObject({ userId: "user-1", orgId: "org-1", delegatedRestricted: true });
+    // cinatra#6472: the registry gets the package only with the administrator's approval.
+    expect(h.propose.mock.calls[0]![1]).toEqual({ publishAtApproval: true });
   });
 
   it("accepts the draft as an object and as the whole {draft} envelope", async () => {
@@ -177,6 +178,15 @@ describe("cinatra#6322: an author run files its draft as a proposal", () => {
     h.propose.mockResolvedValue({ error: "authenticated user required" });
     const outcome = await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR });
     expect(outcome).toMatchObject({ ok: false, status: 422, code: "proposal_refused" });
+  });
+
+  // red-first-expect: nothingSaved
+  it("cinatra#6472: names a refusal that saved nothing, and never one beside a filed row", async () => {
+    h.propose.mockResolvedValue({ error: "the limit is reached" });
+    expect(await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR })).toMatchObject({ ok: false, nothingSaved: true });
+    expect(await fileAuthorRunProposal({ run: RUN, draft: "prose", actor: ACTOR })).toMatchObject({ ok: false, nothingSaved: true });
+    h.propose.mockResolvedValue({ structuredContent: { request: { id: "req-9", status: "proposed" }, buildError: {} } });
+    expect(await fileAuthorRunProposal({ run: RUN, draft: draft(), actor: ACTOR })).not.toHaveProperty("nothingSaved");
   });
 
   // cinatra#6400 — the proposal was filed but its package was not built: the run fails with the build's own refusal.

@@ -28,6 +28,9 @@ import {
   rememberAnsweredGateSubmission,
   consumeAnsweredGateSubmission,
   answeredGatePayloadDigest,
+  openModelStepAnswer,
+  rememberModelStepAnswer,
+  readModelStepAnswer,
 } from "../event-log";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6579";
@@ -143,4 +146,96 @@ d("#1987 answered-gate provenance substrate (real Redis)", () => {
       });
     });
   }
+});
+
+// cinatra#6472: the record of what a run's model step answered, on the same store.
+d("model step answer record (real Redis)", () => {
+  const A = "a".repeat(64);
+  const B = "b".repeat(64);
+  const keyOf = (run: string) => `cinatra:wayflow:model-step-answer:${JSON.stringify([run, "attempt-1", "author"])}`;
+
+  /** One invocation of the step: it opens the record, then the model answers, then the answer is recorded. */
+  const open = (run: string, attempt = "attempt-1") => openModelStepAnswer(run, attempt, "author");
+  const fill = (run: string, invocation: string, draft: string, attempt = "attempt-1") =>
+    rememberModelStepAnswer(run, attempt, "author", invocation, { draft });
+  const read = async (run: string, attempt = "attempt-1") => (await readModelStepAnswer(run, attempt, "author"))?.get("draft") ?? null;
+
+  it("reads back the digests of exactly that run, attempt and step, and a later answer replaces an earlier one", async () => {
+    if (!reachable) return;
+    const [run, other] = [`run_${randomUUID()}`, `run_${randomUUID()}`];
+    expect(await fill(run, await open(run), A)).toBe(true);
+    expect([...(await readModelStepAnswer(run, "attempt-1", "author"))!]).toEqual([["draft", A]]);
+    expect(await readModelStepAnswer(run, "attempt-1", "other")).toBeNull();
+    expect(await readModelStepAnswer(other, "attempt-1", "author")).toBeNull();
+    expect(await fill(run, await open(run), B)).toBe(true);
+    expect(await read(run)).toBe(B);
+    expect(await redis.ttl(keyOf(run))).toBeGreaterThan(0);
+  });
+
+  // Every order of two invocations of one step in one attempt. A write that fails is one that never arrives.
+  type Step = "openA" | "fillA" | "openB" | "fillB";
+  it.each<[string, Step[], string | null]>([
+    ["the second one's answer could not be recorded", ["openA", "fillA", "openB"], null],
+    ["the second one was answered", ["openA", "fillA", "openB", "fillB"], B],
+    ["the first one's answer could not be recorded", ["openA", "openB", "fillB"], B],
+    ["the first one's answer arrives after the second one opened", ["openA", "openB", "fillA"], null],
+    ["the first one's answer arrives between", ["openA", "openB", "fillA", "fillB"], B],
+    ["the first one's answer arrives last", ["openA", "openB", "fillB", "fillA"], B],
+    ["neither answer could be recorded", ["openA", "openB"], null],
+  ])("of two answers in one attempt only the later invocation's counts: %s", async (_label, steps, expected) => {
+    if (!reachable) return;
+    const run = `run_${randomUUID()}`;
+    const opened: Record<string, string> = {};
+    for (const step of steps) {
+      const who = step.slice(-1);
+      if (step.startsWith("open")) opened[who] = await open(run);
+      else await fill(run, opened[who]!, who === "A" ? A : B);
+    }
+    expect(await read(run)).toBe(expected);
+  });
+
+  it("two invocations at once leave an answer that its own invocation recorded", async () => {
+    if (!reachable) return;
+    for (let i = 0; i < 50; i += 1) {
+      const run = `run_${randomUUID()}`;
+      const filled = await Promise.all([A, B].map(async (draft) => fill(run, await open(run), draft)));
+      expect(filled.filter(Boolean).length).toBeGreaterThanOrEqual(1);
+      const left = [A, B].filter((_, i) => filled[i]);
+      expect(left).toContain(await read(run));
+    }
+  });
+
+  it("a record that is gone or was filled is not filled again", async () => {
+    if (!reachable) return;
+    const run = `run_${randomUUID()}`;
+    const invocation = await open(run);
+    await fill(run, invocation, A);
+    expect(await fill(run, invocation, B)).toBe(false);
+    await redis.del(keyOf(run));
+    expect(await fill(run, invocation, B)).toBe(false);
+    expect(await read(run)).toBeNull();
+  });
+
+  it("never answers a restarted attempt with what an earlier attempt recorded, nor the reverse", async () => {
+    if (!reachable) return;
+    const run = `run_${randomUUID()}`;
+    const first = await open(run);
+    await fill(run, first, A);
+    // The new attempt's own answer was not recorded: there is none.
+    expect(await read(run, "attempt-2")).toBeNull();
+    const second = await open(run, "attempt-2");
+    await fill(run, second, B, "attempt-2");
+    // A late invocation of the earlier attempt does not replace the new one's.
+    await fill(run, await open(run), A);
+    expect(await read(run, "attempt-2")).toBe(B);
+  });
+
+  it("reads a malformed record as none", async () => {
+    if (!reachable) return;
+    const run = `run_${randomUUID()}`;
+    for (const raw of ["not json", "null", JSON.stringify({ draft: "text" }), JSON.stringify({ draft: 1 })]) {
+      await redis.set(keyOf(run), raw, "EX", 60);
+      expect(await readModelStepAnswer(run, "attempt-1", "author"), raw).toBeNull();
+    }
+  });
 });

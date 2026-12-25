@@ -32,6 +32,8 @@ const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
   passthrough_step_argument_unreadable: "The flow writes an argument of this call in a form the host cannot compare with what the person released.",
   passthrough_step_argument_not_released: "An argument of this call is not what the person released.",
   passthrough_step_argument_not_shown: "An argument of this call was not shown to the person who released it.",
+  passthrough_step_argument_not_answered: "An argument of this call is not what the agent's model step answered in this run.",
+  run_call_already_made: "This run already made this call. Start a new run to make it again.",
   passthrough_step_not_authorized: "The person this run works for may not call this tool here.",
   action_executed_source_missing_or_stale: "The run has stopped, or it no longer runs the flow this step belongs to.",
   action_run_source_stale: "The run has stopped, or it no longer runs the flow this step belongs to.",

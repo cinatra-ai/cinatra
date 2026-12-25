@@ -85,7 +85,6 @@ const CORE_MEMBERS = [
   "artifact_source_publish",
   "skill_source_publish",
   // Publishing: an agent package through a creation request.
-  "agent_creation_request_propose",
   "agent_creation_request_decide",
   "agent_creation_request_retry_publish",
   // An answer to a person's pending gate in a run.
@@ -118,6 +117,8 @@ const KEPT_OUTSIDE_THE_SET = [
   "drupal_node_publish",
   "wordpress_site_tool_call",
   "dashboards_publish",
+  // Filed in the host's own review queue; no run frame is served it (proposal-not-served-on-run-frame-6472.test.ts).
+  "agent_creation_request_propose",
 ] as const;
 
 const runMemberCtx = () => ({ orgId: "org-1", userId: "user-1", runId: "run-1" });
