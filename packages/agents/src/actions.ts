@@ -65,7 +65,6 @@ import {
   readAgentTemplateByPackageName,
   readAgentRunById,
   readRunCoOwners,
-  readAgentVersionsByTemplate,
   readAgentVersionById,
   createAgentTemplate,
   createAgentVersion,
@@ -93,33 +92,21 @@ import type { AgentRunEnqueueOptions } from "@/lib/agent-run-enqueue";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { compileWorkflow } from "./compiler";
 import { collectAllPrimitiveHandlers } from "@/lib/primitive-handlers";
-import { publishAgentPackage } from "./verdaccio/client";
 import { installAgentPackageWithDependencies } from "./install-package-with-dependencies";
-// cinatra#2616 — the identity claim guarding the package-name-keyed origin write.
-import { claimOfAuthorizedTemplate } from "./agent-template-identity";
-// Agent package-name validation is scope-agnostic.
-import { derivePublishMetadataFromSnapshot } from "./verdaccio/publish-metadata";
-// Explicit DI shape for publish/install paths.
+// Explicit DI shape for install paths.
 // InstanceNamespaceNotConfiguredError is the typed signal the loader throws when
-// the instance has no vendor-name set; publishToRegistry catches it and
-// returns a structured failure.
+// the instance has no vendor-name set.
 import {
   FIRST_PARTY_PACKAGE_SCOPE,
   InstanceNamespaceNotConfiguredError,
   vendorScopeOfPackage,
 } from "@cinatra-ai/registries";
-import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
 import type { VerdaccioConfig } from "@cinatra-ai/registries";
-// Gated-loader helpers for publish + install destination routing.
-// Every publish path calls resolvePublishDestination(destination) after auth gate.
+// Gated-loader helper for install routing.
 // Every install path calls resolveInstallEnvironment(extensionId) and injects args.
 import {
-  resolvePublishDestination,
   resolveInstallEnvironment,
 } from "@cinatra-ai/extensions/destination-resolver";
-import {
-  updateAgentTemplateOrigin,
-} from "./store";
 
 // Accept any valid scoped npm name. Agents share package scopes with platform
 // packages and use their own package.json names as canonical identifiers, so
@@ -451,168 +438,8 @@ export async function updateAgentType(
 // depended entirely on planned_actions and review_tasks tables, and the
 // email-outreach HITL flow that called them is retired.
 
-// publishToRegistry — Verdaccio-backed server action.
-//
-// Publish guard with explicit DI:
-//   1. Caller may pass `input.config: VerdaccioConfig` to bypass the loader
-//      entirely.
-//   2. Otherwise, the resolver keeps registry routing behind the auth gate.
-//   3. If the loader throws `InstanceNamespaceNotConfiguredError`, the action
-//      returns a discriminated failure rather than re-throwing — the publish
-//      UI consumes this via the structured shape and disables the button.
-//   4. All other errors are rethrown unchanged.
-
-export type PublishToRegistryFailure = {
-  ok: false;
-  code: "INSTANCE_NAMESPACE_NOT_CONFIGURED";
-  message: string;
-};
-
-export type PublishToRegistrySuccess = { ok: true };
-export type PublishToRegistryResult = PublishToRegistrySuccess | PublishToRegistryFailure;
-
 const INSTANCE_NAMESPACE_FAILURE_MESSAGE =
   "Instance vendor name is not configured. Visit /setup/name to provision a registry identity before publishing.";
-
-export async function publishToRegistry(input: {
-  templateId: string;
-  semver: string;
-  title: string;
-  description?: string;
-  changelog?: string;
-  /**
-   * Publish destination.
-   * Defaults to "private" and routes through resolvePublishDestination after
-   * the auth gate.
-   */
-  destination?: "private" | "public";
-  /**
-   * Explicit DI bypass. When provided, the action skips the gated loader
-   * entirely. Tests rely on this to assert that the loader is NOT invoked when
-   * an explicit config is threaded through. Takes precedence over `destination`.
-   */
-  config?: VerdaccioConfig;
-}): Promise<PublishToRegistryResult> {
-  "use server";
-
-  // Auth FIRST, then config. This prevents anonymous callers from exercising
-  // the token-decryption path and from using loader errors as an identity
-  // oracle. Only authorized callers reach the loader.
-  const session = await requireAuthSession();
-  const userId = session.user.id;
-  const isAdmin = isPlatformAdmin(session);
-  const orgId = getActiveOrganizationId(session);
-  if (!orgId) throw new Error("No active organization — cannot publish to registry");
-
-  const template = await readAgentTemplateById(input.templateId);
-  if (!template) throw new Error("Agent template not found");
-
-  // Permission check — creator or admin
-  if (template.creatorId !== userId && !isAdmin) {
-    throw new Error("Not authorized to publish");
-  }
-
-  // Resolve destination via gated loader.
-  // Auth gate ran above. Explicit DI config takes precedence.
-  // resolvePublishDestination routes to the correct registry based on destination.
-  // InstanceNamespaceNotConfiguredError is caught and translated to structured failure.
-  const destination = input.destination ?? "private";
-  // Dev-mode publish-scope override. Hard-ignored in prod by
-  // readEffectivePublishScopeOverride. When set, the publish and origin-row
-  // write both use resolvedConfig.packageScope as the single source of truth.
-  const scopeOverride = readEffectivePublishScopeOverride();
-  let resolvedConfig: VerdaccioConfig;
-  try {
-    if (input.config) {
-      resolvedConfig = input.config;
-    } else {
-      resolvedConfig = await resolvePublishDestination(destination, {
-        vendorScopeOverride: scopeOverride,
-      });
-    }
-  } catch (e) {
-    if (e instanceof InstanceNamespaceNotConfiguredError) {
-      return {
-        ok: false,
-        code: "INSTANCE_NAMESPACE_NOT_CONFIGURED",
-        message: INSTANCE_NAMESPACE_FAILURE_MESSAGE,
-      };
-    }
-    throw e;
-  }
-
-  const versions = await readAgentVersionsByTemplate(input.templateId);
-  if (!versions.length) {
-    throw new Error("No version snapshot found — save the agent before publishing");
-  }
-
-  const version = versions[0]; // latest version (ordered by createdAt DESC)
-  const publishMetadata = derivePublishMetadataFromSnapshot(version.snapshot);
-
-  // Defense-in-depth: a deeper InstanceNamespaceNotConfiguredError can still surface
-  // from inside publishAgentPackage (e.g. from a future internal helper that
-  // re-loads). Convert any such throw into the same structured failure so the
-  // UI receives a single shape.
-  let publishResult: Awaited<ReturnType<typeof publishAgentPackage>> | null = null;
-  try {
-    publishResult = await publishAgentPackage(
-      {
-        template,
-        version,
-        semver: input.semver,
-        title: input.title,
-        description: input.description ?? template.description ?? undefined,
-        changelog: input.changelog ?? undefined,
-        riskLevel: publishMetadata.riskLevel,
-        toolAccess: publishMetadata.toolAccess,
-        hasApprovalGates: publishMetadata.hasApprovalGates,
-      },
-      resolvedConfig,
-    );
-  } catch (e) {
-    if (e instanceof InstanceNamespaceNotConfiguredError) {
-      return {
-        ok: false,
-        code: "INSTANCE_NAMESPACE_NOT_CONFIGURED",
-        message: INSTANCE_NAMESPACE_FAILURE_MESSAGE,
-      };
-    }
-    throw e;
-  }
-
-  // Persist origin coordinates after successful publish.
-  // Tokens MUST NOT appear in origin; only opaque destinationId is written.
-  //
-  // Single source of truth: read the resolved scope from
-  // resolvedConfig.packageScope, which already reflects the dev-mode override
-  // if one is in play.
-  //
-  // Key the row update by template.packageName (stable identifier) while
-  // recording origin.packageName = publishResult.packageName so the origin
-  // reflects where the artifact actually lives.
-  const scope = resolvedConfig.packageScope;
-  const packageName = template.packageName;
-  if (packageName && publishResult?.packageName) {
-    try {
-      await updateAgentTemplateOrigin(packageName, {
-        packageName: publishResult.packageName,
-        version: input.semver,
-        destinationId: destination === "private" ? (resolvedConfig as { destinationId?: string }).destinationId ?? null : null,
-        scope,
-        visibility: destination,
-        registryUrl: resolvedConfig.registryUrl,
-        // cinatra#2616 — the claim of the row this action already resolved and
-        // authorized. package_name is globally unique, so it pins the write to
-        // that identity and refuses if the identity moved to another org.
-      }, claimOfAuthorizedTemplate(template, orgId));
-    } catch (originErr) {
-      // Non-fatal — publish already succeeded; log and continue.
-      console.warn("[publishToRegistry] Origin persistence failed:", originErr);
-    }
-  }
-
-  redirect("/configuration/extensions");
-}
 
 // ---------------------------------------------------------------------------
 // installRegistryPackageAtScope + product-specific authorization helpers +
