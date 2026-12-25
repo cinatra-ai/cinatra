@@ -1,33 +1,34 @@
 {
-  "$comment": "cinatra#4150 PR 4 (A3): ONE fixture both sides read. docker/wayflow/tests (the loader inserts a gate in front of each node declared metadata.cinatra.publishes: true) and packages/agents/src/__tests__/publish-gate-parity.test.ts (the host compiler's publishingSteps) both assert their ids equal publishingSteps below, gate ids = gatePrefix + step. The first two flows were copied by hand from the two publish packs at their lock pins (WordPress ed523da6; LinkedIn at its lock pin): the node ids, the control edges and the data edges into the publishing step, with the flag the packs declare (each pack declares it itself at its pin; the WordPress pack parks on the host's review of the pinned revision, gather_review_target then review_post, before anything is read for publishing, and the read step takes the revision the review approved from the review step's answer; the LinkedIn pack parks on the host's review the same way, gather_review_target then post_review_gate, then checks the review's answer in flow steps, review_answer_wrap then review_answer_check, and only the approved branch of review_answer_branch reads the approved revision, read_post_text, while each refusal ends the run in a message node); every value is a string. The third has a publishing step first after start and a second one.",
+  "$comment": "cinatra#4150 PR 4 (A3): ONE fixture both sides read. docker/wayflow/tests (the loader inserts a gate in front of each node declared metadata.cinatra.publishes: true) and packages/agents/src/__tests__/publish-gate-parity.test.ts (the host compiler's publishingSteps) both assert their ids equal publishingSteps below, gate ids = gatePrefix + step. Every flow is made up and says so in its own metadata; none copies a flow of an extension, whose own repository checks what it declares. The first publishes a notice in one step on a straight path and then records the link; the second publishes an event behind a branch, with values from three steps; the third has a publishing step first after start and a second one. No flow has a step that waits for a person, so the only stop is the gate the loader inserts. Every value is a string.",
   "gatePrefix": "cinatra_publish_gate__",
   "flows": [
     {
-      "name": "wordpress-publish-shape",
+      "name": "one-publishing-step",
       "publishingSteps": [
         "publish"
       ],
       "flow": {
         "agentspec_version": "26.1.0",
         "component_type": "Flow",
-        "id": "wordpress-publish-shape",
-        "name": "wordpress-publish-shape",
+        "id": "one-publishing-step",
+        "name": "one-publishing-step",
         "metadata": {
+          "madeUpFlow": true,
           "cinatra": {
             "type": "flow"
           }
         },
         "inputs": [
           {
-            "title": "postArtifactId",
+            "title": "noticeId",
             "type": "string"
           },
           {
-            "title": "postRepresentationRevisionId",
+            "title": "boardId",
             "type": "string"
           },
           {
-            "title": "instanceId",
+            "title": "pinned",
             "type": "string"
           },
           {
@@ -44,19 +45,13 @@
             "$component_ref": "start"
           },
           {
-            "$component_ref": "gather_review_target"
-          },
-          {
-            "$component_ref": "review_post"
-          },
-          {
-            "$component_ref": "read_post_text"
+            "$component_ref": "read_notice"
           },
           {
             "$component_ref": "publish"
           },
           {
-            "$component_ref": "write_address"
+            "$component_ref": "record_link"
           },
           {
             "$component_ref": "end"
@@ -65,39 +60,19 @@
         "control_flow_connections": [
           {
             "component_type": "ControlFlowEdge",
-            "name": "start_to_gather_review_target",
+            "name": "start_to_read_notice",
             "from_node": {
               "$component_ref": "start"
             },
             "to_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_notice"
             }
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "gather_review_target_to_review_post",
+            "name": "read_notice_to_publish",
             "from_node": {
-              "$component_ref": "gather_review_target"
-            },
-            "to_node": {
-              "$component_ref": "review_post"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_post_to_read_post_text",
-            "from_node": {
-              "$component_ref": "review_post"
-            },
-            "to_node": {
-              "$component_ref": "read_post_text"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "read_post_text_to_publish",
-            "from_node": {
-              "$component_ref": "read_post_text"
+              "$component_ref": "read_notice"
             },
             "to_node": {
               "$component_ref": "publish"
@@ -105,19 +80,19 @@
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "publish_to_write_address",
+            "name": "publish_to_record_link",
             "from_node": {
               "$component_ref": "publish"
             },
             "to_node": {
-              "$component_ref": "write_address"
+              "$component_ref": "record_link"
             }
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "write_address_to_end",
+            "name": "record_link_to_end",
             "from_node": {
-              "$component_ref": "write_address"
+              "$component_ref": "record_link"
             },
             "to_node": {
               "$component_ref": "end"
@@ -127,183 +102,135 @@
         "data_flow_connections": [
           {
             "component_type": "DataFlowEdge",
-            "name": "start_postArtifactId_to_gather_review_target_postArtifactId",
+            "name": "start_noticeId_to_read_notice_noticeId",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "postArtifactId",
+            "source_output": "noticeId",
             "destination_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_notice"
             },
-            "destination_input": "postArtifactId"
+            "destination_input": "noticeId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_postRepresentationRevisionId_to_gather_review_target_postRepresentationRevisionId",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "postRepresentationRevisionId",
-            "destination_node": {
-              "$component_ref": "gather_review_target"
-            },
-            "destination_input": "postRepresentationRevisionId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_gather_review_target_cinatra_run_id",
+            "name": "start_cinatra_run_id_to_read_notice_cinatra_run_id",
             "source_node": {
               "$component_ref": "start"
             },
             "source_output": "cinatra_run_id",
             "destination_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_notice"
             },
             "destination_input": "cinatra_run_id"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "gather_review_target_reviewTargets_to_review_post_reviewTargets",
-            "source_node": {
-              "$component_ref": "gather_review_target"
-            },
-            "source_output": "reviewTargets",
-            "destination_node": {
-              "$component_ref": "review_post"
-            },
-            "destination_input": "reviewTargets"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_postArtifactId_to_read_post_text_postArtifactId",
+            "name": "start_noticeId_to_publish_noticeId",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "postArtifactId",
+            "source_output": "noticeId",
             "destination_node": {
-              "$component_ref": "read_post_text"
+              "$component_ref": "publish"
             },
-            "destination_input": "postArtifactId"
+            "destination_input": "noticeId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "review_post_reviewDecision_to_read_post_text_reviewDecision",
+            "name": "start_boardId_to_publish_boardId",
             "source_node": {
-              "$component_ref": "review_post"
+              "$component_ref": "start"
             },
-            "source_output": "reviewDecision",
+            "source_output": "boardId",
             "destination_node": {
-              "$component_ref": "read_post_text"
+              "$component_ref": "publish"
             },
-            "destination_input": "reviewDecision"
+            "destination_input": "boardId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_read_post_text_cinatra_run_id",
+            "name": "start_pinned_to_publish_pinned",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "pinned",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "pinned"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_notice_headline_to_publish_headline",
+            "source_node": {
+              "$component_ref": "read_notice"
+            },
+            "source_output": "headline",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "headline"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_notice_body_to_publish_body",
+            "source_node": {
+              "$component_ref": "read_notice"
+            },
+            "source_output": "body",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "body"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_notice_language_to_publish_language",
+            "source_node": {
+              "$component_ref": "read_notice"
+            },
+            "source_output": "language",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "language"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_noticeId_to_record_link_noticeId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "noticeId",
+            "destination_node": {
+              "$component_ref": "record_link"
+            },
+            "destination_input": "noticeId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "publish_noticeLink_to_record_link_noticeLink",
+            "source_node": {
+              "$component_ref": "publish"
+            },
+            "source_output": "noticeLink",
+            "destination_node": {
+              "$component_ref": "record_link"
+            },
+            "destination_input": "noticeLink"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_cinatra_run_id_to_record_link_cinatra_run_id",
             "source_node": {
               "$component_ref": "start"
             },
             "source_output": "cinatra_run_id",
             "destination_node": {
-              "$component_ref": "read_post_text"
+              "$component_ref": "record_link"
             },
             "destination_input": "cinatra_run_id"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_artifactId_to_publish_postArtifactId",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "artifactId",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "postArtifactId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_representationRevisionId_to_publish_postRepresentationRevisionId",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "representationRevisionId",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "postRepresentationRevisionId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_instanceId_to_publish_instanceId",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "instanceId",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "instanceId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_text_to_publish_postText",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "text",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "postText"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_truncated_to_publish_truncated",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "truncated",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "truncated"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_artifactId_to_write_address_postArtifactId",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "artifactId",
-            "destination_node": {
-              "$component_ref": "write_address"
-            },
-            "destination_input": "postArtifactId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_write_address_cinatra_run_id",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "cinatra_run_id",
-            "destination_node": {
-              "$component_ref": "write_address"
-            },
-            "destination_input": "cinatra_run_id"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "publish_addressPatch_to_write_address_addressPatch",
-            "source_node": {
-              "$component_ref": "publish"
-            },
-            "source_output": "addressPatch",
-            "destination_node": {
-              "$component_ref": "write_address"
-            },
-            "destination_input": "addressPatch"
           }
         ],
         "$referenced_components": {
@@ -313,15 +240,15 @@
             "name": "start",
             "inputs": [
               {
-                "title": "postArtifactId",
+                "title": "noticeId",
                 "type": "string"
               },
               {
-                "title": "postRepresentationRevisionId",
+                "title": "boardId",
                 "type": "string"
               },
               {
-                "title": "instanceId",
+                "title": "pinned",
                 "type": "string"
               },
               {
@@ -336,26 +263,21 @@
               }
             }
           },
-          "gather_review_target": {
+          "read_notice": {
             "component_type": "ApiNode",
-            "id": "gather_review_target",
-            "name": "gather_review_target",
-            "url": "https://example.invalid/gather_review_target",
+            "id": "read_notice",
+            "name": "read_notice",
+            "url": "https://example.invalid/read_notice",
             "http_method": "POST",
             "data": {
               "input": {
-                "artifactId": "{{ postArtifactId }}",
-                "reviewTargets": "[{\"artifactId\": \"{{ postArtifactId }}\", \"representationRevisionId\": \"{{ postRepresentationRevisionId }}\"}]",
+                "noticeId": "{{ noticeId }}",
                 "cinatra_run_id": "{{ cinatra_run_id }}"
               }
             },
             "inputs": [
               {
-                "title": "postArtifactId",
-                "type": "string"
-              },
-              {
-                "title": "postRepresentationRevisionId",
+                "title": "noticeId",
                 "type": "string"
               },
               {
@@ -365,85 +287,15 @@
             ],
             "outputs": [
               {
-                "title": "reviewTargets",
-                "type": "string"
-              }
-            ],
-            "metadata": {
-              "cinatra": {
-                "riskClass": "read_only",
-                "requiresApproval": false
-              }
-            }
-          },
-          "review_post": {
-            "component_type": "InputMessageNode",
-            "id": "review_post",
-            "name": "review_post",
-            "inputs": [
-              {
-                "title": "reviewTargets",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "reviewDecision",
-                "type": "string"
-              }
-            ],
-            "metadata": {
-              "cinatra": {
-                "riskClass": "read_only",
-                "requiresApproval": true,
-                "artifactReview": {
-                  "targetsInput": "reviewTargets"
-                }
-              }
-            }
-          },
-          "read_post_text": {
-            "component_type": "ApiNode",
-            "id": "read_post_text",
-            "name": "read_post_text",
-            "url": "https://example.invalid/read_post_text",
-            "http_method": "POST",
-            "data": {
-              "input": {
-                "reviewDecision": "{{ reviewDecision }}",
-                "postArtifactId": "{{ postArtifactId }}",
-                "cinatra_run_id": "{{ cinatra_run_id }}"
-              }
-            },
-            "inputs": [
-              {
-                "title": "reviewDecision",
+                "title": "headline",
                 "type": "string"
               },
               {
-                "title": "postArtifactId",
+                "title": "body",
                 "type": "string"
               },
               {
-                "title": "cinatra_run_id",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "artifactId",
-                "type": "string"
-              },
-              {
-                "title": "representationRevisionId",
-                "type": "string"
-              },
-              {
-                "title": "text",
-                "type": "string"
-              },
-              {
-                "title": "truncated",
+                "title": "language",
                 "type": "string"
               }
             ],
@@ -462,42 +314,43 @@
             "http_method": "POST",
             "data": {
               "input": {
-                "postArtifactId": "{{ postArtifactId }}",
-                "postRepresentationRevisionId": "{{ postRepresentationRevisionId }}",
-                "instanceId": "{{ instanceId }}",
-                "postText": "{{ postText }}",
-                "truncated": "{{ truncated }}"
+                "noticeId": "{{ noticeId }}",
+                "boardId": "{{ boardId }}",
+                "pinned": "{{ pinned }}",
+                "headline": "{{ headline }}",
+                "body": "{{ body }}",
+                "language": "{{ language }}"
               }
             },
             "inputs": [
               {
-                "title": "postArtifactId",
+                "title": "noticeId",
                 "type": "string"
               },
               {
-                "title": "postRepresentationRevisionId",
+                "title": "boardId",
                 "type": "string"
               },
               {
-                "title": "instanceId",
+                "title": "pinned",
                 "type": "string"
               },
               {
-                "title": "postText",
+                "title": "headline",
                 "type": "string"
               },
               {
-                "title": "truncated",
+                "title": "body",
+                "type": "string"
+              },
+              {
+                "title": "language",
                 "type": "string"
               }
             ],
             "outputs": [
               {
-                "title": "addressPatch",
-                "type": "string"
-              },
-              {
-                "title": "publishedUrl",
+                "title": "noticeLink",
                 "type": "string"
               }
             ],
@@ -509,26 +362,26 @@
               }
             }
           },
-          "write_address": {
+          "record_link": {
             "component_type": "ApiNode",
-            "id": "write_address",
-            "name": "write_address",
-            "url": "https://example.invalid/write_address",
+            "id": "record_link",
+            "name": "record_link",
+            "url": "https://example.invalid/record_link",
             "http_method": "POST",
             "data": {
               "input": {
-                "postArtifactId": "{{ postArtifactId }}",
-                "addressPatch": "{{ addressPatch }}",
+                "noticeId": "{{ noticeId }}",
+                "noticeLink": "{{ noticeLink }}",
                 "cinatra_run_id": "{{ cinatra_run_id }}"
               }
             },
             "inputs": [
               {
-                "title": "postArtifactId",
+                "title": "noticeId",
                 "type": "string"
               },
               {
-                "title": "addressPatch",
+                "title": "noticeLink",
                 "type": "string"
               },
               {
@@ -560,51 +413,32 @@
       }
     },
     {
-      "name": "linkedin-publish-shape",
+      "name": "publishing-step-behind-a-branch",
       "publishingSteps": [
         "publish"
       ],
       "flow": {
         "agentspec_version": "26.1.0",
         "component_type": "Flow",
-        "id": "linkedin-publish-shape",
-        "name": "linkedin-publish-shape",
+        "id": "publishing-step-behind-a-branch",
+        "name": "publishing-step-behind-a-branch",
         "metadata": {
+          "madeUpFlow": true,
           "cinatra": {
             "type": "flow"
           }
         },
         "inputs": [
           {
-            "title": "linkedinArtifactId",
+            "title": "eventId",
             "type": "string"
           },
           {
-            "title": "linkedinRepresentationRevisionId",
+            "title": "calendarId",
             "type": "string"
           },
           {
-            "title": "linkedinAccountId",
-            "type": "string"
-          },
-          {
-            "title": "linkedinAccountName",
-            "type": "string"
-          },
-          {
-            "title": "destinationType",
-            "type": "string"
-          },
-          {
-            "title": "destinationId",
-            "type": "string"
-          },
-          {
-            "title": "destinationName",
-            "type": "string"
-          },
-          {
-            "title": "blogPostUrl",
+            "title": "audience",
             "type": "string"
           },
           {
@@ -621,43 +455,19 @@
             "$component_ref": "start"
           },
           {
-            "$component_ref": "gather_review_target"
+            "$component_ref": "read_event"
           },
           {
-            "$component_ref": "post_review_gate"
+            "$component_ref": "check_state"
           },
           {
-            "$component_ref": "read_post_record"
+            "$component_ref": "event_not_ready"
           },
           {
-            "$component_ref": "review_answer_wrap"
-          },
-          {
-            "$component_ref": "review_answer_check"
-          },
-          {
-            "$component_ref": "review_answer_branch"
-          },
-          {
-            "$component_ref": "review_not_approved"
-          },
-          {
-            "$component_ref": "review_approved_other_artifact"
-          },
-          {
-            "$component_ref": "post_under_review_missing"
-          },
-          {
-            "$component_ref": "review_names_no_revision"
-          },
-          {
-            "$component_ref": "read_post_text"
+            "$component_ref": "read_place"
           },
           {
             "$component_ref": "publish"
-          },
-          {
-            "$component_ref": "write_address"
           },
           {
             "$component_ref": "end"
@@ -666,124 +476,51 @@
         "control_flow_connections": [
           {
             "component_type": "ControlFlowEdge",
-            "name": "start_to_gather_review_target",
+            "name": "start_to_read_event",
             "from_node": {
               "$component_ref": "start"
             },
             "to_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_event"
             }
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "gather_review_target_to_post_review_gate",
+            "name": "read_event_to_check_state",
             "from_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_event"
             },
             "to_node": {
-              "$component_ref": "post_review_gate"
+              "$component_ref": "check_state"
             }
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "post_review_gate_to_read_post_record",
+            "name": "check_state_ready_to_read_place",
             "from_node": {
-              "$component_ref": "post_review_gate"
+              "$component_ref": "check_state"
             },
+            "from_branch": "ready",
             "to_node": {
-              "$component_ref": "read_post_record"
+              "$component_ref": "read_place"
             }
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "read_post_record_to_review_answer_wrap",
+            "name": "check_state_default_to_event_not_ready",
             "from_node": {
-              "$component_ref": "read_post_record"
-            },
-            "to_node": {
-              "$component_ref": "review_answer_wrap"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_wrap_to_review_answer_check",
-            "from_node": {
-              "$component_ref": "review_answer_wrap"
-            },
-            "to_node": {
-              "$component_ref": "review_answer_check"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_check_to_review_answer_branch",
-            "from_node": {
-              "$component_ref": "review_answer_check"
-            },
-            "to_node": {
-              "$component_ref": "review_answer_branch"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_branch_approved_to_read_post_text",
-            "from_node": {
-              "$component_ref": "review_answer_branch"
-            },
-            "from_branch": "approved",
-            "to_node": {
-              "$component_ref": "read_post_text"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_branch_not-approved_to_review_not_approved",
-            "from_node": {
-              "$component_ref": "review_answer_branch"
-            },
-            "from_branch": "not-approved",
-            "to_node": {
-              "$component_ref": "review_not_approved"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_branch_other-artifact_to_review_approved_other_artifact",
-            "from_node": {
-              "$component_ref": "review_answer_branch"
-            },
-            "from_branch": "other-artifact",
-            "to_node": {
-              "$component_ref": "review_approved_other_artifact"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_branch_no-artifact_to_post_under_review_missing",
-            "from_node": {
-              "$component_ref": "review_answer_branch"
-            },
-            "from_branch": "no-artifact",
-            "to_node": {
-              "$component_ref": "post_under_review_missing"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_answer_branch_default_to_review_names_no_revision",
-            "from_node": {
-              "$component_ref": "review_answer_branch"
+              "$component_ref": "check_state"
             },
             "from_branch": "default",
             "to_node": {
-              "$component_ref": "review_names_no_revision"
+              "$component_ref": "event_not_ready"
             }
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "review_not_approved_to_end",
+            "name": "event_not_ready_to_end",
             "from_node": {
-              "$component_ref": "review_not_approved"
+              "$component_ref": "event_not_ready"
             },
             "to_node": {
               "$component_ref": "end"
@@ -791,39 +528,9 @@
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "review_approved_other_artifact_to_end",
+            "name": "read_place_to_publish",
             "from_node": {
-              "$component_ref": "review_approved_other_artifact"
-            },
-            "to_node": {
-              "$component_ref": "end"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "post_under_review_missing_to_end",
-            "from_node": {
-              "$component_ref": "post_under_review_missing"
-            },
-            "to_node": {
-              "$component_ref": "end"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "review_names_no_revision_to_end",
-            "from_node": {
-              "$component_ref": "review_names_no_revision"
-            },
-            "to_node": {
-              "$component_ref": "end"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "read_post_text_to_publish",
-            "from_node": {
-              "$component_ref": "read_post_text"
+              "$component_ref": "read_place"
             },
             "to_node": {
               "$component_ref": "publish"
@@ -831,19 +538,9 @@
           },
           {
             "component_type": "ControlFlowEdge",
-            "name": "publish_to_write_address",
+            "name": "publish_to_end",
             "from_node": {
               "$component_ref": "publish"
-            },
-            "to_node": {
-              "$component_ref": "write_address"
-            }
-          },
-          {
-            "component_type": "ControlFlowEdge",
-            "name": "write_address_to_end",
-            "from_node": {
-              "$component_ref": "write_address"
             },
             "to_node": {
               "$component_ref": "end"
@@ -853,327 +550,135 @@
         "data_flow_connections": [
           {
             "component_type": "DataFlowEdge",
-            "name": "start_linkedinArtifactId_to_gather_review_target_linkedinArtifactId",
+            "name": "start_eventId_to_read_event_eventId",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "linkedinArtifactId",
+            "source_output": "eventId",
             "destination_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_event"
             },
-            "destination_input": "linkedinArtifactId"
+            "destination_input": "eventId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_linkedinRepresentationRevisionId_to_gather_review_target_linkedinRepresentationRevisionId",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "linkedinRepresentationRevisionId",
-            "destination_node": {
-              "$component_ref": "gather_review_target"
-            },
-            "destination_input": "linkedinRepresentationRevisionId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_gather_review_target_cinatra_run_id",
+            "name": "start_cinatra_run_id_to_read_event_cinatra_run_id",
             "source_node": {
               "$component_ref": "start"
             },
             "source_output": "cinatra_run_id",
             "destination_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_event"
             },
             "destination_input": "cinatra_run_id"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "gather_review_target_reviewTargets_to_post_review_gate_reviewTargets",
+            "name": "read_event_state_to_check_state_state",
             "source_node": {
-              "$component_ref": "gather_review_target"
+              "$component_ref": "read_event"
             },
-            "source_output": "reviewTargets",
+            "source_output": "state",
             "destination_node": {
-              "$component_ref": "post_review_gate"
+              "$component_ref": "check_state"
             },
-            "destination_input": "reviewTargets"
+            "destination_input": "state"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_linkedinArtifactId_to_read_post_record_linkedinArtifactId",
+            "name": "start_eventId_to_read_place_eventId",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "linkedinArtifactId",
+            "source_output": "eventId",
             "destination_node": {
-              "$component_ref": "read_post_record"
+              "$component_ref": "read_place"
             },
-            "destination_input": "linkedinArtifactId"
+            "destination_input": "eventId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_read_post_record_cinatra_run_id",
+            "name": "start_eventId_to_publish_eventId",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "cinatra_run_id",
+            "source_output": "eventId",
             "destination_node": {
-              "$component_ref": "read_post_record"
+              "$component_ref": "publish"
             },
-            "destination_input": "cinatra_run_id"
+            "destination_input": "eventId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "post_review_gate_reviewApproval_to_review_answer_wrap_reviewApproval",
-            "source_node": {
-              "$component_ref": "post_review_gate"
-            },
-            "source_output": "reviewApproval",
-            "destination_node": {
-              "$component_ref": "review_answer_wrap"
-            },
-            "destination_input": "reviewApproval"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_linkedinArtifactId_to_review_answer_wrap_linkedinArtifactId",
+            "name": "start_calendarId_to_publish_calendarId",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "linkedinArtifactId",
+            "source_output": "calendarId",
             "destination_node": {
-              "$component_ref": "review_answer_wrap"
+              "$component_ref": "publish"
             },
-            "destination_input": "linkedinArtifactId"
+            "destination_input": "calendarId"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "review_answer_wrap_output_to_review_answer_check_text",
-            "source_node": {
-              "$component_ref": "review_answer_wrap"
-            },
-            "source_output": "output",
-            "destination_node": {
-              "$component_ref": "review_answer_check"
-            },
-            "destination_input": "text"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "review_answer_check_verdict_to_review_answer_branch_verdict",
-            "source_node": {
-              "$component_ref": "review_answer_check"
-            },
-            "source_output": "verdict",
-            "destination_node": {
-              "$component_ref": "review_answer_branch"
-            },
-            "destination_input": "verdict"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "review_answer_check_artifactId_to_read_post_text_artifactId",
-            "source_node": {
-              "$component_ref": "review_answer_check"
-            },
-            "source_output": "artifactId",
-            "destination_node": {
-              "$component_ref": "read_post_text"
-            },
-            "destination_input": "artifactId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "review_answer_check_representationRevisionId_to_read_post_text_representationRevisionId",
-            "source_node": {
-              "$component_ref": "review_answer_check"
-            },
-            "source_output": "representationRevisionId",
-            "destination_node": {
-              "$component_ref": "read_post_text"
-            },
-            "destination_input": "representationRevisionId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_read_post_text_cinatra_run_id",
+            "name": "start_audience_to_publish_audience",
             "source_node": {
               "$component_ref": "start"
             },
-            "source_output": "cinatra_run_id",
-            "destination_node": {
-              "$component_ref": "read_post_text"
-            },
-            "destination_input": "cinatra_run_id"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_artifactId_to_publish_linkedinArtifactId",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "artifactId",
+            "source_output": "audience",
             "destination_node": {
               "$component_ref": "publish"
             },
-            "destination_input": "linkedinArtifactId"
+            "destination_input": "audience"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "read_post_text_representationRevisionId_to_publish_linkedinRepresentationRevisionId",
+            "name": "read_event_eventTitle_to_publish_eventTitle",
             "source_node": {
-              "$component_ref": "read_post_text"
+              "$component_ref": "read_event"
             },
-            "source_output": "representationRevisionId",
+            "source_output": "eventTitle",
             "destination_node": {
               "$component_ref": "publish"
             },
-            "destination_input": "linkedinRepresentationRevisionId"
+            "destination_input": "eventTitle"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_linkedinAccountId_to_publish_linkedinAccountId",
+            "name": "read_event_startsAt_to_publish_startsAt",
             "source_node": {
-              "$component_ref": "start"
+              "$component_ref": "read_event"
             },
-            "source_output": "linkedinAccountId",
+            "source_output": "startsAt",
             "destination_node": {
               "$component_ref": "publish"
             },
-            "destination_input": "linkedinAccountId"
+            "destination_input": "startsAt"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_linkedinAccountName_to_publish_linkedinAccountName",
+            "name": "read_place_placeName_to_publish_placeName",
             "source_node": {
-              "$component_ref": "start"
+              "$component_ref": "read_place"
             },
-            "source_output": "linkedinAccountName",
+            "source_output": "placeName",
             "destination_node": {
               "$component_ref": "publish"
             },
-            "destination_input": "linkedinAccountName"
+            "destination_input": "placeName"
           },
           {
             "component_type": "DataFlowEdge",
-            "name": "start_destinationType_to_publish_destinationType",
+            "name": "read_place_directions_to_publish_directions",
             "source_node": {
-              "$component_ref": "start"
+              "$component_ref": "read_place"
             },
-            "source_output": "destinationType",
+            "source_output": "directions",
             "destination_node": {
               "$component_ref": "publish"
             },
-            "destination_input": "destinationType"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_destinationId_to_publish_destinationId",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "destinationId",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "destinationId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_destinationName_to_publish_destinationName",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "destinationName",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "destinationName"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_blogPostUrl_to_publish_blogPostUrl",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "blogPostUrl",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "blogPostUrl"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_record_artifact_to_publish_postArtifact",
-            "source_node": {
-              "$component_ref": "read_post_record"
-            },
-            "source_output": "artifact",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "postArtifact"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_text_to_publish_postText",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "text",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "postText"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_truncated_to_publish_truncated",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "truncated",
-            "destination_node": {
-              "$component_ref": "publish"
-            },
-            "destination_input": "truncated"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "read_post_text_artifactId_to_write_address_linkedinArtifactId",
-            "source_node": {
-              "$component_ref": "read_post_text"
-            },
-            "source_output": "artifactId",
-            "destination_node": {
-              "$component_ref": "write_address"
-            },
-            "destination_input": "linkedinArtifactId"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "start_cinatra_run_id_to_write_address_cinatra_run_id",
-            "source_node": {
-              "$component_ref": "start"
-            },
-            "source_output": "cinatra_run_id",
-            "destination_node": {
-              "$component_ref": "write_address"
-            },
-            "destination_input": "cinatra_run_id"
-          },
-          {
-            "component_type": "DataFlowEdge",
-            "name": "publish_addressPatch_to_write_address_addressPatch",
-            "source_node": {
-              "$component_ref": "publish"
-            },
-            "source_output": "addressPatch",
-            "destination_node": {
-              "$component_ref": "write_address"
-            },
-            "destination_input": "addressPatch"
+            "destination_input": "directions"
           }
         ],
         "$referenced_components": {
@@ -1183,35 +688,15 @@
             "name": "start",
             "inputs": [
               {
-                "title": "linkedinArtifactId",
+                "title": "eventId",
                 "type": "string"
               },
               {
-                "title": "linkedinRepresentationRevisionId",
+                "title": "calendarId",
                 "type": "string"
               },
               {
-                "title": "linkedinAccountId",
-                "type": "string"
-              },
-              {
-                "title": "linkedinAccountName",
-                "type": "string"
-              },
-              {
-                "title": "destinationType",
-                "type": "string"
-              },
-              {
-                "title": "destinationId",
-                "type": "string"
-              },
-              {
-                "title": "destinationName",
-                "type": "string"
-              },
-              {
-                "title": "blogPostUrl",
+                "title": "audience",
                 "type": "string"
               },
               {
@@ -1226,26 +711,21 @@
               }
             }
           },
-          "gather_review_target": {
+          "read_event": {
             "component_type": "ApiNode",
-            "id": "gather_review_target",
-            "name": "gather_review_target",
-            "url": "https://example.invalid/gather_review_target",
+            "id": "read_event",
+            "name": "read_event",
+            "url": "https://example.invalid/read_event",
             "http_method": "POST",
             "data": {
               "input": {
-                "artifactId": "{{ linkedinArtifactId }}",
-                "reviewTargets": "[{\"artifactId\": \"{{ linkedinArtifactId }}\", \"representationRevisionId\": \"{{ linkedinRepresentationRevisionId }}\"}]",
+                "eventId": "{{ eventId }}",
                 "cinatra_run_id": "{{ cinatra_run_id }}"
               }
             },
             "inputs": [
               {
-                "title": "linkedinArtifactId",
-                "type": "string"
-              },
-              {
-                "title": "linkedinRepresentationRevisionId",
+                "title": "eventId",
                 "type": "string"
               },
               {
@@ -1255,7 +735,15 @@
             ],
             "outputs": [
               {
-                "title": "reviewTargets",
+                "title": "state",
+                "type": "string"
+              },
+              {
+                "title": "eventTitle",
+                "type": "string"
+              },
+              {
+                "title": "startsAt",
                 "type": "string"
               }
             ],
@@ -1266,154 +754,10 @@
               }
             }
           },
-          "post_review_gate": {
-            "component_type": "InputMessageNode",
-            "id": "post_review_gate",
-            "name": "post_review_gate",
-            "inputs": [
-              {
-                "title": "reviewTargets",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "reviewApproval",
-                "type": "string"
-              }
-            ],
-            "metadata": {
-              "cinatra": {
-                "riskClass": "read_only",
-                "requiresApproval": true,
-                "artifactReview": {
-                  "targetsInput": "reviewTargets"
-                }
-              }
-            }
-          },
-          "read_post_record": {
-            "component_type": "ApiNode",
-            "id": "read_post_record",
-            "name": "read_post_record",
-            "url": "https://example.invalid/read_post_record",
-            "http_method": "POST",
-            "data": {
-              "input": {
-                "linkedinArtifactId": "{{ linkedinArtifactId }}",
-                "cinatra_run_id": "{{ cinatra_run_id }}"
-              }
-            },
-            "inputs": [
-              {
-                "title": "linkedinArtifactId",
-                "type": "string"
-              },
-              {
-                "title": "cinatra_run_id",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "artifact",
-                "type": "string"
-              }
-            ],
-            "metadata": {
-              "cinatra": {
-                "riskClass": "read_only",
-                "requiresApproval": false
-              }
-            }
-          },
-          "review_answer_wrap": {
-            "component_type": "PluginTemplateNode",
-            "id": "review_answer_wrap",
-            "name": "review_answer_wrap",
-            "metadata": {
-              "cinatra": {
-                "riskClass": "read_only",
-                "requiresApproval": false
-              }
-            },
-            "inputs": [
-              {
-                "title": "reviewApproval",
-                "type": "string"
-              },
-              {
-                "title": "linkedinArtifactId",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "output",
-                "type": "string"
-              }
-            ],
-            "branches": [
-              "next"
-            ],
-            "input_mapping": {},
-            "output_mapping": {},
-            "template": "{\"answer\": {{ reviewApproval | tojson | replace('`', '\\\\u0060') }}, \"artifactId\": {{ linkedinArtifactId | tojson | replace('`', '\\\\u0060') }}}",
-            "component_plugin_name": "NodesPlugin",
-            "component_plugin_version": "26.1.0"
-          },
-          "review_answer_check": {
-            "component_type": "PluginExtractNode",
-            "id": "review_answer_check",
-            "name": "review_answer_check",
-            "metadata": {
-              "cinatra": {
-                "riskClass": "read_only",
-                "requiresApproval": false
-              }
-            },
-            "inputs": [
-              {
-                "title": "text",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "verdict",
-                "type": "string",
-                "default": ""
-              },
-              {
-                "title": "artifactId",
-                "type": "string",
-                "default": ""
-              },
-              {
-                "title": "representationRevisionId",
-                "type": "string",
-                "default": ""
-              }
-            ],
-            "branches": [
-              "next"
-            ],
-            "input_mapping": {},
-            "output_mapping": {},
-            "output_values": {
-              "verdict": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def answer: [.answer | if type == \"string\" then (try fromjson catch null) else null end] | .[0]; def verdict: if (.artifactId | blank) then \"no-artifact\" else answer as $a | .artifactId as $id | if ($a | type) != \"object\" or ($a.review | type) != \"object\" then \"no-approved-revision\" elif $a.approved != true or $a.review.decision != \"approved\" then \"not-approved\" elif $a.review.envelopeVersion != 1 then \"no-approved-revision\" elif ($a.review.targets | type) != \"array\" or ($a.review.targets | length) != 1 then \"no-approved-revision\" elif ($a.review.targets[0] | type) != \"object\" or ($a.review.targets[0].artifactId | blank) or ($a.review.targets[0].representationRevisionId | blank) then \"no-approved-revision\" elif $a.review.targets[0].artifactId != $id then \"other-artifact\" else \"approved\" end end; verdict",
-              "artifactId": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def answer: [.answer | if type == \"string\" then (try fromjson catch null) else null end] | .[0]; def verdict: if (.artifactId | blank) then \"no-artifact\" else answer as $a | .artifactId as $id | if ($a | type) != \"object\" or ($a.review | type) != \"object\" then \"no-approved-revision\" elif $a.approved != true or $a.review.decision != \"approved\" then \"not-approved\" elif $a.review.envelopeVersion != 1 then \"no-approved-revision\" elif ($a.review.targets | type) != \"array\" or ($a.review.targets | length) != 1 then \"no-approved-revision\" elif ($a.review.targets[0] | type) != \"object\" or ($a.review.targets[0].artifactId | blank) or ($a.review.targets[0].representationRevisionId | blank) then \"no-approved-revision\" elif $a.review.targets[0].artifactId != $id then \"other-artifact\" else \"approved\" end end; if verdict == \"approved\" then answer.review.targets[0].artifactId else \"\" end",
-              "representationRevisionId": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def answer: [.answer | if type == \"string\" then (try fromjson catch null) else null end] | .[0]; def verdict: if (.artifactId | blank) then \"no-artifact\" else answer as $a | .artifactId as $id | if ($a | type) != \"object\" or ($a.review | type) != \"object\" then \"no-approved-revision\" elif $a.approved != true or $a.review.decision != \"approved\" then \"not-approved\" elif $a.review.envelopeVersion != 1 then \"no-approved-revision\" elif ($a.review.targets | type) != \"array\" or ($a.review.targets | length) != 1 then \"no-approved-revision\" elif ($a.review.targets[0] | type) != \"object\" or ($a.review.targets[0].artifactId | blank) or ($a.review.targets[0].representationRevisionId | blank) then \"no-approved-revision\" elif $a.review.targets[0].artifactId != $id then \"other-artifact\" else \"approved\" end end; if verdict == \"approved\" then answer.review.targets[0].representationRevisionId else \"\" end"
-            },
-            "llm_config": null,
-            "retry": false,
-            "component_plugin_name": "NodesPlugin",
-            "component_plugin_version": "26.1.0"
-          },
-          "review_answer_branch": {
+          "check_state": {
             "component_type": "BranchingNode",
-            "id": "review_answer_branch",
-            "name": "review_answer_branch",
+            "id": "check_state",
+            "name": "check_state",
             "metadata": {
               "cinatra": {
                 "riskClass": "read_only",
@@ -1422,115 +766,50 @@
             },
             "inputs": [
               {
-                "title": "verdict",
+                "title": "state",
                 "type": "string"
               }
             ],
             "outputs": [],
             "branches": [
-              "approved",
               "default",
-              "no-artifact",
-              "not-approved",
-              "other-artifact"
+              "ready"
             ],
             "mapping": {
-              "approved": "approved",
-              "not-approved": "not-approved",
-              "other-artifact": "other-artifact",
-              "no-artifact": "no-artifact"
+              "ready": "ready"
             }
           },
-          "review_not_approved": {
+          "event_not_ready": {
             "component_type": "OutputMessageNode",
-            "id": "review_not_approved",
-            "name": "review_not_approved",
+            "id": "event_not_ready",
+            "name": "event_not_ready",
             "inputs": [],
-            "message": "The review of the post was not approved, so nothing is published.",
-            "metadata": {
-              "cinatra": {
-                "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
-              }
-            }
+            "message": "The event is not ready, so nothing is published."
           },
-          "review_approved_other_artifact": {
-            "component_type": "OutputMessageNode",
-            "id": "review_approved_other_artifact",
-            "name": "review_approved_other_artifact",
-            "inputs": [],
-            "message": "The review approved an artifact other than the post under review, so nothing is published.",
-            "metadata": {
-              "cinatra": {
-                "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
-              }
-            }
-          },
-          "post_under_review_missing": {
-            "component_type": "OutputMessageNode",
-            "id": "post_under_review_missing",
-            "name": "post_under_review_missing",
-            "inputs": [],
-            "message": "The post under review did not reach this step, so nothing is published; start the run again.",
-            "metadata": {
-              "cinatra": {
-                "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
-              }
-            }
-          },
-          "review_names_no_revision": {
-            "component_type": "OutputMessageNode",
-            "id": "review_names_no_revision",
-            "name": "review_names_no_revision",
-            "inputs": [],
-            "message": "The review's answer names no approved revision of the post, so nothing is published.",
-            "metadata": {
-              "cinatra": {
-                "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
-              }
-            }
-          },
-          "read_post_text": {
+          "read_place": {
             "component_type": "ApiNode",
-            "id": "read_post_text",
-            "name": "read_post_text",
-            "url": "https://example.invalid/read_post_text",
+            "id": "read_place",
+            "name": "read_place",
+            "url": "https://example.invalid/read_place",
             "http_method": "POST",
             "data": {
               "input": {
-                "artifactId": "{{ artifactId }}",
-                "representationRevisionId": "{{ representationRevisionId }}",
-                "cinatra_run_id": "{{ cinatra_run_id }}"
+                "eventId": "{{ eventId }}"
               }
             },
             "inputs": [
               {
-                "title": "artifactId",
-                "type": "string"
-              },
-              {
-                "title": "representationRevisionId",
-                "type": "string"
-              },
-              {
-                "title": "cinatra_run_id",
+                "title": "eventId",
                 "type": "string"
               }
             ],
             "outputs": [
               {
-                "title": "artifactId",
+                "title": "placeName",
                 "type": "string"
               },
               {
-                "title": "representationRevisionId",
-                "type": "string"
-              },
-              {
-                "title": "text",
-                "type": "string"
-              },
-              {
-                "title": "truncated",
+                "title": "directions",
                 "type": "string"
               }
             ],
@@ -1549,72 +828,48 @@
             "http_method": "POST",
             "data": {
               "input": {
-                "linkedinArtifactId": "{{ linkedinArtifactId }}",
-                "linkedinRepresentationRevisionId": "{{ linkedinRepresentationRevisionId }}",
-                "linkedinAccountId": "{{ linkedinAccountId }}",
-                "linkedinAccountName": "{{ linkedinAccountName }}",
-                "destinationType": "{{ destinationType }}",
-                "destinationId": "{{ destinationId }}",
-                "destinationName": "{{ destinationName }}",
-                "blogPostUrl": "{{ blogPostUrl }}",
-                "postText": "{{ postText }}",
-                "postArtifact": "{{ postArtifact }}",
-                "truncated": "{{ truncated }}"
+                "eventId": "{{ eventId }}",
+                "calendarId": "{{ calendarId }}",
+                "audience": "{{ audience }}",
+                "eventTitle": "{{ eventTitle }}",
+                "startsAt": "{{ startsAt }}",
+                "placeName": "{{ placeName }}",
+                "directions": "{{ directions }}"
               }
             },
             "inputs": [
               {
-                "title": "linkedinArtifactId",
+                "title": "eventId",
                 "type": "string"
               },
               {
-                "title": "linkedinRepresentationRevisionId",
+                "title": "calendarId",
                 "type": "string"
               },
               {
-                "title": "linkedinAccountId",
+                "title": "audience",
                 "type": "string"
               },
               {
-                "title": "linkedinAccountName",
+                "title": "eventTitle",
                 "type": "string"
               },
               {
-                "title": "destinationType",
+                "title": "startsAt",
                 "type": "string"
               },
               {
-                "title": "destinationId",
+                "title": "placeName",
                 "type": "string"
               },
               {
-                "title": "destinationName",
-                "type": "string"
-              },
-              {
-                "title": "blogPostUrl",
-                "type": "string"
-              },
-              {
-                "title": "postText",
-                "type": "string"
-              },
-              {
-                "title": "postArtifact",
-                "type": "string"
-              },
-              {
-                "title": "truncated",
+                "title": "directions",
                 "type": "string"
               }
             ],
             "outputs": [
               {
-                "title": "addressPatch",
-                "type": "string"
-              },
-              {
-                "title": "publishedUrl",
+                "title": "entryLink",
                 "type": "string"
               }
             ],
@@ -1623,51 +878,6 @@
                 "riskClass": "write",
                 "requiresApproval": false,
                 "publishes": true
-              }
-            }
-          },
-          "write_address": {
-            "component_type": "ApiNode",
-            "id": "write_address",
-            "name": "write_address",
-            "url": "https://example.invalid/write_address",
-            "http_method": "POST",
-            "data": {
-              "input": {
-                "linkedinArtifactId": "{{ linkedinArtifactId }}",
-                "cinatra_run_id": "{{ cinatra_run_id }}",
-                "addressPatch": "{{ addressPatch }}"
-              }
-            },
-            "inputs": [
-              {
-                "title": "linkedinArtifactId",
-                "type": "string"
-              },
-              {
-                "title": "cinatra_run_id",
-                "type": "string"
-              },
-              {
-                "title": "addressPatch",
-                "type": "string"
-              }
-            ],
-            "outputs": [
-              {
-                "title": "ok",
-                "type": "string"
-              },
-              {
-                "title": "changeSetId",
-                "type": "string"
-              }
-            ],
-            "metadata": {
-              "cinatra": {
-                "riskClass": "write",
-                "requiresApproval": false,
-                "publishes": false
               }
             }
           },
@@ -1692,6 +902,7 @@
         "id": "two-publishing-steps",
         "name": "two-publishing-steps",
         "metadata": {
+          "madeUpFlow": true,
           "cinatra": {
             "type": "flow"
           }
