@@ -1903,6 +1903,21 @@ def _patch_api_call_step_bridge_token() -> None:
                         "the required LLM connector, then re-run."
                     )
                 )
+            # cinatra#6978: the provider no longer offers the model this run
+            # started with. The bridge's sentence says so and what to do.
+            if (
+                isinstance(_body, dict)
+                and _body.get("code") == "RUN_MODEL_WITHDRAWN"
+                and isinstance(_body.get("message"), str)
+                and _body["message"]
+            ):
+                await _optional_failed(
+                    self,
+                    "could_not_run",
+                    "run_model_withdrawn",
+                    "The step could not run: the model this run started with is no longer offered.",
+                )
+                raise RuntimeError(_body["message"])
 
         # cinatra#6415: an answer that means the service could not do the call,
         # inside a step its agent declared optional. Any other step, and any

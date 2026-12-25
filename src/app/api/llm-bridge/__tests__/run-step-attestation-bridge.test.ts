@@ -114,6 +114,7 @@ const {
   listAgentRunServedToolNamesMock: vi.fn(async (_runId: string): Promise<string[]> => []),
 }));
 
+vi.mock("@cinatra-ai/agents/run-model-store", () => import("./helpers/run-model-store-memory"));
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:
