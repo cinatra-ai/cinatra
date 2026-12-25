@@ -35,6 +35,24 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
+
+// The value a build gets: Next's own loader reads next.config.ts in a child
+// process and adds the framework's defaults to it.
+function resolvedBuildCache(fsCache) {
+  const env = { ...process.env, SUPABASE_DB_URL: "postgresql://build:build@localhost:5432/build" };
+  delete env.CINATRA_TURBOPACK_BUILD_FS_CACHE;
+  if (fsCache !== undefined) env.CINATRA_TURBOPACK_BUILD_FS_CACHE = fsCache;
+  const program = [
+    'const { PHASE_PRODUCTION_BUILD } = require("next/constants");',
+    'const loadConfig = require("next/dist/server/config").default;',
+    "loadConfig(PHASE_PRODUCTION_BUILD, process.cwd(), { silent: true }).then((config) =>",
+    '  process.stdout.write("RESOLVED " + config.experimental.turbopackFileSystemCacheForBuild));',
+  ].join("\n");
+  const run = spawnSync(process.execPath, ["-e", program], { cwd: REPO_ROOT, env, encoding: "utf8" });
+  const resolved = run.stdout.match(/RESOLVED (true|false)$/)?.[1];
+  expect(resolved, run.stderr).toBeDefined();
+  return resolved === "true";
+}
 const SCRIPT = path.join(REPO_ROOT, "scripts", "ci", "design-build-cache.sh");
 const WORKFLOW = readFileSync(
   path.join(REPO_ROOT, ".github", "workflows", "design-visual-verify.yml"),
@@ -139,11 +157,11 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
     }
   });
 
-  it("states the framework's build cache in next.config.ts, on for exactly \"1\"", () => {
-    const config = readFileSync(path.join(REPO_ROOT, "next.config.ts"), "utf8");
-    // Stated for every build: the framework turns this cache on when the config is silent.
-    expect(config).toMatch(/^ {4}turbopackFileSystemCacheForBuild: process\.env\.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",$/m);
-  });
+  it("resolves the framework's build cache to on for exactly \"1\", and to off otherwise", () => {
+    expect(resolvedBuildCache(undefined)).toBe(false);
+    expect(resolvedBuildCache("1")).toBe(true);
+    expect(resolvedBuildCache("0")).toBe(false);
+  }, 60_000);
 });
 
 const GNU =

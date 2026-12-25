@@ -65,7 +65,11 @@ const REQUIRED_ENV: string[] = [
   "SUPABASE_DB_URL",
 ];
 
-for (const key of REQUIRED_ENV) {
+// `next typegen` writes the route types and reads no database, so it runs without
+// the address, as in a fresh clone or in the dead-code report.
+const isTypegen = process.argv[2] === "typegen";
+
+for (const key of isTypegen ? [] : REQUIRED_ENV) {
   if (!process.env[key]) {
     throw new Error(
       `Missing required environment variable: ${key}\n` +
