@@ -623,6 +623,7 @@ describe("a run that another run started reads the records of its starter that i
   const everyId = { ids: rows.map((entry) => entry.id) };
 
   // Fails when the starter is not admitted at all, or when only the top level of the inputs is read.
+  // red-first-expect: promise rejected "ExtensionToolRefusal: extension_tool
   it.each([
     ["at the top", { task: "obj-task" }],
     ["inside a list of the inputs", { work: { tasks: [{ id: "obj-other" }, { id: "obj-task" }] } }],
