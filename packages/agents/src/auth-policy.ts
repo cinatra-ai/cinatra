@@ -1574,7 +1574,9 @@ export type AgentTemplateScopeDenyReason =
   /** project scope, actor holds no grant on the owning project. */
   | "not_project_member"
   /** organization scope, actor is not a member of the owning org. */
-  | "not_org_member";
+  | "not_org_member"
+  /** The access a person set on the agent does not name the actor (./agent-start-access). */
+  | "not_in_access_setting";
 
 /** How an allowed decision was reached (audit/diagnostic detail). */
 export type AgentTemplateScopeGrant =

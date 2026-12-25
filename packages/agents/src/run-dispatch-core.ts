@@ -3,6 +3,7 @@ import "server-only";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { enqueueAgentRun, enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
+import { agentStartRefusalSentence } from "./auth-policy";
 import {
   readAgentRunById,
   readAgentTemplateById,
@@ -198,6 +199,20 @@ export async function dispatchRunStartForPrincipal(
       normalizedPkg !== args.templateSlug)
   ) {
     return { ok: false, error: "template mismatch" };
+  }
+
+  // 5a. The access setting of the agent, asked of the person who starts the run
+  //     NOW (cinatra#7093): it may have changed since the run was created. A run
+  //     that another run started belongs to that run's own start.
+  if (!run.parentRunId && !run.startedByRunId) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({ templateId: template.id, template, orgId: run.orgId, userId });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
+      throw err;
+    }
   }
 
   // 5b. Run-start recommendation HOLD (cinatra#2067, epic #2037 C3). A

@@ -16,6 +16,7 @@ import {
 // context always carries the delegating human).
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { launchAgentRun } from "../lifecycle-coordinator";
+import { agentStartRefusalSentence } from "../auth-policy";
 // ---------------------------------------------------------------------------
 // MCP tool name sanitization
 // ---------------------------------------------------------------------------
@@ -278,6 +279,8 @@ async function invokePublishedAgentTool(
     if (err instanceof OboCeilingCompositionError) {
       return { error: err.message, code: err.code, runId };
     }
+    const refusal = agentStartRefusalSentence(err);
+    if (refusal) return { error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
     throw err;
   }
 

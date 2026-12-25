@@ -34,6 +34,8 @@ type Row = {
 let row: Row;
 
 const store = vi.hoisted(() => ({
+  // The launch asks the access setting of the agent (cinatra#7093); this agent has none.
+  readAgentTemplateById: vi.fn(async () => null),
   RunTransitionError: null as unknown,
   readAgentRunById: vi.fn(),
   transitionRunStatus: vi.fn(),

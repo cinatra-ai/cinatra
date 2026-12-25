@@ -33,6 +33,8 @@ const RUN_ID = "run-3450-producer";
 const ORG_ID = "org-3450";
 
 const store = vi.hoisted(() => ({
+  // The launch asks the access setting of the agent (cinatra#7093); this agent has none.
+  readAgentTemplateById: vi.fn(async () => null),
   RunTransitionError: class RunTransitionError extends Error {
     readonly code: string;
     constructor(code: string) {

@@ -64,6 +64,7 @@ import { deriveRunHitlContext, type HitlContext } from "./hitl-context";
 // parks no run that does not park today; the moment these two surfaces are shown
 // their cards is the wave that draws them.
 import { launchAgentRun } from "./lifecycle-coordinator";
+import { agentStartRefusalSentence } from "./auth-policy";
 
 // ---------------------------------------------------------------------------
 // Nango-to-external-A2A credential adapter.
@@ -209,6 +210,18 @@ export async function sendAgentBuilderMessage(input: {
   //      returning — the SSE proxy subscribes by runId.
   // -------------------------------------------------------------------------
   const template = await readAgentTemplateByPackageName(packageName);
+  // The access setting of the agent, before anything is sent (cinatra#7093): the
+  // external branch opens the remote task before it creates the local run.
+  if (template) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({ templateId: template.id, template, orgId, userId: session.user.id });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal };
+      throw err;
+    }
+  }
   if (template?.sourceType === "external") {
     if (!template.agentUrl) {
       return { ok: false, error: "external template missing agentUrl" };

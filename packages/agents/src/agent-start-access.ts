@@ -1,0 +1,242 @@
+import "server-only";
+
+// ---------------------------------------------------------------------------
+// WHO MAY START AN AGENT (cinatra#7093): the one decision.
+//
+// The access a person sets on an agent (`agent_templates.agent_auth_policy`,
+// field `runExecuteVisibility`) decides who starts it. Every way of starting an
+// agent asks here:
+//
+//   - `launchAgentRun` (./lifecycle-coordinator), the only creator of runs, asks
+//     before the run is written (`assertAgentStartAllowed`);
+//   - the Run button on a run that already exists asks when it is pressed
+//     (./run-dispatch-core);
+//   - the `agent_run` tool asks early, for its own order of answers
+//     (`decideAgentStart`), and the launch asks again.
+//
+// It stands BESIDE the install-scope gate (`assertAgentRunScopeAuthorized`), not
+// in its place: a start needs both.
+//
+// AN AGENT WITHOUT A STORED SETTING is not decided by `assertAgentStartAllowed`:
+// the install scope alone decides, as before.
+//
+// The launch imports this module lazily, because the launch is reachable from
+// every locked route; the reads below are lazy because most of them are needed
+// only for an agent that has a stored setting.
+// ---------------------------------------------------------------------------
+
+import { AuthzError, logAuditEvent, POLICY_VERSION, type ActorContext } from "@/lib/authz";
+import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
+import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { AgentTemplateScopeError, enforceRunAccess, policyAllows, type AgentAuthPolicy } from "./auth-policy";
+import { readAgentTemplateById, type AgentTemplateRecord } from "./store";
+
+type StartTemplate = Pick<
+  AgentTemplateRecord,
+  "id" | "ownerLevel" | "ownerId" | "creatorId" | "agentAuthPolicy"
+>;
+
+type Grants = NonNullable<ActorContext["projectGrants"]>;
+type ProjectReach = { projectId: string; role: string };
+
+export type AgentStartDecision =
+  | { allowed: true; viaProject: ProjectReach | null }
+  | { allowed: false; refusal: AuthzError };
+
+/**
+ * The agent's own trusted parties for the start check: the user owner of a
+ * user-level agent, its creator, its installer and its co-owners. Mirrors the
+ * owner / installer / co-owner parties of the agent's published access. A
+ * failed read of the install records admits nobody extra (fail closed): those
+ * callers still pass when the agent's execute policy admits them.
+ */
+async function readAgentTemplateTrustedUserIds(template: StartTemplate): Promise<string[]> {
+  const ids = new Set<string>();
+  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
+  if (template.creatorId) ids.add(template.creatorId);
+  try {
+    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
+      "@cinatra-ai/extensions/permissions-store"
+    );
+    const [installedBy, coOwners] = await Promise.all([
+      readExtensionInstalledBy("agent_template", template.id),
+      readExtensionCoOwners("agent_template", template.id),
+    ]);
+    if (installedBy) ids.add(installedBy);
+    for (const row of coOwners) if (row.userId) ids.add(row.userId);
+  } catch {
+    // Fail closed: no extra trusted parties.
+  }
+  return [...ids];
+}
+
+/**
+ * ADDITIVE project-scoped access: a write role on a project the agent is bound
+ * to (project_agent_template_bindings) lets a person start it. It never takes
+ * access away. A failed read grants nothing.
+ */
+async function reachThroughProject(templateId: string, grants: Grants): Promise<ProjectReach | null> {
+  if (grants.length === 0) return null;
+  try {
+    const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
+    const reach = await resolveAgentProjectAccess(templateId, { projectGrants: grants }, { minRole: "write" });
+    return reach.granted ? { projectId: reach.viaProjectId, role: reach.role } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decide a start for one caller. `roles` is the standing of the caller's OWN
+ * user, read from the store (`resolveStartProbeRoleHints`), never a cookie.
+ *
+ * The probe stands for a run that does not exist yet, so the caller is not its
+ * owner for this check: `templateExecuteProbe` makes enforceRunAccess apply the
+ * agent's own execute policy and admit directly only the agent's trusted
+ * parties. An error that is not a decision is thrown on.
+ */
+export async function decideAgentStart(input: {
+  template: StartTemplate;
+  actor: PrimitiveActorContext;
+  roles: ActorRoleHints;
+  orgId: string;
+}): Promise<AgentStartDecision> {
+  const { template, actor, roles, orgId } = input;
+  const policy = template.agentAuthPolicy ?? null;
+  try {
+    await enforceRunAccess(
+      {
+        id: "probe",
+        runBy: actor.userId ?? null,
+        orgId,
+        effectivePolicy: policy,
+        coOwnerUserIds: [],
+        templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
+      },
+      actor,
+      "execute",
+      roles,
+    );
+    return { allowed: true, viaProject: null };
+  } catch (err) {
+    if (!(err instanceof AuthzError)) throw err;
+    if (actor.platformRole !== "platform_admin") {
+      // The grants the envelope carries; else the person's own from the store,
+      // but never for a caller whose token or whose run bounds what it may do.
+      const carried = (actor as { projectGrants?: Grants }).projectGrants ?? [];
+      const bounded = actor.tokenScopes !== undefined || actor.oboCeiling !== undefined;
+      const grants = carried.length > 0 || bounded ? carried : ((roles.projectGrants ?? []) as Grants);
+      const viaProject = await reachThroughProject(template.id, grants);
+      if (viaProject) return { allowed: true, viaProject };
+    }
+    return { allowed: false, refusal: err };
+  }
+}
+
+export type AgentStartRequest = {
+  templateId: string;
+  orgId: string;
+  /** The agent, when the caller has just read it. */
+  template?: StartTemplate | null;
+  /** The person the run is started for. */
+  userId?: string | null;
+  /** The verified actor of the start, when the road carries one. */
+  scopeActor?: ActorContext | null;
+  /** The verified envelope of a tool call, when the road carries one. */
+  frame?: unknown;
+};
+
+/**
+ * Refuse a start that the agent's stored access setting does not allow. Every
+ * party the start names has to pass, as in the install-scope gate. Throws the
+ * refusal every start road already translates for its reader
+ * (`agentStartRefusalSentence`).
+ */
+export async function assertAgentStartAllowed(request: AgentStartRequest): Promise<void> {
+  const template = request.template ?? (await readAgentTemplateById(request.templateId));
+  // No agent: the creation's own gate answers. No stored setting: see the header.
+  if (!template?.agentAuthPolicy) return;
+  const policy = template.agentAuthPolicy;
+  const { orgId, scopeActor } = request;
+  const envelope = request.frame as PrimitiveActorContext | null | undefined;
+  const frame = typeof envelope?.actorType === "string" ? envelope : null;
+
+  const { resolveStartProbeRoleHints } = await import("./frame-role-hints");
+  const ask = async (actor: PrimitiveActorContext): Promise<boolean> =>
+    (await decideAgentStart({ template, actor, roles: await resolveStartProbeRoleHints(actor, orgId), orgId })).allowed;
+
+  const people = new Set<string>();
+  if (request.userId) people.add(request.userId);
+  if (scopeActor?.principalType === "HumanUser") people.add(scopeActor.principalId);
+  for (const userId of people) {
+    const admin =
+      (frame?.userId === userId && frame.platformRole === "platform_admin") || (await isPlatformAdminUser(userId));
+    const platformRole = admin ? "platform_admin" : "member";
+    if (!(await ask({ actorType: "human", source: "ui", userId, platformRole }))) await refuse(request, userId, "human");
+  }
+
+  if (scopeActor && scopeActor.principalType !== "HumanUser") {
+    // Another system has no memberships to read: its organization, teams and
+    // projects are the ones stated by the transport that authenticated it.
+    const allowed =
+      scopeActor.organizationId === orgId &&
+      (settingNames(policy, scopeActor) ||
+        (await reachThroughProject(template.id, scopeActor.projectGrants ?? [])) !== null);
+    if (!allowed) await refuse(request, scopeActor.principalId, "system");
+    return;
+  }
+  if (people.size > 0) return;
+
+  // A tool call without a person is asked as the envelope it came with. A start
+  // that names nobody is the organization's own work: it holds no team, no
+  // project and no role.
+  const nobody: ActorContext = {
+    principalType: "InternalWorker",
+    principalId: "agent-start",
+    organizationId: orgId,
+    authSource: "worker",
+    policyVersion: POLICY_VERSION,
+  };
+  if (!(frame ? await ask(frame) : settingNames(policy, nobody))) {
+    await refuse(request, nobody.principalId, "system");
+  }
+}
+
+/** Does the setting itself let this principal start the agent? */
+function settingNames(policy: AgentAuthPolicy, actor: ActorContext): boolean {
+  return policyAllows(policy, "execute", actor);
+}
+
+/** Read live. A failed read is not an administrator. */
+async function isPlatformAdminUser(userId: string): Promise<boolean> {
+  try {
+    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return await readUserIsPlatformAdmin(userId);
+  } catch {
+    return false;
+  }
+}
+
+async function refuse(
+  request: AgentStartRequest,
+  principalId: string,
+  principalType: "human" | "system",
+): Promise<never> {
+  void logAuditEvent({
+    organizationId: request.orgId,
+    actorPrincipalId: principalId,
+    actorPrincipalType: principalType,
+    authSource: principalType === "human" ? "ui" : "agent",
+    resourceType: "agent_run",
+    operation: "create",
+    decision: "denied",
+    policyVersion: POLICY_VERSION,
+    metadata: { templateId: request.templateId },
+  });
+  throw new AgentTemplateScopeError({
+    templateId: request.templateId,
+    reason: "not_in_access_setting",
+    level: null,
+    stage: "start",
+  });
+}

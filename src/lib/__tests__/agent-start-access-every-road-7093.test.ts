@@ -1,0 +1,405 @@
+/**
+ * cinatra#7093: the access a person sets on an agent decides who starts it, on every way of
+ * starting it, and a refused start leaves nothing behind.
+ *
+ * Real: the actions behind the run page, the registry, the messages to an agent, the tool of a
+ * published agent and the agent_run tool; the launch every run is created by; the access decision;
+ * the agent store. Doubles: the database, the memberships, the signed-in person, the job queue,
+ * the install and readiness checks, and the other side of a message. All people are made up.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const ORG = "aaaaaaaa-0000-4000-8000-0000000000a1";
+const OTHER_ORG = "bbbbbbbb-0000-4000-8000-0000000000b1";
+const TEAM = "cccccccc-0000-4000-8000-0000000000c1";
+const PROJECT = "dddddddd-0000-4000-8000-0000000000d1";
+
+const AGENT_ID = "tpl-agent";
+const PACKAGE = "@example/agent-7093";
+
+type Person = { org: string; orgRole: "org_admin" | "member"; teams: string[]; projects: string[] };
+const PEOPLE: Record<string, Person> = {
+  "platform administrator": { org: ORG, orgRole: "member", teams: [], projects: [] },
+  owner: { org: ORG, orgRole: "member", teams: [], projects: [] },
+  teammate: { org: ORG, orgRole: "member", teams: [TEAM], projects: [] },
+  "project member": { org: ORG, orgRole: "member", teams: [], projects: [PROJECT] },
+  "organization admin": { org: ORG, orgRole: "org_admin", teams: [], projects: [] },
+  "organization member": { org: ORG, orgRole: "member", teams: [], projects: [] },
+  outsider: { org: OTHER_ORG, orgRole: "member", teams: [], projects: [] },
+};
+
+type Row = Record<string, unknown>;
+const { tables, signedIn, jobs, events, finishes, sent, reach } = vi.hoisted(() => {
+  // The canonical store opens its own connection; the driver under it is a double.
+  process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
+  return {
+    tables: { agent_runs: [], agent_templates: [] } as Record<string, Record<string, unknown>[]>,
+    signedIn: { id: "" },
+    jobs: [] as { name: unknown; data: unknown }[],
+    finishes: { now: false },
+    sent: [] as string[],
+    reach: { projects: [] as string[] },
+    events: [] as { runId: string; event: Record<string, unknown> }[],
+  };
+});
+
+const teamsOf = (id: string) => PEOPLE[id]!.teams.map((t) => ({ id: t }));
+const projectsOf = (id: string) => PEOPLE[id]!.projects.map((p) => ({ projectId: p, effectiveRole: "write" as const, accessSource: "user" }));
+const roleIn = (org: string, id: string) => (PEOPLE[id]?.org === org ? PEOPLE[id]!.orgRole : undefined);
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("pg", () => {
+  class Pool {
+    on() {}
+    listenerCount() { return 0; }
+    async query() { return { rows: [], rowCount: 0 }; }
+    async end() {}
+  }
+  return { Pool, default: { Pool } };
+});
+vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runPostgresQueriesSync: (input: { queries: unknown[] }) => input.queries.map(() => ({ rows: [], rowCount: 0 })),
+}));
+vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  betterAuthDb: { execute: async () => ({ rows: [{ organizationId: ORG }] }) },
+  readTeamsForUser: async (id: string) => teamsOf(id),
+  readProjectGrantsForUser: async (id: string) => projectsOf(id),
+  readOrgsWithTeamsForUser: async (id: string) => [{ id: PEOPLE[id]!.org, teams: teamsOf(id) }],
+  readUserIsPlatformAdmin: async (id: string) => id === "platform administrator",
+}));
+vi.mock("@/lib/auth-session", async (importOriginal) => {
+  const session = async () => ({ user: { id: signedIn.id, role: "user" }, session: { activeOrganizationId: PEOPLE[signedIn.id]!.org } });
+  return {
+    ...(await importOriginal<object>()),
+    getAuthSession: session,
+    requireAuthSession: session,
+    getActorContext: async () => ({ principalType: "HumanUser", principalId: signedIn.id, platformRole: "member", organizationId: PEOPLE[signedIn.id]!.org }),
+    isPlatformAdmin: () => false,
+    resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
+    resolveOrgRoleForUser: async (org: string, id: string) => roleIn(org, id),
+    resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
+      roleIn(org, id)
+        ? { orgRole: roleIn(org, id), teamIds: PEOPLE[id]!.teams, projectGrants: projectsOf(id) }
+        : { teamIds: [], projectGrants: [] },
+  };
+});
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  logAuditEvent: vi.fn(async () => undefined),
+}));
+vi.mock("../../../packages/agents/src/wayflow-preflight", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  preflightWayflowAgent: async () => ({ code: "OK" }),
+}));
+vi.mock("@/lib/background-jobs", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  enqueueBackgroundJob: async (name: unknown, data: unknown) => {
+    jobs.push({ name, data });
+    // The tool that starts an agent waits for its run: this one ends at once.
+    const run = tables.agent_runs!.find((one) => one.id === (data as { runId?: string }).runId);
+    if (run && finishes.now) run.status = "completed";
+    return "job-1";
+  },
+}));
+// The event log of a run: what the worker publishes is kept, and the question it asks is read back.
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  publishAgUiEvent: async (runId: string, event: Record<string, unknown>) => void events.push({ runId, event }),
+  publishA2UiEvent: async () => undefined,
+  readLatestAgUiInterrupt: async (runId: string) =>
+    events.filter((one) => one.runId === runId && one.event.type === "INTERRUPT").at(-1)?.event ?? null,
+}));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  redirect: (to: string) => {
+    throw new Error(`moved to ${to}`);
+  },
+}));
+// The agent is installed and ready, and nothing is recommended for its start.
+vi.mock("../../../packages/agents/src/runtime-install-gate", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertAgentPackageRunnable: async () => null,
+}));
+vi.mock("@/lib/agent-run-readiness", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertAgentRunReadyByPackage: async () => null,
+}));
+vi.mock("../../../packages/agents/src/recommendation-hold", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  maybeHoldRunForRecommendation: async () => ({ held: false }),
+  readRecommendationParkForRun: async () => null,
+}));
+// The double of the database reads a value as equal to a column: the list of the published agents asks for more than that.
+vi.mock("../../../packages/agents/src/store", async (importOriginal) => {
+  const store = await importOriginal<typeof import("../../../packages/agents/src/store")>();
+  return { ...store, readPublishedAgentTemplates: async () => [await store.readAgentTemplateById(AGENT_ID)] };
+});
+// The projects the agent is bound to.
+vi.mock("@/lib/authz/agent-project-access", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveAgentProjectAccess: async (_id: string, person: { projectGrants?: { projectId: string }[] }) => {
+    const via = person.projectGrants?.find((one) => reach.projects.includes(one.projectId));
+    return via ? { granted: true, viaProjectId: via.projectId, role: "write" } : { granted: false };
+  },
+}));
+// The other side of a message to an agent: what reaches it is kept.
+vi.mock("@/lib/nango-system", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getNangoConnection: async () => null, listSavedNangoConnections: () => [{ providerConfigKey: "peer", connectionId: "peer", metadata: { baseUrl: "https://agent.invalid" } }],
+}));
+vi.mock("@/lib/a2a-server", () => ({ getA2AMount: async () => ({ handle: async () => ({}) }) }));
+vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createExternalA2AClient: async () => ({
+    streamTask: async function* (text: string) {
+      sent.push(text);
+      yield { kind: "status-update", id: "task-elsewhere", status: { state: "completed" } };
+    },
+  }),
+  createInProcessA2AClient: async () => ({
+    sendMessage: async () => {
+      sent.push("in process");
+      tables.agent_runs!.push({ id: "run-here", a2aTaskId: "task-here", templateId: AGENT_ID, orgId: ORG, status: "queued", inputParams: "{}", createdAt: new Date(0) });
+      return { id: "task-here" };
+    },
+  }),
+  startExternalSseProxyFromStream: async () => undefined,
+}));
+vi.mock("../../../packages/agents/src/db", async () => {
+  const { getTableName, is, SQL } = await import("drizzle-orm");
+  const { PgDialect } = await import("drizzle-orm/pg-core");
+  const rowsOf = (table: unknown) => (tables[getTableName(table as never)] ??= []);
+  const valuesOf = (statement: unknown) => new PgDialect().sqlToQuery(statement as never).params;
+  const matching = (table: unknown, where: unknown) => {
+    const params = where ? valuesOf(where) : [];
+    return rowsOf(table).filter((r) => params.every((p) => Object.values(r).includes(p)));
+  };
+  // A column written by an expression with a JSON text is that object merged into the stored one; any other expression
+  // (a time the database computes) is a value this double does not hold.
+  const written = (row: Row, patch: Row) => {
+    for (const [column, value] of Object.entries(patch)) {
+      if (!is(value, SQL)) {
+        row[column] = value;
+        continue;
+      }
+      const merged = valuesOf(value).at(-1);
+      if (typeof merged === "string") row[column] = JSON.stringify({ ...JSON.parse(String(row[column])), ...JSON.parse(merged) });
+    }
+    return { ...row };
+  };
+  const answer = (read: () => Row[]) => {
+    const step: Record<string, unknown> = { then: (ok: (v: Row[]) => unknown, no: (e: unknown) => unknown) => Promise.resolve().then(read).then(ok, no) };
+    for (const more of ["limit", "offset", "orderBy", "returning", "onConflictDoNothing", "onConflictDoUpdate", "for"]) step[more] = () => step;
+    return step;
+  };
+  const db = {
+    select: () => ({ from: (t: unknown) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))) }) }),
+    insert: (t: unknown) => ({
+      values: (row: Row) => {
+        let inserted: Row | undefined;
+        return answer(() => {
+          if (!inserted) rowsOf(t).push((inserted = { createdAt: new Date(0), authPolicy: null, ...row }));
+          return [{ ...inserted }];
+        });
+      },
+    }),
+    update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
+    // The guard of a write locks the organization and reads whether it is archived.
+    execute: async () => ({ rows: [{ archivedAt: null, archiveEpoch: 0 }] }),
+    transaction: async <R,>(work: (tx: unknown) => Promise<R>) => work(db),
+  };
+  return { db };
+});
+
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
+import { AGENT_TEMPLATE_SCOPE_START_REFUSAL } from "../../../packages/agents/src/auth-policy";
+import { sendAgentBuilderMessage } from "../../../packages/agents/src/a2a-actions";
+import { runFromRegistry } from "../../../packages/agents/src/actions";
+import { launchAgentRun, RUN_PRODUCERS } from "../../../packages/agents/src/lifecycle-coordinator";
+import { registerPublishedAgentTools } from "../../../packages/agents/src/mcp/agent-tools-registry";
+import { createAgentBuilderPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
+import {
+  createAndTriggerRun, createPendingRunForZeroInputTemplate, startDevChildPreviewRun, triggerAgentRun,
+} from "../../../packages/agents/src/run-actions";
+
+const REFUSED = AGENT_TEMPLATE_SCOPE_START_REFUSAL;
+const policy = (selection: string[]) => JSON.stringify({
+  runListVisibility: selection, runDataVisibility: selection, runExecuteVisibility: selection, allowRunSharing: false,
+});
+const agent = () => tables.agent_templates![0]!;
+const runs = () => tables.agent_runs!;
+const human = (id: string) => ({ actorType: "human", source: "ui", userId: id, platformRole: "member", organizationId: PEOPLE[id]!.org });
+const context = (id: string) => ({
+  principalType: "HumanUser" as const, principalId: id, organizationId: PEOPLE[id]!.org, orgRole: PEOPLE[id]!.orgRole,
+  teamIds: PEOPLE[id]!.teams, projectGrants: [], authSource: "ui" as const, policyVersion: "v2",
+});
+
+/** What a road answers: null for a start, else the sentence the person reads. */
+type Road = { start: (person: string) => Promise<string | null>; refusal?: string };
+const sentence = (answer: unknown): string | null => {
+  const { ok, error } = answer as { ok?: boolean; error?: string };
+  return ok === false || (ok === undefined && error) ? String(error) : null;
+};
+const ROADS: Record<string, Road> = {
+  "the Run button on a run that exists": {
+    start: async (person) => {
+      runs().push({ id: "run-waiting", templateId: AGENT_ID, orgId: ORG, runBy: person, status: "pending_input", inputParams: "{}", authPolicy: null, createdAt: new Date(0) });
+      const answer = sentence(await triggerAgentRun({ runId: "run-waiting", templateSlug: AGENT_ID }));
+      // The run a person already has stays as it was when the start is refused.
+      if (answer) expect(runs().splice(0)).toMatchObject([{ id: "run-waiting", status: "pending_input" }]);
+      return answer;
+    },
+  },
+  "the page of a new run": { start: async () => sentence(await createAndTriggerRun({ templateSlug: AGENT_ID })) },
+  "a run that waits for the Run button": { start: async () => sentence(await createPendingRunForZeroInputTemplate({ templateSlug: AGENT_ID })) },
+  "the preview of an agent in development": { start: async () => sentence(await startDevChildPreviewRun(AGENT_ID)) },
+  "the registry": {
+    start: async () => {
+      try {
+        await runFromRegistry("entry", {});
+      } catch (err) {
+        if ((err as Error).message === "moved to /agents") return null;
+        return (err as { code?: string }).code === "AGENT_TEMPLATE_SCOPE_DENIED" ? REFUSED : String(err);
+      }
+      return null;
+    },
+  },
+  "a message to an agent on another system": {
+    start: async () => {
+      Object.assign(agent(), { sourceType: "external", agentUrl: "https://agent.invalid" });
+      return sentence(await sendAgentBuilderMessage({ packageName: PACKAGE, inputParams: {} }));
+    },
+  },
+  "a message to an agent here": { start: async () => sentence(await sendAgentBuilderMessage({ packageName: PACKAGE, inputParams: {} })) },
+  "the tool of a published agent": {
+    start: async (person) => {
+      finishes.now = true;
+      const tools: ((args: unknown) => Promise<{ structuredContent: unknown }>)[] = [];
+      await registerPublishedAgentTools({ registerTool: (_n: string, _d: unknown, call: never) => void tools.push(call) } as never);
+      expect(tools).toHaveLength(1);
+      return sentence((await withActorContext(context(person) as never, () => tools[0]!({}))).structuredContent);
+    },
+  },
+  "the agent_run tool": {
+    // This way has an answer of its own.
+    refusal: "Run access denied.",
+    start: async (person) => sentence(await createAgentBuilderPrimitiveHandlers()["agent_run"]!({
+      input: { templateId: AGENT_ID, inputParams: "{}" }, actor: human(person), mode: "agentic",
+    } as never)),
+  },
+};
+
+/** One start, from a clean table: the answer, and whether anything was left behind. */
+async function start(road: string, person: string): Promise<{ answer: string | null; left: boolean }> {
+  signedIn.id = person;
+  runs().length = 0;
+  jobs.length = 0;
+  sent.length = 0;
+  const answer = await ROADS[road]!.start(person);
+  return { answer, left: runs().length + jobs.length + sent.length > 0 };
+}
+
+/** The launch itself, for one way of starting an agent. */
+async function launch(producer: string, person: string | null, more: Record<string, unknown> = {}): Promise<string> {
+  runs().length = 0;
+  signedIn.id = person ?? "owner";
+  try {
+    await launchAgentRun({
+      producer, frame: null, authority: await resolveRunCreationAuthority(ORG, { userId: "owner" }),
+      dispatch: { kind: "caller_dispatches", why: "the test looks at the creation" },
+      create: { kind: "full", input: { id: "run-launched", templateId: AGENT_ID, orgId: ORG, inputParams: {}, ...(person ? { runBy: person } : {}), ...more } },
+    } as never);
+  } catch (err) {
+    expect(runs()).toEqual([]);
+    return String((err as { code?: string }).code ?? err);
+  }
+  expect(runs()).toHaveLength(1);
+  return "started";
+}
+
+beforeEach(() => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  finishes.now = false;
+  reach.projects = [];
+  tables.agent_templates = [{
+    id: AGENT_ID, name: "Agent", packageName: PACKAGE, packageVersion: "1.0.0", type: "leaf", status: "published", orgId: ORG,
+    ownerLevel: "organization", ownerId: ORG, creatorId: "owner", sourceType: "internal", agentUrl: null, agentAuthPolicy: null,
+    approvalPolicy: '{"steps":[]}', inputSchema: '{"type":"object","properties":{}}', outputSchema: null, compiledPlan: "[]", createdAt: new Date(0),
+  }];
+  tables.agent_registry_entries = [{ id: "entry", templateId: AGENT_ID, versionId: "version-1", toolAccess: "[]" }];
+  tables.agent_share_bindings = [{ registryEntryId: "entry", subjectType: "org", subjectId: ORG, canRun: true }];
+});
+
+describe("the access set on an agent decides who starts it (cinatra#7093)", () => {
+  // red-first-pin: the agent_run tool
+  it.each(Object.keys(ROADS))("%s", async (road) => {
+    // An agent with no access set starts as before.
+    expect(await start(road, "organization member")).toEqual({ answer: null, left: true });
+
+    const answer = ROADS[road]!.refusal ?? REFUSED;
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    expect(await start(road, "organization member")).toEqual({ answer, left: false });
+    // An administrator of the organization is not in the team either.
+    expect(await start(road, "organization admin")).toEqual({ answer, left: false });
+    for (const person of ["teammate", "owner"]) {
+      expect({ person, ...(await start(road, person)) }).toEqual({ person, answer: null, left: true });
+    }
+  });
+
+  it("the Run button asks for the access as it is now, not as it was when the run was created", async () => {
+    agent().agentAuthPolicy = policy(["workspace"]);
+    expect(await start("a run that waits for the Run button", "organization member")).toMatchObject({ answer: null });
+    const runId = String(runs()[0]!.id);
+    agent().agentAuthPolicy = policy(["owner"]);
+    expect(await triggerAgentRun({ runId, templateSlug: AGENT_ID })).toEqual({ ok: false, error: REFUSED, code: "AGENT_TEMPLATE_SCOPE_DENIED" });
+    // A run that another run started belongs to the start of that run.
+    runs()[0]!.parentRunId = "run-parent";
+    expect(await triggerAgentRun({ runId, templateSlug: AGENT_ID })).toMatchObject({ ok: true });
+  });
+});
+
+describe("the launch every run is created by", () => {
+  // They go on with something already let in: a seat run, a run that is repaired, a schedule already set.
+  const NOT_ASKED = ["lifecycle_repair", "project_dispatch", "recurring_trigger_tick"];
+
+  it("every way of starting an agent is asked, but for three", async () => {
+    expect(RUN_PRODUCERS.filter((one) => one.startAccess !== "asked").map((one) => one.key).sort()).toEqual(NOT_ASKED);
+    agent().agentAuthPolicy = policy(["owner"]);
+    for (const producer of NOT_ASKED) expect(await launch(producer, "organization member")).toBe("started");
+  });
+
+  it.each(RUN_PRODUCERS.map((one) => one.key).filter((key) => !NOT_ASKED.includes(key)))("%s", async (producer) => {
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    expect(await launch(producer, "organization member")).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch(producer, "teammate")).toBe("started");
+  });
+
+  it("the child run of a running agent starts", async () => {
+    agent().agentAuthPolicy = policy(["owner"]);
+    const parentOboCeiling = [{ tier: "organization", id: ORG }];
+    expect(await launch("agent_as_tool", "organization member", { parentOboCeiling: [] })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("agent_as_tool", "organization member", { parentOboCeiling })).toBe("started");
+  });
+
+  it("a platform administrator and a member of a project the agent is bound to start it", async () => {
+    agent().agentAuthPolicy = policy(["owner"]);
+    expect(await launch("run_page_create_and_trigger", "platform administrator")).toBe("started");
+    expect(await launch("run_page_create_and_trigger", "project member")).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    reach.projects = [PROJECT];
+    expect(await launch("run_page_create_and_trigger", "project member")).toBe("started");
+    expect(await launch("run_page_create_and_trigger", "organization member")).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+  });
+
+  it("another system starts an agent that is open to its organization, and no other", async () => {
+    const system = (organizationId: string) => ({ scopeActor: { principalType: "ExternalA2AAgent", principalId: "system", organizationId, authSource: "a2a", policyVersion: "v2" } });
+    agent().agentAuthPolicy = policy(["workspace"]);
+    expect(await launch("external_a2a_invocation", null, system(ORG))).toBe("started");
+    expect(await launch("external_a2a_invocation", null, system(OTHER_ORG))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    expect(await launch("external_a2a_invocation", null, system(ORG))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+  });
+});
