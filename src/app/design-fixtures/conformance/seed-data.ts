@@ -364,6 +364,8 @@ export const SEEDED_GRID_CARD_COUNT = SEEDED_GRID_CARDS.length; // 6 (workflow c
 
 export type SeededConnectorCard = {
   slug: string;
+  /** A declared logo, as a connector hands it over; absent = the letter tile. */
+  logo?: string;
   /**
    * connector.displayName — the manifest source of truth the card `name`
    * binds to. Anti-lookalike: shares no token with `slug`.
@@ -383,7 +385,8 @@ export type SeededConnectorCard = {
 
 export const SEEDED_CONNECTOR_CARDS: SeededConnectorCard[] = [
   { slug: "fixture-ticket-desk", displayName: "Support Queue Link", connected: true, connectedLabel: "2 connections" },
-  { slug: "fixture-mail-relay", displayName: "Outbound Post Bridge", connected: true },
+  // A real connector's declared logo, so the grade sees a logo beside the letters.
+  { slug: "fixture-mail-relay", displayName: "Gmail", connected: true, logo: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSIjRUE0MzM1Ij48dGl0bGU+R21haWw8L3RpdGxlPjxwYXRoIGQ9Ik0yNCA1LjQ1N3YxMy45MDljMCAuOTA0LS43MzIgMS42MzYtMS42MzYgMS42MzZoLTMuODE5VjExLjczTDEyIDE2LjY0bC02LjU0NS00LjkxdjkuMjczSDEuNjM2QTEuNjM2IDEuNjM2IDAgMCAxIDAgMTkuMzY2VjUuNDU3YzAtMi4wMjMgMi4zMDktMy4xNzggMy45MjctMS45NjRMNS40NTUgNC42NCAxMiA5LjU0OGw2LjU0NS00LjkxIDEuNTI4LTEuMTQ1QzIxLjY5IDIuMjggMjQgMy40MzQgMjQgNS40NTd6Ii8+PC9zdmc+" },
   { slug: "fixture-calendar-sync", displayName: "Agenda Mirror", connected: true },
   { slug: "fixture-crm-pipe", displayName: "Deal Ledger Feed", connected: false },
   { slug: "fixture-chat-hub", displayName: "Team Room Gateway", connected: false },

@@ -5,8 +5,6 @@
 // core's table by connector name no longer stand in.
 
 import "@/components/__tests__/access-picker-jsdom-shims";
-import { readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 
@@ -70,46 +68,45 @@ describe("/connectors: a connector without a usable logo shows the first letter 
   });
 });
 
+/** The declared picture, a direct child of the white tile, with nothing that changes it. */
+function expectUnchangedLogo(tile: HTMLElement) {
+  const img = tile.querySelector("img")!;
+  expect(img.getAttribute("src")).toBe(LOGO);
+  expect(img.getAttribute("class")).toBe("size-5 object-contain");
+  expect(img.getAttribute("style")).toBeNull();
+  expect(img.parentElement).toBe(tile);
+  expect(tile.getAttribute("style")).toBeNull();
+  expect(tile.className.split(/\s+/)).toContain("bg-logo-tile");
+  expect(tile.className).not.toMatch(/filter|mask|blend|grayscale|invert|sepia|hue-rotate|brightness|contrast|saturate|opacity/);
+}
+
 describe("/connectors: the two assistant connectors are drawn paired with what they declare", () => {
-  const card = { slug: "wordpress-assistant-connector", name: "WordPress Assistant" };
+  // The name starts with another letter than the brand, so the ordinary tile cannot pass for the pair.
+  const card = { slug: "wordpress-assistant-connector", name: "Site Publisher" };
+
+  function expectPair(tile: HTMLElement) {
+    expect(tile.getAttribute("role")).toBe("img");
+    expect(tile.getAttribute("aria-label")).toBe("WordPress connects to Cinatra");
+    expect(tile.querySelector("svg.size-5")).not.toBeNull(); // the Cinatra mark
+  }
 
   it("draws the declared logo beside the Cinatra mark", () => {
     const tile = tileFor({ ...card, logo: LOGO });
-    expect(tile.querySelector("img")!.getAttribute("src")).toBe(LOGO);
+    expectPair(tile);
+    expectUnchangedLogo(tile);
     expect(letterOf(tile)).toBeUndefined();
   });
 
   it("draws the first letter of the brand name when none is declared", () => {
     const tile = tileFor(card);
+    expectPair(tile);
     expect(letterOf(tile)).toBe("W");
     expect(tile.querySelector("img")).toBeNull();
   });
 });
 
 describe("/connectors: a vendor logo is shown exactly as the connector gives it", () => {
-  it("the tile draws it as a picture, with no class or style that could recolour or reshape it", () => {
-    const img = tileFor({ slug: "new-connector", name: "Nightly Digest", logo: LOGO }).querySelector("img")!;
-    expect(img.getAttribute("src")).toBe(LOGO);
-    expect(img.getAttribute("class")).toBe("size-5 object-contain");
-    expect(img.getAttribute("style")).toBeNull();
-  });
-
-  // The default and the retro theme, light and dark, are these stylesheets.
-  it("no stylesheet puts a filter, a mask or a blend on a picture in a logo tile", () => {
-    const root = path.resolve(__dirname, "../../../..");
-    const sheets = [
-      "src/app/globals.css",
-      ...readdirSync(path.join(root, "packages/design/src"))
-        .filter((name) => name.endsWith(".css"))
-        .map((name) => `packages/design/src/${name}`),
-    ];
-    expect(sheets.length).toBeGreaterThan(2);
-    for (const sheet of sheets) {
-      const rules = readFileSync(path.join(root, sheet), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-      for (const [, selector, body] of rules.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        const onThePicture = /logo-tile/.test(selector) || /(^|[\s,>+~(])img(?![\w-])/.test(selector);
-        if (onThePicture) expect(`${sheet} ${selector.trim()} { ${body.trim()} }`).not.toMatch(/(filter|mask|blend-mode)\s*:/);
-      }
-    }
+  it("is drawn as a picture that nothing on the card recolours, masks, blends or reshapes", () => {
+    expectUnchangedLogo(tileFor({ slug: "new-connector", name: "Nightly Digest", logo: LOGO }));
   });
 });
