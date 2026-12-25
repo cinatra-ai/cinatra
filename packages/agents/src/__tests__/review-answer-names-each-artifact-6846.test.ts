@@ -84,4 +84,14 @@ describe("a flow written for the answer as it was reads the same with the added 
     expect(today.verdict).toBe(verdict);
     expect(strictly(withReviewedArtifacts(before, REVIEWED))).toEqual(today);
   });
+
+  // red-first-pin: an artifact stated as waived beside the approved one changes nothing it reads
+  it("an artifact stated as waived beside the approved one changes nothing it reads", () => {
+    const before = answerFor(post, "Good");
+    const artifacts: ReviewedArtifact[] = [
+      { ...target("picture", "rev-p"), decision: "waived", comment: null }, { ...post, decision: "approved", comment: "Good" },
+    ];
+    expect(strictly(before).verdict).toBe("go");
+    expect(strictly(withReviewedArtifacts(before, artifacts))).toEqual(strictly(before));
+  });
 });
