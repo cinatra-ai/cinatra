@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   },
   registered: true,
   config: {
+    assistantPackageName: "@cinatra-ai/cinatra-assistant",
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: [] as string[],
     allowedTools: [] as string[],
@@ -313,6 +314,7 @@ beforeEach(() => {
   state.session = { user: { id: "u1", role: "user" }, session: { activeOrganizationId: "o1" } };
   state.registered = true;
   state.config = {
+    assistantPackageName: "@cinatra-ai/cinatra-assistant",
     skillIdNamespace: "@cinatra-ai/chat",
     skillIds: [...SKILLS],
     allowedTools: [],

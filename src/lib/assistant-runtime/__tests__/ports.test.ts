@@ -17,10 +17,14 @@ function cfg(overrides: Record<string, unknown> = {}) {
   });
 }
 
+const PACKAGE = { assistantPackageName: "@acme/test-assistant" };
+
 describe("buildAssistantRuntimeConfig", () => {
   it("qualifies skillBundle slugs with the default namespace and picks skillBundle[0] as the system skill", () => {
-    const rt = buildAssistantRuntimeConfig(cfg());
+    const rt = buildAssistantRuntimeConfig(cfg(), PACKAGE);
     expect(rt.skillIdNamespace).toBe(DEFAULT_SKILL_ID_NAMESPACE);
+    // The package is the assistant's own and never the shared namespace.
+    expect(rt.assistantPackageName).toBe("@acme/test-assistant");
     expect(rt.skillIds).toEqual([
       `${DEFAULT_SKILL_ID_NAMESPACE}:core-skill`,
       `${DEFAULT_SKILL_ID_NAMESPACE}:extra-skill`,
@@ -31,6 +35,7 @@ describe("buildAssistantRuntimeConfig", () => {
   it("passes the sidecar fields through unchanged (persona→fallback, allow-lists, modelPrefs)", () => {
     const rt = buildAssistantRuntimeConfig(
       cfg({ allowedTools: ["a"], allowedAgents: ["@x/y"], modelPrefs: { model: "m" } }),
+      PACKAGE,
     );
     expect(rt.fallbackPersona).toBe("You are a test assistant.");
     expect(rt.allowedTools).toEqual(["a"]);
@@ -39,8 +44,9 @@ describe("buildAssistantRuntimeConfig", () => {
   });
 
   it("defaults maxToolRounds and honours overrides for namespace + ceiling", () => {
-    expect(buildAssistantRuntimeConfig(cfg()).maxToolRounds).toBe(DEFAULT_MAX_TOOL_ROUNDS);
+    expect(buildAssistantRuntimeConfig(cfg(), PACKAGE).maxToolRounds).toBe(DEFAULT_MAX_TOOL_ROUNDS);
     const rt = buildAssistantRuntimeConfig(cfg(), {
+      ...PACKAGE,
       skillIdNamespace: "@acme/assistant",
       maxToolRounds: 9,
     });
@@ -50,7 +56,7 @@ describe("buildAssistantRuntimeConfig", () => {
 
   it("fails loud on an empty skillBundle (no system skill)", () => {
     expect(() =>
-      buildAssistantRuntimeConfig(cfg({ skillBundle: [] })),
+      buildAssistantRuntimeConfig(cfg({ skillBundle: [] }), PACKAGE),
     ).toThrow(/non-empty skillBundle/);
   });
 });

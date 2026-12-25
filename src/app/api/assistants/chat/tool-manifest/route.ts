@@ -265,8 +265,8 @@ async function assembleRoad(
   runtimeConfig: Awaited<ReturnType<typeof getCinatraAssistantRuntimeConfig>>,
   road: RoadInputs,
 ): Promise<{ conversationOnly: boolean; tools: LlmTool[] }> {
-  // Both roads pass no `assistantId`, so the runtime uses the namespace.
-  const assistantAgentId = runtimeConfig.skillIdNamespace;
+  // The name the runtime asks under: the assistant's own package.
+  const assistantAgentId = runtimeConfig.assistantPackageName;
   const run = assembleAssistantTurnTools({
     provider: adapter.provider,
     defaultModel: adapter.defaultModel,

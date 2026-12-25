@@ -50,6 +50,7 @@ export function buildCinatraAssistantRuntimeConfig(): AssistantRuntimeConfig {
 
 function buildCinatraRuntimeConfigFrom(config: AssistantConfig): AssistantRuntimeConfig {
   return buildAssistantRuntimeConfig(config, {
+    assistantPackageName: BUILTIN_ASSISTANT_ALIAS.packageName,
     skillIdNamespace: CINATRA_ASSISTANT_SKILL_NAMESPACE,
     maxToolRounds: 24,
   });

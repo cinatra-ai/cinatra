@@ -119,6 +119,14 @@ export type AssistantAssignedSkillsDeps = {
 /**
  * The assigned skill ids one assistant turn receives.
  *
+ * `agentId` is the assistant's own package, read from its own record
+ * (`AssistantRuntimeConfig.assistantPackageName`): already the key the
+ * assignments are stored under. It is therefore handed to the tier as
+ * resolved. The tier's own lookup turns a run's raw agent reference into a
+ * package through the INSTALLED agents, and the built-in assistant is not one
+ * of them (its boot-seeded record is a draft with no install row), so that
+ * lookup would refuse the very name its settings page writes.
+ *
  * `sessionId` is the session the surface vetted. When it names a durable thread
  * the thread's frozen snapshot is what the chain walks; when it names a
  * per-turn binding (the runtime mints one when the surface bound no thread)
@@ -138,6 +146,7 @@ export async function resolveAssistantAssignedSkillIds(
   const scope = (deps.readThreadScope ?? readThreadAssignmentScope)(sessionId);
 
   const outcome = await (deps.resolveTier ?? resolveAssignedSkillTier)(agentId, null, {
+    resolveAgentPackage: async (packageName) => ({ ok: true, packageName, via: "exact" }),
     runScope: {
       snapshot: scope?.snapshot ?? undefined,
       // The thread's own organization is the fallback's organization floor —

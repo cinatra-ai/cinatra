@@ -8,12 +8,12 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  readAssistantConfigByPrincipalId: vi.fn(),
+  readAssistantRecordByPrincipalId: vi.fn(),
   isBuiltInCinatraAssistantUserId: vi.fn(),
 }));
 
 vi.mock("@cinatra-ai/agents", () => ({
-  readAssistantConfigByPrincipalId: mocks.readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId: mocks.readAssistantRecordByPrincipalId,
 }));
 vi.mock("@/lib/assistant-users", () => ({
   BUILT_IN_CINATRA_ASSISTANT_USERNAME: "cinatra",
@@ -36,9 +36,10 @@ beforeEach(() => {
 
 describe("resolveAssistantRuntimeConfigByPrincipal", () => {
   it("resolves a registered CMS assistant to ITS OWN persisted config (not the Cinatra fallback)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(
-      serializeAssistantConfig(wordpressAssistantConfig),
-    );
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      assistantConfig: serializeAssistantConfig(wordpressAssistantConfig),
+      packageName: "@cinatra-ai/wordpress-assistant",
+    });
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "wp-principal",
       handle: "wordpress",
@@ -49,12 +50,17 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
       // WordPress authoring core, never chat-assistant-core.
       expect(out.runtimeConfig.systemSkillId).toContain("wordpress-authoring-core");
       expect(out.runtimeConfig.fallbackPersona).toBe(wordpressAssistantConfig.persona);
-      expect(mocks.readAssistantConfigByPrincipalId).toHaveBeenCalledWith("wp-principal");
+      // Its assigned skills are asked for under its OWN package.
+      expect(out.runtimeConfig.assistantPackageName).toBe("@cinatra-ai/wordpress-assistant");
+      expect(mocks.readAssistantRecordByPrincipalId).toHaveBeenCalledWith("wp-principal");
     }
   });
 
   it("fails CLOSED on a corrupt persisted sidecar (never masks corruption with the reference config)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue('{"not":"a valid sidecar"}');
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      assistantConfig: '{"not":"a valid sidecar"}',
+      packageName: "@cinatra-ai/wordpress-assistant",
+    });
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "wp-principal",
       handle: "wordpress",
@@ -63,7 +69,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
   });
 
   it("fails CLOSED for a non-built-in principal with NO linked template", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue(null);
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "drupal-principal",
       handle: "drupal",
@@ -72,7 +78,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
   });
 
   it("the built-in @cinatra handle keeps the in-code reference config when no template is linked (transitional)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue(null);
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "cinatra-principal",
       handle: "cinatra",
@@ -81,6 +87,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
     if (out.ok) {
       // The Cinatra reference runtime (chat-assistant-core system skill).
       expect(out.runtimeConfig.systemSkillId).toContain("chat-assistant-core");
+      expect(out.runtimeConfig.assistantPackageName).toBe("@cinatra-ai/cinatra-assistant");
     }
   });
 
@@ -88,7 +95,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
     // An imposter principal that owns the "cinatra" handle but is NOT the built-in
     // Cinatra principal, with no linked template, must never receive the reference
     // config — the fallback verifies the persisted principal identity, not the handle.
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue(null);
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "imposter-principal",
       handle: "cinatra",
@@ -98,7 +105,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
   });
 
   it("a read failure fails CLOSED (structured, never throws)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockRejectedValue(new Error("db down"));
+    mocks.readAssistantRecordByPrincipalId.mockRejectedValue(new Error("db down"));
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "wp-principal",
       handle: "wordpress",
@@ -110,9 +117,10 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
   // (empty skillBundle — the P1 schema permits `[]`, the runtime-builder rejects it)
   // must fail CLOSED as a structured result, not throw out as a 500.
   it("fails CLOSED on a schema-valid but degenerate sidecar (empty skillBundle) — never throws", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(
-      JSON.stringify({ persona: "x", skillBundle: [] }),
-    );
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      assistantConfig: JSON.stringify({ persona: "x", skillBundle: [] }),
+      packageName: "@cinatra-ai/wordpress-assistant",
+    });
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "wp-principal",
       handle: "wordpress",
@@ -125,7 +133,7 @@ describe("resolveAssistantRuntimeConfigByPrincipal", () => {
   // a transient failure there yields a structured result, never a throw / 500, and
   // never the reference config.
   it("fails CLOSED when the persisted-identity verification read throws (structured, never throws)", async () => {
-    mocks.readAssistantConfigByPrincipalId.mockResolvedValue(null);
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue(null);
     mocks.isBuiltInCinatraAssistantUserId.mockRejectedValue(new Error("db down"));
     const out = await resolveAssistantRuntimeConfigByPrincipal({
       assistantUserId: "cinatra-principal",
