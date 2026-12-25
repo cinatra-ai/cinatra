@@ -30,7 +30,7 @@ const T2 = { artifactId: "art-2", representationRevisionId: "rev-2" };
 const ROWS = [{ label: "Title", input: "title" }, { kind: "artifacts" as const, label: "Messages", input: "messages" }];
 const SURFACED = { title: "Hello", messages: [T1, T2] };
 
-type ItemReview = { orgId: string; artifactId: string; representationRevisionId: string; status: string;
+type ItemReview = { runId: string; orgId: string; artifactId: string; representationRevisionId: string; status: string;
   disposition: string | null; fingerprint: string | null; resolvedBy: string | null };
 const seam = {
   own: [] as Array<Record<string, unknown>>,
@@ -40,7 +40,7 @@ const seam = {
   reads: 0,
 };
 const approve = (t: { artifactId: string; representationRevisionId: string }, over: Partial<ItemReview> = {}): ItemReview => ({
-  orgId: ORG, ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
+  runId: "run-earlier", orgId: ORG, ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
 
 beforeEach(() => {
   vi.clearAllMocks();

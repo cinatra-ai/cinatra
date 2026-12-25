@@ -77,7 +77,7 @@ const PERSON = "f".repeat(64);
 /** A review of the run's own, in its current attempt, that a person approved. */
 const OWN_REVIEW: Row = { id: "own-review", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON,
   resolvedBy: "user-reviewer" };
-type ItemReview = { orgId: string; artifactId: string; representationRevisionId: string; status: string;
+type ItemReview = { runId: string; orgId: string; artifactId: string; representationRevisionId: string; status: string;
   disposition: string | null; fingerprint: string | null; resolvedBy: string | null };
 const seam = { own: [] as Row[], items: [] as ItemReview[], readable: new Set<string>(), fails: false };
 function bindSeam() {
@@ -127,7 +127,7 @@ const decision: Row = { id: "decision-1", orgId: "org-1", runId: "run-1", nodeId
   declaredRows: JSON.stringify(ROWS), a2aContextId: "ctx", decisionNote: null, expiresAt: new Date("2026-12-11T09:00:00Z"),
   releaseBasis: "earlier_reviews" };
 const approve = (t: { artifactId: string; representationRevisionId: string }, over: Partial<ItemReview> = {}): ItemReview => ({
-  orgId: "org-1", ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
+  runId: "run-0", orgId: "org-1", ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
 
 const send = (over: Record<string, unknown> = {}) => ({ orgId: "org-1", runId: "run-1", authority: { orgId: "org-1" },
   proof, action, publishDecisionId: "decision-1", subject: ITEM2, perItem: true, contentFromRevision: true, ...over });

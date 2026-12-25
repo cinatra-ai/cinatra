@@ -239,7 +239,7 @@ export async function approvedReviewPrecedes(runId: string, generation: number, 
  * withRunRowLock, under which no output of the run is in flight (see there).
  * cinatra#5649: a run with NO review of its own in the attempt (reviewsOfAttempt) passes instead on the items of the
  * card (`items`, itemsReviewedElsewhere): every artifact revision on its artifacts rows has a person's approved review,
- * in any run of the run's organization, and none open or settled otherwise; the person who answers the card may read
+ * in another run of the run's organization, and none open or settled otherwise; the person who answers the card may read
  * every one of them. A run that has a review of its own keeps the rule above unchanged, and items reviewed elsewhere
  * never count for it. With no `items`, a run with no review of its own does not pass, as before.
  */

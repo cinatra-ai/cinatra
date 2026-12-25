@@ -74,21 +74,23 @@ import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews, type CardItems } 
 import { approvePublishDecision, PUBLISH_DECISION_ITEMS_NOT_SHOWN } from "../publish-decision-actions";
 import { readPublishDecisionIslandSubject } from "../publish-decision-island-subject";
 import { publishRowItemsShown } from "../publish-decision-store";
-import { consumeRunActionDecision } from "../run-action-decision-consumption";
+import { consumeRunActionDecision, readReviewedStepArguments } from "../run-action-decision-consumption";
 
 const PERSON = "e".repeat(64);
 const PICTURE: Target = { artifactId: "picture", representationRevisionId: "picture-2" };
 const POST: Target = { artifactId: "post", representationRevisionId: "post-1" };
 const ROWS = [{ label: "Title", input: "title" }, { kind: "artifacts" as const, label: "Picture", input: "picture" }];
 
-/** One review of the store. `at`: when it was raised, in microseconds. */
+/** One review of the store. `at`: when it was raised, in microseconds; it is decided in the same order, `at` seconds after
+ *  every review was raised. */
+const decidedAt = (at: number) => new Date(1_766_000_100_000 + at * 1000);
 type Review = { id: string; runId: string; orgId: string; status: string; disposition: string | null; fingerprint: string | null;
   resolvedBy: string | null; runGeneration: number | null; reproducedGeneration?: number | null; successorGateId?: string | null;
-  createdAtMicros?: string; targets?: Target[] };
+  createdAtMicros?: string; resolvedAt?: Date | null; targets?: Target[] };
 let nextId = 0;
 const review = (target: Target, at: number, over: Partial<Review> = {}): Review => ({ id: `g${(nextId += 1)}`, runId: "run-1",
   orgId: "org-1", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", runGeneration: 0,
-  createdAtMicros: String(1_766_000_000_000_000 + at), targets: [target], ...over });
+  createdAtMicros: String(1_766_000_000_000_000 + at), resolvedAt: decidedAt(at), targets: [target], ...over });
 const store = { reviews: [] as Review[], readable: new Set<string>() };
 const same = (a: Target, b: Target) => a.artifactId === b.artifactId && a.representationRevisionId === b.representationRevisionId;
 
@@ -191,6 +193,19 @@ const NOT_COVERED: Array<[string, () => void]> = [
   ["a review of another version has no readable time", () => {
     store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { createdAtMicros: "" }));
   }],
+  ["another version was approved after this one, though its review was raised first", () => {
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAt: decidedAt(9) }));
+  }],
+  ["another version was approved at the same moment, so the last approval cannot be told", () => {
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAt: decidedAt(2) }));
+  }],
+  ["the approval of another version has no readable time", () => {
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { resolvedAt: null }));
+  }],
+  ["the approval of this version has no readable time and another version was approved", () => {
+    store.reviews[1]!.resolvedAt = null;
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0));
+  }],
   ["a review of the item is open", () => {
     store.reviews.push(review(PICTURE, 3, { runId: "run-9", status: "pending", disposition: null, fingerprint: null, resolvedBy: null }));
   }],
@@ -198,6 +213,10 @@ const NOT_COVERED: Array<[string, () => void]> = [
   ["the approval was taken back for changes", () => { store.reviews.push(review(PICTURE, 3, { runId: "run-9", disposition: "changes_requested" })); }],
   ["no person decided the approval", () => { store.reviews[1]!.resolvedBy = "system:expiry"; }],
   ["the approval was recorded for another organization", () => { store.reviews[1]!.orgId = "org-2"; }],
+  ["the run's approval was recorded for another organization, beside one of an earlier run in this one", () => {
+    store.reviews[1]!.orgId = "org-2";
+    store.reviews.push(review(PICTURE, 0, { runId: "run-0" }));
+  }],
   ["the person who allows may not read the item", () => { store.readable.clear(); }],
   ["a review of this run cannot say what it showed", () => { store.reviews[0]!.targets = undefined; }],
 ];
@@ -214,6 +233,13 @@ describe("cinatra#4893: an item approved in the run's own review", () => {
     expect(await admitted()).toEqual([PICTURE]);
   });
 
+  it("is admitted when an older version, raised first, was declined after it was approved", async () => {
+    // A decline approves nothing, so the last approval is still the one of this version.
+    const old = review({ ...PICTURE, representationRevisionId: "picture-1" }, 1, { disposition: "changes_requested", resolvedAt: decidedAt(9) });
+    store.reviews = [review(POST, 1), { ...old, successorGateId: "next" }, review(PICTURE, 2, { id: "next" })];
+    expect(await admitted()).toEqual([PICTURE]);
+  });
+
   it.each(NOT_COVERED)("is refused when %s", async (_name, arrange) => {
     arrange();
     expect(await admitted()).toBeNull();
@@ -224,6 +250,13 @@ describe("cinatra#4893: an item approved in the run's own review", () => {
     store.reviews = [review(PICTURE, 1), review(POST, 2, { runGeneration: 1 })];
     expect(await admitted({ generation: 1 })).toBeNull();
     store.reviews.push(review(PICTURE, 3, { runGeneration: 1 }));
+    expect(await admitted({ generation: 1 })).toEqual([PICTURE]);
+  });
+
+  it("is refused after a restart that has no review yet, and an earlier run's approval still counts there", async () => {
+    store.reviews = [review(PICTURE, 1)];
+    expect(await admitted({ generation: 1 })).toBeNull();
+    store.reviews.push(review(PICTURE, 0, { runId: "run-0" }));
     expect(await admitted({ generation: 1 })).toEqual([PICTURE]);
   });
 });
@@ -247,6 +280,12 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     // An older release that recorded no basis keeps the answer it had.
     storeReleased({ releaseBasis: null });
     expect(await call(PICTURE, { perItem: true })).toBe("action_bound_item_not_drawn");
+    // Also when the host reads the text from the item's revision: that road is for a run with no review of its own.
+    expect(await call(PICTURE, { perItem: true, contentFromRevision: true })).toBe("action_bound_item_not_drawn");
+    expect(await call()).toBe("action_bound_item_not_drawn");
+    store.reviews = [review(PICTURE, 0, { runId: "run-0" })];
+    expect(await call(PICTURE, { perItem: true, contentFromRevision: true })).toBe("sent");
+    h.tables.delete("artifact_review_action_consumptions");
     storeReleased();
     store.reviews = [review(POST, 1), review(PICTURE, 0, { runId: "run-0" })];
     expect(await call(PICTURE, { perItem: true })).toBe("action_bound_item_not_drawn");
@@ -266,6 +305,33 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     expect(await publishRowItemsShown({ run: { id: "run-1", orgId: "org-1" }, declared: ROWS, input: "picture",
       decision: { orgId: "org-1", surfacedValues: { picture: [PICTURE] } }, elsewhere: () => admitted() }))
       .toEqual({ shown: false, reason: "revisions_not_made_by_run" });
+  });
+
+  it("lets a step without a model send no text the card did not draw beside an item the run did not make", async () => {
+    const url = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+    const flow = JSON.parse(SOURCE);
+    flow.data_flow_connections = [{ source_node: { $component_ref: "text" }, destination_node: { $component_ref: "publish" }, destination_input: "body" }];
+    flow.$referenced_components.text = { component_type: "ApiNode", id: "text", name: "text", url, data: { tool: "example_text" } };
+    flow.$referenced_components.publish = { component_type: "ApiNode", id: "publish", name: "publish", url, http_method: "POST",
+      data: { tool: "example_write_with_file", input: { body: "{{ body }}" } },
+      metadata: { cinatra: { publishes: true, tools: ["example_write_with_file"] } } };
+    const source = JSON.stringify(flow);
+    const digest = createHash("sha256").update(source).digest("hex");
+    const bound = { contextId: "ctx", sourceSha256: digest, executedSourceSha256: digest, declarationSourceSha256: digest };
+    h.tables.set("agent_run_outward_action_policies", [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
+      policy: { version: 1, ...bound, source } }]);
+    storeReleased();
+    const [stored] = h.tables.get("agent_run_publish_decisions")!;
+    stored!.surfacedValues = JSON.stringify({ title: "Hello", picture: [PICTURE], body: "not on the card" });
+    const read = () => readReviewedStepArguments({ orgId: "org-1", runId: "run-1", authority: { orgId: "org-1" },
+      proof: { ...bound, stepId: "publish", executionAttemptId: "attempt-1" }, toolName: "example_write_with_file",
+      publishDecisionId: "d1", sent: { body: "not on the card" } } as unknown as Parameters<typeof readReviewedStepArguments>[0])
+      .catch((e: unknown) => (e as { code?: unknown }).code);
+    expect(await admitted()).toEqual([PICTURE]);
+    expect(await read()).toBe("passthrough_step_argument_not_shown");
+    // The same step beside an item the run made: the road works, so the refusal above is about the item.
+    h.made = [{ id: PICTURE.representationRevisionId, artifactId: PICTURE.artifactId }];
+    expect(await read()).toEqual({ body: "not on the card" });
   });
 
   it.each(NOT_COVERED)("sends nothing when, after Allow, %s", async (_name, arrange) => {

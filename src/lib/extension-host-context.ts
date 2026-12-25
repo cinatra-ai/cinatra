@@ -2241,8 +2241,9 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   try {
     const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
       proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow };
-    // cinatra#5649: only a call whose text is read from the item's pinned revision may act on an item the run did not
-    // make (a run with no review of its own, every item approved by a person in an earlier run).
+    // cinatra#5649: in a run with no review of its own, only a call whose text is read from the item's pinned revision
+    // may act on an item the run did not make. cinatra#4893: after the run's own review, any per-item call may act on
+    // an item approved in it.
     values = bound.bind.revisionText !== null
       ? await readBoundRunActionValues(read, { contentFromRevision: true })
       : await readBoundRunActionValues(read);

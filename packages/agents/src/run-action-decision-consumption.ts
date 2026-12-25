@@ -121,8 +121,9 @@ export type ConsumeRunActionDecisionInput = {
   readonly perItem?: boolean;
   /**
    * cinatra#5649: the host fills the text the call sends from the item's pinned revision (the tool declares
-   * `outward.bind.revisionText`). Set only by the host, for a per-item call it filled so. Only such a call may act on
-   * an item the run did not make (an item a person approved in an earlier run, for a run with no review of its own).
+   * `outward.bind.revisionText`). Set only by the host, for a per-item call it filled so. In a run with no
+   * review of its own, only such a call may act on an item the run did not make (one a person approved in an earlier
+   * run). An item approved in the run's own review needs no such text (cinatra#4893, admitsReviewedItems).
    */
   readonly contentFromRevision?: boolean;
   /**
@@ -785,7 +786,10 @@ async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: strin
  *  (cinatra#5649), or under a release on the run's own review, whose items a person approved in that review
  *  (cinatra#4893). Whether the item is one of those is `cardItemsAdmittedByEarlierReviews`' answer. */
 const admitsReviewedItems = (decision: PublishDecisionRow, fromRevision: boolean): boolean =>
-  fromRevision || decision.releaseBasis === "own_review";
+  fromRevision || onOwnReview(decision);
+/** Was the decision released on the run's own review? Only then does an approval in that review admit an item at the
+ *  call; a release that recorded no basis is older than that rule. */
+const onOwnReview = (decision: PublishDecisionRow): boolean => decision.releaseBasis === "own_review";
 
 /** `publishRowItemsShown` for one artifacts row of the released decision, in the call's transaction. */
 async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
@@ -797,7 +801,7 @@ async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; run
     // cinatra#5649: for a per-item call given only where admitsReviewedItems says so. Read
     // afresh, as the person who released the card, over the decision's kept rows, in the attempt the run is in.
     ...(runGeneration === undefined ? {} : {
-      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, executor: tx,
+      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, executor: tx, ownReview: onOwnReview(decision),
         generation: decision.runGeneration === null || decision.runGeneration === runGeneration ? runGeneration : null,
         items: { releaser: decision.decidedBy, card: async () => ({ declared: rows, surfacedValues: decision.surfacedValues }) } }),
     }) });
@@ -874,8 +878,9 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   for (const rowInput of drawn) {
     const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
       executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
-      // cinatra#5649: the items a person approved in an earlier run, for a run with no review of its own, read afresh.
+      // The items the run did not make, as the call reads them (cinatra#5649, cinatra#4893), afresh.
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
+        ownReview: onOwnReview(decision),
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
     if (!shown.shown) continue;
     for (const target of shown.targets.slice(0, PUBLISH_LIST_ROW_ITEMS_MAX)) {

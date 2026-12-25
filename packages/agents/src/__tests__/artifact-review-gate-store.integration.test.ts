@@ -1134,14 +1134,15 @@ afterAll(async () => {
     const { runId } = freshGateIds();
     const picture = { artifactId: `picture-${runId}`, representationRevisionId: "picture-2" };
     /** One review as the store keeps it; `micros`: when it was raised, after one fixed second. */
-    const review = (run: string, revision: string, micros: number, generation: number, disposition: string | null) =>
+    const review = (run: string, revision: string, micros: number, generation: number, disposition: string | null,
+      decidedAfter = micros) =>
       client.query(
         `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_review_gates"
            (id, run_id, org_id, review_task_id, status, pinned_targets, disposition, fingerprint, resolved_by, resolved_at, created_at, run_generation)
          VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, timestamptz '2026-12-25T10:00:00Z' + $11 * interval '1 microsecond', $12)`,
         [randomUUID(), run, ORG, `wayflow-${randomUUID()}`, disposition ? "resolved" : "pending",
           JSON.stringify([{ ...picture, representationRevisionId: revision }]), disposition, disposition ? "e".repeat(64) : null,
-          disposition ? "user-reviewer" : null, disposition ? new Date() : null, micros, generation],
+          disposition ? "user-reviewer" : null, disposition ? new Date(Date.UTC(2026, 11, 25, 11) + decidedAfter * 1000) : null, micros, generation],
       );
     const admitted = (generation: number, orgId = ORG) => pause.cardItemsAdmittedByEarlierReviews({ runId, orgId, generation, items: {
       releaser: pause.CARD_NOT_ANSWERED,
@@ -1153,6 +1154,17 @@ afterAll(async () => {
     await review(runId, "picture-2", 2, 1, "approve");
     expect(await admitted(1)).toEqual([picture]);
     expect(await admitted(1, "org-other")).toBeNull();
+    // The next attempt has no review yet: an approval of this run's own earlier attempt is no earlier run's.
+    const alone = `${runId}-alone`;
+    await review(alone, "picture-4", 0, 0, "approve");
+    const inAlone = (generation: number) => pause.cardItemsAdmittedByEarlierReviews({ runId: alone, orgId: ORG, generation, items: {
+      releaser: pause.CARD_NOT_ANSWERED, card: async () => ({ declared: [{ kind: "artifacts", label: "Picture", input: "picture" }],
+        surfacedValues: { picture: [{ ...picture, representationRevisionId: "picture-4" }] } }) } });
+    expect(await inAlone(0)).toEqual([{ ...picture, representationRevisionId: "picture-4" }]);
+    expect(await inAlone(1)).toBeNull();
+    // Another version whose review was raised first and approved last takes the place of this one.
+    await review(alone, "picture-5", -1, 0, "approve", 9);
+    expect(await inAlone(0)).toBeNull();
     // The next attempt reviews another version first: the approval of attempt 1 does not carry over.
     await review(runId, "picture-3", 3, 2, "approve");
     expect(await admitted(2)).toBeNull();
