@@ -130,6 +130,11 @@ function MountedDataRoad({
   );
 }
 
+/** The shadow of a portlet is the Card primitive's. It is a class, not a line of
+ *  dashboard-tokens.css, because Tailwind puts a token of its theme into a build
+ *  only when a file it scans uses it, and it does not scan that stylesheet. */
+const PORTLET_SHADOW = "[--cinatra-portlet-shadow:var(--shadow-sm)]";
+
 /**
  * A dashboard's portlet grid, drawn from a configuration, read-only.
  *
@@ -144,7 +149,7 @@ export function ReadOnlyComposedDashboard({ dataRoad, ...props }: ReadOnlyCompos
         {...(props as ComponentProps<typeof DashboardProvider>)}
         editable={false}
       >
-        <div data-cinatra-read-only-composition="dashboard">
+        <div data-cinatra-read-only-composition="dashboard" className={PORTLET_SHADOW}>
           <DashboardGridSurface />
         </div>
       </DashboardProvider>
@@ -182,7 +187,7 @@ export function ReadOnlySinglePortlet({ portletId, dataRoad, ...rest }: ReadOnly
         config={narrowed as never}
         editable={false}
       >
-        <div data-cinatra-read-only-composition="single-portlet">
+        <div data-cinatra-read-only-composition="single-portlet" className={PORTLET_SHADOW}>
           <DashboardGridSurface />
         </div>
       </DashboardProvider>

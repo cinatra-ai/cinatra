@@ -24,7 +24,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { chartPluginRegistry } from "drizzle-cube/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ReadOnlyComposedDashboard } from "@cinatra-ai/sdk-dashboard/components";
+import { ReadOnlyComposedDashboard, ReadOnlySinglePortlet } from "@cinatra-ai/sdk-dashboard/components";
 import { registerBarChartLegendClearance } from "../bar-chart-legend-clearance-plugin";
 
 const SDK_COMPONENTS = join(__dirname, "..", "..", "..", "..", "sdk-dashboard", "src", "components");
@@ -123,6 +123,18 @@ function cardOf(container: HTMLElement): Element {
   return [...container.querySelectorAll("[data-portlet-id]")].at(-1)!;
 }
 
+/** Corner, shadow and ring of the Card primitive, read from its classes. */
+function cardFrame(mode: string): string[] {
+  const root = join(__dirname, "..", "..", "..", "..", "..");
+  const card = readFileSync(join(root, "src", "components", "ui", "card.tsx"), "utf8").match(/"group\/card [^"]*"/)![0];
+  const percent = card.match(mode === "dark" ? / dark:ring-foreground\/(\d+)/ : / ring-foreground\/(\d+)/)![1];
+  return [
+    card.match(/ rounded-\[([^\]]+)\]/)![1].replace("--radius-4xl)", "--radius-4xl, 24px)").replace("),", "), "),
+    `var(--${card.match(/ (shadow-\w+)/)![1]})`,
+    `color-mix(in oklab, var(--foreground) ${percent}%, transparent)`,
+  ];
+}
+
 /** The elements of the view that are given a frame. */
 function framed(container: HTMLElement): Element[] {
   const parts = ["box-shadow", "outline", "border-width", "border-radius"];
@@ -211,18 +223,42 @@ describe.each([
       expect(framed(container)).toEqual([card]);
       expect(declared(card, "border-width")).toBe("0 !important");
       expect(declared(card, "border-radius")).toBe("min(var(--radius-4xl, 24px), 24px) !important");
-      expect(declared(card, "box-shadow")).toBe("var(--cinatra-shadow-soft) !important");
+      expect(declared(card, "box-shadow")).toBe("var(--cinatra-portlet-shadow) !important");
       // Inside the edge: the grid's container clips what is drawn outside it.
       expect(declared(card, "outline")).toBe("1px solid var(--cinatra-portlet-ring)");
       expect(declared(card, "outline-offset")).toBe("-1px");
-      const composition = container.querySelector("[data-cinatra-read-only-composition]")!;
-      expect(declared(composition, "--cinatra-portlet-ring")).toContain("var(--foreground) 5%");
-      container.setAttribute("data-mode", "dark");
-      // The dark rule adds an ancestor to the same selector, so it wins over the light one.
-      expect(allDeclared(composition, "--cinatra-portlet-ring")).toEqual([
-        expect.stringContaining("var(--foreground) 5%"),
-        expect.stringContaining("var(--foreground) 10%"),
-      ]);
+    });
+
+    it.each(["light", "dark"])("has the corner, shadow and ring of the Card primitive, %s", (mode) => {
+      document.documentElement.setAttribute("data-mode", mode);
+      const { container } = draw(dashboard);
+      const view = container.querySelector("[data-cinatra-read-only-composition]")!;
+      const portlet = document.createElement("div");
+      portlet.className = "bg-dc-surface";
+      portlet.setAttribute("data-portlet-id", "frame");
+      view.append(portlet);
+      expect([
+        declared(portlet, "border-radius")?.replace(" !important", ""),
+        view.className.match(/\[--cinatra-portlet-shadow:([^\]]+)\]/)?.[1],
+        // The dark rule adds an ancestor to the same selector, so the last that matches wins.
+        allDeclared(view, "--cinatra-portlet-ring").at(-1),
+      ]).toEqual(cardFrame(mode));
+    });
+
+    it("a single portlet has the same frame", async () => {
+      const { container } = draw(
+        <ReadOnlySinglePortlet
+          portletId="runs-by-agent"
+          config={CONFIG}
+          dataRoad={{ road: "session", apiUrl: "/api/dashboards/cubejs-api/v1" }}
+        />,
+      );
+      await waitFor(() => expect(container.querySelector("[data-portlet-id]")).not.toBeNull());
+      expect(framed(container)).toEqual([cardOf(container)]);
+      const single = container.querySelector("[data-cinatra-read-only-composition]")!.className;
+      cleanup();
+      const whole = draw(dashboard).container.querySelector("[data-cinatra-read-only-composition]")!.className;
+      expect(single).toBe(whole);
     });
 
     const NOTE = { chartType: "markdown", chartConfig: {}, displayConfig: { content: "A note", transparentBackground: true } };

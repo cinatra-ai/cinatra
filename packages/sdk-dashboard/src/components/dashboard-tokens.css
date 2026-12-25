@@ -272,8 +272,8 @@
  * small shadow, no border. drizzle-cube writes its border and shadow INLINE, so
  * `!important` is needed. The ring is an outline drawn INSIDE the edge: the grid
  * has no padding and its container clips, so a ring around the outside would be
- * cut off at every outer edge. The shadow is the application's own soft one:
- * Tailwind's `--shadow-sm` is in a build only when some file names it.
+ * cut off at every outer edge. The shadow is Tailwind's `--shadow-sm`, named by a
+ * class in read-only-composition.tsx, which says why.
  *
  * `bg-dc-surface` is the class the library gives the CARD of a portlet that has
  * a frame, in every layout. The id alone is not the card: the rows layout puts it
@@ -291,7 +291,7 @@
   border-radius: min(var(--radius-4xl, 24px), 24px) !important;
   outline: 1px solid var(--cinatra-portlet-ring);
   outline-offset: -1px;
-  box-shadow: var(--cinatra-shadow-soft) !important;
+  box-shadow: var(--cinatra-portlet-shadow) !important;
 }
 
 /* A read-only dashboard is a view: no control on a portlet (cinatra#3092,
