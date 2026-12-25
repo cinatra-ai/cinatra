@@ -21,6 +21,7 @@ import type {
   ResolvedCapabilityProvider,
   LlmProviderSurface,
   HostUsageEvent,
+  HostEmailRoutingService,
   HostServiceUsageEvent,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
@@ -212,6 +213,17 @@ describe("SDK ABI 2.2.0 foundation", () => {
     type Markings = keyof NonNullable<OnRegistration>;
     const fiveMarkings: Expect<Equals<Markings, "title" | "readOnlyHint" | "destructiveHint" | "idempotentHint" | "openWorldHint">> = true;
     expect(fiveMarkings).toBe(true);
+  });
+
+  it("takes the provider package of a sent email as an OPTIONAL routing field (additive 2.16.0 minor)", () => {
+    // cinatra#5121. A caller built against an older minor states none.
+    type Routing = Parameters<NonNullable<HostEmailRoutingService["saveSentEmailObject"]>>[0]["routing"];
+    const older: Routing = { connectorId: "example" };
+    expect(older.providerPackageName).toBeUndefined();
+    const stated: Routing = { connectorId: "example", providerPackageName: "@example/mail-provider" };
+    expect(stated.providerPackageName).toBe("@example/mail-provider");
+    const optionalString: Expect<Equals<Routing["providerPackageName"], string | undefined>> = true;
+    expect(optionalString).toBe(true);
   });
 
   it("lets a registration state that its tool does not act outward, on both shapes (additive 2.9.0 minor)", () => {

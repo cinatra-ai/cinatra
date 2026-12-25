@@ -75,6 +75,10 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.15.0: added the types of the `model-price-list` capability —
  *   `ModelPriceListProvider` and `ModelPriceListRow`: an extension supplies a
  *   price list of models, and the host reads it (cinatra#5066).
+ * 2.16.0: added optional `providerPackageName` on the `routing` argument of
+ *   `HostEmailRoutingService.saveSentEmailObject` — the package of the
+ *   provider that sent; the host keeps it on the sent-email record
+ *   (cinatra#5121).
  * 2.16.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
  *   `source: "service"`: an extension reports a billed call together with its
  *   cost, and the host stores that cost as given (cinatra#5066). */

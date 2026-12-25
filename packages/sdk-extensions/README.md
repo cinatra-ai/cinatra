@@ -144,6 +144,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   input, output and optional cached-input price per million tokens, in US
   dollars). The host asks the chosen provider, checks every row and stores the
   prices; a failed or empty answer changes no stored price (cinatra#5066).
+- **`2.16.0`** — added optional `providerPackageName` on the `routing` argument
+  of `HostEmailRoutingService.saveSentEmailObject`: the package of the provider
+  that sent. The host keeps it on the sent-email record, so that a later reply
+  lookup can name that provider when two of them share a connector id
+  (cinatra#5121).
 - **`2.16.0`** — added `HostServiceUsageEvent`, a third event of
   `ctx.telemetry.emitUsage`, with `source: "service"`: a billed call to an
   outside service that carries its own cost in US dollars (`null` when it is
