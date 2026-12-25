@@ -284,7 +284,7 @@ export function ExtensionCardListingBanner({
             <span
               aria-hidden="true"
               data-slot="extension-card-letter"
-              className="[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-[20px] leading-none"
+              className="[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-xl leading-none"
             >
               {name.trim().charAt(0).toLocaleUpperCase()}
             </span>
