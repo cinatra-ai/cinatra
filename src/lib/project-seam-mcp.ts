@@ -1,7 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import {
   resourceWithinCeiling,
@@ -136,16 +136,19 @@ const TOOL_META = {
     description:
       "Instantiate (or re-resolve) a PM project and materialize its template into the configured PM work store. You supply { projectRef, templatePackage, anchorDate, projectId?, configuredProviderId? }; the host derives orgId + the PM seat (this run's own agent package). The host enforces the PM-seat kind gate, sticky fail-closed provider selection, and template authority — never pass orgId or pmAgentPackage. Returns { status: 'instantiated' | 'already_instantiated' | 'rejected' | 'failed', code, providerId, ... }; both instantiated and already_instantiated are success. A repeat for a project that already exists is not a no-op: it writes the template's title, body, dates (computed from the anchorDate of this call) and dependencies over the existing work items, also over edits made since, and creates template items that are missing; it leaves the status, assignees and comments of existing work items as they are.",
     inputSchema: instantiateSchema,
+    annotations: { title: "Set up a project from a template", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
   },
   project_tick_context: {
     description:
       "Read the machine-computed tick context for an instantiated project: the persisted binding, the live work items, and the deterministic ready set (deps done + pickable + unclaimed + start-date reached). You supply { projectRef, asOf? } (asOf defaults to today UTC); the host derives orgId, the instance, the items, and the ready set. Consume the ready set verbatim — never add, drop, or reorder eligibility. Returns { status: 'context' | 'rejected' | 'failed', asOf, instance, items[], readySet[] }. Read-only.",
     inputSchema: tickContextSchema,
+    annotations: { title: "Read a project's work items", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } satisfies McpToolMarkings,
   },
   project_dispatch_worker: {
     description:
       "Dispatch the worker agent bound to a ready task's role. You supply { projectRef, pick, role, asOf, actionVersion, runInput }; the host derives orgId, the live items, the project lease (held AS this tick run), and parentRunId (this run). role is the template task's role token — never a package name; the host resolves the binding and enforces the allowlist. Reuse the SAME actionVersion on a crash re-run so the ledger converges (already_dispatched is success). Returns { status: 'dispatched' | 'already_dispatched' | 'rejected' | 'failed', code?, runId?, ... }.",
     inputSchema: dispatchSchema,
+    annotations: { title: "Start a project worker agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
   },
 } as const;
 
