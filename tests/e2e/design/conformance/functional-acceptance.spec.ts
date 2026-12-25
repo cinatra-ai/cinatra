@@ -300,9 +300,9 @@ function describeSurface(surface: ManifestSurface, requireEveryAspect: boolean):
     }
 
     test.beforeEach(async ({ page }) => {
-      // A surface this worker already found absent on two fresh loads is not
-      // loaded again (cinatra#6974). The test's own checks still run, and the
-      // guard inside its assertion then skips it with the same reason.
+      // A surface this worker already knows to be absent is not loaded
+      // (cinatra#6974). The test's own checks still run, and the guard inside
+      // its assertion then skips it with the same reason.
       if (await driver.knownAbsent?.(page)) return;
       await page.goto(driver.path, { waitUntil: "domcontentloaded" });
     });
