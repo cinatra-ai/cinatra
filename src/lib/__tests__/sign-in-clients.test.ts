@@ -8,6 +8,7 @@
 // every case fails by itself.
 // red-first-expect: Cannot find package '@/lib/sign-in-clients'
 
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
@@ -61,12 +62,18 @@ async function startSignIn(auth: Auth, provider: string) {
 const cookiesOf = (response: Response) =>
   response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
 
-let warn: ReturnType<typeof vi.spyOn>;
+/** What the console was asked to print, as it prints it: an error with its message and its causes. */
+let printed: string[];
 
 beforeEach(async () => {
   ({ connectorSignInMethods, listSignInMethods } = await import("@/lib/sign-in-clients"));
   __resetCapabilityRegistry();
-  warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  printed = [];
+  for (const method of ["debug", "error", "info", "log", "trace", "warn"] as const) {
+    vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+      printed.push(args.map((arg) => inspect(arg, { depth: null })).join(" "));
+    });
+  }
 });
 
 afterEach(() => {
@@ -183,7 +190,7 @@ describe("a sign-in method whose client a connector supplies", () => {
 
 describe("a client that cannot be read", () => {
   const failingRead = async () => {
-    throw new Error(SECRET_IN_ERROR);
+    throw new Error(SECRET_IN_ERROR, { cause: new Error(SECRET_IN_ERROR) });
   };
 
   // Breaks when a failed read is let through to the context or to another road.
@@ -199,6 +206,7 @@ describe("a client that cannot be read", () => {
     const refused = await startSignIn(auth, "google");
     expect(refused.response.status).toBe(503);
     expect(JSON.stringify(refused.body)).not.toContain(SECRET_IN_ERROR);
+    expect(printed.join("\n")).not.toContain(SECRET_IN_ERROR);
 
     const session = await auth.handler(
       new Request(`${BASE}/api/auth/get-session`, { headers: { cookie: cookiesOf(signIn) } }),
@@ -217,12 +225,13 @@ describe("a client that cannot be read", () => {
     expect((await listSignInMethods()).sort()).toEqual(["discord", "twitch"]);
   });
 
+  // Breaks when the error itself, or its cause, is handed to the console.
   it("is logged without the error message", async () => {
     supply("google", failingRead);
 
     expect(await listSignInMethods()).toEqual([]);
 
-    const logged = JSON.stringify(warn.mock.calls);
+    const logged = printed.join("\n");
     expect(logged).toContain("google");
     expect(logged).not.toContain(SECRET_IN_ERROR);
   });
