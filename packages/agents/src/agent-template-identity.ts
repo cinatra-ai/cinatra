@@ -390,8 +390,8 @@ export async function claimAgentTemplateIdentity<TCreated>(
 // readAgentTemplateOrigin — used by resolveInstallEnvironment to determine
 // which registry URL + routing topology to use for a given extension.
 //
-// updateAgentTemplateOrigin — called by every publish path (publishToRegistry,
-// handleAgentBuilderGitPublish, importAgentTemplateCore) after a successful
+// updateAgentTemplateOrigin — called by the publish paths
+// (handleAgentBuilderGitPublish, importAgentTemplateCore) after a successful
 // publish to persist coordinates. Tokens MUST NOT appear in origin; the caller
 // writes only an opaque destinationId.
 //

@@ -49,7 +49,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import tsDefault from "typescript";
 
 import {
@@ -57,11 +57,13 @@ import {
   fingerprintOf,
   DEFAULT_HITL_BINDING_IDS,
 } from "./lib/artifact-presentation-identity.mjs";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "artifact-ui-boundary-gate.baseline.json");
+const BASELINE_REL = "scripts/audit/artifact-ui-boundary-gate.baseline.json";
 
 /** The gate's own authoring guidance — named in every failure so the message is
  * first-class authoring help (AC-6). The S10 public authoring pack (#1627) adds
@@ -342,16 +344,18 @@ function main() {
       console.error(`[artifact-ui-boundary] FAIL — ARTIFACT_UI_BOUNDARY_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — fetch the base ref (fetch-depth: 0).`);
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/artifact-ui-boundary-gate.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // The merge base when the base moved and the change left the floor file as it was.
+    const ref = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const base = readBaseFloor(REPO_ROOT, ref, BASELINE_REL, { arrayAt: "entries" });
+    if (base.problem !== undefined) {
+      console.error(`[artifact-ui-boundary] FAIL — ${base.problem}. Failing closed.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText).entries ?? [], entries);
+    // absent: the base has no floor file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const grew = baselineGrowth(base.value.entries, entries);
       if (grew.length) {
-        console.error(`[artifact-ui-boundary] FAIL — committed baseline GREW vs ${baseRef} (shrink-only: a new core→identity coupling cannot be baselined in, it must be authored inside the claimant extension):`);
+        console.error(`[artifact-ui-boundary] FAIL — committed baseline GREW vs ${ref} (shrink-only: a new core→identity coupling cannot be baselined in, it must be authored inside the claimant extension):`);
         grew.forEach((g) => console.error(`  + ${g.path}  ${g.canonicalIdentity}  [${g.fingerprint}]`));
         console.error(`\nAuthoring guidance: ${DOCS_URL}`);
         process.exit(1);
