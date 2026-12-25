@@ -116,7 +116,7 @@ import { fileURLToPath } from "node:url";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
-import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
+import { readCoreOutwardTools, unresolvedLine } from "./lib/core-outward-tools.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { namedTools } from "./step-tools-provided-gate.mjs";
 
@@ -229,12 +229,14 @@ export function forEachPinnedAgentFlow(root, visit) {
 /**
  * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
  * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
- * (a Set of tool names) replaces core's outward tools: the connector stage of the
- * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
- * pinned connectors state as outward.
+ * (a Set of tool names) replaces the outward tools read from core's source: the
+ * connector stage of the check (outward-tool-publishing-step-connectors-gate.mjs)
+ * passes the tools the pinned connectors state as outward, and the test over the
+ * host's registration pass passes the core tools that really state it.
  */
 export function scan(root, product, outwardNames) {
-  const outward = outwardNames ?? readCoreOutwardTools(root);
+  const core = outwardNames ? { outward: outwardNames } : readCoreOutwardTools(root);
+  const outward = core.outward;
   const found = new Map();
   let toolsNamed = 0;
   let outwardSteps = 0;
@@ -248,7 +250,7 @@ export function scan(root, product, outwardNames) {
       if (why !== null) found.set(`${name}: ${FLOW_REL} ${t.stepId} ${t.tool}`, `${t.kind} step names an outward tool: ${why}`);
     }
   });
-  return { found, notRead, counts: { ...counts, outwardTools: outward.size, toolsNamed, outwardSteps } };
+  return { found, notRead, unresolved: core.unresolved, counts: { ...counts, outwardTools: outward.size, toolsNamed, outwardSteps } };
 }
 
 /** Parse the recorded list: `findings`, a sorted array of distinct `{ item, issue }`. Throws otherwise. */
@@ -275,10 +277,10 @@ export function listGrowth(base, head) {
 const packOf = (item) => item.slice(0, item.indexOf(": "));
 
 /**
- * Run the check. `product` defaults to the run's own readers. Returns
+ * Run the check. `product` defaults to the run's own readers; `outwardNames` as in `scan`. Returns
  * `{ ok, lines, counts, found, notRead }`; never throws for a finding.
  */
-export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, product } = {}) {
+export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, product, outwardNames } = {}) {
   const lines = [];
   let list;
   let scanned;
@@ -288,7 +290,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
     return { ok: false, lines: [`${TAG} FAIL — ${LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
   }
   try {
-    scanned = scan(repoRoot, product ?? (await loadProduct()));
+    scanned = scan(repoRoot, product ?? (await loadProduct()), outwardNames);
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
   }
@@ -310,6 +312,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (guard.ok || !guardOk) lines.push(...guard.lines);
   ok &&= guardOk;
 
+  lines.push(...unresolvedLine(TAG, scanned.unresolved));
   const listed = new Set(list.items);
   const skip = new Set(notRead);
   const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));

@@ -343,11 +343,53 @@ describe("outward-effect tools on an agent run's frame", () => {
       expect(inventoryNames.has(name)).toBe(true);
     });
 
-    it("no tool that states it acts outward is classified as a read, so the optional step check, which passes reads only, refuses each of them", async () => {
-      const outward = [...(await hostPlans()).values()].map((t) => t.planned).filter((p) => p.declaredOutward !== null);
+    it("the optional step check refuses each tool that states it acts outward, on a model step and on a passthrough step, also when both classifications say it reads", async () => {
+      await installedTools();
+      const { checkOptionalSteps, readOptionalStepToolReadingsFor } = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+      const optional = { tolerates: ["could_not_run"], defaults: {} };
+      const flowOf = (step: Record<string, unknown>) => ({
+        component_type: "Flow", id: "flow", name: "flow", start_node: { $component_ref: "start" },
+        nodes: ["start", "step", "end"].map((id) => ({ $component_ref: id })),
+        control_flow_connections: [["start", "step"], ["step", "end"]].map(([from, to]) => ({
+          component_type: "ControlFlowEdge", name: `${from}_${to}`, from_node: { $component_ref: from }, to_node: { $component_ref: to } })),
+        data_flow_connections: [],
+        $referenced_components: {
+          start: { component_type: "StartNode", id: "start", name: "start" },
+          step: { component_type: "ApiNode", id: "step", name: "step", http_method: "POST", ...step },
+          end: { component_type: "EndNode", id: "end", name: "end" },
+        },
+      });
+      const passthroughStep = (tool: string) => flowOf({ url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool },
+        metadata: { cinatra: { riskClass: "read_only", optional } } });
+      const modelStep = (tool: string) => flowOf({ url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {},
+        metadata: { cinatra: { riskClass: "read_only", optional, tools: [tool] } } });
+      const real = (await readOptionalStepToolReadingsFor(passthroughStep("artifact_content_read")))!;
+      const allRead = { ...real, modelToolAction: () => "read", passthroughToolAction: () => "read" };
+      // The control: the same flows with a tool that states nothing pass.
+      expect(checkOptionalSteps(passthroughStep("artifact_content_read"), real)).toMatchObject({ ok: true });
+      expect(checkOptionalSteps(modelStep("objects_get"), real)).toMatchObject({ ok: true });
+      const outward = [...(await hostPlans()).values()].map((t) => t.planned).filter((plan) => plan.declaredOutward !== null).map((plan) => plan.name);
       expect(outward.length).toBeGreaterThanOrEqual(FORMER_MEMBERS.length);
-      const read = outward.filter((p) => ["read", "list"].includes(augmentModule.lookupPrimitiveClassification(p.name)?.action ?? ""));
-      expect(read.map((p) => p.name)).toEqual([]);
+      for (const name of outward) {
+        for (const doc of [passthroughStep(name), modelStep(name)]) {
+          expect(checkOptionalSteps(doc, real), name).toMatchObject({ ok: false });
+          expect(checkOptionalSteps(doc, allRead), name).toMatchObject({ ok: false, error: expect.stringContaining("OPTIONAL_NOT_READ_ONLY") });
+        }
+      }
+    }, 300_000);
+
+    // The inventory's rows of the passthrough road are the route's whole allow list (scripts/build-authz-inventory.mjs reads it).
+    it("of the tools the passthrough route admits, only the author run's proposal states that it acts outward", async () => {
+      const plans = await hostPlans();
+      const admitted = (inventory as { primitives: Array<{ primitiveName: string; road?: string }> }).primitives
+        .filter((p) => p.road === "passthrough").map((p) => p.primitiveName);
+      // A new sending tool on this road must be added here; the route uses its release up before it runs, or its handler
+      // does when it carries the mark (passthrough-outward-call-uses-decision-once-5196.test.ts drives both).
+      expect(admitted.filter((name) => (plans.get(name)?.planned.declaredOutward ?? null) !== null)).toEqual(["agent_creation_request_propose"]);
+      for (const name of ["dashboards_create", "objects_save", "trigger_config_set"]) {
+        expect(admitted).toContain(name);
+        expect(plans.has(name), `${name} is a tool of the registration pass`).toBe(true);
+      }
     }, 300_000);
 
     it("applies to a statement on a frame with a run id, and to no call outside that", () => {
@@ -405,6 +447,21 @@ describe("outward-effect tools on an agent run's frame", () => {
         .toEqual(never ? { allowed: false, reason: `${REASON}:job_tool_never_admitted`, shouldBlock: true } : { allowed: true });
     }, 300_000);
   });
+
+  it("a second call on a decision the store has used up is refused with the store's code", async () => {
+    const { RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store");
+    const used = new Set<string>();
+    vi.spyOn(hostContextModule, "checkOutwardRunAction").mockImplementation(((call: { toolName: string }) => ({ toolName: call.toolName })) as never);
+    vi.spyOn(hostContextModule, "consumeOutwardRunAction").mockImplementation((async () => {
+      if (used.has("decision-1")) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed" as never);
+      used.add("decision-1");
+      return { consumptionKey: "publish_decision:decision-1", stepId: "step-1" };
+    }) as never);
+    const call = await hostCallOf("agent_registry_publish");
+    const once = () => enforceMcpBoundary({ ...call, outwardOwner: call.dispatchTarget, ctx: runMemberCtx(), delegatedRestricted: false });
+    expect(await once()).toEqual({ allowed: true });
+    expect(await once()).toEqual({ allowed: false, reason: `${REASON}:action_person_decision_already_consumed`, shouldBlock: true });
+  }, 300_000);
 
   describe("a tool that states nothing, and a call on a frame that carries no run, keep today's decision", () => {
     it.each(["crm_account_get", "dashboards_list"])("keeps the decision for %s on an agent run's frame", async (primitiveName) => {

@@ -182,19 +182,42 @@ describe("every tool registration of a pinned extension states whether it acts o
     expect(result.ok, result.lines.join("\n")).toBe(true);
   }, 300_000);
 
-  // red-first-expect: the reader of core's outward tools does not load
-  it("the checks' reader of core's outward tools (scripts/audit/lib/core-outward-tools.mjs) reads exactly the core tools whose real registration states that they act outward", async () => {
-    let reader: { readCoreOutwardTools: (root: string) => Set<string> };
-    try {
-      reader = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/core-outward-tools.mjs")).href)) as never;
-    } catch (err) {
-      expect.fail(`the reader of core's outward tools does not load: ${(err as Error)?.message ?? err}`);
-    }
+  /** Core's tools whose real registration states that they act outward. */
+  const coreOutward = async () => {
     const r = await reading();
-    const registered = (r.coreNames ?? []).filter((_, i) => r.core[i] === "acts-outward").sort();
-    expect(registered.length).toBeGreaterThan(0);
-    expect([...reader.readCoreOutwardTools(REPO_ROOT)].sort()).toEqual(registered);
+    return new Set((r.coreNames ?? []).filter((_, i) => r.core[i] === "acts-outward"));
+  };
+  const audit = async <T>(file: string): Promise<T> => {
+    try {
+      return (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit", file)).href)) as T;
+    } catch (err) {
+      return expect.fail(`${file} does not load: ${(err as Error)?.message ?? err}`);
+    }
+  };
+
+  // red-first-expect: lib/core-outward-tools.mjs does not load
+  it("the checks' reader of core's outward tools (scripts/audit/lib/core-outward-tools.mjs) reads as outward only core tools whose real registration states it", async () => {
+    const reader = await audit<{ readCoreOutwardTools: (root: string) => { outward: Set<string>; unresolved: Set<string> } }>("lib/core-outward-tools.mjs");
+    const registered = await coreOutward();
+    expect(registered.size).toBeGreaterThan(0);
+    const { outward, unresolved } = reader.readCoreOutwardTools(REPO_ROOT);
+    const notSeen = [...registered].filter((name) => !outward.has(name)).sort();
+    console.log(`[core-outward-tools] ${registered.size} core tool(s) state it at registration; read from the source ${outward.size}, unresolved there ${unresolved.size}; judged by the registration pass only: ${notSeen.join(", ") || "none"}`);
+    expect([...outward].filter((name) => !registered.has(name)), "read as outward from the source, but the registration does not state it").toEqual([]);
   }, 300_000);
+
+  it("the checks that read core's source also pass over the names the real registration pass yields", async () => {
+    type Judged = { ok: boolean; lines: string[]; counts: { outwardTools: number } | null };
+    const outwardNames = await coreOutward();
+    const o = { repoRoot: REPO_ROOT, env: process.env };
+    const steps = await audit<{ runCheck: (o: object) => Promise<Judged> }>("outward-tool-publishing-step-gate.mjs");
+    const inputs = await audit<{ runCheck: (o: object) => Promise<Judged> }>("input-step-before-outward-step-gate.mjs");
+    const road = await audit<{ runCheck: (o: object) => Judged }>("outward-call-decision-road-gate.mjs");
+    for (const r of [await steps.runCheck({ ...o, outwardNames }), await inputs.runCheck({ ...o, outwardNames }), road.runCheck({ ...o, addedTools: [...outwardNames] })]) {
+      expect(r.ok, r.lines.join("\n")).toBe(true);
+      expect(r.counts?.outwardTools, r.lines.join("\n")).toBeGreaterThanOrEqual(outwardNames.size);
+    }
+  }, 600_000);
 
   it("the recorded list does not grow against the base branch", async () => {
     const gate = await loadGate();

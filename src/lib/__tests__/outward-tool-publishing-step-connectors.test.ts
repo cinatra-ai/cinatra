@@ -78,8 +78,8 @@ type Gate = {
   runCheck: (o?: { repoRoot?: string; env?: NodeJS.ProcessEnv; reading?: Reading }) => Promise<Judgement>;
   REPO_ROOT: string;
 };
-type CoreReader = { readCoreOutwardTools: (root: string) => Set<string> };
-type RoadGate = { runCheck: (o: { repoRoot: string; env: NodeJS.ProcessEnv; connectorTools: string[] }) => Judgement };
+type CoreReader = { readCoreOutwardTools: (root: string) => { outward: Set<string> } };
+type RoadGate = { runCheck: (o: { repoRoot: string; env: NodeJS.ProcessEnv; addedTools: string[] }) => Judgement };
 
 /** The rule, loaded inside each test, so a tree without it fails the test (and names the module). */
 async function loadGate(): Promise<Gate> {
@@ -153,7 +153,7 @@ describe("a step that names a tool a pinned connector states as outward is a pub
     const gate = await loadGate();
     const r = await reading();
     expect(r.extension.length, "the pinned extensions register tools (the reading is not empty)").toBeGreaterThan(0);
-    const core = ((await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/core-outward-tools.mjs")).href)) as unknown as CoreReader).readCoreOutwardTools(REPO_ROOT);
+    const core = ((await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/core-outward-tools.mjs")).href)) as unknown as CoreReader).readCoreOutwardTools(REPO_ROOT).outward;
     // A tool a connector registers only for some actor shows as a difference between the conditions; none does at the pins.
     const per = await byCondition();
     const names = (label: string) => new Set((per[label] ?? []).map((t) => `${t.owner}: ${t.name}`));
@@ -185,7 +185,7 @@ describe("a step that names a tool a pinned connector states as outward is a pub
   it("no call in core reaches such a tool without the one decision road (the check of cinatra#6424, over the connectors' tools)", async () => {
     const road = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/outward-call-decision-road-gate.mjs")).href)) as unknown as RoadGate;
     const connectorTools = [...new Set((await reading()).extension.filter((t) => t.statement === "acts-outward").map((t) => t.name))];
-    const r = road.runCheck({ repoRoot: REPO_ROOT, env: process.env, connectorTools });
+    const r = road.runCheck({ repoRoot: REPO_ROOT, env: process.env, addedTools: connectorTools });
     const out = r.lines.join("\n");
     console.log(out);
     expect(r.ok, out).toBe(true);

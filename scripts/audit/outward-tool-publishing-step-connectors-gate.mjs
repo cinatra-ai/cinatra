@@ -159,7 +159,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
     if (!reading || !Array.isArray(reading.extension) || reading.extension.length === 0) {
       throw new ScannerError("the reading holds no tool registration of a pinned extension; refusing to pass vacuously");
     }
-    connectorTools = connectorOutwardTools(reading, readCoreOutwardTools(repoRoot));
+    connectorTools = connectorOutwardTools(reading, readCoreOutwardTools(repoRoot).outward);
     scanned = scan(repoRoot, product ?? (await loadProduct()), new Set(connectorTools.keys()));
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };

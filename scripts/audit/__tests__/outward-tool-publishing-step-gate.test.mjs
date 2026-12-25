@@ -24,10 +24,10 @@ async function gate() {
 }
 
 let product;
-async function check(root, env = envWithoutBase()) {
+async function check(root, env = envWithoutBase(), outwardNames = undefined) {
   const g = await gate();
   product ??= await g.loadProduct();
-  return g.runCheck({ repoRoot: root, env, product });
+  return g.runCheck({ repoRoot: root, env, product, outwardNames });
 }
 
 const roots = [];
@@ -274,18 +274,39 @@ describe("core's outward tools", () => {
   };
 
   it("are read from the statement each registration of core writes: a tool table's entry, or a registerTool call", async () => {
-    const { readCoreOutwardToolsFromText: read } = await reader();
-    expect([...read(registrations(["a_send", "b_publish"]))]).toEqual(["a_send", "b_publish"]);
-    expect([...read('const TOOL_META = { c_decide: { outward: { subject: { artifactId: "a", representationRevisionId: "r" } } }, d_read: { description: "outward" } } as const;')]).toEqual(["c_decide"]);
-    expect([...read('server.registerTool("e_send", { title: "e", outward: {} }, handler); server.registerTool("f_read", { title: "f" }, handler);')]).toEqual(["e_send"]);
+    const { readCoreOutwardToolsFromText } = await reader();
+    const read = (text) => [...readCoreOutwardToolsFromText(text).outward];
+    expect(read(registrations(["a_send", "b_publish"]))).toEqual(["a_send", "b_publish"]);
+    expect(read('const TOOL_META = { c_decide: { outward: { subject: { artifactId: "a", representationRevisionId: "r" } } }, d_read: { description: "outward" } } as const;')).toEqual(["c_decide"]);
+    expect(read('server.registerTool("e_send", { title: "e", outward: {} }, handler); server.registerTool("f_read", { title: "f" }, handler);')).toEqual(["e_send"]);
   });
 
-  it("are read as the host reads the field: only \"none\" states that a tool does not act outward, and an absent value states nothing", async () => {
-    const { readCoreOutwardToolsFromText: read } = await reader();
-    const table = (value) => `const X_TOOL_META = { a_tool: { outward: ${value} } };`;
-    for (const value of ['"none"', "undefined", "null"]) expect([...read(table(value))], value).toEqual([]);
-    for (const value of ["{}", "false", "true", '"None"', "SOME_CONSTANT"]) expect([...read(table(value))], value).toEqual(["a_tool"]);
+  it("have three answers: written out in place it is outward or not, as the host reads the field; a value only the running code yields is unresolved, never outward", async () => {
+    const { readCoreOutwardToolsFromText } = await reader();
+    const answers = (config) => {
+      const { outward, unresolved } = readCoreOutwardToolsFromText(`server.registerTool("a_tool", ${config}, handler);`);
+      return outward.has("a_tool") ? "outward" : unresolved.has("a_tool") ? "unresolved" : "not outward";
+    };
+    for (const value of ['"none"', "undefined", "null"]) expect(answers(`{ outward: ${value} }`), value).toBe("not outward");
+    for (const value of ["{}", "false", "true", "1", "[]", '"None"', "{} as const"]) expect(answers(`{ outward: ${value} }`), value).toBe("outward");
+    for (const value of ['options.outward ?? "none"', "SOME_CONSTANT", "read()", 'mails ? {} : "none"']) expect(answers(`{ outward: ${value} }`), value).toBe("unresolved");
+    expect(answers("{ outward }")).toBe("unresolved");
+    expect(answers("{ ...(mails ? { outward: {} } : {}) }")).toBe("unresolved");
+    expect(answers("{ outward: {}, ...shared }")).toBe("unresolved");
+    expect(answers("{ ...shared, outward: {} }")).toBe("outward");
+    expect(answers("{ ...shared }")).toBe("not outward");
   });
+
+  it("an unresolved statement is named with its own message and fails no step; the names the registration pass yields are judged", async () => {
+    const root = makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", ["g_tool"])])) } });
+    writeFile(join(root, "packages/other/src/mcp/registry.ts"), 'server.registerTool("g_tool", { title: "g", outward: options.outward ?? "none" }, handler);\n');
+    const unresolved = await check(root);
+    expect(unresolved.ok, text(unresolved)).toBe(true);
+    expect(text(unresolved)).toMatch(/not judged from the source .*: g_tool/);
+    const yielded = await check(root, envWithoutBase(), new Set(["g_tool"]));
+    expect(yielded.ok).toBe(false);
+    expect(text(yielded)).toContain("@example-org/post-agent: cinatra/oas.json send g_tool");
+  }, 120_000);
 
   it("a core that states no outward tool is a scanner error: the check does not pass vacuously", async () => {
     const none = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, outward: [] }));

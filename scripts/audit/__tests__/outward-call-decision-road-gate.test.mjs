@@ -306,7 +306,7 @@ describe("the publish card's own road passes", () => {
     const files = coreFiles({ "src/lib/send-c.ts": action(`  return createExampleHandlers().example_connector_send({ input: { text } });`) });
     const alone = runCheck({ repoRoot: makeRoot(files), env: envWithoutBase() });
     expect(alone.ok, text(alone)).toBe(true);
-    const named = runCheck({ repoRoot: makeRoot(files), env: envWithoutBase(), connectorTools: ["example_connector_send"] });
+    const named = runCheck({ repoRoot: makeRoot(files), env: envWithoutBase(), addedTools: ["example_connector_send"] });
     expect(named.ok).toBe(false);
     expect(text(named)).toContain("[handler map] example_connector_send");
   }, 120_000);

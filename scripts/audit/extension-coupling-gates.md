@@ -1966,8 +1966,12 @@ was empty when the check landed.
   registration in core states that they act outward (`outward`), read from the
   source of the registrations by `scripts/audit/lib/core-outward-tools.mjs` (an
   entry of a `*TOOL_META*` table, or a `registerTool("<name>", { ... })` call).
-  `src/lib/__tests__/extension-tools-state-outward.test.ts` compares that
-  reading with the host's real registration pass, by name.
+  Only a value written out in place counts there. A value that only the running
+  code yields (such as `options.outward ?? "none"`) is unresolved: the check
+  names it in its own line and does not count it as outward.
+  `src/lib/__tests__/extension-tools-state-outward.test.ts` runs the host's
+  registration pass and hands each check that reads core's source the names that
+  really state it, so such a registration is judged by what it yields.
   Both extension locks and `cinatra.devExtensions`, each pack at its pinned
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
@@ -2287,8 +2291,9 @@ component's name.
   a tool whose registration in core states that it acts outward (read by
   `scripts/audit/lib/core-outward-tools.mjs`) is outward, and so is the name of
   a tool a pinned connector states as outward (handed in by
-  `src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`); a name the check cannot fix, and road (3), can reach any tool and
-  are read as outward.
+  `src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`); a name
+  the check cannot fix, and road (3), can reach any tool and are read as
+  outward.
 - **The call check.** `scripts/audit/outward-call-decision-road-gate.mjs`
   reads the tracked `.ts` and `.tsx` files under `src/` and `packages/`
   (tests, fixtures and `.d.ts` not), parsed with the TypeScript parser. A call

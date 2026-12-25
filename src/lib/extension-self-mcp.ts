@@ -195,6 +195,15 @@ export async function readStatesOutward(primitiveName: string): Promise<boolean>
 }
 
 /**
+ * The names of every tool, of core and of the installed extensions, whose
+ * registration states that it acts outward (cinatra#6473), from the same planned
+ * entries. A registration pass that fails throws.
+ */
+export async function readOutwardToolNames(): Promise<ReadonlySet<string>> {
+  return new Set([...(await getHandlers())].filter(([, tool]) => tool.planned.declaredOutward !== null).map(([name]) => name));
+}
+
+/**
  * Test/back-compat helper — drop the memoised map so the next call rebuilds it.
  * Production invalidation flows through the control-plane generation above (a
  * lifecycle transition bumps it; this cache compares + rebuilds), so production

@@ -90,7 +90,7 @@ import { fileURLToPath } from "node:url";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
-import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
+import { readCoreOutwardTools, unresolvedLine } from "./lib/core-outward-tools.mjs";
 import { FLOW_REL, forEachPinnedAgentFlow, listGrowth, loadProduct as loadStepReaders, parseList } from "./outward-tool-publishing-step-gate.mjs";
 import { namedTools } from "./step-tools-provided-gate.mjs";
 
@@ -278,24 +278,24 @@ export function judgeDocument(product, document, outwardNames, label) {
   return out;
 }
 
-/** Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each item to its reason. */
-export function scan(root, product) {
-  const outwardNames = readCoreOutwardTools(root);
+/** Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each item to its reason. `outwardNames` (a Set) replaces the outward tools read from core's source. */
+export function scan(root, product, outwardNames) {
+  const core = outwardNames ? { outward: outwardNames } : readCoreOutwardTools(root);
   const found = new Map();
   let inputSteps = 0;
   const { notRead, counts } = forEachPinnedAgentFlow(root, (name, flow) => {
     product.forEachRunStep(flow, ({ node }) => {
       if (node.component_type === "InputMessageNode") inputSteps += 1;
     });
-    for (const f of judgeDocument(product, flow, outwardNames, `${name}: ${FLOW_REL}`)) found.set(f.item, f.why);
+    for (const f of judgeDocument(product, flow, core.outward, `${name}: ${FLOW_REL}`)) found.set(f.item, f.why);
   });
-  return { found, notRead, counts: { ...counts, inputSteps } };
+  return { found, notRead, unresolved: core.unresolved, counts: { ...counts, inputSteps, outwardTools: core.outward.size } };
 }
 
 const packOf = (item) => item.slice(0, item.indexOf(": "));
 
-/** Run the check. Returns `{ ok, lines, counts, found, notRead }`; never throws for a finding. */
-export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, product } = {}) {
+/** Run the check; `outwardNames` as in `scan`. Returns `{ ok, lines, counts, found, notRead }`; never throws for a finding. */
+export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, product, outwardNames } = {}) {
   const lines = [];
   let list;
   let scanned;
@@ -305,7 +305,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
     return { ok: false, lines: [`${TAG} FAIL — ${LIST_REL} is not a readable list: ${e?.message ?? e}`], counts: null };
   }
   try {
-    scanned = scan(repoRoot, product ?? (await loadProduct()));
+    scanned = scan(repoRoot, product ?? (await loadProduct()), outwardNames);
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
   }
@@ -327,6 +327,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (guard.ok || !guardOk) lines.push(...guard.lines);
   ok &&= guardOk;
 
+  lines.push(...unresolvedLine(TAG, scanned.unresolved));
   const listed = new Set(list.items);
   const skip = new Set(notRead);
   const fresh = [...found.keys()].sort().filter((i) => !listed.has(i));

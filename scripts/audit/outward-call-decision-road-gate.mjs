@@ -46,7 +46,9 @@
  * read from the source by scripts/audit/lib/core-outward-tools.mjs, never
  * copied), and those a caller of `runCheck` adds: the test of record of the
  * connector stage (src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts)
- * adds every tool a pinned connector states as outward. A call whose name the check
+ * adds every tool a pinned connector states as outward, and
+ * src/lib/__tests__/extension-tools-state-outward.test.ts the core tools that
+ * state it in the host's registration pass. A call whose name the check
  * cannot fix (a parameter of an exported function, a computed value, road (3))
  * can reach any tool of its map, outward tools included, and is read as
  * reaching one.
@@ -109,7 +111,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
-import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
+import { readCoreOutwardTools, unresolvedLine } from "./lib/core-outward-tools.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "outward-call-decision-road";
@@ -594,9 +596,11 @@ function callsIn(node, name) {
   return found;
 }
 
-/** Read the anchors: the decision road, the outward tools (core's, and `connectorTools`), the map sources the registry composes. */
-export function readAnchors(repoRoot, connectorTools = []) {
-  const outward = new Set([...readCoreOutwardTools(repoRoot), ...connectorTools]);
+/** Read the anchors: the decision road, the outward tools (core's, and `addedTools`), the map sources the registry composes. */
+export function readAnchors(repoRoot, addedTools = []) {
+  const core = readCoreOutwardTools(repoRoot);
+  const outward = new Set([...core.outward, ...addedTools]);
+  const unresolved = new Set([...core.unresolved].filter((name) => !outward.has(name)));
   for (const [fnName, rel] of Object.entries(DECISION_ROAD)) {
     const fn = declaredFunction(parse(rel, readText(repoRoot, rel)), fnName);
     if (!fn) throw new ScannerError(`${rel} declares no \`${fnName}\`: the one decision road moved; the check fails closed`);
@@ -622,15 +626,15 @@ export function readAnchors(repoRoot, connectorTools = []) {
   for (const [rel, fnName] of [[ANCHORS.hostCapture, HOST_CAPTURE_FN], [ANCHORS.transport, TRANSPORT_FN], [ANCHORS.transport, INVOKE_FN], [ANCHORS.extensionDispatch, EXTENSION_DISPATCH_FN]]) {
     if (!declaredFunction(parse(rel, readText(repoRoot, rel)), fnName)) throw new ScannerError(`${rel} declares no \`${fnName}\`: a road of a tool call moved; the check fails closed`);
   }
-  return { outward, mapSources };
+  return { outward, unresolved, mapSources };
 }
 
 // ---------------------------------------------------------------------------
 // THE SCAN
 
 /** Every reach of an outward tool in core, with whether it passes. */
-export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot), connectorTools = []) {
-  const { outward, mapSources } = readAnchors(repoRoot, connectorTools);
+export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot), addedTools = []) {
+  const { outward, unresolved, mapSources } = readAnchors(repoRoot, addedTools);
   const texts = new Map(files.map((rel) => [rel, readFileSync(join(repoRoot, rel), "utf8")]));
   // Pass 1: the factories handed to the in-process transport anywhere in core are map sources too.
   for (const [rel, text] of texts) {
@@ -643,7 +647,7 @@ export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot), conne
     if (!hint.some((h) => text.includes(h))) continue;
     for (const r of readFile(rel, text, { outward, mapSources }).reaches) reaches.push(r);
   }
-  return { reaches, filesRead: texts.size, outward: outward.size, mapSources: [...mapSources].sort() };
+  return { reaches, filesRead: texts.size, outward: outward.size, unresolved, mapSources: [...mapSources].sort() };
 }
 
 // ---------------------------------------------------------------------------
@@ -685,8 +689,8 @@ const WHAT_TO_DO =
   "or `enforceMcpBoundary` in the same function), so the person's recorded decision on the publish card is used up once before the effect. " +
   "A second dialog, route or action that calls the tool another way is a second implementation of that decision.";
 
-/** Run the check. `connectorTools` names further outward tools (those the pinned connectors state). Returns `{ ok, lines, counts }`; a failure line starts with `[outward-call-decision-road] FAIL`. */
-export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files, connectorTools } = {}) {
+/** Run the check. `addedTools` names further outward tools (those the pinned connectors state, and core's as its registration pass yields them). Returns `{ ok, lines, counts }`; a failure line starts with `[outward-call-decision-road] FAIL`. */
+export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files, addedTools } = {}) {
   const lines = [];
   const fail = (title, items, mark) => {
     if (!items.length) return;
@@ -724,10 +728,11 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files, conne
 
   let found;
   try {
-    found = scan(repoRoot, files, connectorTools);
+    found = scan(repoRoot, files, addedTools);
   } catch (e) {
     return { ok: false, lines: [...lines, `${TAG} scanner error (never a pass): ${e?.message ?? e}`], counts: null };
   }
+  lines.push(...unresolvedLine(TAG, found.unresolved));
   // Each failing CALL SITE counts: a second unguarded call in a function already on the list is a new reach.
   const failing = new Map(); // key -> Map(call site -> reach)
   for (const r of found.reaches) {

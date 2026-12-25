@@ -24,6 +24,7 @@ const { validateOasAgentJson } = ValidateAgentJson;
 // for that one tool, as the connector's registration does.
 vi.mock("@/lib/extension-self-mcp", () => ({
   readDeclaredStepOf: async (tool: string) => (tool === "email_sender_addresses_list" ? "read" : null),
+  readOutwardToolNames: async () => new Set<string>(),
 }));
 
 // Read these scan functions off the module namespace so the test file stays
