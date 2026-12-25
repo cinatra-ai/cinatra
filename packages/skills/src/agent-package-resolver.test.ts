@@ -291,6 +291,7 @@ describe("write-target eligibility — assistants ADMITTED, everything else fail
   });
 });
 
+// red-first-expect: agentPackageSlug is not a function
 describe("agentPackageSlug", () => {
   it("keeps the slug of ordinary names", async () => {
     const { agentPackageSlug } = await import("./agent-package-resolver");
