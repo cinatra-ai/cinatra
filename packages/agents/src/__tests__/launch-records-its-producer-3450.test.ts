@@ -71,7 +71,7 @@ vi.mock("../db", () => ({
   agentBuilderPool: { on: () => {}, listenerCount: () => 1, end: vi.fn() },
 }));
 
-import { launchAgentRun } from "../lifecycle-coordinator";
+import { launchAgentRun, RUN_PRODUCERS } from "../lifecycle-coordinator";
 import { deserializeRun } from "../agent-run-serde";
 
 const AUTHORITY = { kind: "system" } as never;
@@ -221,5 +221,13 @@ describe("the attestation a reader of a child run gets", () => {
     // which is the honest record of a start nobody wrote down.
     const record = deserializeRun(row({}));
     expect(record.launchProducer).toBeNull();
+  });
+
+  it("reads a run whose producer left the inventory, with the stored key unchanged", () => {
+    // cinatra#6285: core no longer dispatches projects, and older runs keep the
+    // key they were launched under. The reader never looks it up.
+    expect(RUN_PRODUCERS.map((p) => p.key)).not.toContain("project_dispatch");
+    const record = deserializeRun(row({ launchProducer: "project_dispatch" }));
+    expect(record.launchProducer).toBe("project_dispatch");
   });
 });

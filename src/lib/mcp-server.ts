@@ -33,7 +33,6 @@ import { createLentActionMcpModule } from "@/lib/lifecycle/lent-action-mcp";
 import { createNamedAgentStartMcpModule } from "@/lib/lifecycle/named-agent-start-mcp";
 import { createBoundScreenFillMcpModule } from "@/lib/lifecycle/bound-screen-fill-mcp";
 import { createScheduleProposalMcpModule } from "@/lib/lifecycle/schedule-proposal-mcp";
-import { createProjectSeamMcpModule } from "@/lib/project-seam-mcp";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
 import { createProjectsModule } from "@cinatra-ai/projects/module";
@@ -185,10 +184,6 @@ const postConnectorPlatformModules = [
   // token and returns a card envelope, and writes nothing. Arming happens only
   // in a human session action carrying that token.
   createScheduleProposalMcpModule(),
-  // Project-manager pilot host tool seam (cinatra#1033 W3 / #1032 D3):
-  // project_instantiate / project_tick_context / project_dispatch_worker as
-  // run-token-authenticated MCP tools offered to the PM seat's own agent run.
-  createProjectSeamMcpModule(),
   // Generalized assistant MCP surface (cinatra#1037 P5.5): assistant_send /
   // assistant_thread_list / assistant_thread_get — registry-driven,
   // handle-generic tools over the STRUCTURED assistant_threads/assistant_turns

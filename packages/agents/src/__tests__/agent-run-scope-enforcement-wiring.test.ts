@@ -519,7 +519,6 @@ describe.each([
   ["MCP: published-agent-as-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
   ["A2A: public executor mount", "src/lib/a2a-server.ts"],
   ["A2A: UI action (external + in-process)", "packages/agents/src/a2a-actions.ts"],
-  ["delegation: project / PM worker dispatch", "src/lib/project-dispatch.ts"],
   ["host content-editor dispatch", "src/lib/host-content-editor-dispatch.ts"],
   ["scheduled + recurring fires", "packages/agents/src/trigger-release-job.ts"],
   ["lifecycle repair dispatch", "packages/agents/src/lifecycle-repair-dispatch-store.ts"],
@@ -543,7 +542,6 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
     ["public A2A executor", "src/lib/a2a-server.ts"],
     ["UI A2A in-process action", "packages/agents/src/a2a-actions.ts"],
     ["MCP agent_run handler", "packages/agents/src/mcp/handlers.ts"],
-    ["project / PM delegation", "src/lib/project-dispatch.ts"],
   ])("%s passes scopeActor", (_label, file) => {
     expect(read(file)).toMatch(/scopeActor/);
   });
@@ -563,12 +561,6 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
     const guard = read("packages/agents/src/agent-run-serde.ts");
     expect(guard).toContain("resolveOrgRoleForUser");
     expect(guard).toMatch(/principalType === "HumanUser"[\s\S]{0,120}pushHuman/);
-  });
-
-  it("project delegation carries the ORIGINAL seat-run actor, never a manufactured one", () => {
-    const src = read("src/lib/project-dispatch.ts");
-    expect(src).toMatch(/buildActorContextFromRun\(\{[\s\S]{0,160}parentRun\.id/);
-    expect(src).toMatch(/scopeActor: delegatingActor/);
   });
 
   it("the non-BullMQ content-editor carrier run is covered by the CREATION layer", () => {

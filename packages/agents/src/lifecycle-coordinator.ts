@@ -172,13 +172,6 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     what: "one agent invoking another as a tool",
   },
   {
-    key: "project_dispatch",
-    module: "src/lib/project-dispatch.ts",
-    routed: true,
-    tracking: null,
-    what: "a project instance dispatching its seat agent",
-  },
-  {
     key: "external_a2a_invocation",
     module: "src/lib/a2a-server.ts",
     routed: true,

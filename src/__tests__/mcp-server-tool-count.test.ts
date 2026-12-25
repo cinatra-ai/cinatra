@@ -53,7 +53,6 @@ const MODULE_TO_HANDLERS: Record<string, string> = {
   createApprovalsMcpModule: "src/lib/approvals/approvals-mcp.ts",
   // Direct server.registerTool style (3 tools each) — the key:async() scan
   // counts 0 from these; the names are covered by the authz inventory instead.
-  createProjectSeamMcpModule: "src/lib/project-seam-mcp.ts",
   createAssistantMcpModule: "src/lib/assistant-mcp.ts",
   createExtensionsModule: "packages/extensions/src/mcp/handlers.ts",
   createChatModule: "packages/chat/src/mcp/handlers.ts",
