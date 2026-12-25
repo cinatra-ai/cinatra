@@ -36,6 +36,8 @@ const startExternalSseProxyFromStream = vi.fn<
 const streamTask = vi.fn();
 const createAgentRun = vi.fn();
 
+// The organization is open.
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: vi.fn(async () => false) }));
 vi.mock("../lifecycle-coordinator", () => ({
   launchAgentRun: (...a: unknown[]) => launchAgentRun(...a),
 }));
@@ -60,6 +62,11 @@ vi.mock("@/lib/a2a-server", () => ({ getA2AMount: vi.fn(async () => null) }));
 vi.mock("@/lib/agent-run-enqueue", () => ({ enqueueAgentRun: vi.fn(async () => undefined) }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn() }));
 vi.mock("../hitl-context", () => ({ deriveRunHitlContext: vi.fn(() => null) }));
+// The install scope of the agent is asked before a message leaves; its rule has its own tests.
+vi.mock("../agent-run-serde", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertAgentRunScopeAuthorized: async () => undefined,
+}));
 vi.mock("../store", () => ({
   readAgentRunById: vi.fn(async () => null),
   readAgentRunByTaskId: vi.fn(async () => null),

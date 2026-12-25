@@ -74,6 +74,8 @@ const proxyState = vi.hoisted(() => ({
   shouldReject: false,
 }));
 
+// The organization is open.
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: vi.fn(async () => false) }));
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: async () => {
     if (!sess.user) throw new Error("unauthorized");
@@ -122,6 +124,11 @@ vi.mock("@/lib/nango-system", () => ({
 }));
 
 
+// The install scope of the agent is asked before a message leaves; its rule has its own tests.
+vi.mock("../agent-run-serde", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertAgentRunScopeAuthorized: async () => undefined,
+}));
 vi.mock("../store", async () => ({
   readAgentTemplateByPackageName: async () => storeState.template,
   findSavedConnectionForAgentUrl: () => storeState.savedConn,
