@@ -201,6 +201,20 @@ export async function dispatchRunStartForPrincipal(
     return { ok: false, error: "template mismatch" };
   }
 
+  // The acting member's LIVE org standing grounds both the dispatch and its
+  // compensation. Resolved from (userId, run.orgId) — the person and the org,
+  // never an ambient session — so it fails closed identically for a cookie
+  // caller whose membership was revoked and for a widget caller whose was. It is
+  // asked before anything is done for this start, and its refusal is an answer.
+  let authority: Awaited<ReturnType<typeof verifySessionAuthority>>;
+  try {
+    authority = await verifySessionAuthority(userId, run.orgId);
+  } catch (err) {
+    const refusal = agentStartRefusalSentence(err);
+    if (refusal) return { ok: false, error: refusal };
+    throw err;
+  }
+
   // 5a. The access setting of the agent, asked of the person who starts the run
   //     NOW (cinatra#7093): it may have changed since the run was created. A run
   //     that another run started belongs to that run's own start.
@@ -262,12 +276,6 @@ export async function dispatchRunStartForPrincipal(
       err instanceof Error ? err.message : String(err),
     );
   }
-  // The acting member's LIVE org standing grounds both the dispatch and its
-  // compensation. Resolved from (userId, run.orgId) — the person and the org,
-  // never an ambient session — so it fails closed identically for a cookie
-  // caller whose membership was revoked and for a widget caller whose was.
-  const authority = await verifySessionAuthority(userId, run.orgId);
-
   // 6. Atomic compare-and-swap onto `queued`. Returns false if a concurrent
   //    request already won the race.
   //

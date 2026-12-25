@@ -29,9 +29,10 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile } = vi.hoisted(() => {
+const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, organization } = vi.hoisted(() => {
   // The canonical store opens its own connection; the driver under it is a double.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
+  process.env.BETTER_AUTH_SECRET = "a made-up secret of this test";
   return {
     tables: { agent_runs: [], agent_templates: [] } as Record<string, Record<string, unknown>[]>,
     signedIn: { id: "" },
@@ -41,13 +42,15 @@ const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile } = vi.
     reach: { projects: [] as string[] },
     // What happens while a message is on its way.
     meanwhile: { run: () => undefined as void },
+    // The state of the organization, and who is no longer in it.
+    organization: { archivedAt: null as string | null, readable: true, left: "" },
     events: [] as { runId: string; event: Record<string, unknown> }[],
   };
 });
 
 const teamsOf = (id: string) => PEOPLE[id]!.teams.map((t) => ({ id: t }));
 const projectsOf = (id: string) => PEOPLE[id]!.projects.map((p) => ({ projectId: p, effectiveRole: "write" as const, accessSource: "user" }));
-const roleIn = (org: string, id: string) => (PEOPLE[id]?.org === org ? PEOPLE[id]!.orgRole : undefined);
+const roleIn = (org: string, id: string) => (PEOPLE[id]?.org === org && organization.left !== id ? PEOPLE[id]!.orgRole : undefined);
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -66,7 +69,12 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
 }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  betterAuthDb: { execute: async () => ({ rows: [{ organizationId: ORG }] }) },
+  betterAuthDb: {
+    execute: async () => {
+      if (!organization.readable) throw new Error("no answer");
+      return { rows: [{ organizationId: ORG, archivedAt: organization.archivedAt }] };
+    },
+  },
   readTeamsForUser: async (id: string) => teamsOf(id),
   readProjectGrantsForUser: async (id: string) => projectsOf(id),
   readOrgsWithTeamsForUser: async (id: string) => [{ id: PEOPLE[id]!.org, teams: teamsOf(id) }],
@@ -214,7 +222,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
     }),
     update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
     // The guard of a write locks the organization and reads whether it is archived.
-    execute: async () => ({ rows: [{ archivedAt: null, archiveEpoch: 0 }] }),
+    execute: async () => ({ rows: [{ archivedAt: organization.archivedAt, archiveEpoch: 0 }] }),
     transaction: async <R,>(work: (tx: unknown) => Promise<R>) => work(db),
   };
   return { db };
@@ -226,6 +234,8 @@ import { AGENT_TEMPLATE_SCOPE_START_REFUSAL } from "../../../packages/agents/src
 import { sendAgentBuilderMessage } from "../../../packages/agents/src/a2a-actions";
 import { runFromRegistry } from "../../../packages/agents/src/actions";
 import { launchAgentRun, RUN_PRODUCERS } from "../../../packages/agents/src/lifecycle-coordinator";
+import { confirmTriggerScheduleProposal } from "../../../packages/agents/src/trigger-schedule-proposal-service";
+import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
 import { registerPublishedAgentTools } from "../../../packages/agents/src/mcp/agent-tools-registry";
 import { createAgentBuilderPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
 import {
@@ -298,6 +308,15 @@ const ROADS: Record<string, Road> = {
       return sentence((await withActorContext(context(person) as never, () => tools[0]!({}))).structuredContent);
     },
   },
+  "the confirmation of a schedule": {
+    leaves: { runs: 1, jobs: 0, sent: 0 },
+    refusal: "This agent's scope does not include you, so it can't be scheduled from here.",
+    start: async (person) => {
+      const schedule = { kind: "scheduled" as const, runAt: "2099-01-01T09:00", timezone: "UTC" };
+      const minted = mintTriggerScheduleProposalToken({ templateId: AGENT_ID, userId: person, orgId: ORG, schedule });
+      return sentence(await confirmTriggerScheduleProposal({ userId: person, orgId: ORG }, minted!.token));
+    },
+  },
   "the agent_run tool": {
     // This way has an answer of its own.
     refusal: "Run access denied.",
@@ -341,6 +360,8 @@ beforeEach(() => {
   finishes.now = false;
   meanwhile.run = () => undefined;
   reach.projects = [];
+  Object.assign(organization, { archivedAt: null, readable: true, left: "" });
+  tables.trigger_schedule_proposal_consumes = [];
   tables.agent_templates = [{
     id: AGENT_ID, name: "Agent", packageName: PACKAGE, packageVersion: "1.0.0", type: "leaf", status: "published", orgId: ORG,
     ownerLevel: "organization", ownerId: ORG, creatorId: "owner", sourceType: "internal", agentUrl: null, agentAuthPolicy: null,
@@ -412,6 +433,24 @@ describe("a message to an agent is one start, decided before it is sent", () => 
   });
 });
 
+describe("a start is refused in words, with nothing left behind", () => {
+  // The other ways ask for the membership where they read the signed-in person.
+  // red-first-pin: a person who is not in the organization: a message to an agent here
+  it.each(Object.keys(ROADS).filter((road) => road !== "the agent_run tool" && road !== "the tool of a published agent"))("a person who is not in the organization: %s", async (road) => {
+    organization.left = "teammate";
+    const answer = road === "the confirmation of a schedule" ? ROADS[road]!.refusal : "no run-creation authority for this organization";
+    expect(await start(road, "teammate")).toEqual({ answer, left: NOTHING });
+  });
+
+  it("an organization that is archived, or whose state cannot be read, sends no message", async () => {
+    const road = "a message to an agent on another system";
+    organization.archivedAt = "2026-01-01T00:00:00Z";
+    expect(await start(road, "teammate")).toEqual({ answer: "This organization is archived — agents cannot start new work.", left: NOTHING });
+    Object.assign(organization, { archivedAt: null, readable: false });
+    expect(await start(road, "teammate")).toEqual({ answer: "The state of this organization could not be read. Try again.", left: NOTHING });
+  });
+});
+
 describe("the launch every run is created by", () => {
   // They go on with something already let in: a seat run, a run that is repaired, a schedule already set.
   const NOT_ASKED = ["lifecycle_repair", "project_dispatch", "recurring_trigger_tick"];
@@ -470,6 +509,44 @@ describe("the launch every run is created by", () => {
     const system = (tokenScopes: string[]) => ({ scopeActor: { principalType: "ServiceAccount", principalId: "system", organizationId: ORG, authSource: "a2a", policyVersion: "v2", tokenScopes } });
     expect(await launch("external_a2a_invocation", null, system(["run.read"]))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
     expect(await launch("external_a2a_invocation", null, system(["agent.execute"]))).toBe("started");
+  });
+
+  it("the setting is asked with the memberships the credential carries", async () => {
+    const TOOL = "the agent_run tool";
+    const tool = async (person: string, limits: object) => {
+      signedIn.id = person;
+      runs().length = 0;
+      const answer = await createAgentBuilderPrimitiveHandlers()["agent_run"]!({
+        input: { templateId: AGENT_ID, inputParams: "{}" }, mode: "agentic", actor: { ...human(person), ...limits },
+      } as never);
+      return sentence(answer) === ROADS[TOOL]!.refusal ? "AGENT_TEMPLATE_SCOPE_DENIED" : runs().length === 1 ? "started" : JSON.stringify(answer);
+    };
+    const scopes = { tokenScopes: ["run.read", "run.resume"], orgId: ORG };
+    const ceiling = (tier: string, id: string) => ({ oboCeiling: [{ tier: "organization", id: ORG }, { tier, id }] });
+    const other = "eeeeeeee-0000-4000-8000-0000000000e1";
+    const kinds: [string, string, object, object[], object[]][] = [
+      // The person, what the setting names, what the credential has to carry; then the limits that keep it, and those that do not.
+      ["teammate", `team:${TEAM}`, { ...scopes, teamIds: [TEAM] }, [ceiling("team", TEAM), ceiling("project", other)], [{ ...scopes, teamIds: [] }, scopes, ceiling("team", other)]],
+      ["project member", `project:${PROJECT}`, { ...scopes, projectGrants: projectsOf("project member") }, [ceiling("project", PROJECT), ceiling("team", other)], [{ ...scopes, projectGrants: [] }, scopes, ceiling("project", other)]],
+      ["organization member", "workspace", scopes, [ceiling("team", other)], [{ ...scopes, orgId: OTHER_ORG }]],
+      // What the credential states does not add to what the person has.
+      ["organization member", "workspace", scopes, [], [{ ...scopes, tokenScopes: [] }]],
+    ];
+    for (const [person, named, enough, more, tooLittle] of kinds) {
+      agent().agentAuthPolicy = policy([named]);
+      for (const [limits, answer] of [...[enough, ...more].map((one) => [one, "started"] as const), ...tooLittle.map((one) => [one, "AGENT_TEMPLATE_SCOPE_DENIED"] as const)]) {
+        const said = { named, limits };
+        expect({ ...said, answer: await launch("chat_or_widget_dispatch", person, {}, { caller: { ...human(person), ...limits } }) }).toEqual({ ...said, answer });
+        if (!("orgId" in limits) || limits.orgId === ORG) expect({ ...said, answer: await tool(person, limits) }).toEqual({ ...said, answer });
+      }
+    }
+    // The verified actor of a start counts the same as an envelope.
+    agent().agentAuthPolicy = policy([`project:${PROJECT}`]);
+    const by = (projectGrants: unknown[]) => ({ scopeActor: { ...context("project member"), projectGrants, tokenScopes: scopes.tokenScopes } });
+    expect(await launch("external_a2a_invocation", "project member", by([]))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("external_a2a_invocation", "project member", by(projectsOf("project member")))).toBe("started");
+    // A credential that states more than the person has brings only what the person has.
+    expect(await launch("external_a2a_invocation", "organization member", { scopeActor: { ...context("organization member"), projectGrants: projectsOf("project member"), tokenScopes: scopes.tokenScopes } })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
   });
 
   it("an administrator who starts under a member's role is asked as a member", async () => {

@@ -101,9 +101,49 @@ function credentialCarries(caller: { tokenScopes?: string[] }, permission: strin
   return caller.tokenScopes === undefined || caller.tokenScopes.includes(permission);
 }
 
+/** The memberships an envelope states. */
+type Carried = { orgId?: string | null; teamIds?: string[]; projectGrants?: Grants };
+
+/**
+ * The standing a start is asked with: the person's own, inside the limits of the
+ * credential in hand.
+ *
+ *   - a token with scopes acts in the organization, the teams and the projects it
+ *     carries, and in no other; one that carries none has none;
+ *   - a run that acts for a person is bounded by its ceiling: a team or a project
+ *     named there is the only one that counts, and an axis the ceiling does not
+ *     name stays the person's own. What its envelope states bounds it as well.
+ *
+ * A membership counts only while the person still has it. The platform role is the
+ * envelope's own (`resolveStartProbeRoleHints`), and no organization role starts an
+ * agent (auth-policy, H4), so neither needs a limit here.
+ */
+function standingOfTheCredential(actor: PrimitiveActorContext, roles: ActorRoleHints): ActorRoleHints {
+  const { tokenScopes, oboCeiling } = actor;
+  if (tokenScopes === undefined && oboCeiling === undefined) return roles;
+  const carried = actor as Carried;
+  const inside = (tier: "team" | "project", ids: string[], stated: string[] | undefined): string[] => {
+    const named = (oboCeiling ?? []).filter((one) => one.tier === tier).map((one) => one.id);
+    const limit = stated ?? (tokenScopes === undefined ? undefined : []);
+    return ids.filter((id) => (named.length === 0 || named.includes(id)) && (limit === undefined || limit.includes(id)));
+  };
+  const teamIds = inside("team", roles.teamIds ?? [], carried.teamIds);
+  const grants = roles.projectGrants ?? [];
+  const projects = inside("project", grants.map((one) => one.projectId), carried.projectGrants?.map((one) => one.projectId));
+  return {
+    ...roles,
+    teamIds,
+    ...(roles.teamRoles
+      ? { teamRoles: Object.fromEntries(Object.entries(roles.teamRoles).filter(([id]) => teamIds.includes(id))) }
+      : {}),
+    projectGrants: grants.filter((one) => projects.includes(one.projectId)),
+  };
+}
+
 /**
  * Decide a start for one caller. `roles` is the standing of the caller's OWN
- * user, read from the store (`resolveStartProbeRoleHints`), never a cookie.
+ * user, read from the store (`resolveStartProbeRoleHints`), never a cookie; the
+ * setting is asked with the part of it the credential in hand may use.
  *
  * The probe stands for a run that does not exist yet, so the caller is not its
  * owner for this check: `templateExecuteProbe` makes enforceRunAccess apply the
@@ -118,6 +158,13 @@ export async function decideAgentStart(input: {
 }): Promise<AgentStartDecision> {
   const { template, actor, roles, orgId } = input;
   const policy = template.agentAuthPolicy ?? null;
+  const bounded = actor.tokenScopes !== undefined || actor.oboCeiling !== undefined;
+  const home = (actor as Carried).orgId;
+  if (bounded && home && home !== orgId) {
+    // A credential of one organization starts nothing in another, whoever holds it.
+    return { allowed: false, refusal: new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }) };
+  }
+  const standing = standingOfTheCredential(actor, roles);
   try {
     await enforceRunAccess(
       {
@@ -130,7 +177,7 @@ export async function decideAgentStart(input: {
       },
       actor,
       "execute",
-      roles,
+      standing,
     );
     return { allowed: true, viaProject: null };
   } catch (err) {
@@ -140,8 +187,9 @@ export async function decideAgentStart(input: {
       // The grants the envelope carries; else the person's own from the store,
       // but never for a caller whose token or whose run bounds what it may do.
       const carried = (actor as { projectGrants?: Grants }).projectGrants ?? [];
-      const bounded = actor.tokenScopes !== undefined || actor.oboCeiling !== undefined;
-      const grants = carried.length > 0 || bounded ? carried : ((roles.projectGrants ?? []) as Grants);
+      const live = (standing.projectGrants ?? []) as Grants;
+      const usable = bounded && actor.userId ? carried.filter((one) => live.some((own) => own.projectId === one.projectId)) : carried;
+      const grants = carried.length > 0 || bounded ? usable : live;
       const viaProject = await reachThroughProject(template.id, grants);
       if (viaProject) return { allowed: true, viaProject };
     }
@@ -213,17 +261,15 @@ async function askTheSetting(request: AgentStartRequest): Promise<void> {
   for (const userId of people) {
     // The person is read live; the limits are those of the credential the start
     // came with. A role it states is the most it may use, and a credential with
-    // limits reaches only the projects it carries.
+    // limits brings the memberships it carries (`standingOfTheCredential`).
     const own = scopeActor?.principalType === "HumanUser" && scopeActor.principalId === userId ? scopeActor : null;
     const sent = caller?.userId === userId ? caller : null;
     const platformRole =
       sent?.platformRole ?? own?.platformRole ?? ((await isPlatformAdminUser(userId)) ? "platform_admin" : "member");
     const tokenScopes = sent?.tokenScopes ?? own?.tokenScopes;
     const oboCeiling = sent?.oboCeiling ?? own?.oboCeiling;
-    const projectGrants =
-      tokenScopes || oboCeiling
-        ? ((sent as { projectGrants?: Grants } | null)?.projectGrants ?? own?.projectGrants)
-        : undefined;
+    const limited = [sent, own].find((one) => one?.tokenScopes || one?.oboCeiling) as Carried | null | undefined;
+    const orgId = limited?.orgId ?? (limited === own ? own?.organizationId : undefined);
     const person = {
       actorType: "human",
       source: "ui",
@@ -231,7 +277,9 @@ async function askTheSetting(request: AgentStartRequest): Promise<void> {
       platformRole,
       ...(tokenScopes ? { tokenScopes } : {}),
       ...(oboCeiling ? { oboCeiling } : {}),
-      ...(projectGrants ? { projectGrants } : {}),
+      ...(limited && orgId ? { orgId } : {}),
+      ...(limited?.teamIds ? { teamIds: limited.teamIds } : {}),
+      ...(limited?.projectGrants ? { projectGrants: limited.projectGrants } : {}),
     } as PrimitiveActorContext;
     if (!(await ask(person))) await refuse(request, userId, "human");
   }

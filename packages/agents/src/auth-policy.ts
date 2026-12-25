@@ -1626,6 +1626,9 @@ export type AgentTemplateScopeDecision =
 export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
   "You can't start this agent. Nothing was started.";
 
+/** What a person without a membership in the organization reads when a start is refused. */
+export const AGENT_START_NO_AUTHORITY = "no run-creation authority for this organization";
+
 /**
  * The person-facing sentence for a thrown start refusal, or null when the
  * failure is not one.
@@ -1637,9 +1640,13 @@ export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
  *
  * Anything that is NOT a scope denial answers null: a transport or store fault
  * is not a decision, and this function may not invent a reason for one.
+ *
+ * A person who is not a member of the organization has no authority to create a
+ * run there (`verifySessionAuthority`): that is a decision too, known by its name.
  */
 export function agentStartRefusalSentence(err: unknown): string | null {
-  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const { code, name } = (err as { code?: unknown; name?: unknown } | null | undefined) ?? {};
+  if (name === "OrgWriteAuthorityError") return AGENT_START_NO_AUTHORITY;
   return code === "AGENT_TEMPLATE_SCOPE_DENIED" ? AGENT_TEMPLATE_SCOPE_START_REFUSAL : null;
 }
 

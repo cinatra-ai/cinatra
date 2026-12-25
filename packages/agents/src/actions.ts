@@ -1129,7 +1129,12 @@ export async function runFromRegistry(
 
   // cinatra#1940 P3 (Decision 2): the creation perimeter is now guarded
   // (capability run.execute) — mint the member session authority for it.
-  const authority = await verifySessionAuthority(userId, orgId);
+  // The person reads a refusal's own sentence, not the diagnostic.
+  const asRead = (err: unknown): never => {
+    const refusal = agentStartRefusalSentence(err);
+    throw refusal ? new Error(refusal, { cause: err }) : err;
+  };
+  const authority = await verifySessionAuthority(userId, orgId).catch(asRead);
 
   // Pin entry.versionId (not the latest version).
   //
@@ -1167,11 +1172,7 @@ export async function runFromRegistry(
     },
     authority,
     dispatch: { kind: "enqueue", options: { jobId: runId } },
-  }).catch((err: unknown) => {
-    // The person reads the refusal's own sentence, not the diagnostic.
-    const refusal = agentStartRefusalSentence(err);
-    throw refusal ? new Error(refusal, { cause: err }) : err;
-  });
+  }).catch(asRead);
 
   redirect("/agents");
 }

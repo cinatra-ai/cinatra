@@ -192,7 +192,6 @@ export async function createPendingRunForZeroInputTemplate(
   // agent_runs INSERT now runs guarded (capability run.execute). This
   // function never mints one today (it stays pending_input, no later
   // transition), so mint the member session authority up front.
-  const authority = await verifySessionAuthority(userId, orgId);
   // cinatra#3692: the originating human, so the frozen snapshot names them.
   const scopeActor = await resolveRunPageScopeActor(userId, orgId);
 
@@ -207,6 +206,7 @@ export async function createPendingRunForZeroInputTemplate(
   // rather than a stamp nobody can act on.
   let launched;
   try {
+    const authority = await verifySessionAuthority(userId, orgId);
     launched = await launchAgentRun({
       producer: "run_page_pending",
       frame: { userId },
@@ -239,11 +239,12 @@ export async function createPendingRunForZeroInputTemplate(
   return { ok: true, runId: launched.carrier.run.id };
 }
 
-/** A start the agent's scope or access setting refuses, as this page's answer; null for any other error. */
-function startRefusalAnswer(err: unknown): { ok: false; error: string; code: string } | null {
-  if ((err as { code?: unknown } | null)?.code !== "AGENT_TEMPLATE_SCOPE_DENIED") return null;
+/** A refused start (membership, scope or access setting) as this page's answer; null for any other error. */
+function startRefusalAnswer(err: unknown): { ok: false; error: string; code?: string } | null {
   const error = agentStartRefusalSentence(err);
-  return error ? { ok: false, error, code: "AGENT_TEMPLATE_SCOPE_DENIED" } : null;
+  if (!error) return null;
+  const { code } = err as { code?: unknown };
+  return { ok: false, error, ...(typeof code === "string" ? { code } : {}) };
 }
 
 // Create a run AND immediately trigger it so the user lands on the Setup tab
@@ -276,7 +277,6 @@ async function createAndTriggerRunCore(
   // front — reused for BOTH the guarded create below and the subsequent
   // pending_input→queued transition (was previously minted only for the
   // transition, after the — then unguarded — create).
-  const authority = await verifySessionAuthority(userId, orgId);
   // cinatra#3692: the originating human, so the frozen snapshot names them.
   // Resolved from THIS request's session and accepted only when it is the
   // caller-supplied `userId` in the caller-supplied `orgId`.
@@ -295,6 +295,7 @@ async function createAndTriggerRunCore(
   // stays here, where the caller can act on it.
   let launched;
   try {
+    const authority = await verifySessionAuthority(userId, orgId);
     // The trusted launching human is checked BEFORE a run/queue/snapshot can
     // be created. Missing actor evidence fail-closes; no synthetic worker.
     if (template.connectorDependencies && Object.values(template.connectorDependencies).some(dep => typeof dep === "string" || dep.requirement === "required")) {
@@ -588,7 +589,6 @@ export async function startDevChildPreviewRun(
   // front — reused for the guarded create below AND the transition later in
   // this function (the mint at the former call site, after creation, is
   // removed to avoid a duplicate membership read).
-  const authority = await verifySessionAuthority(userId, orgId);
   // cinatra#3692: the originating human, so the frozen snapshot names them.
   const scopeActor = await resolveRunPageScopeActor(userId, orgId);
 
@@ -623,6 +623,7 @@ export async function startDevChildPreviewRun(
   // through the canonical trigger path).
   let launched;
   try {
+    const authority = await verifySessionAuthority(userId, orgId);
     launched = await launchAgentRun({
       producer: "run_page_dev_preview",
       frame: { userId },

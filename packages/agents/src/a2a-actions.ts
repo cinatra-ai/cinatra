@@ -23,6 +23,7 @@ import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 // internal in-process branch resolves the SAME session's authority for the
 // executor's injected createRunWithAuthority contract (below).
 import { verifySessionAuthority } from "@/lib/org-write/authority";
+import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { OrgWriteRefusedError } from "@cinatra-ai/org-write-kernel";
 import { getA2AMount } from "@/lib/a2a-server";
@@ -174,6 +175,8 @@ async function buildSnapshot(run: AgentRunRecord): Promise<TaskSnapshot> {
 // sendAgentBuilderMessage
 // ---------------------------------------------------------------------------
 
+const ORGANIZATION_ARCHIVED = "This organization is archived — agents cannot start new work.";
+
 export async function sendAgentBuilderMessage(input: {
   packageName: string;
   inputParams: Record<string, unknown>;
@@ -252,19 +255,22 @@ export async function sendAgentBuilderMessage(input: {
       };
     }
 
-    // The two other questions the run's creation asks, answered before anything
-    // is sent: the standing of the person, and the install scope of the agent.
-    const authority = await verifySessionAuthority(session.user.id, orgId);
-    if (!authority) {
-      return { ok: false, error: "no run-creation authority for this organization" };
-    }
+    // The other questions the run's creation asks, answered before anything is
+    // sent: the standing of the person, the install scope of the agent, and
+    // whether the organization is open. A state that cannot be read sends nothing.
+    let authority: Awaited<ReturnType<typeof verifySessionAuthority>>;
     try {
+      authority = await verifySessionAuthority(session.user.id, orgId);
       const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
       await assertAgentRunScopeAuthorized({ stage: "create", templateId: template.id, orgId, runBy: session.user.id });
     } catch (err) {
       const refusal = agentStartRefusalSentence(err);
       if (refusal) return { ok: false, error: refusal };
       throw err;
+    }
+    const archived = await readOrgArchivedAtForDispatch(orgId);
+    if (archived !== false) {
+      return { ok: false, error: archived ? ORGANIZATION_ARCHIVED : "The state of this organization could not be read. Try again." };
     }
 
     // Use streamTask only — avoids double-task creation.
@@ -335,10 +341,7 @@ export async function sendAgentBuilderMessage(input: {
       });
     } catch (err) {
       if (err instanceof OrgWriteRefusedError && err.reason === "capability-denied") {
-        return {
-          ok: false,
-          error: "This organization is archived — agents cannot start new work.",
-        };
+        return { ok: false, error: ORGANIZATION_ARCHIVED };
       }
       return {
         ok: false,
