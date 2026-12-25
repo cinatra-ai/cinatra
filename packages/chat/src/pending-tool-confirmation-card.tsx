@@ -138,6 +138,34 @@ function expiresInLabel(expiresAt: string): string {
   return `expires in ${minutes} min`;
 }
 
+/**
+ * What a failed plain tool call says (cinatra#6324). Its code may be any code
+ * the tool answered with, so it never reaches the screen; a connector call
+ * (null here) keeps its line.
+ */
+function toolCallFailureLine(row: PendingToolConfirmationRow): string | null {
+  if (!row.serverId.startsWith("tool:")) return null;
+  switch (row.failureCode) {
+    case "saved_not_published":
+      return "Saved, but not published. Do not send it again.";
+    case "review_blocked":
+      return "Not executed — a check found problems that must be corrected first. Ask in the chat what they are.";
+    case "tool_changed":
+    case "target_changed":
+      return "Not executed — the tool changed after this confirmation was asked for. Ask for it again in the chat.";
+    case "tool_not_found":
+      return "Not executed — the tool is no longer available.";
+    case "args_missing":
+    case "surface_not_resumable":
+    case "tool_executor_unavailable":
+      return "Not executed — this call can no longer be run. Ask for it again in the chat.";
+    case "error":
+      return "The tool failed. Check the result before you send it again.";
+    default:
+      return "Not executed — the tool refused this call.";
+  }
+}
+
 function statusLine(row: PendingToolConfirmationRow): string | null {
   switch (row.status) {
     case "executing":
@@ -149,7 +177,7 @@ function statusLine(row: PendingToolConfirmationRow): string | null {
       // not have run — never present it as an ordinary failure.
       return row.failureCode === "execution_interrupted"
         ? "Outcome unknown — the confirmation was processed but the result did not come back in time. Verify on the site before retrying."
-        : `Not executed — ${row.failureCode ?? "failed"}.`;
+        : (toolCallFailureLine(row) ?? `Not executed — ${row.failureCode ?? "failed"}.`);
     case "denied":
       return "Denied — not executed.";
     case "cancelled":

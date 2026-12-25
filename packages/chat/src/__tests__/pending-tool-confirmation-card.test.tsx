@@ -73,6 +73,41 @@ describe("PendingToolConfirmationCards", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  // red-first-expect: Unable to find an element with the text
+  it.each([
+    ["saved_not_published", "Saved, but not published. Do not send it again."],
+    ["review_blocked", "Not executed — a check found problems that must be corrected first. Ask in the chat what they are."],
+    ["tool_changed", "Not executed — the tool changed after this confirmation was asked for. Ask for it again in the chat."],
+    ["target_changed", "Not executed — the tool changed after this confirmation was asked for. Ask for it again in the chat."],
+    ["tool_not_found", "Not executed — the tool is no longer available."],
+    ["args_missing", "Not executed — this call can no longer be run. Ask for it again in the chat."],
+    ["surface_not_resumable", "Not executed — this call can no longer be run. Ask for it again in the chat."],
+    ["tool_executor_unavailable", "Not executed — this call can no longer be run. Ask for it again in the chat."],
+    ["error", "The tool failed. Check the result before you send it again."],
+    ["tool_refused", "Not executed — the tool refused this call."],
+    ["agent_creation_limit_reached", "Not executed — the tool refused this call."],
+  ])("says in a plain sentence how a plain tool call failed: %s", async (failureCode, sentence) => {
+    listPendingToolConfirmations.mockResolvedValue({
+      rows: [pendingRow({ serverId: "tool:host", status: "failed", failureCode, confirmToken: null, rejectToken: null })],
+    });
+    const { container } = render(<PendingToolConfirmationCards />);
+    await screen.findByText(sentence);
+    expect(container.textContent).not.toContain(failureCode === "error" ? "— error" : failureCode);
+  });
+
+  it("keeps the line of a failed connector call and of an interrupted tool call", async () => {
+    const decided = { status: "failed", confirmToken: null, rejectToken: null };
+    listPendingToolConfirmations.mockResolvedValue({
+      rows: [
+        pendingRow({ ...decided, id: "a", failureCode: "tool_changed" }),
+        pendingRow({ ...decided, id: "b", serverId: "tool:host", failureCode: "execution_interrupted" }),
+      ],
+    });
+    render(<PendingToolConfirmationCards />);
+    await screen.findByText("Not executed — tool_changed.");
+    expect(screen.getByText(/^Outcome unknown/)).toBeDefined();
+  });
+
   it("renders a pending card with tool/server/label, the redacted preview, and the three actions", async () => {
     listPendingToolConfirmations.mockResolvedValue({ rows: [pendingRow()] });
     render(<PendingToolConfirmationCards />);

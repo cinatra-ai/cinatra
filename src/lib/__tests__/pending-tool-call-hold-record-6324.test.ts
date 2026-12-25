@@ -273,6 +273,7 @@ describe("decidePendingCall on a parked tool call", () => {
     ["a returned refusal", { code: "review_blocked", error: "Two problems: a; b." }, "review_blocked", "Two problems: a; b."],
     ["a returned refusal without a code", { error: "not the author" }, "tool_refused", "not the author"],
     ["a refusal object", { error: { code: "LIMIT", message: "too many" } }, "LIMIT", "too many"],
+    ["an Error object", { error: new Error("no quota") }, "tool_refused", "no quota"],
     ["ok: false", { ok: false, code: "TURN_FAILED", message: "no turn" }, "TURN_FAILED", "no turn"],
     ["a refusal inside a whole tool result", { content: [], structuredContent: { code: "x_y", error: "no" } }, "x_y", "no"],
     ["a code that is no code", { code: "two words", error: "no" }, "tool_refused", "no"],
@@ -328,7 +329,7 @@ describe("decidePendingCall on a parked tool call", () => {
   });
 
   it("reads an answer that reports no failure, an empty one included, as executed", () => {
-    for (const answer of [null, undefined, "", "done", {}, { content: [] }, { error: null, ok: true }, { code: "sent" }, [{ error: "row" }]]) {
+    for (const answer of [null, undefined, "", "done", {}, { content: [] }, { error: null, ok: true }, { error: {} }, { error: [] }, { buildError: {} }, { code: "sent" }, [{ error: "row" }]]) {
       expect(readToolAnswer(answer)).toMatchObject({ status: "executed", resultSummary: { ok: true } });
     }
   });

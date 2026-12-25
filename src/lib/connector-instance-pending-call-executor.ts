@@ -260,6 +260,11 @@ const asObject = (value: unknown): Record<string, unknown> | null =>
 
 const wordsOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
 
+/** True when an answer's error field reports something: an empty object or list
+ * reports no error. */
+const reportsError = (value: unknown): boolean =>
+  Boolean(value) && (typeof value !== "object" || value instanceof Error || Object.keys(value as object).length > 0);
+
 function boundedRefusal(text: string): string {
   const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   if (Buffer.byteLength(line, "utf8") <= REFUSAL_TEXT_MAX_BYTES) return line;
@@ -298,7 +303,7 @@ export function readToolAnswer(answer: unknown, isError = false): ToolCallOutcom
     },
   });
   for (const layer of [outer, inner]) {
-    if (!layer || !(layer.error || layer.ok === false)) continue;
+    if (!layer || !(reportsError(layer.error) || layer.ok === false)) continue;
     const error = asObject(layer.error);
     return refused(
       refusalCode(layer.code ?? error?.code),
@@ -311,7 +316,7 @@ export function readToolAnswer(answer: unknown, isError = false): ToolCallOutcom
     return refused(refusalCode(outer?.code ?? inner?.code), wordsOf(answer) ?? wordsOf(outer?.message) ?? text ?? null);
   }
   for (const layer of [outer, inner]) {
-    if (!layer?.buildError) continue;
+    if (!layer || !reportsError(layer.buildError)) continue;
     const error = asObject(layer.buildError);
     return refused(SAVED_NOT_PUBLISHED_CODE, wordsOf(layer.buildError) ?? wordsOf(error?.error) ?? wordsOf(error?.message));
   }
