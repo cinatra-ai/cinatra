@@ -416,4 +416,32 @@ describe("cinatra#3054 — an arm whose run moved on leaves no live scheduler", 
     const runtime = await ensureBackgroundJobRuntime();
     await runtime.queue.removeJobScheduler((await readRunTriggerByRunId(runId))!.jobSchedulerId!);
   }, 90_000);
+
+  it("the old job comes due while a start now is undecided: the start fails, and the job starts the run -6981", async () => {
+    const runId = await runWaitingAtItsScheduleMoment();
+    const start = () => setRunTriggerForActor(ACTOR, { runId, triggerType: "immediate" });
+    expect(await setRunTriggerForActor(ACTOR, { runId, triggerType: "scheduled", scheduledAt: laterToday(), timezone: "UTC" })).toMatchObject({ ok: true });
+    const jobId = (await readRunTriggerByRunId(runId))!.jobSchedulerId!;
+
+    const runtime = await ensureBackgroundJobRuntime();
+    const add = runtime.queue.add.bind(runtime.queue);
+    let due: Promise<void> | undefined;
+    const started: string[] = [];
+    const spy = vi.spyOn(runtime.queue, "add").mockImplementation((async (name: string, data: { runId: string }, ...rest: [never]) => {
+      if (name !== "agent-builder-execution") return add(name, data, ...rest);
+      if (due) {
+        started.push(data.runId);
+        return { id: "taken" };
+      }
+      // The start holds the claim now, and the job of the old schedule waits for it.
+      due = runAgentRunTriggerReleaseJob({ runId }, jobId);
+      throw new Error("the queue did not take it");
+    }) as never);
+    expect(await start()).toMatchObject({ ok: false });
+    await due;
+    spy.mockRestore();
+    expect(started).toEqual([runId]);
+    expect((await readAgentRunById(runId))?.status).toBe("queued");
+    expect(await readRunTriggerByRunId(runId)).toMatchObject({ triggerType: "scheduled", releasedAt: expect.any(Date) });
+  }, 90_000);
 });

@@ -83,12 +83,12 @@ describe("immediate-trigger surface routes through the config-needs run gate", (
     );
     const upsertIdx = svc.indexOf("await createOrUpdateRunTrigger(");
     const scheduleIdx = svc.indexOf("const installed = await installSchedule(");
-    // cinatra#2523 moved the immediate dispatch itself into `dispatchImmediateNow`
+    // cinatra#2523 moved the immediate dispatch itself into `startNow`
     // (a LADDER of legal `from` states plus the enqueue), so the ordering scan
     // anchors on that CALL SITE rather than on a transition literal that no
     // longer appears inline. The property under test is unchanged: the readiness
     // gate must refuse before anything is written or dispatched.
-    const queuedIdx = svc.search(/const dispatched = await dispatchImmediateNow\(/);
+    const queuedIdx = svc.indexOf("return startNow(next, ");
     expect(queuedIdx).toBeGreaterThan(-1);
     expect(gateIdx).toBeGreaterThan(-1);
     // the gate runs before the first mutation, the scheduling call, and the

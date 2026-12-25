@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Point =
   | "read the run" | "register" | "settle" | "write the row" | "read the row" | "remove the job"
-  | "open the gate" | "queue the run" | "enqueue the run";
+  | "open the gate" | "queue the run" | "put the run back" | "enqueue the run";
 type Fault = { at: Point; landed?: boolean; error?: Error; times?: number };
 const state = vi.hoisted(() => ({
   run: {} as Record<string, unknown>,
@@ -28,6 +28,8 @@ const state = vi.hoisted(() => ({
   schedulers: new Map<string, string>(),
   starts: [] as string[],
   copies: 0,
+  held: false,
+  flag: false,
   faults: [] as Array<{ at: string; landed?: boolean; error?: Error; times?: number }>,
   before: {} as Record<string, undefined | (() => unknown)>,
   claim: Promise.resolve() as Promise<unknown>,
@@ -52,7 +54,7 @@ vi.mock("../store", async () => {
     readAgentTemplateById: async () => ({ id: "template-1", orgId: "org-1", name: "Made-up agent", packageName: "@example/made-up-agent", triggerMode: "full", gatedSteps: state.gatedSteps }),
     transitionRunStatus: async (runId: string, from: string, to: string) => {
       if (runId !== state.run.id) return;
-      await at(to === "queued" ? "queue the run" : "settle", () => {
+      await at(to === "queued" ? "queue the run" : from === "queued" ? "put the run back" : "settle", () => {
         const refuse = (code: string) => new RunTransitionError({ code, runId, from, to } as never);
         if (!__LEGAL_TRANSITIONS__.has(`${from}->${to}`)) throw refuse("illegal_transition");
         if (state.run.status !== from) throw refuse("stale_from_status");
@@ -76,7 +78,7 @@ vi.mock("../trigger-store", () => {
     },
     deleteRunTriggerByRunId: async () => void (state.trigger = null),
     markTriggerReleasedInDb: async (runId: string) => {
-      if (ofTheRun(runId)) await at("open the gate", () => Object.assign(state.trigger!, { releasedAt: new Date(), updatedAt: new Date() }));
+      if (ofTheRun(runId)) Object.assign(state.trigger!, { releasedAt: new Date(), updatedAt: new Date() });
     },
     markTriggerFiredInDb: async () => undefined,
     stopRunTriggerInDb: async () => undefined,
@@ -113,7 +115,11 @@ vi.mock("@/lib/background-jobs", () => ({
       },
     },
   }),
-  getRedisConnection: async () => ({ set: async () => undefined, del: async () => undefined, exists: async () => 0 }),
+  getRedisConnection: async () => ({
+    set: async () => at("open the gate", () => void (state.flag = true)),
+    del: async () => void (state.flag = false),
+    exists: async () => (state.flag ? 1 : 0),
+  }),
 }));
 vi.mock("@/lib/agent-run-enqueue", () => ({
   enqueueAgentRun: async ({ runId }: { runId: string }) =>
@@ -133,7 +139,7 @@ vi.mock("@/lib/org-write/authority", async (orig) => ({
 }));
 vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({ mintTriggerReleaseAuthority: () => ({}) }));
 vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: async () => false }));
-vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: false }) }));
+vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: state.held }) }));
 
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { ARM_SCHEDULE_REFUSALS, SAVE_SCHEDULE_REFUSALS, setRunTriggerForActor } from "../trigger-service";
@@ -184,7 +190,7 @@ beforeEach(() => {
   for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
   Object.assign(state, {
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", startedAt: null, runBy: "user-1", orgId: "org-1", inputParams: {} },
-    gatedSteps: [], trigger: null, jobs: [], schedulers: new Map(), starts: [], copies: 0, faults: [], before: {}, claim: Promise.resolve(), claimUnavailable: 0,
+    gatedSteps: [], trigger: null, jobs: [], schedulers: new Map(), starts: [], copies: 0, held: false, flag: false, faults: [], before: {}, claim: Promise.resolve(), claimUnavailable: 0,
   });
 });
 afterEach(() => {
@@ -208,6 +214,15 @@ const BEFORE_THE_CHANGE: Array<[string, Fault[]]> = [
   ["the row is not written", [{ at: "write the row" }]],
   ["the row is not written and the new job cannot be removed", [{ at: "write the row" }, { at: "remove the job" }]],
   ["the row is not written and cannot be read", [{ at: "write the row" }, { at: "read the row" }]],
+];
+
+/** Each way a start now is refused or fails before the run is on its way. */
+const NO_START: Array<[string, Fault[]]> = [
+  ["the agent's scope refuses it", [{ at: "queue the run", error: Object.assign(new Error("denied"), { code: "AGENT_TEMPLATE_SCOPE_DENIED", reason: "test" }) }]],
+  ["the organization is archived", [{ at: "queue the run", error: Object.assign(new Error("archived"), { name: "OrgWriteRefusedError" }) }]],
+  ["the database fails", [{ at: "queue the run", error: new Error("connection terminated") }]],
+  ["the gate cannot be opened", [{ at: "open the gate" }]],
+  ["the queue fails", [{ at: "enqueue the run" }]],
 ];
 
 describe.each(OLD)("%s is changed and the change fails", (_old, old, oldStarts) => {
@@ -239,19 +254,92 @@ describe.each(OLD)("%s is changed and the change fails", (_old, old, oldStarts) 
     expect([theSchedule(), theQueue()]).toEqual(before);
   });
 
-  it.each([
-    ["the row is not written", [{ at: "write the row" }]],
-    ["the gate cannot be opened", [{ at: "open the gate" }]],
-    ["the agent's scope refuses the start", [{ at: "queue the run", error: Object.assign(new Error("denied"), { code: "AGENT_TEMPLATE_SCOPE_DENIED", reason: "test" }) }]],
-    ["the run cannot be queued for work", [{ at: "enqueue the run" }]],
-  ] as Array<[string, Fault[]]>)("to a start now, %s: the run did not start, and the old schedule starts as before -6981", async (_what, faults) => {
+  // An old job due while the start is undecided, and none.
+  describe.each([
+    ["", null],
+    [", and its time comes meanwhile", FIRST],
+  ])("to a start now that does not start%s", (_when, due) => {
+    it.each(NO_START)("%s: the old schedule stands and starts as before -6981", async (_what, faults) => {
+      const before = theSchedule();
+      let delivered: Promise<void> | undefined;
+      if (due) {
+        await clockTo("2027-01-12T09:59:59.000Z");
+        // The start is under way and holds the claim when the old job comes.
+        state.before["queue the run"] = () => {
+          delivered = clockTo("2027-01-12T10:00:30.000Z");
+        };
+      }
+      state.faults = faults.map((fault) => ({ ...fault }));
+      expect((await answered(NOW)).ok).toBe(false);
+      // The gate it opened is closed again, unless the old job has opened it since.
+      if (!due) expect([state.starts, theSchedule(), state.flag, state.run.status]).toEqual([[], before, false, "armed"]);
+      await delivered;
+      await clockTo(DAY_AFTER);
+      expect(state.starts).toEqual(oldStarts);
+    });
+  });
+
+  it.each(NO_START)("two starts now at once, %s for both: the old schedule stands and starts as before -6981", async (_what, faults) => {
     const before = theSchedule();
-    state.faults = faults.map((fault) => ({ ...fault }));
-    expect((await answered(NOW)).ok).toBe(false);
-    expect(state.starts).toEqual([]);
+    state.faults = faults.map((fault) => ({ ...fault, times: 2 }));
+    const answers = await Promise.all([answered(NOW), answered(NOW)]);
+    expect(answers.map((answer) => answer.ok)).toEqual([false, false]);
     expect(theSchedule()).toEqual(before);
     await clockTo(DAY_AFTER);
     expect(state.starts).toEqual(oldStarts);
+  });
+
+  it("the run waits at an approval after its start: a start now is refused and nothing is touched -6981", async () => {
+    Object.assign(state.run, { status: "pending_approval", startedAt: new Date(), lifecycleMoment: "hitl" });
+    const before = [theSchedule(), theQueue()];
+    expect(await answered(NOW)).toEqual({ ok: false, error: expect.stringMatching(/already started/) });
+    expect([theSchedule(), theQueue(), state.flag]).toEqual([...before, false]);
+  });
+
+  it("the run is executing: a start now is satisfied, and its schedule stays -6981", async () => {
+    Object.assign(state.run, { status: "running", startedAt: new Date() });
+    // Also when the skill choice would stop a run that has not started.
+    state.held = true;
+    const before = [theSchedule(), theQueue()];
+    expect(await answered(NOW)).toMatchObject({ ok: true });
+    expect([theSchedule(), theQueue(), state.starts]).toEqual([...before, []]);
+  });
+
+  it("a start now is accepted: the run starts once, and the old schedule starts nothing more -6981", async () => {
+    await clockTo("2027-01-12T09:59:59.000Z");
+    let delivered: Promise<void> | undefined;
+    state.before["queue the run"] = () => {
+      delivered = clockTo("2027-01-12T10:00:30.000Z");
+    };
+    const answers = await Promise.all([answered(NOW), answered(NOW)]);
+    expect(answers.map((answer) => answer.ok)).toEqual([true, true]);
+    await delivered;
+    await clockTo(DAY_AFTER);
+    // Asked twice, it is one job: the queue drops the second by its id.
+    expect(new Set(state.starts.map((start) => start.split(" 2027")[0]))).toEqual(new Set(["the run"]));
+    expect(state.trigger).toMatchObject({ triggerType: "immediate", releasedAt: expect.any(Date) });
+    expect(theQueue()).toEqual([]);
+  });
+
+  it("the run was started and the row is not written: it says so, and the old schedule starts this run no second time -6981", async () => {
+    const before = theSchedule();
+    state.faults = [{ at: "write the row" }];
+    expect(await answered(NOW)).toEqual({ ok: false, error: expect.stringMatching(/has started/) });
+    expect(theSchedule()).toEqual(before);
+    state.run.status = "running";
+    await clockTo(DAY_AFTER);
+    expect(state.starts.filter((start) => start.startsWith("the run"))).toHaveLength(1);
+  });
+
+  it("the skill choice comes first: the run waits for it, and the old schedule goes only when the row is written -6981", async () => {
+    const before = theSchedule();
+    state.held = true;
+    state.faults = [{ at: "write the row" }];
+    expect((await answered(NOW)).ok).toBe(false);
+    expect([theSchedule(), state.run.status]).toEqual([before, "armed"]);
+    expect(await answered(NOW)).toMatchObject({ ok: true });
+    // The choice starts a run that is `pending_input` (./recommendation-actions).
+    expect([state.trigger!.triggerType, state.run.status, theQueue(), state.starts]).toEqual(["immediate", "pending_input", [], []]);
   });
 });
 
@@ -305,7 +393,7 @@ describe("a run without a schedule", () => {
     expect((await answered(oneOff(FIRST))).ok).toBe(false);
     expect(state.trigger).toBeNull();
     expect(theQueue()).toEqual([]);
-    expect(["pending_input", "pending_trigger"]).toContain(state.run.status);
+    expect(state.run.status).toBe("pending_trigger");
     expect(await ask(oneOff(SECOND))).toMatchObject({ ok: true });
     await clockTo(DAY_AFTER);
     expect(state.starts).toEqual([`the run ${SECOND}`]);
