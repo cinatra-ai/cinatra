@@ -1544,14 +1544,12 @@ esac
     runs: listing([...withoutDesign().runs.workflow_runs, workflowRun(400, 4000, DESIGN, status, conclusion)]),
   });
 
-  // red-first-expect: the old name of a renamed file was not counted
   it("on a pull request: a file moved out of a check's paths keeps that check, and its failure fails the job", () => {
     const { status, stderr } = runEvaluator([withDesign("completed", "failure")], "pull_request", movedOut());
     expect(status, "the old name of a renamed file was not counted").toBe(1);
     expect(stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
   });
 
-  // red-first-expect: the old name of a renamed file was not counted
   it("on a pull request: a file moved out of a check's paths keeps that check, and is pending while it runs", () => {
     const { status, stderr } = runEvaluator([withDesign("in_progress")], "pull_request", movedOut());
     expect(status, "the old name of a renamed file was not counted").toBe(EXIT_PENDING);
@@ -1580,6 +1578,110 @@ esac
   it("on a pull request: a row without an old name is read by its name alone", () => {
     const row = { filename: "docs/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
     const { status, stdout } = runEvaluator([withDesign("completed", "failure")], "pull_request", row);
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(status).toBe(0);
+  });
+
+  // A restarted run keeps its id and check suite and counts its attempts
+  // (cinatra#6863). The first attempt started at FIRST, the second at RESTART.
+  const FIRST = "2026-09-25T09:00:00Z";
+  const RESTART = "2026-09-25T11:00:00Z";
+  const restarted = (status, conclusion) =>
+    ({ ...workflowRun(100, 1000, GATES, status, conclusion), run_attempt: 2, run_started_at: RESTART });
+  const startedAt = (at, id, status, conclusion) => ({ ...checkRun(id, 1000, 100, "build", status, conclusion), started_at: at });
+  const earlier = (conclusion) => startedAt(FIRST, 1001, "completed", conclusion);
+  const newer = (status, conclusion) => startedAt("2026-09-25T11:00:05Z", 1003, status, conclusion);
+  const judgeBuild = (builds, run) => judgeListings([...builds, ...otherChecks()], [run, ...otherRuns()]);
+  const pendingOnAttempt = (status) =>
+    `pending: 'build' is not yet reported by attempt 2 of run 100 of ${GATES} (still '${status}')`;
+
+  it("an earlier attempt's green is pending while the restarted run has not reported the check again", () => {
+    for (const status of ["queued", "in_progress"]) {
+      const { result, settled } = judgeBuild([earlier("success")], restarted(status));
+      expect(result.verdict).toBe("PENDING");
+      expect(result.failures).toEqual([]);
+      expect(result.pending.join("\n")).toContain(pendingOnAttempt(status));
+      expect(settled).toBe(false);
+    }
+  });
+
+  it("an earlier attempt's red is pending, not failed, while the restarted run has not reported the check again", () => {
+    const { result, settled } = judgeBuild([earlier("failure")], restarted("in_progress"));
+    expect(result.verdict).toBe("PENDING");
+    expect(result.failures).toEqual([]);
+    expect(settled).toBe(false);
+  });
+
+  it("a queued or running newer attempt is pending beside the older green", () => {
+    for (const status of ["queued", "in_progress"]) {
+      const { result, settled } = judgeBuild([earlier("success"), newer(status)], restarted("in_progress"));
+      expect(result.verdict).toBe("PENDING");
+      expect(result.pending.join("\n")).toContain(`pending: 'build' is still '${status}'`);
+      expect(settled).toBe(false);
+    }
+  });
+
+  it("the newer attempt decides once it has reported: green over an older red, red over an older green", () => {
+    for (const run of [restarted("in_progress"), restarted("completed", "success")]) {
+      const green = judgeBuild([newer("completed", "success"), earlier("failure")], run);
+      expect(green.result.verdict).toBe("PASS");
+      expect(green.settled).toBe(true);
+    }
+    const red = judgeBuild([earlier("success"), newer("completed", "failure")], restarted("completed", "failure"));
+    expect(red.result.failures).toEqual(["failed: 'build'"]);
+  });
+
+  // A job that a partial re-run does not run again is listed under a new id
+  // with the start of the attempt that ran it.
+  it("a result carried into a partial re-run is read once that run has completed, and pending before", () => {
+    const carried = () => startedAt(FIRST, 1003, "completed", "success");
+    expect(judgeBuild([carried()], restarted("in_progress")).result.verdict).toBe("PENDING");
+    expect(judgeBuild([carried()], restarted("completed", "success")).result.verdict).toBe("PASS");
+  });
+
+  it("a check run without a readable start is pending while the restarted run runs", () => {
+    const { result } = judgeBuild([checkRun(1001, 1000, 100, "build")], restarted("in_progress"));
+    expect(result.verdict).toBe("PENDING");
+  });
+
+  it("a first attempt that still runs reads its finished check as before", () => {
+    const run = { ...workflowRun(100, 1000, GATES, "in_progress"), run_attempt: 1, run_started_at: RESTART };
+    const { result, settled } = judgeBuild([earlier("success")], run);
+    expect(result.verdict).toBe("PASS");
+    expect(settled).toBe(true);
+  });
+
+  // The other job of the same run has run again in the second attempt.
+  const releaseAgain = () => ({ ...release(), started_at: "2026-09-25T11:00:05Z" });
+  const restartPoll = (build, run) =>
+    ({ checkRuns: [build, releaseAgain(), ...otherChecks()], runs: listing([run, SELF_RUN, ...otherRuns()]) });
+
+  it("on a pull request: ends as pending on an earlier attempt's green while the restarted run runs", () => {
+    const { status, stderr, sleeps } = runEvaluator([restartPoll(earlier("success"), restarted("in_progress"))]);
+    expect(status).toBe(EXIT_PENDING);
+    expect(stderr).toContain(pendingOnAttempt("in_progress"));
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("on a pull request: reads the check runs again when the restarted run completed, and judges those", () => {
+    const run = restarted("completed", "failure");
+    const { status, stderr, sleeps } = runEvaluator([
+      restartPoll(earlier("success"), run),
+      restartPoll(newer("completed", "failure"), run),
+    ]);
+    expect(stderr).toContain("::error::merge-readiness: failed: 'build'");
+    expect(status).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("on the queue event: waits for the restarted run to report the check again", () => {
+    const onGroup = (p) => ({ ...p, runs: listing(p.runs.workflow_runs.map((r) => ({ ...r, head_sha: GROUP }))) });
+    const { status, stdout, sleeps } = runEvaluator(
+      [restartPoll(earlier("success"), restarted("in_progress")), restartPoll(newer("completed", "success"), restarted("in_progress"))].map(onGroup),
+      "merge_group",
+    );
+    expect(sleeps).toEqual([30_000]);
     expect(stdout).toContain("merge-readiness: PASS");
     expect(status).toBe(0);
   });

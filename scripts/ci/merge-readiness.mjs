@@ -43,6 +43,13 @@
 //   completely is a refusal, never a fall back to reading every check run at
 //   the head as current. The log names the run each context was read from.
 //
+//   A RESTARTED run keeps its id and check suite, and the check runs of the
+//   earlier attempt stay listed until the new attempt creates its own
+//   (cinatra#6863). While the latest run of a workflow is a restart and has not
+//   completed, a check run of it that started before the restart is not a
+//   result, green or red: its context is pending. Once a restarted run is seen
+//   completed, the check runs are read once more, after that listing.
+//
 //   It fails on missing, failed, cancelled, duplicate-source or timed-out
 //   checks. The single exception is a `skipped` conclusion on a context the
 //   inventory marks `skippable` (a job under an `if:` guard, which GitHub
@@ -624,6 +631,7 @@ export function checkRunFromApi(c) {
     name: c.name,
     status: c.status,
     conclusion: c.conclusion,
+    startedAt: c.started_at ?? null,
     completedAt: c.completed_at ?? null,
     app: c.app?.slug ?? null,
     checkSuiteId: typeof c.check_suite?.id === "number" ? c.check_suite.id : null,
@@ -715,7 +723,10 @@ export function readWorkflowRuns(listing, headSha) {
  * workflow path is that workflow's latest run; a check run of an older run is
  * marked `superseded`, and the evaluation ignores it: neither a failure nor a
  * pass. A re-run keeps its run id and check suite, so the attempts of one run
- * stay one run here. A check run maps to its run through its check suite, as
+ * stay one run here; while its latest attempt has not completed, a check run
+ * that started before that attempt carries `restart` (cinatra#6863). A check
+ * run names no attempt, so its start against the run's `run_started_at` is what
+ * tells them apart. A check run maps to its run through its check suite, as
  * resolveCheckWorkflows maps it to its workflow; a check run no listed run
  * owns (an app outside Actions) is left exactly as that leaves it.
  *
@@ -733,11 +744,15 @@ export function resolveLatestRuns(checks, runs) {
     const run = c.workflowResolved === true ? runBySuite.get(c.checkSuiteId) : undefined;
     if (run === undefined) return c;
     const latest = latestByWorkflow.get(run.path);
+    const restarting = run.id === latest.id && run.run_attempt > 1 && run.status !== "completed";
+    // A start that cannot be read is not one of the running attempt.
+    const earlier = restarting && !(Date.parse(c.startedAt ?? "") >= Date.parse(run.run_started_at ?? ""));
     return {
       ...c,
       runId: run.id,
       superseded: run.id !== latest.id,
       latestRun: { id: latest.id, status: latest.status, conclusion: latest.conclusion },
+      ...(earlier ? { restart: { attempt: run.run_attempt, status: run.status } } : {}),
     };
   });
 }
@@ -874,6 +889,12 @@ export function evaluateReadiness({ inventory, checks, changedPaths, previousPat
       }
       continue;
     }
+    if (run.restart) {
+      pending.push(
+        `pending: '${e.context}' is not yet reported by attempt ${run.restart.attempt} of run ${run.runId} of ${run.workflow} (still '${run.restart.status}') after ${waited} minutes — not a failure`,
+      );
+      continue;
+    }
     if (run.status !== "completed") {
       // A deadline is never a readiness verdict (cinatra#3391): the candidate
       // is not red, its check has simply not reported yet.
@@ -956,7 +977,8 @@ export function exitCodeFor(result) {
  * missing and in-progress contexts keep the job waiting until the deadline.
  * A workflow that does not run for the base (#3653) is not waited for. A
  * check run of a superseded workflow run never settles a context
- * (cinatra#3673); of the rest, the one the evaluation reads decides.
+ * (cinatra#3673); of the rest, the one the evaluation reads decides, and one
+ * from before an unfinished restart does not settle it (cinatra#6863).
  */
 export function isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef = null }) {
   const applicable = applicableTo({ inventory, changedPaths, previousPaths, runs, baseRef });
@@ -966,7 +988,7 @@ export function isSettled({ inventory, checks, changedPaths, previousPaths, runs
     const seen = byName.get(c.name);
     byName.set(c.name, seen === undefined ? c : latestRun([seen, c]));
   }
-  return applicable.every((e) => byName.get(e.context)?.status === "completed");
+  return applicable.every((e) => byName.get(e.context)?.status === "completed" && !byName.get(e.context).restart);
 }
 
 /**
@@ -1135,7 +1157,7 @@ async function main() {
   let checks = [];
   let runs = [];
   for (;;) {
-    const listed = await listChecks(token, repo, lookupSha);
+    let listed = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
     // The wait can end only once every applicable context has a completed
     // check run somewhere at the head; from then on each poll also reads the
@@ -1146,6 +1168,12 @@ async function main() {
     const completed = listed.filter((c) => c.status === "completed");
     if (expired || isSettled({ inventory, checks: completed, changedPaths, baseRef })) {
       runs = await listWorkflowRuns(token, repo, lookupSha);
+      // A restarted run may have completed between the two reads, with the
+      // earlier attempt's result still in the first: read both again.
+      if (runs.some((r) => r.run_attempt > 1 && r.status === "completed")) {
+        listed = await listChecks(token, repo, lookupSha);
+        runs = await listWorkflowRuns(token, repo, lookupSha);
+      }
       checks = resolveLatestRuns(listed, runs);
       if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
     }
