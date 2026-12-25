@@ -90,7 +90,7 @@ const RUN_ID = "run-w7-reads";
 const PUBLIC_FLOOR: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS public."user" (id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS public."organization" (id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int)`,
-  `CREATE TABLE IF NOT EXISTS public."team" (id text PRIMARY KEY, "organizationId" text, name text)`,
+  `CREATE TABLE IF NOT EXISTS public."team" (id text PRIMARY KEY, "organizationId" text, name text NOT NULL, slug text NOT NULL, "createdAt" timestamptz NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS public."teamMember" (id text PRIMARY KEY, "teamId" text, "userId" text)`,
   `CREATE TABLE IF NOT EXISTS public."member" (id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text)`,
   `CREATE TABLE IF NOT EXISTS public."oauthClient" (id text PRIMARY KEY, "clientId" text)`,
@@ -443,12 +443,15 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     const READER = "@fixture-org/site-connector";
     const TEAM = "team-w7-reads";
     const TEMPLATE = "tpl-w7-files";
+    const PROJECT = "prj-w7-files";
     const FILES = [
       { id: "file-ok", type: IDEA_TYPE, orgId: ORG },
       { id: "file-other-org", type: IDEA_TYPE, orgId: OTHER_ORG },
       { id: "file-undeclared", type: POST_TYPE, orgId: ORG },
       { id: "file-gone", type: IDEA_TYPE, orgId: ORG },
       { id: "file-team", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-private", type: IDEA_TYPE, orgId: ORG },
+      { id: "file-project", type: IDEA_TYPE, orgId: ORG },
     ];
     const s = q(SCHEMA);
     let runId = "";
@@ -463,7 +466,12 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
         `INSERT INTO public."teamMember" (id, "teamId", "userId") VALUES ('tm-w7', $1, $2) ON CONFLICT (id) DO NOTHING`,
         [TEAM, PERSON],
       );
+      await admin.query(
+        `INSERT INTO "${s}"."project_co_owners" (project_id, user_id, granted_by) VALUES ($1, $2, $2) ON CONFLICT DO NOTHING`,
+        [PROJECT, PERSON],
+      );
     };
+    const leaveProject = () => admin.query(`DELETE FROM "${s}"."project_co_owners" WHERE project_id = $1`, [PROJECT]);
     const leaveOrg = () => admin.query(`DELETE FROM public."member" WHERE id = 'mem-w7'`);
     const leaveTeam = () => admin.query(`DELETE FROM public."teamMember" WHERE id = 'tm-w7'`);
     const setRun = (column: string, value: string | null) =>
@@ -478,11 +486,21 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       }
       await rm(join(dataRoot, `orgs/${ORG}/artifacts/file-gone`), { recursive: true });
       await seedArtifact({ id: "file-none", type: IDEA_TYPE, orgId: ORG, createdAt });
-      await admin.query(`INSERT INTO public."team" (id, "organizationId", name, slug) VALUES ($1, $2, $1, $1) ON CONFLICT (id) DO NOTHING`, [TEAM, ORG]);
+      await admin.query(`INSERT INTO public."team" (id, "organizationId", name, slug, "createdAt") VALUES ($1, $2, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [TEAM, ORG]);
       await admin.query(
         `UPDATE "${s}"."objects" SET owner_level = 'team', owner_id = $1, visibility = 'team' WHERE id = 'file-team'`,
         [TEAM],
       );
+      await admin.query(
+        `UPDATE "${s}"."objects" SET owner_level = 'user', owner_id = 'usr-w7-someone-else', visibility = 'private'
+          WHERE id IN ('file-private', 'file-project')`,
+      );
+      // The same private file, but shared with the members of a project of another person.
+      await admin.query(
+        `INSERT INTO "${s}"."projects" (id, name, slug, owner_level, owner_id, organization_id) VALUES ($1, $1, $1, 'user', 'usr-w7-someone-else', $2)`,
+        [PROJECT, ORG],
+      );
+      await admin.query(`UPDATE "${s}"."objects" SET project_id = $1 WHERE id = 'file-project'`, [PROJECT]);
       await admin.query(
         `INSERT INTO "${s}"."agent_templates" (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, package_version)
          VALUES ($1, $2, $1, '', '[]', '{}', '{}', $3, '1.0.0')`,
@@ -501,8 +519,8 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       };
       await joinAll();
       await admin.query(
-        `INSERT INTO "${s}"."agent_runs" (id, template_id, org_id, run_by, status, input_params) VALUES ($1, $2, $3, $4, 'running', '{}')`,
-        [runId, TEMPLATE, ORG, PERSON],
+        `INSERT INTO "${s}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling) VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
+        [runId, TEMPLATE, ORG, PERSON, JSON.stringify([{ tier: "organization", id: ORG }])],
       );
     });
     afterAll(async () => {
@@ -557,6 +575,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     it.each([
       ["an unknown item", "file-never-was", {}, "not-found", "there is no such item that this run may read."],
       ["another organisation's file", "file-other-org", {}, "not-found", "there is no such item that this run may read."],
+      ["another person's private file", "file-private", {}, "not-found", "there is no such item that this run may read."],
       ["a type the agent does not declare", "file-undeclared", {}, "type-not-declared", `the agent of this run does not declare items of the type ${POST_TYPE}.`],
       ["a type the tool does not take", "file-ok", { mimeTypes: ["image/webp"] }, "type-not-accepted", "its type is image/png, and the tool takes image/webp."],
       ["a file one byte over the limit", "file-ok", { maxBytes: 9 }, "too-large", "it is 10 bytes large, and the limit is 9 bytes."],
@@ -582,8 +601,10 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       ["the run failed", "file-ok", () => setRun("status", "failed"), "run-ended"],
       ["the run is gone", "file-ok", () => admin.query(`DELETE FROM "${s}"."agent_runs" WHERE id = $1`, [runId]), "no-run"],
       ["the run has no person", "file-ok", () => setRun("run_by", null), "no-run"],
+      ["the run has no stored scope", "file-ok", () => setRun("obo_ceiling", null), "no-scope"],
       ["the person left the organisation", "file-ok", leaveOrg, "not-member"],
       ["the person left the team that owns the item", "file-team", leaveTeam, "not-found"],
+      ["the person left the project that holds the item", "file-project", leaveProject, "not-found"],
       ["the run's scope was narrowed", "file-ok", () => setRun("obo_ceiling", JSON.stringify([{ tier: "user", id: "someone-else" }])), "not-found"],
       ["the agent no longer declares the type", "file-ok", async () => { h.manifest = { ...h.manifest, cinatra: { dependencies: [] } }; }, "type-not-declared"],
     ];

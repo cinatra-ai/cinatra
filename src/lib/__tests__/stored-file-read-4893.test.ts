@@ -5,6 +5,8 @@
  * Who may read what, and a right that ends while the file is read, is proved on real rows in
  * src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts.
  */
+// The function is new, so on the code before it every test fails on calling it.
+// red-first-expect: is not a function
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

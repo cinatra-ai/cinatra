@@ -746,6 +746,7 @@ export type StoredFileRefusalCode =
   | "invalid-request"
   | "no-run"
   | "run-ended"
+  | "no-scope"
   | "not-member"
   | "not-found"
   | "type-not-declared"
@@ -913,6 +914,9 @@ async function admittedFile(
   // run is read again behind it.
   const run = await liveRun(known);
   if (!run.runBy) throw new StoredFileRefusal("no-run", "this run has no person whose rights could be checked.");
+  // A run without a stored scope is one whose anchor could not be read. It gets
+  // nothing, as on the model road; the person's full rights are not its scope.
+  if (!run.oboCeiling?.length) throw new StoredFileRefusal("no-scope", "the scope of this run is not known.");
   // The actor below counts a person without a membership as a plain member.
   const { readOrgsWithTeamsForUser } = await import("@/lib/better-auth-db");
   if (!(await readOrgsWithTeamsForUser(run.runBy)).some((org) => org.id === run.orgId)) {
@@ -921,7 +925,7 @@ async function admittedFile(
   const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
   const actor = await buildActorContextFromRun({ id: run.id, runBy: run.runBy, orgId: run.orgId });
   // The run's scope ceiling narrows the actor, as on the run's other tool calls.
-  if (run.oboCeiling) actor.oboCeiling = run.oboCeiling;
+  actor.oboCeiling = run.oboCeiling;
   const admission = resolveArtifactDependencyAdmission({ ...extension, orgId: run.orgId });
   known.admission = admission;
   // The admitted row read the other artifact reads go through; this read writes
