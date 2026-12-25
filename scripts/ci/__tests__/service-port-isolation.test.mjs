@@ -11,9 +11,12 @@
 // and the class can only ever be carried by a single runner. That is the
 // ceiling this invariant removes.
 //
-// THE INVARIANT. A `services:` port entry names the CONTAINER port alone
-// (`- "5432"`), which makes the runner publish a RANDOM free host port, and every
-// consumer reads that mapped port out of the `job.services.<id>.ports` context.
+// THE INVARIANT. A `services:` port entry names the loopback address and the
+// CONTAINER port, with no host port between them (`- "127.0.0.1::5432"`). Docker
+// then publishes a RANDOM free host port, and every consumer reads that mapped
+// port out of the `job.services.<id>.ports` context. The address belongs to it
+// (cinatra#6989): the runner hands the entry to `docker create -p` as it stands,
+// and a port without an address is open on every network interface of the machine.
 // The `job` context is NOT available in a job-level `env:` block, so a job-level
 // URL is exported to `$GITHUB_ENV` from the job's first step instead. A
 // step-run container takes the same shape one layer down: `-p 127.0.0.1::4873`
@@ -63,8 +66,10 @@ export const SERVICE_WORKFLOWS = readdirSync(path.join(REPO_ROOT, WORKFLOWS_DIR)
  * Every entry inside a `services: ... ports:` list, classified.
  *
  * `fixed` entries are `[ADDRESS:]HOST:CONTAINER` mappings (the collision
- * shape). `containerOnly` entries name the container port alone (the
- * random-host-port shape). Deliberately line-based rather than a YAML load:
+ * shape). `loopback` entries are `127.0.0.1::CONTAINER` (a random host port on
+ * the loopback address, the one accepted shape). `open` entries are everything
+ * else: a bare container port, for one, gets a random host port on EVERY
+ * interface. Deliberately line-based rather than a YAML load:
  * the guard has to be able to point at the offending LINE, and these files
  * carry expression syntax a strict loader would have to be taught about
  * anyway.
@@ -75,7 +80,8 @@ export const SERVICE_WORKFLOWS = readdirSync(path.join(REPO_ROOT, WORKFLOWS_DIR)
  */
 export function classifyServicePortEntries(text) {
   const fixed = [];
-  const containerOnly = [];
+  const loopback = [];
+  const open = [];
   let portsIndent = -1;
 
   text.split("\n").forEach((raw, index) => {
@@ -109,10 +115,12 @@ export function classifyServicePortEntries(text) {
       });
       return;
     }
-    if (/^\d+$/.test(value)) containerOnly.push({ line: lineNumber, entry: value });
+    const local = /^127\.0\.0\.1::(\d+)$/.exec(value);
+    if (local) loopback.push({ line: lineNumber, entry: value, containerPort: local[1] });
+    else open.push({ line: lineNumber, entry: value });
   });
 
-  return { fixed, containerOnly };
+  return { fixed, loopback, open };
 }
 
 /**
@@ -199,7 +207,7 @@ export function findServiceUrlAssignments(text) {
 }
 
 describe("classifyServicePortEntries", () => {
-  it("flags a HOST:CONTAINER mapping and accepts a bare container port", () => {
+  it("flags a HOST:CONTAINER mapping and accepts a loopback entry without a host port", () => {
     const text = `    services:
       postgres:
         image: postgres:18
@@ -210,14 +218,15 @@ describe("classifyServicePortEntries", () => {
       redis:
         image: redis:8
         ports:
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
 `;
-    const { fixed, containerOnly } = classifyServicePortEntries(text);
+    const { fixed, loopback, open } = classifyServicePortEntries(text);
     expect(fixed).toHaveLength(1);
     expect(fixed[0]).toMatchObject({ entry: "5434:5432", hostPort: "5434", containerPort: "5432" });
-    expect(containerOnly.map((e) => e.entry)).toEqual(["6379"]);
+    expect(loopback.map((e) => e.containerPort)).toEqual(["6379"]);
+    expect(open).toEqual([]);
   });
 
   it("flags an ADDRESS-prefixed mapping in the same-column sequence style", () => {
@@ -240,26 +249,42 @@ describe("classifyServicePortEntries", () => {
     });
   });
 
-  it("accepts a bare container port in the same-column sequence style", () => {
+  it("accepts a loopback entry in the same-column sequence style", () => {
     const text = `        ports:
-        - "5432"
+        - "127.0.0.1::5432"
         options: "--health-cmd pg_isready"
 `;
-    const { fixed, containerOnly } = classifyServicePortEntries(text);
+    const { fixed, loopback, open } = classifyServicePortEntries(text);
     expect(fixed).toEqual([]);
-    expect(containerOnly.map((e) => e.entry)).toEqual(["5432"]);
+    expect(open).toEqual([]);
+    expect(loopback.map((e) => e.containerPort)).toEqual(["5432"]);
+  });
+
+  it("reports every entry that is open to other computers", () => {
+    const text = `        ports:
+          - "5432"
+          - 6379
+          - "0.0.0.0::5432"
+          - "5432/tcp"
+          - \${{ matrix.port }}
+        options: "--health-cmd pg_isready"
+`;
+    const { fixed, loopback, open } = classifyServicePortEntries(text);
+    expect(fixed).toEqual([]);
+    expect(loopback).toEqual([]);
+    expect(open).toHaveLength(5);
   });
 
   it("reads past a comment nested inside the ports list", () => {
     const text = `        ports:
-          # the runner picks a free host port
-          - "5432"
+          # Docker picks a free host port
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
 `;
-    const { fixed, containerOnly } = classifyServicePortEntries(text);
+    const { fixed, loopback } = classifyServicePortEntries(text);
     expect(fixed).toEqual([]);
-    expect(containerOnly.map((e) => e.entry)).toEqual(["5432"]);
+    expect(loopback.map((e) => e.containerPort)).toEqual(["5432"]);
   });
 
   it("stops reading at the end of the ports list (a later mapping-shaped line is not an entry)", () => {
@@ -393,19 +418,34 @@ describe("LIVE enforcement (cinatra#3267)", () => {
     expect(problems).toEqual([]);
   });
 
-  it("every declared service still publishes its container port", () => {
+  it("every declared service publishes its container port, on the loopback address only", () => {
     const declared = [];
+    const problems = [];
     for (const rel of SERVICE_WORKFLOWS) {
-      for (const entry of classifyServicePortEntries(read(rel)).containerOnly) {
-        declared.push({ rel, ...entry });
-      }
+      const { loopback, open } = classifyServicePortEntries(read(rel));
+      for (const entry of loopback) declared.push({ rel, ...entry });
+      for (const entry of open) problems.push(`${rel}:${entry.line} is open on every interface (${entry.entry})`);
     }
+    expect(problems, 'write each as "127.0.0.1::<container port>"').toEqual([]);
     // The repository does declare service containers — a guard that passes
     // because it found nothing to guard is not a guard.
     expect(declared.length).toBeGreaterThan(0);
     for (const entry of declared) {
-      expect(["5432", "6379"]).toContain(entry.entry);
+      expect(["5432", "6379"]).toContain(entry.containerPort);
     }
+  });
+
+  // The server a job starts on the runner itself. `docker run -e HOSTNAME=0.0.0.0`
+  // is another thing: there the address is the container's own.
+  it("no job starts the built server on every interface (cinatra#6989)", () => {
+    const starts = SERVICE_WORKFLOWS.flatMap((rel) =>
+      read(rel)
+        .split("\n")
+        .map((raw, index) => ({ at: `${rel}:${index + 1}`, raw }))
+        .filter(({ raw }) => !raw.trim().startsWith("#") && /\bnode server\.js\b/.test(raw)),
+    );
+    expect(starts.length).toBeGreaterThan(0);
+    expect(starts.filter(({ raw }) => !raw.includes("HOSTNAME=127.0.0.1 ")).map(({ at }) => at)).toEqual([]);
   });
 
   // The `docker run --name` values in this repository that are still fixed. A
