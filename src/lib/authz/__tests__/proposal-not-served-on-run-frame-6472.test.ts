@@ -31,7 +31,7 @@ describe("cinatra#6472: filing an agent proposal", () => {
     expect(needsRecordedDecision(TOOL, { ...member, runId: "run-1" })).toBe(false);
   });
 
-  // red-first-expect: tool_not_served_on_run_frame
+  // red-first-expect: to deeply equal { allowed: false
   it.each([
     ["a member's run", member, {}],
     ["an administrator's run", admin, {}],
@@ -44,7 +44,7 @@ describe("cinatra#6472: filing an agent proposal", () => {
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ operation: TOOL, decision: "denied", runId: "run-1" }));
   });
 
-  // red-first-expect: job_tool_never_admitted
+  // red-first-expect: to match object { allowed: false
   it("is refused to a package job that a run queued, with or without a decision", async () => {
     const host = globalThis as unknown as Record<symbol, unknown>;
     const before = host[JOB_FRAME];

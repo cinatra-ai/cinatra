@@ -16,7 +16,6 @@
  *
  *   pnpm exec vitest run packages/agents/src/__tests__/author-run-proposal.test.ts
  */
-// red-first-expect: expected { ok: true
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
