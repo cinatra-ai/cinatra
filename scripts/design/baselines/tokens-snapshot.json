@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T12:21:31.972Z",
+  "generatedAt": "2026-12-25T20:22:48.823Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css",
@@ -579,6 +579,21 @@
       "--connector-filter-height": "34px",
       "--page-header-rule-gap": "calc(var(--spacing) * 6)",
       "--connector-card-padding": "calc(var(--spacing) * 5)",
+      "--connector-card-border-width": "1px",
+      "--connector-card-ring-width": "0px",
+      "--connector-card-hover-ground": "var(--color-surface-muted)",
+      "--connector-card-hover-shadow": "var(--shadow-sm)",
+      "--connector-name-size": "var(--text-base)",
+      "--connector-name-leading": "var(--text-base--line-height)",
+      "--connector-name-tracking": "normal",
+      "--connector-name-weight": "var(--font-weight-semibold)",
+      "--connector-logo-radius": "var(--r-control)",
+      "--connector-grid-gap": "calc(var(--spacing) * 4)",
+      "--connector-grid-cols": "repeat(1, minmax(0, 1fr))",
+      "--connector-grid-cols-md": "repeat(2, minmax(0, 1fr))",
+      "--connector-grid-cols-lg": "repeat(3, minmax(0, 1fr))",
+      "--connector-grid-cols-xl": "repeat(4, minmax(0, 1fr))",
+      "--connector-grid-cols-2xl": "repeat(5, minmax(0, 1fr))",
       "--access-popover-radius": "var(--radius-lg)"
     }
   }
