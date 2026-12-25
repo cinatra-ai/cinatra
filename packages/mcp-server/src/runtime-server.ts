@@ -409,6 +409,12 @@ export async function createMcpRuntimeServer(input: {
           heldCallOwner: planned.identityFailure === null ? planned.dispatchTarget : null,
         });
         if (!decision.allowed && decision.shouldBlock) {
+          // cinatra#6324: a held call is parked, not failed, so its answer is no
+          // error: a provider's hosted MCP road hands back an error answer apart
+          // from the call's output, and the chat reads the hold from the output.
+          // (A tool with an output schema may answer text only as an error.)
+          const held = decision.reason === "pending_confirmation" &&
+            (config as { outputSchema?: unknown } | undefined)?.outputSchema === undefined;
           return {
             content: [
               {
@@ -418,7 +424,7 @@ export async function createMcpRuntimeServer(input: {
                 text: decision.message ?? `Authorization denied for ${name}: ${decision.reason}`,
               },
             ],
-            isError: true,
+            ...(held ? {} : { isError: true }),
           };
         }
       } catch (err) {

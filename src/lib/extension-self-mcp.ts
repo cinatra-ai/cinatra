@@ -206,6 +206,9 @@ export function __resetHostSelfPrimitiveHandlers(): void {
 export type CallHostPrimitiveOptions = {
   /** Trusted actor resolved from the request/run context (NOT caller input). */
   actor?: ActorContext | null;
+  /** cinatra#6324: told when the tool marked its answer `isError`, before the
+   * unwrapped answer (which carries no such mark) is returned. */
+  onErrorAnswer?: () => void;
 };
 
 /**
@@ -411,8 +414,9 @@ export async function callHostPrimitive(
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
-      | { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
+      | { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }>; isError?: boolean }
       | undefined;
+    if (result?.isError === true) options.onErrorAnswer?.();
     return unwrapCallToolResult(result);
   };
 

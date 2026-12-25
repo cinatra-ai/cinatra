@@ -240,6 +240,91 @@ export function buildResultSummary(result: unknown): { ok: true; resultPreview: 
   return { ok: true, resultPreview: redactArgsPreview(record, RESULT_PREVIEW_MAX_BYTES) };
 }
 
+/** Byte bound of the refusal text kept in `result_summary` (cinatra#6324). */
+export const REFUSAL_TEXT_MAX_BYTES = 1024;
+/** Failure code of an answer that saved the work and could not publish it. */
+export const SAVED_NOT_PUBLISHED_CODE = "saved_not_published";
+
+/** What `result_summary` keeps of a confirmed tool call that did not succeed. */
+export type RefusalSummary = { ok: false; refusal?: string; resultPreview?: string };
+
+type ToolCallOutcome = {
+  status: "executed" | "failed";
+  failureCode?: string;
+  resultSummary?: { ok: true; resultPreview: string } | RefusalSummary;
+  toctou?: boolean;
+};
+
+const asObject = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+const wordsOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
+
+function boundedRefusal(text: string): string {
+  const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  if (Buffer.byteLength(line, "utf8") <= REFUSAL_TEXT_MAX_BYTES) return line;
+  return `${Buffer.from(line, "utf8").subarray(0, REFUSAL_TEXT_MAX_BYTES).toString("utf8").replace(/\uFFFD$/, "")}…`;
+}
+
+/** The tool's own refusal code when it is a plain code, else `tool_refused`.
+ * `execution_interrupted` means "outcome unknown" to every reader of the row,
+ * so a tool cannot answer with it. */
+function refusalCode(code: unknown): string {
+  return typeof code === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(code) && code !== "execution_interrupted"
+    ? code
+    : "tool_refused";
+}
+
+/**
+ * cinatra#6324 — what a confirmed plain tool call's ANSWER means. A tool may
+ * return its refusal instead of throwing it: an answer marked `isError`, or one
+ * that carries `error` or says `ok: false`, did not do what was confirmed and is
+ * recorded as failed, with the code it names. An answer that carries
+ * `buildError` saved the work and did not publish it: failed too, under a code
+ * that says so. Some handlers return a whole tool result as their answer, so
+ * its `structuredContent` is read as well.
+ */
+export function readToolAnswer(answer: unknown, isError = false): ToolCallOutcome {
+  const outer = asObject(answer);
+  const inner = asObject(outer?.structuredContent);
+  const resultSummary = buildResultSummary(answer);
+  const refused = (code: string, text: string | null): ToolCallOutcome => ({
+    status: "failed",
+    failureCode: code,
+    resultSummary: {
+      ok: false,
+      ...(text ? { refusal: boundedRefusal(text) } : {}),
+      resultPreview: resultSummary.resultPreview,
+    },
+  });
+  for (const layer of [outer, inner]) {
+    if (!layer || !(layer.error || layer.ok === false)) continue;
+    const error = asObject(layer.error);
+    return refused(
+      refusalCode(layer.code ?? error?.code),
+      wordsOf(layer.error) ?? wordsOf(error?.message) ?? wordsOf(layer.message) ?? wordsOf(layer.reason),
+    );
+  }
+  if (isError || outer?.isError === true) {
+    const content = Array.isArray(outer?.content) ? (outer.content as unknown[]) : [];
+    const text = content.map((part) => wordsOf(asObject(part)?.text)).find((words) => words !== null);
+    return refused(refusalCode(outer?.code ?? inner?.code), wordsOf(answer) ?? wordsOf(outer?.message) ?? text ?? null);
+  }
+  for (const layer of [outer, inner]) {
+    if (!layer?.buildError) continue;
+    const error = asObject(layer.buildError);
+    return refused(SAVED_NOT_PUBLISHED_CODE, wordsOf(layer.buildError) ?? wordsOf(error?.error) ?? wordsOf(error?.message));
+  }
+  return { status: "executed", resultSummary };
+}
+
+/** A tool's answer marked `isError`, carried from the default run to its record. */
+class ToolErrorAnswer extends Error {
+  constructor(readonly answer: unknown) {
+    super("the tool answered with an error");
+  }
+}
+
 function decidedFromRow(
   row: ConnectorInstancePendingCallRecord,
   alreadyDecided: boolean,
@@ -642,10 +727,10 @@ async function executeConfirmedToolCall(
 ): Promise<PendingCallDecisionResult> {
   const { row, session } = ctx;
   const startedAt = Date.now();
-  const record = (status: "executed" | "failed", extra: { failureCode?: string; resultSummary?: unknown; toctou?: boolean }) =>
-    recordAndAuditOutcome(d, row, session, { status, ...extra, durationMs: Date.now() - startedAt });
+  const record = (outcome: ToolCallOutcome) =>
+    recordAndAuditOutcome(d, row, session, { ...outcome, durationMs: Date.now() - startedAt });
   const failTerminal = async (failureCode: string, toctou: boolean): Promise<PendingCallDecisionResult> => {
-    const recorded = await record("failed", { failureCode, toctou });
+    const recorded = await record({ status: "failed", failureCode, toctou });
     return recorded
       ? decidedFromRow(recorded, false)
       : { outcome: "decided", id: row.id, status: "failed", alreadyDecided: false, failureCode, resultSummary: null };
@@ -695,8 +780,19 @@ async function executeConfirmedToolCall(
       generation: current.generation ?? null,
     };
     const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
-      (result) => ({ ok: true as const, result }),
-      (err: unknown) => ({ ok: false as const, err }),
+      (answer) => readToolAnswer(answer),
+      (err: unknown): ToolCallOutcome => {
+        if (err instanceof ToolErrorAnswer) return readToolAnswer(err.answer, true);
+        // The boundary refused the run: the registration changed after the check
+        // above (nothing ran).
+        if (wasOutwardHoldReleaseRefused(release)) return { status: "failed", failureCode: "tool_changed", toctou: true };
+        const text = err instanceof Error ? wordsOf(err.message) : null;
+        return {
+          status: "failed",
+          failureCode: "error",
+          ...(text ? { resultSummary: { ok: false, refusal: boundedRefusal(text) } } : {}),
+        };
+      },
     );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const TIMED_OUT = Symbol("pending-tool-call-execute-timeout");
@@ -712,21 +808,14 @@ async function executeConfirmedToolCall(
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
-          await (outcome.ok
-            ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", { failureCode: "error" }));
+          await record(outcome);
         } catch (lateErr) {
           console.error("[pending-call-executor] late tool outcome record failed", lateErr);
         }
       });
       return interrupted;
     }
-    if (!raced.ok) {
-      // The boundary refused the run: the registration changed after this
-      // check (nothing ran).
-      return wasOutwardHoldReleaseRefused(release) ? failTerminal("tool_changed", true) : failTerminal("error", false);
-    }
-    const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
+    const recorded = await record(raced);
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
@@ -802,5 +891,13 @@ async function invokeHeldToolCall(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string; args: Record<string, unknown> },
 ): Promise<unknown> {
-  return inFrame(input, async () => host.callHostPrimitive(input.toolName, input.args, { actor: input.actor }));
+  return inFrame(input, async () => {
+    let isError = false;
+    const answer = await host.callHostPrimitive(input.toolName, input.args, {
+      actor: input.actor,
+      onErrorAnswer: () => { isError = true; },
+    });
+    if (isError) throw new ToolErrorAnswer(answer);
+    return answer;
+  });
 }

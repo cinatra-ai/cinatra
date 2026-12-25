@@ -29,6 +29,8 @@ const hoisted = vi.hoisted(() => ({
   // changes (null: none; the original registration stays).
   replacement: null as null | { declaredOutward: unknown },
   replacementRuns: 0,
+  // What the outward tool answers instead of its success (null: its success).
+  answer: null as null | Record<string, unknown>,
 }));
 
 vi.mock("@/lib/mcp-server", () => {
@@ -63,7 +65,7 @@ vi.mock("@/lib/mcp-server", () => {
             : {
                 handler: (input: unknown) => {
                   hoisted.runs += 1;
-                  return { structuredContent: { ok: true, input } };
+                  return hoisted.answer ?? { structuredContent: { ok: true, input } };
                 },
                 planned: planned("agent_creation_request_edit", { subject: null }),
               },
@@ -120,6 +122,7 @@ import {
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { buildPendingConfirmationContext } from "@/lib/assistant-runtime/pending-confirmation-context";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 
 const SESSION = { userId: "u1", orgId: "org1", sessionId: "s1" };
@@ -187,7 +190,7 @@ function confirm(options: { afterIdentityRead?: () => void } = {}) {
     readPendingCall: async () => pending,
     consumePendingCall: async () => executing,
     recordOutcome: async (_id, input) => ({
-      record: { ...executing, status: input.status, failureCode: input.failureCode ?? null, args: null },
+      record: { ...executing, status: input.status, failureCode: input.failureCode ?? null, resultSummary: input.resultSummary ?? null, args: null },
       lateUpgrade: false,
     }),
     audit: async () => {},
@@ -216,6 +219,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.parks.length = 0;
     hoisted.replacement = null;
     hoisted.replacementRuns = 0;
+    hoisted.answer = null;
     __resetHostSelfPrimitiveHandlers();
     vi.restoreAllMocks();
     const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -247,6 +251,30 @@ describe("a held chat call, end to end in one process", () => {
     );
     expect(hoisted.runs).toBe(1);
     expect(hoisted.parks).toHaveLength(2);
+  });
+
+  it.each([
+    ["returned", { structuredContent: { code: "review_blocked", error: "Step 2 has no text." } }, "review_blocked"],
+    ["marked isError", { isError: true, content: [{ type: "text", text: "Step 2 has no text." }] }, "tool_refused"],
+  ])("does not report a confirmed call as executed when the tool refuses it (%s), and the next turn is told why", async (_label, answer, code) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_6" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.answer = answer;
+    const result = await confirm();
+    expect(hoisted.runs).toBe(1);
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: code });
+    const now = Date.now();
+    const section = await buildPendingConfirmationContext(SESSION, {
+      now: () => now,
+      listForViewer: async () => [{
+        ...rowFromLastPark("executing"), status: "failed", failureCode: code, args: null,
+        resultSummary: (result as { resultSummary: unknown }).resultSummary, decidedAt: new Date(now).toISOString(),
+      }],
+    });
+    expect(section).toContain(`failed (${code})`);
+    expect(section).toContain("Step 2 has no text.");
+    expect(section).not.toContain("→ executed");
   });
 
   it("holds the outward call when another tool's handler makes it inside the chat request", async () => {

@@ -27,13 +27,15 @@ import type { ExtensionMcpToolConfig } from "@cinatra-ai/sdk-extensions/mcp-cont
 import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";
 import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
+import * as pendingCallStoreModule from "@/lib/connector-instance-pending-call-store";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
   mcpRequestContextStorage,
   type McpRequestContext,
 } from "../../../packages/mcp-server/src/request-context";
-import type { CapabilityPlan } from "../../../packages/mcp-server/src/capability-plan";
+import { coreDelegatedChatAdmissionRecords, type CapabilityPlan } from "../../../packages/mcp-server/src/capability-plan";
+import { createDelegatedChatAdmissionSnapshot } from "../../../packages/mcp-server/src/delegated-chat-admission";
 import {
   planExtensionToolDiscovery,
   type ResolveEdgeBoundExtensionDeps,
@@ -198,6 +200,54 @@ describe("the runtime server hands the boundary the outward declaration of the p
     const result = (await mcpRequestContextStorage.run(runMemberFrame(), () => entry.handler({}, {}))) as ToolResult;
     expect(result.isError).toBe(true);
     expect(result.content?.[0]?.text).toContain(REASON);
+    expect(handled).toEqual([]);
+  });
+
+  // cinatra#6324: the transport wrapper is the road of the model's own chat
+  // calls. A provider's hosted MCP road hands an error answer back apart from
+  // the call's output, so the held call's answer is an ordinary one.
+  it("holds a declared tool in a chat request: the handler does not run and the answer is the pending call, not an error", async () => {
+    const parkedId = `cipc_${"a".repeat(32)}`;
+    const park = vi.spyOn(pendingCallStoreModule, "parkPendingToolCall").mockResolvedValue({
+      outcome: "parked", id: parkedId, expiresAt: "2099-01-01T00:00:00.000Z", reused: false,
+    });
+    const name = "agent_creation_request_edit";
+    const handled: string[] = [];
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-chat-hold-test",
+      version: "0.0.0",
+      toolPolicyMode: "delegated-chat",
+      delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+        rawRecords: coreDelegatedChatAdmissionRecords(), activationGeneration: 1, admissionGeneration: 1,
+      }),
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          name, { title: name, description: name, outward: {} }, async () => { handled.push(name); return { content: [] }; });
+      },
+    });
+    const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+      ._registeredTools[name]!;
+    const chatFrame = {
+      orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+      delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+    } as McpRequestContext;
+    const callInChat = async () =>
+      (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ id: "acr_1" }, {}))) as ToolResult;
+
+    const result = await callInChat();
+    expect(handled).toEqual([]);
+    expect(park).toHaveBeenCalledTimes(1);
+    expect(park.mock.calls[0]![0]).toMatchObject({
+      toolName: name, args: { id: "acr_1" }, surface: "chat", userId: "user-1", orgId: "org-1",
+    });
+    expect(result.content?.[0]?.text).toMatch(new RegExp(`^pending_confirmation: .*pending call ${parkedId} `));
+    expect(result.isError).toBeUndefined();
+
+    // A call that could not be parked is refused, and stays an error.
+    park.mockResolvedValue({ outcome: "args_too_large" } as never);
+    const refused = await callInChat();
+    expect(refused.isError).toBe(true);
+    expect(refused.content?.[0]?.text).toContain("could not be prepared");
     expect(handled).toEqual([]);
   });
 
