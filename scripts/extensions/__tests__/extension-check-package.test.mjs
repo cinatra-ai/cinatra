@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, packageTree, readLicenseMarker, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readLicenseMarker, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -503,5 +503,69 @@ describe("the license declaration of a package", () => {
     ];
     expect(rulesOf(checkExtensionFiles(files, { publishedPaths: ["package.json"] }))).toContain("manifest.license-file-missing");
     expect(rulesOf(checkExtensionFiles(files, { publishedPaths: ["package.json", "LICENSE"] }))).not.toContain("manifest.license-file-missing");
+  });
+});
+
+// The rules read the files of a foreign package, so a long hostile text has to
+// end quickly. Each text here made an expression go back over it again and again.
+describe("a long hostile input ends quickly", () => {
+  const LONG = 100_000;
+  const quickly = (run) => {
+    const start = process.hrtime.bigint();
+    const result = run();
+    expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(2000);
+    return result;
+  };
+  const slashes = `src${"/".repeat(LONG)}x`;
+
+  it.each([
+    ["a heading of blanks", `# a${" ".repeat(LONG)}b`],
+    ["a bullet of blanks", `-${" ".repeat(LONG)}a\u{2028}b`],
+    ["tags that never close", "<a ".repeat(LONG)],
+    ["many sections", "## a\n".repeat(LONG)],
+  ])("in a README: %s", (_, text) => {
+    quickly(() => readmeContractProblems(text));
+  });
+
+  it("in the \"files\" field", () => {
+    expect(quickly(() => isInScope("src/a.ts", [slashes]))).toBe(false);
+    const manifest = { name: "@example-org/made-up-agent", files: [slashes], cinatra: { kind: "agent" } };
+    quickly(() => agentFilesShippedFromTree(manifest, ["package.json", "src/a.ts"], () => "{}"));
+  });
+});
+
+// The scans give the answers that the expressions before them gave.
+describe("the headings, bullets and tags of a README", () => {
+  it.each([
+    ["# Title", { type: "heading", level: 1, text: "Title" }],
+    ["## Title ##", { type: "heading", level: 2, text: "Title" }],
+    ["## Title##", { type: "heading", level: 2, text: "Title" }],
+    ["## a # b", { type: "heading", level: 2, text: "a # b" }],
+    ["# #", { type: "heading", level: 1, text: "#" }],
+    ["# ###", { type: "heading", level: 1, text: "#" }],
+    ["###### six", { type: "heading", level: 6, text: "six" }],
+    ["####### seven", { type: "para", text: "####### seven" }],
+    ["#no blank", { type: "para", text: "#no blank" }],
+    ["##", { type: "para", text: "##" }],
+    ["- one", { type: "bullet", text: "one" }],
+    ["*\t two", { type: "bullet", text: "two" }],
+    ["+ three", { type: "bullet", text: "three" }],
+    ["-none", { type: "para", text: "-none" }],
+    ["-", { type: "para", text: "-" }],
+    ["- a\u{2028}b", { type: "para", text: "- a\u{2028}b" }],
+  ])("reads %j", (line, block) => {
+    expect(readmeBlocks(line)).toEqual([block]);
+  });
+
+  it.each([
+    ["<br>", ["<br>"]],
+    ["<br/> and <img src='a'>", ["<br/>", "<img src='a'>"]],
+    ["<a\nhref='x'>text</a>", ["<a\nhref='x'>"]],
+    ["<a <b> c>", ["<a <b>"]],
+    ["<a<b> <c-1 /> < d> <1> <e", ["<b>", "<c-1 />"]],
+    ["<a href=1 and <b never", []],
+  ])("finds the tags of %j", (text, tags) => {
+    const found = readmeContractProblems(text).filter((problem) => problem.startsWith("it has raw HTML"));
+    expect(found).toEqual(tags.length === 0 ? [] : [`it has raw HTML outside code: ${tags.slice(0, 3).join(", ")}`]);
   });
 });

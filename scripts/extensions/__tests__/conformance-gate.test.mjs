@@ -2416,7 +2416,6 @@ describe("cinatra#3867 — the private-repository rule matches whole repository 
   });
 });
 
-// red-first-expect: expected { …(1) } to deeply equal {}
 // The test of record: the floor's exact lines. It only shrinks — a line is
 // removed by the change that cures its finding in the connector's repository.
 // It holds no line now.

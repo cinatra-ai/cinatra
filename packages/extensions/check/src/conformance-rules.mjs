@@ -1391,13 +1391,30 @@ export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 // LIMIT: a name put together at run time from parts that name no file or folder.
 const NEVER_PUBLISHED = /(?:^|\/)\.npmrc$|^(?:yarn\.lock|bun\.lockb?)$/i;
 
+// These rules read the files of a foreign package, so no expression here may
+// cost more than one pass over its text: what an expression would find by going
+// back over a long run is read by a scan.
+
+/** `text` without the slashes at its end, found from the end. */
+function withoutTrailingSlashes(text) {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "/") end -= 1;
+  return text.slice(0, end);
+}
+
+/** True for one blank character; false past the end of a text. */
+const isBlank = (char) => char !== undefined && /\s/.test(char);
+
+/** A line terminator: a heading or a bullet text holds none. */
+const LINE_END = /[\n\r\u2028\u2029]/;
+
 /** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
 function filesFieldReader(pkg) {
   const field = pkg?.files;
   if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
-    .map((e) => e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "").replace(/\/+$/, "").toLowerCase());
+    .map((e) => withoutTrailingSlashes(e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "")).toLowerCase());
   if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
@@ -1594,6 +1611,63 @@ export function stripReadmeCode(text) {
   return out.join("\n");
 }
 
+/**
+ * The heading of a line without blanks at its ends: one to six `#`, a blank and
+ * a text; a closing run of `#` is left out. Null for any other line.
+ */
+function readmeHeading(line) {
+  let level = 0;
+  while (line[level] === "#") level += 1;
+  if (level < 1 || level > 6 || !isBlank(line[level])) return null;
+  let start = level;
+  while (isBlank(line[start])) start += 1;
+  let end = line.length;
+  while (end > 0 && line[end - 1] === "#") end -= 1;
+  while (end > 0 && isBlank(line[end - 1])) end -= 1;
+  // The text is one character at least, also when it is all `#`.
+  const text = line.slice(start, Math.max(end, start + 1));
+  return LINE_END.test(text) ? null : { level, text };
+}
+
+/** The text of a bullet line without blanks at its ends: `-`, `*` or `+`, a blank and a text. Null for any other line. */
+function readmeBullet(line) {
+  if (!["-", "*", "+"].includes(line[0]) || !isBlank(line[1])) return null;
+  let start = 1;
+  while (isBlank(line[start])) start += 1;
+  const text = line.slice(start);
+  return LINE_END.test(text) ? null : text;
+}
+
+/**
+ * The raw HTML tags of a text, each as written: `<name>`, `<name/>`, or a name,
+ * a blank and everything up to the next `>`.
+ */
+function rawHtmlTags(text) {
+  const tags = [];
+  let from = 0;
+  // The first ">" at or after the last place asked for; it is looked for again only past it.
+  let close = -1;
+  for (let at = text.indexOf("<"); at !== -1; at = text.indexOf("<", from)) {
+    from = at + 1;
+    if (!/[a-zA-Z]/.test(text[at + 1] ?? "")) continue;
+    let end = at + 2;
+    while (/[a-zA-Z0-9-]/.test(text[end] ?? "")) end += 1;
+    let last = null;
+    if (isBlank(text[end])) {
+      if (close < end) {
+        close = text.indexOf(">", end);
+        if (close === -1) close = Infinity;
+      }
+      if (close !== Infinity) last = close;
+    } else if (text[end] === ">") last = end;
+    else if (text[end] === "/" && text[end + 1] === ">") last = end + 1;
+    if (last === null) continue;
+    tags.push(text.slice(at, last + 1));
+    from = last + 1;
+  }
+  return tags;
+}
+
 /** The README as blocks: headings, bullets, paragraphs and blank lines. */
 export function readmeBlocks(strippedText) {
   const blocks = [];
@@ -1609,16 +1683,16 @@ export function readmeBlocks(strippedText) {
       blocks.push({ type: "blank" });
       continue;
     }
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
-    if (heading) {
+    const heading = readmeHeading(line);
+    if (heading !== null) {
       flushPara();
-      blocks.push({ type: "heading", level: heading[1].length, text: heading[2].trim() });
+      blocks.push({ type: "heading", level: heading.level, text: heading.text.trim() });
       continue;
     }
-    const bullet = line.match(/^([-*+])\s+(.+)$/);
-    if (bullet) {
+    const bullet = readmeBullet(line);
+    if (bullet !== null) {
       flushPara();
-      blocks.push({ type: "bullet", text: bullet[2].trim() });
+      blocks.push({ type: "bullet", text: bullet.trim() });
       continue;
     }
     para = para === null ? line : `${para} ${line}`;
@@ -1635,10 +1709,11 @@ export function readmeContractProblems(text) {
   if (sizeBytes > README_MAX_BYTES) problems.push(`it is ${sizeBytes} bytes, over the maximum of ${README_MAX_BYTES}`);
   if (/^---\s*\r?\n/.test(text) || /^\+\+\+\s*\r?\n/.test(text)) problems.push("it has YAML or TOML frontmatter");
   const stripped = stripReadmeCode(text);
-  const html = stripped.match(/<[a-zA-Z][a-zA-Z0-9-]*(\s[^>]*)?\/?>/g) ?? [];
+  const html = rawHtmlTags(stripped);
   if (html.length) problems.push(`it has raw HTML outside code: ${html.slice(0, 3).join(", ")}`);
 
   const blocks = readmeBlocks(stripped);
+  const placeOf = new Map(blocks.map((block, place) => [block, place]));
   const headings = blocks.filter((b) => b.type === "heading");
   const h1s = headings.filter((h) => h.level === 1);
   const h2s = headings.filter((h) => h.level === 2);
@@ -1660,8 +1735,8 @@ export function readmeContractProblems(text) {
   if (worksIdx >= 0 && capsIdx >= 0 && worksIdx > capsIdx) problems.push('"## Works with" comes after "## Capabilities"');
 
   if (h1s.length === 1) {
-    const end = h2s.length ? blocks.indexOf(h2s[0]) : blocks.length;
-    const lede = blocks.slice(blocks.indexOf(h1s[0]) + 1, end);
+    const end = h2s.length ? placeOf.get(h2s[0]) : blocks.length;
+    const lede = blocks.slice(placeOf.get(h1s[0]) + 1, end);
     const paragraphs = lede.filter((b) => b.type === "para");
     if (paragraphs.length === 0) problems.push("it has no description paragraph between the H1 and the first H2");
     if (lede.some((b) => b.type === "bullet")) problems.push("its description between the H1 and the first H2 holds bullets");
@@ -1670,8 +1745,8 @@ export function readmeContractProblems(text) {
     }
   }
   h2s.forEach((h, i) => {
-    const end = i + 1 < h2s.length ? blocks.indexOf(h2s[i + 1]) : blocks.length;
-    const section = blocks.slice(blocks.indexOf(h) + 1, end);
+    const end = i + 1 < h2s.length ? placeOf.get(h2s[i + 1]) : blocks.length;
+    const section = blocks.slice(placeOf.get(h) + 1, end);
     const paragraphs = section.filter((b) => b.type === "para").length;
     const bullets = section.filter((b) => b.type === "bullet").length;
     if (paragraphs > 0) problems.push(`its section "## ${h.text}" holds ${paragraphs} paragraph(s); a section holds bullets only`);
@@ -2971,7 +3046,7 @@ export function isInScope(relPath, filesField) {
   // or a trailing-slash negation silently fails to exclude anything (found
   // live on drupal-mcp-connector/wordpress-mcp-connector's "!src/__tests__/"
   // during this checker's own fleet spot-check).
-  const norm = (e) => e.replace(/\/+$/, "");
+  const norm = withoutTrailingSlashes;
   const positive = entries.filter((e) => !e.startsWith("!")).map(norm);
   const negative = entries.filter((e) => e.startsWith("!")).map((e) => norm(e.slice(1)));
   const matches = (pattern) => relPath === pattern || relPath.startsWith(`${pattern}/`);
