@@ -13,9 +13,9 @@
  *      (cinatra#4853). Needs `python3`; see the last section of this file.
  */
 
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +32,7 @@ import {
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
-import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+import { packCheckout, packFiles, pinnedPacks } from "../../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { FLOW_REL, forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
 // The compile of a flow with an optional step asks the running host whether a
@@ -1832,18 +1832,24 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
 //
 // What it reads: every pack of both extension locks and
 // `cinatra.devExtensions` at its pinned commit (git objects, not the working
-// tree): the `cinatra/oas.json` and `package.json` of every pinned agent.
+// tree). The files a mount or a compile of an agent reads (AGENT_FILES) are
+// written byte for byte, as git holds them, into a temporary agents folder, and
+// both sides read them there with the product's own readers. No flow passes
+// through a parse, a decoding or a re-serialisation of this test: each of those
+// hides something the product refuses (a byte that is no UTF-8, a placeholder
+// under a repeated key, a file above the loader's size limit).
 //
 // EVERY flow is compiled, one without a publishing step too: the compiler
 // refuses, for example, publish rows left behind on a node that lost its mark.
 // A refusal of either side fails, with the pack's name and the refusal.
 //
 // The loader's side is the loader's own code, not a copy of its rule: python3
-// imports docker/wayflow/agent_loader.py and runs the two passes of a mount
-// that decide the gates, `inject_context_subflows` and
-// `_insert_publish_gates`. The web framework that file imports at its top is
-// replaced by empty modules; neither pass uses it. That the real runtime mounts
-// the result is the WayFlow mount guard's proof, not this one's.
+// imports docker/wayflow/agent_loader.py and does with that folder what its
+// start does: `_backfill_missing_markers`, `discover_agents`, `_mount_one_sync`.
+// The flow library is not needed: the object the mount hands the finished flow
+// text to keeps the text and ends the mount there. The web framework that file
+// imports at its top is replaced by empty modules. That the real runtime mounts
+// the text is the WayFlow mount guard's proof, not this one's.
 //
 // Which packs are on disk is the shared reader's judgement
 // (`forEachPinnedAgentFlow`): it refuses a missing pack of the required lock and
@@ -1856,14 +1862,26 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
 // workflow, accepts one only with a valid assistant declaration).
 // ---------------------------------------------------------------------------
 describe("publish gates of the pinned flows: compiler and runtime loader agree (cinatra#4853)", () => {
-  type PinnedFlow = { name: string; dir: string; flow: Record<string, unknown>; manifest: string };
   type GateReading = { gates: string[] } | { error: string };
   const GATE_PREFIX = "cinatra_publish_gate__";
 
-  function readPinnedFlows(): { flows: PinnedFlow[]; fullTree: boolean } {
-    const flowOf = new Map<string, Record<string, unknown>>();
-    const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: unknown) => {
-      flowOf.set(name, flow as Record<string, unknown>);
+  /** What a mount or a compile reads of an agent's folder. */
+  const AGENT_FILES = [FLOW_REL, "package.json", "cinatra.json", ".cinatra-published.json", ".cinatra-in-progress.json"];
+
+  /** The bytes of a file at a commit, undecoded. Only git objects are read, as in the shared reader. */
+  function pinnedBytes(dir: string, sha: string, rel: string): Buffer {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+    return execFileSync("git", ["--no-replace-objects", "-C", dir, "cat-file", "blob", `${sha}:${rel}`], {
+      env: { ...env, GIT_NO_LAZY_FETCH: "1" } as unknown as NodeJS.ProcessEnv,
+      maxBuffer: 64 << 20,
+    });
+  }
+
+  /** Writes every pinned agent below `agentsDir` as `<vendor>/<slug>` and gives their names. */
+  function writePinnedAgents(agentsDir: string): { names: string[]; fullTree: boolean } {
+    const agents = new Set<string>();
+    const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string) => {
+      agents.add(name);
     }) as { notRead: string[] };
 
     const pins = pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>;
@@ -1881,25 +1899,29 @@ describe("publish gates of the pinned flows: compiler and runtime loader agree (
       }
     }
 
-    const flows: PinnedFlow[] = [];
     for (const { name, sha } of pins) {
       if (notRead.includes(name)) continue;
       const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
-      const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
-      const flow = flowOf.get(name);
-      if (!flow) {
+      const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; link: boolean }>).map((e) => [e.rel, e]));
+      if (!agents.has(name)) {
         // The loader mounts a flow whatever the kind of its pack, so one outside an agent may not go unread.
         if (entries.has(FLOW_REL)) throw new Error(`${name} ships ${FLOW_REL} but is not of kind "agent"`);
         continue;
       }
-      const manifest = JSON.stringify(readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`));
-      flows.push({ name, dir, flow, manifest });
+      for (const file of AGENT_FILES) {
+        const entry = entries.get(file);
+        if (!entry) continue;
+        if (entry.link) throw new Error(`${name}: ${file} is a link, not a file`);
+        const target = join(agentsDir, name.slice(1), file);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, pinnedBytes(dir, sha, file));
+      }
     }
-    return { flows, fullTree: notRead.length === 0 };
+    return { names: [...agents], fullTree: notRead.length === 0 };
   }
 
   const LOADER_PROGRAM = `
-import json, sys, types
+import json, pathlib, sys, types
 
 class Empty(types.ModuleType):
     def __getattr__(self, name):
@@ -1915,51 +1937,75 @@ out, sys.stdout = sys.stdout, sys.stderr
 sys.path.insert(0, sys.argv[1])
 import agent_loader
 
+class FlowText(Exception):
+    pass
+
+class KeepText:
+    def load_json(self, text):
+        raise FlowText(text)
+
+agents_dir = pathlib.Path(sys.argv[2])
+agent_loader._backfill_missing_markers(agents_dir, marker_state_root=None)
 readings = {}
-for name, flow in json.load(sys.stdin).items():
+for vendor, slug, oas_path, fingerprint in agent_loader.discover_agents(agents_dir, marker_state_root=None):
+    folder = oas_path.parent.parent
+    name = f"@{folder.parent.name}/{folder.name}"
     try:
-        composed, injected = agent_loader.inject_context_subflows(flow, name)
-        doc = composed if injected else flow
-        agent_loader._insert_publish_gates(doc, name)
-        refs = [node.get("$component_ref") for node in doc.get("nodes", [])]
+        agent_loader._mount_one_sync(KeepText(), vendor, slug, oas_path, fingerprint, "http://localhost")
+        readings[name] = {"error": "the mount ended without loading a flow"}
+    except FlowText as mounted:
+        refs = [node.get("$component_ref") for node in json.loads(str(mounted))["nodes"]]
         readings[name] = {"gates": [r for r in refs if isinstance(r, str) and r.startswith(agent_loader.PUBLISH_GATE_ID_PREFIX)]}
     except Exception as e:
         readings[name] = {"error": f"{type(e).__name__}: {e}"}
 json.dump(readings, out)
 `;
 
-  function gatesOfTheLoader(flows: PinnedFlow[]): Record<string, GateReading> {
-    const run = spawnSync("python3", ["-B", "-c", LOADER_PROGRAM, join(REPO_ROOT, "docker", "wayflow")], {
-      input: JSON.stringify(Object.fromEntries(flows.map((f) => [f.name, f.flow]))),
+  function gatesOfTheLoader(agentsDir: string, names: string[]): Record<string, GateReading> {
+    const run = spawnSync("python3", ["-B", "-c", LOADER_PROGRAM, join(REPO_ROOT, "docker", "wayflow"), agentsDir], {
       encoding: "utf8",
       maxBuffer: 64 << 20,
     });
     if (run.error) throw run.error;
     expect(run.status, run.stderr).toBe(0);
-    return JSON.parse(run.stdout) as Record<string, GateReading>;
+    const readings = JSON.parse(run.stdout) as Record<string, GateReading>;
+    for (const name of names) {
+      // An agent the discovery skips is only named in the loader's log.
+      if (!readings[name]) {
+        const log = run.stderr.split("\n").filter((line) => line.includes(`${name.slice(1)}/`) || line.includes(`${name.slice(1)}:`));
+        throw new Error(`${name}: the loader does not mount the flow:\n${log.join("\n")}`);
+      }
+    }
+    return readings;
   }
 
   it("the loader inserts a gate for exactly the steps the compiler lists, in the same order", async () => {
-    const { flows, fullTree } = readPinnedFlows();
-    expect(flows.length).toBeGreaterThan(0);
+    const temp = mkdtempSync(join(tmpdir(), "cinatra-4853-"));
+    try {
+      const agentsDir = join(temp, "agents");
+      const { names, fullTree } = writePinnedAgents(agentsDir);
+      expect(names.length).toBeGreaterThan(0);
 
-    const compiler: Record<string, GateReading> = {};
-    let publishing = 0;
-    for (const { name, dir, flow, manifest } of flows) {
-      const compiled = await compileOasAgentJson({
-        packageName: name,
-        oasSourcePath: join(dir, FLOW_REL),
-        oasSource: Buffer.from(JSON.stringify(flow)),
-        packageManifest: manifest,
-        registryPath: join(tmpdir(), "cinatra-4853-no-shared-components.json"),
-      });
-      if (!compiled.ok) throw new Error(`${name}: ${compiled.error}`);
-      const steps = compiled.value.publishingSteps;
-      if (steps.length > 0) publishing += 1;
-      compiler[name] = { gates: steps.map((step) => `${GATE_PREFIX}${step}`) };
+      const compiler: Record<string, GateReading> = {};
+      let publishing = 0;
+      for (const name of names) {
+        const oasSourcePath = join(agentsDir, name.slice(1), FLOW_REL);
+        const compiled = await compileOasAgentJson({
+          packageName: name,
+          oasSourcePath,
+          oasSource: readFileSync(oasSourcePath),
+          registryPath: join(temp, "no-shared-components.json"),
+        });
+        if (!compiled.ok) throw new Error(`${name}: ${compiled.error}`);
+        const steps = compiled.value.publishingSteps;
+        if (steps.length > 0) publishing += 1;
+        compiler[name] = { gates: steps.map((step) => `${GATE_PREFIX}${step}`) };
+      }
+      expect(gatesOfTheLoader(agentsDir, names)).toEqual(compiler);
+      // Only the required set alone may hold no publishing step.
+      if (fullTree) expect(publishing, "no pinned flow declares a publishing step").toBeGreaterThan(0);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
     }
-    expect(gatesOfTheLoader(flows)).toEqual(compiler);
-    // Only the required set alone may hold no publishing step.
-    if (fullTree) expect(publishing, "no pinned flow declares a publishing step").toBeGreaterThan(0);
   }, 120_000);
 });
