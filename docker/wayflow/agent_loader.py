@@ -731,12 +731,19 @@ def _extract_endnode_outputs(status: Any, conversation: Any, assistant: Any) -> 
 # the conversation that yielded, reads the id of its current step, signs the
 # claim `g1\n<contextId>\n<taskId>\n<nodeId>` with the dedicated key and puts
 # `{"node": <id>, "attestation": "g1:<hex>"}` on the metadata of the last new
-# A2A message under CINATRA_GATE_NODE_METADATA_KEY. The application stores the
+# A2A message under CINATRA_GATE_NODE_METADATA_KEY; a pause without a message
+# gets one that carries only the claim (cinatra#4860). The application stores the
 # claim beside the gate's task id and verifies it with the same key.
 # ---------------------------------------------------------------------------
 
 
 CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node"
+
+#: The id prefix of the message that carries the claim of a pause without a
+#: message of its own (a step that surfaces no value shows no text). The
+#: application drops it from the stored history. MUST equal
+#: CINATRA_GATE_NODE_CARRIER_PREFIX in packages/agents/src/execution.ts.
+CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-"
 
 #: Upper bound on the sub-conversation levels the finder walks.
 _GATE_NODE_MAX_DEPTH = 32
@@ -804,13 +811,27 @@ def _sign_gate_node_claim(
 
 
 def _attach_gate_node_claim(
-    messages: List[Any], claim: Optional[Dict[str, str]]
+    messages: List[Any], claim: Optional[Dict[str, str]], task_id: str = ""
 ) -> List[Any]:
     """Set a non-None `claim` as `metadata[CINATRA_GATE_NODE_METADATA_KEY]` on
     the LAST message of `messages`, keeping that message's other metadata.
-    Adds no message; an empty list stays empty. Returns `messages`."""
-    if claim is None or not isinstance(messages, list) or not messages:
+    A pause without a message gets one carrier agent message with no parts,
+    named by `task_id` (cinatra#4860): without the claim the application ends a
+    run of a publishing agent. An empty list stays empty when no task is named.
+    Returns `messages`."""
+    if claim is None or not isinstance(messages, list):
         return messages
+    if not messages:
+        if not task_id:
+            return messages
+        messages.append(
+            {
+                "kind": "message",
+                "role": "agent",
+                "message_id": f"{CINATRA_GATE_NODE_CARRIER_PREFIX}{task_id}",
+                "parts": [],
+            }
+        )
     last = messages[-1]
     if not isinstance(last, dict):
         return messages
@@ -2461,7 +2482,7 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                     # cinatra#3745: record which step of the flow paused the run.
                     _gate_node_id = _find_yielding_step_id(status, conversation)
                     _gate_claim = _sign_gate_node_claim(os.environ.get("CINATRA_CONTEXT_ATTEST_KEY"), task.get("context_id"), task.get("id"), _gate_node_id)
-                    _attach_gate_node_claim(new_a2a_messages, _gate_claim)
+                    _attach_gate_node_claim(new_a2a_messages, _gate_claim, str(task["id"]))
                 elif isinstance(status, FinishedStatus):
                     task_state = "completed"
                     # Prepend (NOT append) a synthetic A2A DataPart message

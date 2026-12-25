@@ -149,6 +149,19 @@ def test_attach_sets_the_claim_on_the_last_message_only() -> None:
     assert loader._attach_gate_node_claim(empty, claim) == []
     assert empty == []
 
+    # A pause without a message (a step that surfaces no value) gets one that carries only the claim.
+    assert loader._attach_gate_node_claim(empty, claim, TASK) is empty
+    assert empty == [
+        {
+            "kind": "message",
+            "role": "agent",
+            "message_id": f"cinatra-gate-node-{TASK}",
+            "parts": [],
+            "metadata": {"cinatra_gate_node": claim},
+        }
+    ]
+    assert loader._attach_gate_node_claim([], None, TASK) == []
+
     untouched: List[Dict[str, Any]] = [{"kind": "message", "role": "agent", "parts": []}]
     loader._attach_gate_node_claim(untouched, None)
     assert "metadata" not in untouched[0]

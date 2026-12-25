@@ -224,6 +224,15 @@ describe("execution.ts — the recorded pause step", () => {
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
   });
 
+  // (x1b) cinatra#4860: a step that surfaces no value pauses without a message; the runtime's carrier names the step.
+  it("records the claim of a pause whose only message is the runtime's carrier, and the interrupt proceeds", async () => {
+    const run = makeRun();
+    const carrier = { role: "agent", messageId: "cinatra-gate-node-task-gate-1", parts: [], metadata: { cinatra_gate_node: CLAIM } };
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: pausedTask([carrier]) });
+    expect(gateStore.rememberWayflowGateNodeClaim).toHaveBeenCalledWith(run.id, "task-gate-1", CLAIM);
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+  });
+
   // (x2)
   it("records nothing without a claim or with a claim of another shape, and the interrupt proceeds", async () => {
     const histories: HistoryMessage[][] = [
@@ -341,6 +350,9 @@ describe("execution.ts — the recorded pause step", () => {
     expect(stripped[3]).toEqual({ role: "agent", parts: onlyClaim.parts });
     expect(withClaim.metadata).toEqual({ cinatra_gate_node: CLAIM, keep: "also" });
     expect(helpers.stripCinatraGateNodeClaims(undefined)).toBeUndefined();
+    // The message the runtime adds to a pause without one (cinatra#4860) is not stored.
+    const carrier = { role: "agent", messageId: "cinatra-gate-node-task-gate-1", parts: [], metadata: { cinatra_gate_node: CLAIM } };
+    expect(helpers.stripCinatraGateNodeClaims([plain, carrier])).toEqual([plain]);
   });
 });
 

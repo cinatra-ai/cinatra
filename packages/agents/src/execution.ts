@@ -821,6 +821,9 @@ export function stripCinatraEndNodeOutputMessages(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node";
+/** The message id prefix of the message the runtime adds to a pause that has no
+ *  message of its own to carry the claim (a step that surfaces no value). */
+export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
 
 type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
@@ -848,15 +851,21 @@ export function extractCinatraGateNodeClaim(
 }
 
 /**
- * Return `history` with the pause claim removed from every message's metadata;
- * every message and its other metadata stay. A message without the claim is
+ * Return `history` with the pause claim removed from every message's metadata
+ * and without the runtime's carrier messages (cinatra#4860); every other
+ * message and its other metadata stay. A message without the claim is
  * returned as the same object. Applied before the run's step history is stored.
  */
 export function stripCinatraGateNodeClaims<T extends GateNodeHistoryMessage>(
   history: ReadonlyArray<T> | undefined,
 ): ReadonlyArray<T> | undefined {
   if (!history) return history;
-  return history.map((message) => {
+  const isCarrier = (message: T): boolean => {
+    const { messageId, message_id } = message as { messageId?: unknown; message_id?: unknown };
+    const id = messageId ?? message_id;
+    return typeof id === "string" && id.startsWith(CINATRA_GATE_NODE_CARRIER_PREFIX);
+  };
+  return history.filter((message) => !isCarrier(message)).map((message) => {
     const metadata = message?.metadata;
     if (
       !metadata ||
