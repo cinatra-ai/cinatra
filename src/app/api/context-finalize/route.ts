@@ -30,6 +30,13 @@ import {
   MissingRepresentationError,
   SelectionCoherenceError,
 } from "@/lib/artifacts/context-selection-finalize";
+import { contextItemName } from "@/lib/artifacts/context-item-names";
+import {
+  CONTEXT_ITEM_TOO_LONG_TOGETHER,
+  CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES,
+  CONTEXT_TEXT_IS_MATERIAL,
+  readContextItemText,
+} from "@/lib/artifacts/context-item-text";
 import { ensureArtifactTypesRegistered } from "@/lib/artifacts/ensure-artifact-registry";
 
 /** Who gave this finalize's answer — `buildSelectionRows`' own rule, so the
@@ -49,7 +56,10 @@ function answerSelectedBy(
 // Revalidates the submitted selection against the TRUSTED candidate set
 // (re-resolved server-side), writes the append-only audit rows idempotently
 // (content-addressed selectionKey), and returns the consumer envelope
-// { contextSlotBindings: [{ slotId, refs }] }.
+// { contextSlotBindings: [{ slotId, about, refs }] }, where each ref carries the
+// item's own text beside its ids (cinatra#7126): the step that reads the answer
+// may be allowed no tool to read the item with. `about` says that the texts are
+// material; an answer of nothing has none.
 // ---------------------------------------------------------------------------
 
 const RequestSchema = z.object({
@@ -260,6 +270,31 @@ export async function POST(req: Request): Promise<Response> {
       }
     }
 
+    // cinatra#7126 — THE TEXT OF EACH ITEM, at the revision that was picked, read
+    // BEFORE anything is written: an item that cannot be handed over whole stops
+    // the run here, with its name and the reason. A slot that asked a person
+    // never offered such an item, so this is the answer of a run in which nobody
+    // was asked.
+    const withText: Array<(typeof trusted)[number] & { text: string }> = [];
+    let textBytes = 0;
+    for (const ref of trusted) {
+      const item = await readContextItemText({ orgId: ctx.run.orgId!, ref });
+      const reason = !item.ok
+        ? item.reason
+        : textBytes + item.bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES
+          ? CONTEXT_ITEM_TOO_LONG_TOGETHER
+          : null;
+      if (!item.ok || reason !== null) {
+        throw new ContextRouteError(
+          422,
+          "context_item_not_usable",
+          `The run stopped at the context item "${contextItemName(ctx.actor, ref)}". ${reason}`,
+        );
+      }
+      textBytes += item.bytes;
+      withText.push({ ...ref, text: item.text });
+    }
+
     // cinatra#1430 finalization: ONE ATOMIC GC-serialized transaction across
     // ALL selected refs = coherence re-validation + the append-only
     // run_context_selections audit rows + REAL artifact_refs retention pins
@@ -335,7 +370,13 @@ export async function POST(req: Request): Promise<Response> {
       slotId: body.slotId,
     });
     return NextResponse.json({
-      contextSlotBindings: [{ slotId: body.slotId, refs: trusted }],
+      contextSlotBindings: [
+        {
+          slotId: body.slotId,
+          ...(withText.length > 0 ? { about: CONTEXT_TEXT_IS_MATERIAL } : {}),
+          refs: withText,
+        },
+      ],
       wrote: writeResult.wrote,
     });
   } catch (err) {

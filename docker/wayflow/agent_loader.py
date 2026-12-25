@@ -1904,6 +1904,20 @@ def _patch_api_call_step_bridge_token() -> None:
                     )
                 )
 
+        # cinatra#7126: a context step in which nobody is asked stops at an item
+        # that cannot be handed over as text. The app's answer names the item and
+        # the reason; that sentence is the run's error, as above, instead of the
+        # answer's raw JSON.
+        if _route == "context" and getattr(resp, "status_code", None) == 422:
+            try:
+                _body = resp.json()
+            except Exception:  # noqa: BLE001 — any decode/parse error → fall through
+                _body = None
+            if isinstance(_body, dict) and _body.get("error") == "context_item_not_usable":
+                _msg = _body.get("message")
+                if isinstance(_msg, str) and _msg:
+                    raise RuntimeError(_msg)
+
         # cinatra#6415: an answer that means the service could not do the call,
         # inside a step its agent declared optional. Any other step, and any
         # other answer, keeps WayFlow's own handling.

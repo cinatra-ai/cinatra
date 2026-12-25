@@ -6,6 +6,8 @@ import {
   buildSlotMeta,
   computeRouteSelectedRefs,
   ContextRouteError,
+  refTripleKey,
+  type ContextCandidate,
 } from "@/lib/artifacts/context-route-support";
 import {
   deriveContextRouteContext,
@@ -18,6 +20,7 @@ import {
   type GateAllocation,
 } from "@/lib/artifacts/context-allocation-gate";
 import { allocationForSlot } from "@/lib/artifacts/context-allocation-planner";
+import { withContextItemNames } from "@/lib/artifacts/context-item-names";
 import {
   effectiveSelectionMode,
   resolveInheritedContextSelection,
@@ -180,15 +183,33 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited);
-    const slotMeta = { ...declaredSlotMeta, selectionMode };
+    // cinatra#7126 — a person is shown each item by its name, and an item that
+    // cannot be handed over as text with the reason; it is offered nowhere.
+    const asks = selectionMode === "interactive";
+    const named = (refs: ContextCandidate[]) => (asks ? withContextItemNames(ctx!.actor, refs) : refs);
+    const left = asks ? (gate.unusable.get(parsed.data.slotId) ?? []) : [];
+    const leftKeys = new Set(left.map((item) => refTripleKey(item.ref)));
+    const slotMeta = {
+      ...declaredSlotMeta,
+      selectionMode,
+      ...(left.length > 0
+        ? {
+            unusableItems: named(left.map((item) => item.ref)).map((ref, i) => ({
+              ...ref,
+              description: left[i]!.reason,
+            })),
+          }
+        : {}),
+    };
+    const offered = named(candidates.filter((c) => !leftKeys.has(refTripleKey(c))));
     const selectedRefs = inherited
       ? inherited.refs
-      : computeRouteSelectedRefs(candidates, slot);
+      : computeRouteSelectedRefs(offered, slot);
     // The no-person branch submits `plannedRefs`, so an inherited answer is
     // handed to it AS the planned set: finalize then checks the submission is
     // exactly that answer. The token is unchanged — the allocation is the
     // world's, never the repair's.
-    const plannedRefs = inherited ? inherited.refs : allocatedRefs;
+    const plannedRefs = inherited ? inherited.refs : named(allocatedRefs);
     // #1197: debug-level lifecycle trace + per-kind ok counter.
     recordContextRouteSuccess({
       kind: "resolve",
@@ -205,7 +226,7 @@ export async function POST(req: Request): Promise<Response> {
     // producing run's answer — from that stored answer, never from request
     // input. `/api/context-finalize` re-derives the same mode the same way.
     return NextResponse.json({
-      candidates,
+      candidates: offered,
       slotMeta,
       selectedRefs,
       selectionMode: slotMeta.selectionMode,

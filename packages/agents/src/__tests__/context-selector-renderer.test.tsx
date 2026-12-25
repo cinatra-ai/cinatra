@@ -623,3 +623,51 @@ describe("ContextSelectorRenderer — humanized title (cinatra#2411)", () => {
     expect(screen.getByText("Reference Content")).toBeTruthy();
   });
 });
+
+describe("an item the run cannot use (cinatra#7126)", () => {
+  const BROCHURE: ContextSelectorCandidate = {
+    ...CANDIDATE_ORG,
+    artifactId: "art-pdf",
+    displayName: "Brochure",
+    description: "Cannot be used here: this is a PDF, not text.",
+  };
+  const slotMeta = {
+    slotId: "voice",
+    resolutionMode: "accumulate" as const,
+    selectionMode: "interactive" as const,
+    acceptedArtifactExtensions: [CANDIDATE_ORG.extension],
+    unusableItems: [BROCHURE],
+  };
+  const draw = (value: ContextSelectorValue) => {
+    const onChange = vi.fn();
+    render(
+      <ContextSelectorRenderer
+        fieldName="voice"
+        schema={{} as never}
+        value={value}
+        onChange={onChange}
+        context={{ connectedApps: [] }}
+      />,
+    );
+    return onChange;
+  };
+
+  // red-first-expect: Brochure
+  it("is a row with its name and the reason that cannot be picked, beside the ones that can", () => {
+    const onChange = draw({ candidates: [CANDIDATE_ORG], selectedRefs: [], slotMeta });
+    expect(screen.getByText("Brochure")).toBeTruthy();
+    expect(screen.getByText("Cannot be used here: this is a PDF, not text.")).toBeTruthy();
+    const box = screen.getByRole("checkbox", { name: "Select Brochure" });
+    expect(box.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(box);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Default ICP" }));
+    expect(onChange.mock.calls[0]![0].selectedRefs).toEqual([CANDIDATE_ORG]);
+  });
+
+  // red-first-expect: Brochure
+  it("is named even where nothing else can be picked", () => {
+    draw({ candidates: [], selectedRefs: [], slotMeta });
+    expect(screen.getByText("Brochure")).toBeTruthy();
+  });
+});

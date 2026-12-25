@@ -84,6 +84,10 @@ export type ContextSlotMeta = {
   maxItems?: number;
   readableOnly: boolean;
   acceptedArtifactExtensions: string[];
+  /** The items the step shows and does not offer: each cannot be handed over as
+   *  text, and its `description` says why (cinatra#7126). Carried here because
+   *  every context subflow, an authored one included, passes `slotMeta` on. */
+  unusableItems?: ContextCandidate[];
 };
 
 export class ContextRouteError extends Error {

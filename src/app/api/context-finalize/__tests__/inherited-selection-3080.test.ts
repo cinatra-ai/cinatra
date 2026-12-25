@@ -14,6 +14,20 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
+// What an item holds, and its title (cinatra#7126): each one is a short text.
+vi.mock("@/lib/artifacts/artifact-representation-text", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readArtifactRepresentationText: async (input: { artifactId: string }) => {
+    const text = `The text of ${input.artifactId}.`;
+    return { ...input, mime: "text/markdown", text, truncated: false, bytesRead: text.length, totalBytes: text.length };
+  },
+}));
+vi.mock("@/lib/artifacts/artifact-read", () => ({
+  readArtifactRowForActor: (input: { artifactId: string }) => ({
+    id: input.artifactId,
+    data: { title: `Title of ${input.artifactId}` },
+  }),
+}));
 
 const deriveContextRouteContext = vi.fn();
 const loadTrustedSlot = vi.fn();
@@ -148,6 +162,7 @@ describe("/api/context-finalize — a repair's inherited selection", () => {
     // the inherited answer the answer.
     planAllocationForGate.mockResolvedValue({
       token: TOKEN,
+      unusable: new Map(),
       allocation: {
         plannerVersion: "context-allocation-planner-v1",
         manifestDigest: "digest",

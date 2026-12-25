@@ -14,6 +14,12 @@ import { readAssignedContextForAgentScope } from "@/lib/agent-assigned-context-s
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readInstalledOasForPackage, resolveCandidates } from "./context-route-io";
 import {
+  CONTEXT_ITEM_TOO_LONG_TOGETHER,
+  CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES,
+  readContextItemText,
+} from "./context-item-text";
+import { refTripleKey } from "./context-route-support";
+import {
   computeContextAllocationToken,
   computeContextManifestDigest,
   planContextAllocation,
@@ -71,7 +77,13 @@ export type GateAllocation = {
   allocation: ContextAllocation;
   /** The `ContextAllocationTokenV1` for that allocation. */
   token: string;
+  /** Per slot id, the items the plan would hold but that cannot be handed over
+   *  as text, each with the sentence that says why (cinatra#7126). Only a slot
+   *  that asks a person has them; they are in no `allocation`. */
+  unusable: Map<string, UnusableContextItem[]>;
 };
+
+export type UnusableContextItem = { ref: PlannerCandidate; reason: string };
 
 type CacheEntry = { expiresAt: number; inFlight: Promise<GateAllocation> };
 
@@ -154,6 +166,66 @@ async function readAssignedArtifactsBySlot(
     }
   }
   return bySlot;
+}
+
+/**
+ * Plan, and leave out of every slot that ASKS A PERSON the items that cannot be
+ * handed over as text (cinatra#7126), so the person picks from what the run can
+ * use and is told about the rest. The next item then takes the free place, so
+ * the plan is made again until nothing in it is left out; each round removes at
+ * least one candidate, so the rounds end.
+ *
+ * A slot that asks nobody keeps such an item: nobody is there to pick another
+ * one, so finalize stops the run with the same sentence.
+ *
+ * The texts are read and not kept: finalize reads the ones it hands over.
+ */
+async function planWithUsableItems(
+  orgId: string | undefined,
+  inputs: PlannerSlotInput[],
+): Promise<Pick<GateAllocation, "allocation" | "unusable">> {
+  // Only the size or the reason is kept; the text itself is let go after the read.
+  type Reading = { ok: true; bytes: number } | { ok: false; reason: string };
+  const read = new Map<string, Promise<Reading>>();
+  const readOnce = (ref: PlannerCandidate): Promise<Reading> => {
+    const key = refTripleKey(ref);
+    let item = read.get(key);
+    if (!item) {
+      item = readContextItemText({ orgId: orgId ?? "", ref }).then((t): Reading =>
+        t.ok ? { ok: true, bytes: t.bytes } : { ok: false, reason: t.reason },
+      );
+      read.set(key, item);
+    }
+    return item;
+  };
+  const unusable = new Map<string, UnusableContextItem[]>();
+  let planned = inputs;
+  for (;;) {
+    const allocation = planContextAllocation(planned);
+    const left = new Map<string, Set<string>>();
+    for (const { slot } of planned) {
+      if (slot.selectionMode !== "interactive") continue;
+      let total = 0;
+      for (const ref of allocation.slots.find((s) => s.slotId === slot.slotId)?.refs ?? []) {
+        const item = await readOnce(ref);
+        let reason: string | null = item.ok ? null : item.reason;
+        if (item.ok) {
+          if (total + item.bytes > CONTEXT_SLOT_TEXT_MAX_TOTAL_BYTES) reason = CONTEXT_ITEM_TOO_LONG_TOGETHER;
+          else total += item.bytes;
+        }
+        if (reason === null) continue;
+        unusable.set(slot.slotId, [...(unusable.get(slot.slotId) ?? []), { ref, reason }]);
+        left.set(slot.slotId, (left.get(slot.slotId) ?? new Set()).add(refTripleKey(ref)));
+      }
+    }
+    if (left.size === 0) return { allocation, unusable };
+    planned = planned.map((input) => {
+      const keys = left.get(input.slot.slotId);
+      return keys
+        ? { ...input, candidates: input.candidates.filter((c) => !keys.has(refTripleKey(c))) }
+        : input;
+    });
+  }
 }
 
 /**
@@ -255,8 +327,8 @@ export async function planAllocationForGate(
         ...(assignedOrder ? { assignedOrder } : {}),
       });
     }
-    const allocation = planContextAllocation(planned);
-    return { allocation, token: computeContextAllocationToken(allocation) };
+    const { allocation, unusable } = await planWithUsableItems(input.actor.organizationId, planned);
+    return { allocation, token: computeContextAllocationToken(allocation), unusable };
   })();
 
   // Published BEFORE the first await on it, so a concurrent caller shares this
