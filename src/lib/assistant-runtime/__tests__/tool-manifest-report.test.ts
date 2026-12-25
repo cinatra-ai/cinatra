@@ -227,6 +227,20 @@ describe("buildToolManifestReport", () => {
     );
   });
 
+  it("names the skills a tool delivers by catalog id, in order, and nothing else of them", () => {
+    const sandboxWithSkill = {
+      ...(sandboxTool as object),
+      stagedSkills: [{ skillId: "s2", slug: "csv", description: "Read CSV.", resolveFiles: neverCalled }],
+    } as unknown as LlmTool;
+    const report = buildToolManifestReport({
+      conversationOnly: false,
+      tools: [shellTool, containerTool, sandboxWithSkill, sandboxTool, functionTool],
+      key: KEY,
+    });
+    expect(report.tools.map((t) => t.skillIds)).toEqual([["s1"], ["cat-a"], ["s2"], undefined, undefined]);
+    expect(JSON.stringify(report)).not.toMatch(/Read PDFs|Read CSV|skills\/pdf|skill_a/);
+  });
+
   it("gives equal hashes for equal tool lists and different ones for a changed schema", () => {
     const a = buildToolManifestReport({ conversationOnly: false, tools: [functionTool], key: KEY });
     const b = buildToolManifestReport({ conversationOnly: false, tools: [functionTool], key: KEY });

@@ -453,6 +453,7 @@ reached a provider. Tools that the LLM layer adds or translates inside
     "conversationOnly": false,
     "tools": [
       { "ref": { "type": "mcp", "serverLabel": "..." }, "schemaHash": "hmac-sha256:<hex>" },
+      { "ref": { "type": "shell" }, "skillIds": ["..."], "schemaHash": "hmac-sha256:<hex>" },
       { "ref": { "type": "web_search" }, "schemaHash": "hmac-sha256:<hex>" }
     ],
     "manifestHash": "hmac-sha256:<hex>"
@@ -471,8 +472,13 @@ reached a provider. Tools that the LLM layer adds or translates inside
   `tools` is `[]`.
 - `tools` — one entry for each tool of the assembled array, in its order, after
   the allow-list filter. `ref` is an `LlmToolReference`
-  (`packages/sdk-extensions/src/llm-provider-adapter-contract.ts`). No other
-  field of a tool is returned.
+  (`packages/sdk-extensions/src/llm-provider-adapter-contract.ts`).
+  `skillIds` (cinatra#7008) names the skills that the tool delivers, by catalog
+  id and in the tool's order: from `stagedSkills` for `shell` and
+  `sandbox_execution`, from `catalogSkillId` for `container_skills`. It is left
+  out for a tool that delivers none. It carries ids only, never a skill's name,
+  description, path or text. No other field of a tool is returned. A provider
+  that takes no tools has an empty list and so names no skill here.
 - `schemaHash` — HMAC (keyed SHA-256) of the canonical JSON of the tool's projection
   (below), lowercase hex.
 - `manifestHash` — HMAC (keyed SHA-256) of the canonical JSON of

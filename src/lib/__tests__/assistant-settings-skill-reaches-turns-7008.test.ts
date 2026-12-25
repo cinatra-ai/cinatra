@@ -197,19 +197,24 @@ vi.mock("@cinatra-ai/llm", () => {
     resolveBoundDefaultAdapter: adapter,
     resolveProviderAdapter: adapter,
     BoundDefaultProviderUnavailableError: class extends Error {},
-    // One reader per offered skill, so the offer itself is visible in the
-    // tool list of the turn and of the manifest.
+    // The catalog lookup is stated; the tool is the real one: ONE shell tool
+    // that carries every offered skill.
     selectSkillDeliveryAdapter: () => ({
       provider: "openai",
       deliver: async ({ skillIds }: { skillIds: string[] }) => {
         state.delivered.push([...skillIds]);
+        const { createLocalSkillShellTool } = await vi.importActual<
+          typeof import("../../../packages/llm/src/tools/skills")
+        >("../../../packages/llm/src/tools/skills");
+        const mountedSkills = skillIds.map((id) => ({
+          id,
+          slug: id.split(":")[1],
+          name: id,
+          description: "A made-up skill.",
+          directoryPath: `/nowhere/${id.split(":")[1]}`,
+        }));
         return {
-          tools: skillIds.map((id) => ({
-            type: "function",
-            name: `read_${id.replace(/[^a-z0-9]+/gi, "_")}`,
-            description: "read",
-            parameters: { type: "object" },
-          })),
+          tools: [createLocalSkillShellTool({ mountedSkills: mountedSkills as never })],
           systemContext: "SKILLS_CUE",
           exposure: [],
         };
@@ -334,7 +339,10 @@ async function helperConfig(): Promise<AssistantRuntimeConfig> {
 }
 
 /** The skills ONE turn of this assistant is offered. */
-async function offeredInTurn(config: AssistantRuntimeConfig): Promise<string[]> {
+async function offeredInTurn(
+  config: AssistantRuntimeConfig,
+  sessionId: string = THREAD,
+): Promise<string[]> {
   state.delivered = [];
   state.streamed = 0;
   const send = vi.fn();
@@ -344,7 +352,7 @@ async function offeredInTurn(config: AssistantRuntimeConfig): Promise<string[]> 
     userId: ME,
     platformRole: "member",
     sessionOrgId: ORG,
-    sessionId: THREAD,
+    sessionId,
     send,
     turnIdentity: { turnId: "turn-7008", runId: "run-7008" },
   });
@@ -354,15 +362,20 @@ async function offeredInTurn(config: AssistantRuntimeConfig): Promise<string[]> 
   return state.delivered[0];
 }
 
-/** The composer's tool list, as the manifest route answers it. */
-async function composerManifest(): Promise<string> {
+/** The skills the manifest route names for the composer, on its one shell tool. */
+async function composerManifest(): Promise<string[]> {
   const res = await getToolManifest(
     new Request(
       `http://localhost/api/assistants/chat/tool-manifest?threadId=${THREAD}&runId=run-1&surface=review`,
     ),
   );
   expect(res.status).toBe(200);
-  return JSON.stringify(((await res.json()) as { composer: unknown }).composer);
+  const body = (await res.json()) as {
+    composer: { tools: Array<{ ref: { type: string }; skillIds?: string[] }> };
+  };
+  const shell = body.composer.tools.filter((tool) => tool.ref.type === "shell");
+  expect(shell).toHaveLength(1);
+  return shell[0].skillIds ?? [];
 }
 
 beforeEach(() => {
@@ -381,7 +394,7 @@ describe("a skill set on an assistant's settings page", () => {
     expect(await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL)).toEqual({ ok: true });
 
     expect(await offeredInTurn(await getCinatraAssistantRuntimeConfig())).toContain(BUILT_IN_SKILL);
-    expect(await composerManifest()).toContain("for_the_built_in");
+    expect(await composerManifest()).toContain(BUILT_IN_SKILL);
   });
 
   it("reaches the turn of a made-up assistant that an extension declares", async () => {
@@ -400,7 +413,18 @@ describe("a skill set on an assistant's settings page", () => {
     const helper = await offeredInTurn(await helperConfig());
     expect(helper).toContain(HELPER_SKILL);
     expect(helper).not.toContain(BUILT_IN_SKILL);
-    expect(await composerManifest()).not.toContain("for_the_helper");
+    expect(await composerManifest()).not.toContain(HELPER_SKILL);
+  });
+});
+
+describe("the id of the conversation", () => {
+  it("is used exactly as it was checked: an id with spaces around it gets no skill of the other thread", async () => {
+    await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL);
+    const config = await getCinatraAssistantRuntimeConfig();
+    expect(await offeredInTurn(config)).toContain(BUILT_IN_SKILL);
+    for (const padded of [` ${THREAD}`, `${THREAD} `, `\t${THREAD}\n`]) {
+      expect(await offeredInTurn(config, padded)).toEqual(config.skillIds);
+    }
   });
 });
 
@@ -414,6 +438,11 @@ describe("the assistant's own skills", () => {
 
     await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL);
     expect((await offeredInTurn(config)).slice(0, before.length)).toEqual(before);
-    expect(await composerManifest()).toContain("chat_assistant_core");
+  });
+
+  it("the manifest names the chat skills beside an assigned one", async () => {
+    await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL);
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    expect(await composerManifest()).toEqual([...skillIds, BUILT_IN_SKILL]);
   });
 });

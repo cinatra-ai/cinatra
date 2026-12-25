@@ -79,8 +79,9 @@ export type ThreadAssignmentScope = {
 export function readThreadAssignmentScope(
   threadId: string,
 ): ThreadAssignmentScope | null {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return null;
+  // The id is used exactly as the caller checked it. A changed id could name a
+  // thread that nobody checked.
+  if (typeof threadId !== "string" || threadId === "") return null;
   try {
     ensurePostgresSchema();
     const schema = postgresSchema.replaceAll('"', '""');
@@ -90,14 +91,14 @@ export function readThreadAssignmentScope(
         {
           text: `SELECT assignment_scope_snapshot, org_id
                    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
     const row = res?.rows?.[0] as Record<string, unknown> | undefined;
     if (!row) return null;
     const orgId =
-      typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id.trim() : null;
+      typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id : null;
     return { snapshot: row.assignment_scope_snapshot ?? null, orgId };
   } catch (err) {
     console.warn(
@@ -139,14 +140,14 @@ export async function resolveAssistantAssignedSkillIds(
   input: { agentId: string; sessionId: string },
   deps: AssistantAssignedSkillsDeps = {},
 ): Promise<string[]> {
-  const agentId = typeof input?.agentId === "string" ? input.agentId.trim() : "";
-  const sessionId = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
-  if (agentId === "" || sessionId === "") return [];
+  // Blank names are refused; every other id goes on exactly as it was checked.
+  const { agentId, sessionId } = input;
+  if (!agentId?.trim() || !sessionId?.trim()) return [];
 
   const scope = (deps.readThreadScope ?? readThreadAssignmentScope)(sessionId);
 
   const outcome = await (deps.resolveTier ?? resolveAssignedSkillTier)(agentId, null, {
-    resolveAgentPackage: async (packageName) => ({ ok: true, packageName, via: "exact" }),
+    resolveAgentPackage: async () => ({ ok: true, packageName: agentId, via: "exact" }),
     runScope: {
       snapshot: scope?.snapshot ?? undefined,
       // The thread's own organization is the fallback's organization floor —

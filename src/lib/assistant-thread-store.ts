@@ -1089,8 +1089,8 @@ export function bindThreadContainerIfUnbound(
  * Returns true only when this call was the one that wrote.
  */
 export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): boolean {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return false;
+  // The id is used exactly as the caller checked it.
+  if (typeof threadId !== "string" || threadId === "") return false;
   try {
     ensurePostgresSchema();
     const schema = schemaIdent();
@@ -1101,7 +1101,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `SELECT owner_user_id, org_id
                  FROM "${schema}"."assistant_threads"
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
@@ -1125,7 +1125,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
           text: `UPDATE "${schema}"."assistant_threads"
                  SET assignment_scope_snapshot = $2::jsonb
                  WHERE id = $1 AND assignment_scope_snapshot IS NULL`,
-          values: [id, snapshotText],
+          values: [threadId, snapshotText],
         },
       ],
     });
