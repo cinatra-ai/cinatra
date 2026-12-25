@@ -15,12 +15,12 @@ if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "@/lib/cinatra-toast";
 import { UndoToastHost } from "@/components/data-safety/undo-toast";
 import { ThemeProvider } from "next-themes";
-import { MODE_THEME_PROVIDER_PROPS } from "@/lib/mode";
+import { modeThemeProviderPropsFor } from "@/lib/mode";
 import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import { AuthUIProvider } from "@daveyplate/better-auth-ui";
 import { ImpersonationBanner } from "@cinatra-ai/permissions";
@@ -45,6 +45,9 @@ export function Providers({
   signUpEnabled?: boolean;
 }) {
   const router = useRouter();
+  // The embedded conversation follows the browser's colour scheme; every
+  // other page keeps the application's light default (see `@/lib/mode`).
+  const pathname = usePathname();
   // The toaster follows the MODE (cinatra#4727): the resolved "light" or
   // "dark" that the document root declares. The toast library knows these two
   // names and "system" only, and the mode is resolved already.
@@ -55,7 +58,7 @@ export function Providers({
     // and writes it as `data-mode` on the root; the theme pack is `data-theme`,
     // set by the layout (cinatra#4728). No class on the root follows the mode
     // any more: the token blocks and the structural rules read the attributes.
-    <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
+    <ThemeProvider {...modeThemeProviderPropsFor(pathname)} disableTransitionOnChange>
     <FieldRendererInit />
     <TooltipProvider delayDuration={200}>
     <SearchProvider>

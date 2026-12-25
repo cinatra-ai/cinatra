@@ -42,6 +42,7 @@ import {
   buildRemoteChatHref,
   remoteConnectorKindForProvider,
 } from "@/lib/assistant-remote-target";
+import type { ThemeName } from "@cinatra-ai/chat/renderer";
 import { EmbedAssistantClient } from "./embed-assistant-client";
 
 export const dynamic = "force-dynamic";
@@ -82,11 +83,15 @@ export default async function EmbedAssistantPage({
   const assistant = params.assistant ?? "";
   const instanceId = params.instanceId ?? "";
 
-  // Content-render theme (renderMarkdown / shiki). Prod default is github-light;
-  // the render-parity seam pins each theme via `?parityTheme=` so the compare
-  // exercises both goldens. Only honored when the seam gate is on.
+  // Content-render theme (renderMarkdown / shiki). Outside the render-parity
+  // seam the page pins none: the client takes the theme from the mode of the
+  // frame, which follows the browser's colour scheme. The seam pins each theme
+  // via `?parityTheme=` (github-light when absent) so the compare exercises
+  // both goldens. Only honored when the seam gate is on.
   const seamOn = paritySeamEnabled();
-  const theme = seamOn && params.parityTheme === "github-dark" ? "github-dark" : "github-light";
+  const theme: ThemeName | undefined = seamOn
+    ? params.parityTheme === "github-dark" ? "github-dark" : "github-light"
+    : undefined;
   const paritySeam =
     seamOn && params.parityThread ? { threadId: params.parityThread } : null;
 

@@ -22,10 +22,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as modeModule from "../../lib/mode";
 import {
+  EMBED_MODE_STORAGE_KEY,
   MODE_STORAGE_KEY,
   MODE_THEME_PROVIDER_PROPS,
   STORED_MODE_MIGRATION_SCRIPT,
   migrateStoredModePreference,
+  modeThemeProviderPropsFor,
 } from "../../lib/mode";
 import { themePackOf } from "../../lib/theme/render-operator-theme";
 
@@ -101,13 +103,13 @@ function Probe() {
 }
 
 /** Boot the application's mode road: the stored preference, the head script, the provider. */
-async function boot(stored: string | null, { osDark = false } = {}) {
+async function boot(stored: string | null, { osDark = false, pathname = "/" } = {}) {
   await loadUseMode();
   if (stored !== null) storage.setItem(MODE_STORAGE_KEY, stored);
   stubOs(osDark);
   runInlineScript(STORED_MODE_MIGRATION_SCRIPT);
   const view = render(
-    <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
+    <ThemeProvider {...modeThemeProviderPropsFor(pathname)} disableTransitionOnChange>
       <Probe />
     </ThemeProvider>,
   );
@@ -156,7 +158,8 @@ describe("the provider props", () => {
 
   it("are the props the application passes, and no legacy class sync is left (cinatra#4728)", () => {
     const src = readFileSync(path.join(ROOT, "src/app/providers.tsx"), "utf8");
-    expect(src).toMatch(/<ThemeProvider \{\.\.\.MODE_THEME_PROVIDER_PROPS\}/);
+    expect(src).toMatch(/<ThemeProvider \{\.\.\.modeThemeProviderPropsFor\(pathname\)\}/);
+    expect(src).toMatch(/const pathname = usePathname\(\);/);
     expect(src).not.toContain("LegacyModeClasses");
     expect(existsSync(path.join(ROOT, "src/components/legacy-mode-classes.tsx"))).toBe(false);
     expect(src).not.toMatch(/attribute="class"/);
@@ -212,6 +215,58 @@ describe("the stored preference, one test per value", () => {
     expect(migrateStoredModePreference("dark")).toBe("dark");
     expect(migrateStoredModePreference("system")).toBe("system");
     expect(migrateStoredModePreference(null)).toBeNull();
+  });
+});
+
+describe("the embedded conversation follows the browser's colour scheme", () => {
+  it("gives every other pathname the application's props, light by default", () => {
+    for (const pathname of ["/", "/chat", "/embed", "/embed/assistantx", "/embed/widget-theme.css", "/sign-in", null]) {
+      expect(modeThemeProviderPropsFor(pathname)).toBe(MODE_THEME_PROVIDER_PROPS);
+    }
+  });
+
+  it("gives /embed/assistant the system default and a storage key of its own", () => {
+    const props = modeThemeProviderPropsFor("/embed/assistant");
+    expect(props.defaultTheme).toBe("system");
+    expect(props.enableSystem).toBe(true);
+    expect(props.attribute).toBe("data-mode");
+    expect([...props.themes]).toEqual(["light", "dark"]);
+    expect(props.storageKey).toBe(EMBED_MODE_STORAGE_KEY);
+    expect(EMBED_MODE_STORAGE_KEY).not.toBe(MODE_STORAGE_KEY);
+    // The application's own default is unchanged.
+    expect(MODE_THEME_PROVIDER_PROPS.defaultTheme).toBe("light");
+  });
+
+  it("opens dark on a dark OS", async () => {
+    const { getByTestId } = await boot(null, { osDark: true, pathname: "/embed/assistant" });
+    expect(root().getAttribute("data-mode")).toBe("dark");
+    expect(getByTestId("mode").textContent).toBe("dark");
+  });
+
+  it("opens light on a light OS", async () => {
+    const { getByTestId } = await boot(null, { osDark: false, pathname: "/embed/assistant" });
+    expect(root().getAttribute("data-mode")).toBe("light");
+    expect(getByTestId("mode").textContent).toBe("light");
+  });
+
+  it("does not take the mode a person stored in the application", async () => {
+    const { getByTestId } = await boot("light", { osDark: true, pathname: "/embed/assistant" });
+    expect(root().getAttribute("data-mode")).toBe("dark");
+    expect(getByTestId("mode").textContent).toBe("dark");
+    expect(storage.getItem(MODE_STORAGE_KEY)).toBe("light");
+  });
+
+  it("the code highlight of the frame follows the mode when the page pins no theme", () => {
+    const client = readFileSync(path.join(ROOT, "src/app/embed/assistant/embed-assistant-client.tsx"), "utf8");
+    expect(client).toMatch(/theme=\{props\.theme \?\? \(mode === "dark" \? "github-dark" : "github-light"\)\}/);
+    // The `mode` it reads is the mode of the provider: one declaration, from useMode(), never set
+    // again. A mode fixed to light would fail here, not only the text of the highlight rule.
+    expect(client.match(/\b(?:const|let|var)\s+mode\b/g)).toEqual(["const mode"]);
+    expect(client).toMatch(/const mode = useMode\(\);/);
+    expect(client.match(/(?<![.\w])mode\s*=(?![=>])/g)).toEqual(["mode ="]);
+    const page = readFileSync(path.join(ROOT, "src/app/embed/assistant/page.tsx"), "utf8");
+    // Outside the render-parity seam the page hands the client no theme.
+    expect(page).toMatch(/const theme: ThemeName \| undefined = seamOn\s*\?[^;]*:\s*undefined;/);
   });
 });
 

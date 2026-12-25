@@ -62,6 +62,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ThemeName } from "@cinatra-ai/chat/renderer";
+import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import type {
   ApplyIntentRef,
   ChatViewComponents,
@@ -255,9 +256,10 @@ export type EmbedAssistantClientProps = {
   expectedParentOrigin: string;
   assistant: string;
   instanceId: string;
-  /** github-light | github-dark — the content-render theme handed to the shared
-   *  column (shiki code theme). Prod default is github-light; the render-parity
-   *  seam pins each theme so the compare exercises both goldens. */
+  /** github-light | github-dark: the content-render theme handed to the shared
+   *  column (shiki code theme). Absent in prod: the theme then follows the mode
+   *  of the frame. The render-parity seam pins each theme so the compare
+   *  exercises both goldens. */
   theme?: ThemeName;
   /** Extension-provided chat WIDGETS, resolved server-side from the generated
    *  extension manifest by the page shell — the SAME catalog `/chat` resolves,
@@ -293,6 +295,9 @@ export type EmbedAssistantClientProps = {
 };
 
 export function EmbedAssistantClient(props: EmbedAssistantClientProps) {
+  // The mode of the frame: it follows the browser's colour scheme. The code
+  // highlight takes it when the page pins no theme, as `/chat` does.
+  const mode = useMode();
   // An unresolvable expected parent origin (§7 'none') is an initial ERROR — a
   // render-time derivation, NOT a setState-in-effect (the origin is server-fixed
   // and never changes for the mounted page).
@@ -1051,7 +1056,7 @@ export function EmbedAssistantClient(props: EmbedAssistantClientProps) {
             // is no remount to lose a turn to.
             session={session}
             transport={transport}
-            theme={props.theme ?? "github-light"}
+            theme={props.theme ?? (mode === "dark" ? "github-dark" : "github-light")}
             lifecycleSurface={lifecycleSurface}
             widgets={props.widgets}
             widgetManifests={props.widgetManifests}

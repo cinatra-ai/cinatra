@@ -81,6 +81,33 @@ export const MODE_THEME_PROVIDER_PROPS = {
 } satisfies Omit<ThemeProviderProps, "children">;
 
 /**
+ * The storage key of the embedded conversation's mode. The frame has no mode
+ * switch, so nothing writes it: the frame always resolves `system`. A key of
+ * its own keeps a choice that a person stored in the application out of the
+ * frame, because the widget chrome around the frame follows the browser too.
+ */
+export const EMBED_MODE_STORAGE_KEY = "cinatra-embed-mode";
+
+const EMBED_MODE_THEME_PROVIDER_PROPS = {
+  ...MODE_THEME_PROVIDER_PROPS,
+  storageKey: EMBED_MODE_STORAGE_KEY,
+  defaultTheme: "system",
+} satisfies Omit<ThemeProviderProps, "children">;
+
+/**
+ * The provider props for one pathname. The embedded conversation
+ * (`/embed/assistant`, framed by a CMS page) follows the colour scheme that
+ * the browser reports (`prefers-color-scheme`), as the widget chrome around it
+ * does. Every other pathname gets the application's props: light as the
+ * default for a person who never chose.
+ */
+export function modeThemeProviderPropsFor(
+  pathname: string | null | undefined,
+): typeof MODE_THEME_PROVIDER_PROPS | typeof EMBED_MODE_THEME_PROVIDER_PROPS {
+  return pathname === "/embed/assistant" ? EMBED_MODE_THEME_PROVIDER_PROPS : MODE_THEME_PROVIDER_PROPS;
+}
+
+/**
  * The stored preference a person's browser holds, read as a mode preference:
  * the legacy `cinatra` reads as `light`; `light`, `dark` and `system` stay;
  * anything else is left alone for next-themes to resolve as it always did.
