@@ -32,7 +32,6 @@ import {
 import type { PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import { findCarveOut, type BoundaryPerimeter } from "./carve-out";
 import { logAuditEvent, logAuditEventStrict, type AuditEventInput } from "./audit";
-import type { CheckedOutwardRunAction } from "@/lib/extension-host-context";
 import { can } from "./enforce";
 import type { ActorContext } from "./actor-context";
 import type { OboCeilingChain, OboCeilingTier } from "@cinatra-ai/mcp-server/obo-ceiling";
@@ -373,53 +372,32 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     // The boundary's other rules; a call they refuse never uses the decision up.
     const decision = await decideMcpBoundary(req, true);
     if (!decision.allowed && decision.shouldBlock) return decision;
-    // 3: the person's decision, consumed once before the effect. A call no decision is for may rest on a standing
-    // consent instead (cinatra#6433).
-    let consumption: Awaited<ReturnType<typeof host.consumeOutwardRunAction>>;
-    try {
-      consumption = await host.consumeOutwardRunAction(checked);
-    } catch (err) {
-      if (!(await admittedByStandingConsent(req, checked, host.runCallWithoutStop(err), perimeter))) throw err;
+    // 3: the person's decision, consumed once before the effect. A call no decision is ever asked for may rest on a
+    // standing consent for the tool's connector instead (cinatra#6433), read in the same transaction, while the run is
+    // locked and live. Core's own tools and the tools a run never gets are not a connector's.
+    const { findWriteConsent } = await import("@/lib/agent-run-write-consent-store");
+    const use = await host.consumeOutwardRunAction(checked, async (tx, run) => checked.ownerIdentity === null ? null
+      : findWriteConsent(tx, { ...run, connectorPackage: checked.action.packageName }));
+    if ("consent" in use) {
+      // The call's record is written before the call; when it cannot be written the call is refused.
+      const { consent } = use;
+      await logAuditEventStrict(auditEventOf(req, "agent_run", "allowed", {
+        mode: "enforced", boundary: perimeter, via: "standing_consent", stepId: use.stepId,
+        stepDeclaresTools: use.stepDeclaresTools,
+        connectorPackage: consent.connectorPackage, consentId: consent.id, consentScopeKind: consent.scope.scopeKind,
+        consentScopeId: consent.scope.scopeId, consentGivenBy: consent.givenBy, consentGivenAt: consent.givenAt,
+      }));
       return decision;
     }
     // 4: this one call is admitted.
     await audit(req, "agent_run", "allowed", {
       mode: "enforced", boundary: perimeter, via: "recorded_decision",
-      consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
+      consumptionKey: use.consumptionKey, stepId: use.stepId,
     });
     return decision;
   } catch (err) {
     return refused(err);
   }
-}
-
-/**
- * cinatra#6433: is this outward call of a run covered by a standing consent for its connector in one of the run's
- * recorded scopes? Only a call whose step has no stop of its own can be (`noStop`, the run store's own answer, given
- * after its other checks of the run and the step passed): a publishing step's decision, whatever its state, is never
- * replaced. And only a tool of an extension: core's own tools and the tools a run never gets are not a connector's. The
- * call's record names the step, whether that step declares tools, and the consent's scope, person and time. It is written
- * before the call; when it cannot be written the call is refused.
- */
-async function admittedByStandingConsent(
-  req: McpBoundaryRequest,
-  checked: CheckedOutwardRunAction,
-  noStop: { stepDeclaresTools: boolean } | null,
-  perimeter: BoundaryPerimeter,
-): Promise<boolean> {
-  if (noStop === null || checked.ownerIdentity === null) return false;
-  const { findWriteConsentForRun } = await import("@/lib/agent-run-write-consent-store");
-  const consent = await findWriteConsentForRun({
-    runId: checked.runId, orgId: checked.orgId, connectorPackage: checked.action.packageName,
-  });
-  if (!consent) return false;
-  await logAuditEventStrict(auditEventOf(req, "agent_run", "allowed", {
-    mode: "enforced", boundary: perimeter, via: "standing_consent", stepId: checked.proof.stepId,
-    stepDeclaresTools: noStop.stepDeclaresTools,
-    connectorPackage: consent.connectorPackage, consentId: consent.id, consentScopeKind: consent.scope.scopeKind,
-    consentScopeId: consent.scope.scopeId, consentGivenBy: consent.givenBy, consentGivenAt: consent.givenAt,
-  }));
-  return true;
 }
 
 type PackageJobAgentRun = Readonly<{ runId: string; orgId: string; publishDecisionId: string | null }>;

@@ -68,7 +68,7 @@ function nestedFlow(over: { step?: object; flow?: object; node?: object; byBareI
 }
 
 type Scope = { scopeKind: string; scopeId: string };
-type Run = { id: string; org: string; proof: Record<string, string> };
+type Run = { id: string; org: string; person: string; proof: Record<string, string> };
 
 let admin: Client;
 let serde: typeof import("../agent-run-serde");
@@ -80,34 +80,34 @@ let registry: typeof import("@/lib/extension-capabilities-registry");
 let snapshots: typeof import("../assignment-scope-snapshot");
 const owners = new Map<string, object>();
 
-/** A running run with its bound flow and the scopes it recorded when it was created. */
+/** A running run of `person`, with its bound flow and the scopes it recorded when it was created. */
 async function seedRun(over: { flow?: string; org?: string; projectId?: string; teamIds?: string[]; person?: string; snapshot?: string | null } = {}): Promise<Run> {
-  const org = over.org ?? ORG;
+  const [org, person] = [over.org ?? ORG, over.person ?? PERSON];
   const [id, ctx, attempt] = [`run-${randomUUID()}`, `ctx-${randomUUID()}`, randomUUID()];
   const snapshot = over.snapshot !== undefined ? over.snapshot : snapshots.serializeAssignmentScopeSnapshot(
     snapshots.buildAssignmentScopeSnapshot({ orgId: org, projectId: over.projectId, teamIds: over.teamIds ?? [],
-      originatingHumanUserId: over.person ?? PERSON } as never));
+      originatingHumanUserId: person } as never));
   await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id,
       a2a_context_id, execution_deadline_at, assignment_scope_snapshot)
     VALUES ($1, 'tpl-6433', $2, 'running', '{}', $3, $4, $5, now() + interval '1 hour', $6::jsonb)`,
-  [id, org, PERSON, attempt, ctx, snapshot]);
+  [id, org, person, attempt, ctx, snapshot]);
   const policy = serde.createRunStepToolPolicy({ contextId: ctx, rawSource: over.flow ?? FLOW });
   await serde.bindRunStepToolPolicy({ orgId: org, runId: id, executionAttemptId: attempt, policy, authority: dispatchOf(org) });
-  return { id, org, proof: { contextId: ctx, stepId: WRITE, executionAttemptId: attempt, sourceSha256: policy.sourceSha256,
+  return { id, org, person, proof: { contextId: ctx, stepId: WRITE, executionAttemptId: attempt, sourceSha256: policy.sourceSha256,
     executedSourceSha256: policy.executedSourceSha256, declarationSourceSha256: policy.declarationSourceSha256 } };
 }
 
 const authorityOf = (run: Run) =>
   mint.mintRunWriteAuthorityForMcp({ runId: run.id, orgId: run.org, executionAttemptId: run.proof.executionAttemptId! });
 
-/** One write of the run through the real boundary: "admitted", or the refusal's own code. */
+/** One write of the run, by its own person, through the real boundary: "admitted", or the refusal's own code. */
 async function write(run: Run, over: { connector?: string; stepId?: string; tool?: string; owner?: object; authority?: unknown } = {}): Promise<string> {
   const stepId = over.stepId ?? WRITE;
   const authority = over.authority ?? await authorityOf(run);
   const decision = await boundary.enforceMcpBoundary({
     primitiveName: over.tool ?? TOOL, delegatedRestricted: false, declaresOutward: true,
     outwardOwner: over.owner ?? owners.get(over.connector ?? CONNECTOR), toolArguments: {},
-    ctx: { runId: run.id, orgId: run.org, userId: PERSON, verifiedStepId: stepId,
+    ctx: { runId: run.id, orgId: run.org, userId: run.person, verifiedStepId: stepId,
       verifiedExecutedSource: { ...run.proof, stepId }, orgWriteAuthority: authority },
   } as never);
   return decision.allowed ? "admitted" : (decision as { reason: string }).reason.replace(`${REFUSED}:`, "");
@@ -118,6 +118,11 @@ async function give(run: Run, scope: Scope, person = PERSON, connectorPackage = 
   if (!given.ok) throw new Error(`not given: ${given.reason}`);
   return given.consent;
 }
+/** The consent that covers the run's writes, read as the boundary reads it: in a transaction. */
+const find = async (run: Run, connectorPackage = CONNECTOR) => {
+  const { rows: [{ snapshot }] } = await admin.query(`SELECT assignment_scope_snapshot AS snapshot FROM ${S}."agent_runs" WHERE id = $1`, [run.id]);
+  return dbMod.db.transaction((tx) => store.findWriteConsent(tx, { orgId: run.org, assignmentScopeSnapshot: snapshot, connectorPackage }));
+};
 const records = async (run: Run) => (await admin.query(
   `SELECT decision, operation, metadata FROM ${S}."audit_events" WHERE run_id = $1 AND metadata->>'via' = 'standing_consent'`, [run.id])).rows;
 
@@ -179,8 +184,12 @@ describe.skipIf(!HAS_DB)("a write of a run with a standing consent", () => {
 
   it("holds for a later run of the same scope, started by another person", async () => {
     const scope = project();
-    await give(await seedRun({ projectId: scope.scopeId }), scope);
-    expect(await write(await seedRun({ projectId: scope.scopeId, person: COLLEAGUE }))).toBe("admitted");
+    const consent = await give(await seedRun({ projectId: scope.scopeId }), scope);
+    const later = await seedRun({ projectId: scope.scopeId, person: COLLEAGUE });
+    expect(await write(later)).toBe("admitted");
+    const { rows } = await admin.query(`SELECT r.run_by, a.actor_principal_id, a.metadata->>'consentGivenBy' AS given_by, a.metadata->>'consentId' AS consent
+      FROM ${S}."audit_events" a JOIN ${S}."agent_runs" r ON r.id = a.run_id WHERE a.run_id = $1 AND a.metadata->>'via' = 'standing_consent'`, [later.id]);
+    expect(rows).toEqual([{ run_by: COLLEAGUE, actor_principal_id: COLLEAGUE, given_by: PERSON, consent: consent.id }]);
   });
 
   it("is asked for again through another connector, and in another scope", async () => {
@@ -190,6 +199,67 @@ describe.skipIf(!HAS_DB)("a write of a run with a standing consent", () => {
     expect(await write(run, { connector: OTHER_CONNECTOR })).toBe(NOT_ASKED);
     expect(await write(await seedRun({ projectId: project().scopeId }))).toBe(NOT_ASKED);
     expect(await write(await seedRun())).toBe(NOT_ASKED);
+  });
+
+  it("given for a person's own runs covers no run of another person, not even in the same project", async () => {
+    const person = `person-${randomUUID()}`;
+    const scope = project();
+    const own = await seedRun({ projectId: scope.scopeId, person });
+    await give(own, { scopeKind: "user", scopeId: person }, person);
+    expect(await write(own)).toBe("admitted");
+    expect(await write(await seedRun({ projectId: scope.scopeId, person: COLLEAGUE }))).toBe(NOT_ASKED);
+  });
+
+  it("is looked up while the run is held: the run cannot be stopped between that and its admission", async () => {
+    const scope = project();
+    const run = await seedRun({ projectId: scope.scopeId });
+    const [giver, stopper] = [new Client({ connectionString: DB_URL }), new Client({ connectionString: DB_URL })];
+    await Promise.all([giver.connect(), stopper.connect()]);
+    try {
+      const pidOf = async (client: Client) => (await client.query(`SELECT pg_backend_pid() AS pid`)).rows[0].pid as number;
+      const [giverPid, stopperPid] = [await pidOf(giver), await pidOf(stopper)];
+      const blockedBy = async (pid: number) =>
+        (await admin.query(`SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, [pid])).rows.map((r) => r.pid as number);
+      // The lookup waits for the table; meanwhile someone stops the run, and only then is the consent given.
+      await giver.query("BEGIN");
+      await giver.query(`LOCK TABLE ${S}."agent_run_write_consent" IN ACCESS EXCLUSIVE MODE`);
+      const authority = await authorityOf(run);
+      const writing = write(run, { authority });
+      await expect.poll(() => blockedBy(giverPid), { timeout: 10_000 }).toHaveLength(1);
+      const [writerPid] = await blockedBy(giverPid);
+      let stopped = false;
+      const stopping = stopper.query(`UPDATE ${S}."agent_runs" SET status = 'stopped' WHERE id = $1`, [run.id]).then(() => { stopped = true; });
+      await expect.poll(async () => stopped || (await blockedBy(writerPid!)).includes(stopperPid), { timeout: 10_000 }).toBe(true);
+      expect(stopped).toBe(false);
+      await giver.query(`INSERT INTO ${S}."agent_run_write_consent" (id, org_id, scope_kind, scope_id, connector_package, given_by)
+        VALUES ($1, $2, 'project', $3, $4, $5)`, [`c-${randomUUID()}`, ORG, scope.scopeId, CONNECTOR, PERSON]);
+      await giver.query("COMMIT");
+      expect(await writing).toBe("admitted");
+      await stopping;
+      expect(await write(run, { authority })).toBe("action_run_source_stale");
+    } finally {
+      await Promise.all([giver.end(), stopper.end()]);
+    }
+  });
+
+  it("is no longer found when it is being taken back at the moment of the write", async () => {
+    const scope = project();
+    const run = await seedRun({ projectId: scope.scopeId });
+    const consent = await give(run, scope);
+    const taker = new Client({ connectionString: DB_URL });
+    await taker.connect();
+    try {
+      const { pid } = (await taker.query(`SELECT pg_backend_pid() AS pid`)).rows[0];
+      await taker.query("BEGIN");
+      await taker.query(`UPDATE ${S}."agent_run_write_consent" SET ended_by = $2, ended_at = now() WHERE id = $1`, [consent.id, COLLEAGUE]);
+      const writing = write(run);
+      await expect.poll(async () => (await admin.query(`SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, [pid])).rowCount,
+        { timeout: 10_000 }).toBe(1);
+      await taker.query("COMMIT");
+      expect(await writing).toBe(NOT_ASKED);
+    } finally {
+      await taker.end();
+    }
   });
 
   it("is asked for again once the consent was taken back; a new consent is a new record", async () => {
@@ -210,11 +280,10 @@ describe.skipIf(!HAS_DB)("a write of a run with a standing consent", () => {
     const scope = project();
     const team = { scopeKind: "team", scopeId: `team-${randomUUID()}` };
     const run = await seedRun({ projectId: scope.scopeId, teamIds: [team.scopeId] });
-    const find = () => store.findWriteConsentForRun({ runId: run.id, orgId: ORG, connectorPackage: CONNECTOR });
     await give(run, team);
-    expect((await find())?.scope).toEqual(team);
+    expect((await find(run))?.scope).toEqual(team);
     await give(run, scope);
-    expect((await find())?.scope).toEqual(scope);
+    expect((await find(run))?.scope).toEqual(scope);
   });
 });
 
@@ -335,18 +404,18 @@ describe.skipIf(!HAS_DB)("who may give a standing consent, and where", () => {
   it("once for the whole workspace: two organizations give one consent there, and either takes it back for both", async () => {
     const scope = { scopeKind: "workspace", scopeId: WORKSPACE_SCOPE_SENTINEL };
     const connectorPackage = "@acme/third-made-up-connector";
-    const [here, there] = [await seedRun(), await seedRun({ org: OTHER_ORG })];
+    const [here, there] = [await seedRun(), await seedRun({ org: OTHER_ORG, person: COLLEAGUE })];
     const both = await Promise.all([give(here, scope, PERSON, connectorPackage), give(there, scope, COLLEAGUE, connectorPackage)]);
     expect(both[0]).toEqual(both[1]);
-    const find = (run: Run) => store.findWriteConsentForRun({ runId: run.id, orgId: run.org, connectorPackage });
-    expect([await find(here), await find(there)]).toEqual([both[0], both[0]]);
+    const found = (run: Run) => find(run, connectorPackage);
+    expect([await found(here), await found(there)]).toEqual([both[0], both[0]]);
     for (const orgId of [ORG, OTHER_ORG]) {
       expect((await store.listWriteConsents({ orgId, scope })).filter((c) => c.connectorPackage === connectorPackage)).toEqual([both[0]]);
     }
     // The organization that did not give it takes it back.
     const orgId = both[0].orgId === ORG ? OTHER_ORG : ORG;
     expect(await store.endWriteConsent({ id: both[0].id, orgId, scope, person: PERSON })).toBe(true);
-    expect([await find(here), await find(there)]).toEqual([null, null]);
+    expect([await found(here), await found(there)]).toEqual([null, null]);
   });
 
   it.each(["user", "project", "team"])("per organization in a %s scope: given, found, listed and taken back there only", async (scopeKind) => {
@@ -354,16 +423,16 @@ describe.skipIf(!HAS_DB)("who may give a standing consent, and where", () => {
     const connectorPackage = `@acme/made-up-connector-of-a-${scopeKind}`;
     const at = scopeKind === "project" ? { projectId: scope.scopeId } : scopeKind === "team" ? { teamIds: [scope.scopeId] } : {};
     const [here, there] = [await seedRun(at), await seedRun({ ...at, org: OTHER_ORG })];
-    const find = (run: Run) => store.findWriteConsentForRun({ runId: run.id, orgId: run.org, connectorPackage });
+    const found = (run: Run) => find(run, connectorPackage);
     const listed = async (orgId: string) =>
       (await store.listWriteConsents({ orgId, scope })).filter((c) => c.connectorPackage === connectorPackage);
     const mine = await give(here, scope, PERSON, connectorPackage);
-    expect(await find(there)).toBeNull();
+    expect(await found(there)).toBeNull();
     const theirs = await give(there, scope, PERSON, connectorPackage);
     expect([await listed(ORG), await listed(OTHER_ORG)]).toEqual([[mine], [theirs]]);
     expect(await store.endWriteConsent({ id: mine.id, orgId: OTHER_ORG, scope, person: PERSON })).toBe(false);
     expect(await store.endWriteConsent({ id: mine.id, orgId: ORG, scope, person: PERSON })).toBe(true);
-    expect([await find(here), await find(there)]).toEqual([null, theirs]);
+    expect([await found(here), await found(there)]).toEqual([null, theirs]);
   });
 
   it("a run whose record of its scopes cannot be read has none: no consent is given in it or covers it", async () => {

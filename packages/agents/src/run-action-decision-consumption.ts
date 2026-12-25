@@ -145,6 +145,21 @@ export type RunActionDecisionConsumption = {
   readonly action: RunActionToolIdentity;
 };
 
+/** cinatra#6433: reads the standing consent that covers a call no person's decision is ever asked for. It is asked inside
+ *  the guarded transaction, while the run is locked and was just read live, and it reads through that transaction. */
+export type StandingConsentReader<C> = (tx: RunActionPolicyTx, run: {
+  readonly orgId: string; readonly assignmentScopeSnapshot: unknown }) => Promise<C | null>;
+/** A call admitted on a standing consent: no decision was used up. */
+export type RunActionStandingConsent<C> = {
+  readonly consent: C; readonly stepId: string; readonly stepDeclaresTools: boolean };
+
+/** The refusal of a call whose step has no stop (`stepHasNoStop`), with what the consent's reader needs of the run. */
+class CallWithoutStop extends RunStepToolPolicyRefusal {
+  constructor(readonly stepDeclaresTools: boolean, readonly assignmentScopeSnapshot: unknown) {
+    super(stepDeclaresTools ? "action_decision_node_not_publishing" : "action_decision_step_undeclared");
+  }
+}
+
 /** The consumption key of a publish decision. The kind prefix keeps it apart from any other decision kind that the
  *  same table may key later. */
 export const PUBLISH_DECISION_CONSUMPTION_PREFIX = "publish_decision:";
@@ -277,8 +292,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   const stepDeclaresTools = reading.kind === "declared";
   if (input.passthroughStep === true) assertPassthroughStepTool(policy.source, p.stepId, toolName);
   else if (stepHasNoStop(policy.source, p.stepId)) {
-    throw new RunStepToolPolicyRefusal(stepDeclaresTools ? "action_decision_node_not_publishing" : "action_decision_step_undeclared",
-      { stepDeclaresTools });
+    throw new CallWithoutStop(stepDeclaresTools, run!.assignmentScopeSnapshot);
   } else if (!stepDeclaresTools) refuse("action_decision_step_undeclared");
   const decisionNodeId = readDecisionNode(policy.source, p.stepId);
   if (input.passthroughStep === true && decisionNodeId !== p.stepId) refuse("passthrough_step_not_publishing");
@@ -361,8 +375,15 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  * Two consumptions of one run never interleave: both lock the run row FOR UPDATE first (`readCallDecision`), so the
  * second reads the first's committed consumption rows (READ COMMITTED). The primary key of the consumption row is a
  * second fence for the same key. A consumption is never given back: a tool that fails after it leaves it used.
+ *
+ * With `standingConsent` (cinatra#6433) a call whose step has no stop is served when the reader finds a consent, in this
+ * same transaction: nothing is used up, and the consent is returned. Without one that call keeps its refusal.
  */
-export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption> {
+export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption>;
+export async function consumeRunActionDecision<C>(input: ConsumeRunActionDecisionInput,
+  standingConsent: StandingConsentReader<C>): Promise<RunActionDecisionConsumption | RunActionStandingConsent<C>>;
+export async function consumeRunActionDecision<C>(input: ConsumeRunActionDecisionInput,
+  standingConsent?: StandingConsentReader<C>): Promise<RunActionDecisionConsumption | RunActionStandingConsent<C>> {
   const orgId = input?.orgId;
   const runId = input?.runId;
   if (!fieldValid(orgId) || !fieldValid(runId) || !input.authority) refuse("action_decision_input_invalid");
@@ -380,8 +401,16 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   const p = proof as VerifiedExecutedRunSource;
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
-      const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
-        toolName: action.toolName, bound, passthroughStep });
+      let call: Awaited<ReturnType<typeof readCallDecision>>;
+      try {
+        call = await readCallDecision(tx, { orgId, runId, proof: p, toolName: action.toolName, bound, passthroughStep });
+      } catch (err) {
+        if (!(err instanceof CallWithoutStop) || !standingConsent) throw err;
+        const consent = await standingConsent(tx, { orgId, assignmentScopeSnapshot: err.assignmentScopeSnapshot });
+        if (consent === null) throw err;
+        return Object.freeze({ consent, stepId: p.stepId, stepDeclaresTools: err.stepDeclaresTools });
+      }
+      const { decision, decisionNodeId, runGeneration } = call;
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).

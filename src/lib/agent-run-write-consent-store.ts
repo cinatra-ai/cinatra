@@ -15,6 +15,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
+import { sql, type SQL } from "drizzle-orm";
 import { readAssignmentScopeSnapshot } from "@cinatra-ai/agents/assignment-scope-snapshot";
 import {
   AGENT_RUN_WRITE_CONSENT_TABLE,
@@ -88,20 +89,11 @@ function requireText(value: unknown, name: string): string {
   return text;
 }
 
-/** The run's recorded scopes, finest first. A record that cannot be read vouches for no scope. */
-async function scopesOfRun(
-  input: { runId: string; orgId: string },
-  deps?: WriteConsentDeps,
-): Promise<AssignmentScope[] | null> {
-  const { query, runs } = resolve(deps);
-  const [run] = await query<{ snapshot: unknown }>(
-    `SELECT assignment_scope_snapshot AS snapshot FROM ${runs} WHERE id = $1 AND org_id = $2`,
-    [input.runId, input.orgId],
-  );
-  if (!run) return null;
-  const { snapshot, usedFallback } = readAssignmentScopeSnapshot(run.snapshot, { durableOrgId: input.orgId });
-  // Neither does one that names another organization than the run's own.
-  if (usedFallback || snapshot.orgId !== input.orgId) return [];
+/** The scopes a run recorded, finest first. A record that cannot be read vouches for no scope, and neither does one that
+ *  names another organization than the run's own. */
+function recordedScopes(raw: unknown, orgId: string): AssignmentScope[] {
+  const { snapshot, usedFallback } = readAssignmentScopeSnapshot(raw, { durableOrgId: orgId });
+  if (usedFallback || snapshot.orgId !== orgId) return [];
   const scopes: Array<[AssignmentScopeKind, string]> = [
     ...(snapshot.originatingHumanUserId ? [["user", snapshot.originatingHumanUserId] as [AssignmentScopeKind, string]] : []),
     ...(snapshot.projectId ? [["project", snapshot.projectId] as [AssignmentScopeKind, string]] : []),
@@ -113,24 +105,25 @@ async function scopesOfRun(
 }
 
 /**
- * The open consent that covers a write of this run through this connector, or null. When more than one scope of the
- * run has a consent, the finest scope is the one named.
+ * The open consent that covers a write of a run through this connector, or null. When more than one scope of the run
+ * has a consent, the finest scope is the one named.
+ *
+ * It takes the transaction that holds the run and read it live, and reads through it alone: a consent admits a write
+ * only of a run that runs while the consent is open. The rows are locked, so one that is being taken back at this
+ * moment is waited for and then not found.
  */
-export async function findWriteConsentForRun(
-  input: { runId: string; orgId: string; connectorPackage: string },
-  deps?: WriteConsentDeps,
+export async function findWriteConsent(
+  tx: { execute(query: SQL): Promise<unknown> },
+  input: { orgId: string; assignmentScopeSnapshot: unknown; connectorPackage: string },
 ): Promise<WriteConsent | null> {
-  const scopes = await scopesOfRun(input, deps);
-  if (!scopes || scopes.length === 0) return null;
-  const { query, consents } = resolve(deps);
-  const rows = await query<Row>(
-    `SELECT ${COLUMNS} FROM ${consents}
-      WHERE connector_package = $1 AND ended_at IS NULL
-        AND (org_id = $2 OR scope_kind = 'workspace')
-        AND (scope_kind, scope_id) IN (SELECT * FROM unnest($3::text[], $4::text[]))
-      ORDER BY given_at ASC, id ASC`,
-    [input.connectorPackage, input.orgId, scopes.map((s) => s.scopeKind), scopes.map((s) => s.scopeId)],
-  );
+  const scopes = recordedScopes(input.assignmentScopeSnapshot, input.orgId);
+  if (scopes.length === 0) return null;
+  const { rows } = (await tx.execute(sql`SELECT ${sql.raw(COLUMNS)} FROM ${sql.raw(resolve().consents)}
+      WHERE connector_package = ${input.connectorPackage} AND ended_at IS NULL
+        AND (org_id = ${input.orgId} OR scope_kind = 'workspace')
+        AND (scope_kind, scope_id) IN (${sql.join(scopes.map((s) => sql`(${s.scopeKind}, ${s.scopeId})`), sql`, `)})
+      ORDER BY given_at ASC, id ASC
+      FOR SHARE`)) as { rows: Row[] };
   const open = rows.map(toConsent);
   for (const scope of scopes) {
     const match = open.find((c) => c.scope.scopeKind === scope.scopeKind && c.scope.scopeId === scope.scopeId);
@@ -151,14 +144,18 @@ export async function giveWriteConsent(
   const person = requireText(input.person, "person");
   const connectorPackage = requireText(input.connectorPackage, "connectorPackage");
   const scope = assertAssignmentScope(input.scope);
-  const scopes = await scopesOfRun(input, deps);
-  if (!scopes) return { ok: false, reason: "run_not_found" };
-  if (!scopes.some((s) => s.scopeKind === scope.scopeKind && s.scopeId === scope.scopeId)) {
+  const { query, consents, runs } = resolve(deps);
+  // The record is written once, when the run is created, so it is the same at the insert below.
+  const [run] = await query<{ snapshot: unknown }>(
+    `SELECT assignment_scope_snapshot AS snapshot FROM ${runs} WHERE id = $1 AND org_id = $2`,
+    [input.runId, input.orgId],
+  );
+  if (!run) return { ok: false, reason: "run_not_found" };
+  if (!recordedScopes(run.snapshot, input.orgId).some((s) => s.scopeKind === scope.scopeKind && s.scopeId === scope.scopeId)) {
     return { ok: false, reason: "scope_not_of_run" };
   }
   if (scope.scopeKind === "user" && scope.scopeId !== person) return { ok: false, reason: "scope_of_another_person" };
 
-  const { query, consents } = resolve(deps);
   // The no-op update returns the open row to a second person who gives the same consent; giver and time stay the first's.
   const [row] = await query<Row>(
     `INSERT INTO ${consents} (id, org_id, scope_kind, scope_id, connector_package, given_by)

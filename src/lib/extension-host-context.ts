@@ -2018,7 +2018,8 @@ import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
-  RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
+  RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionStandingConsent, type RunActionSubject,
+  type RunActionToolIdentity, type StandingConsentReader }
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
   type PlannedPassthroughStep }
@@ -2110,13 +2111,6 @@ export function runActionRefusalClassCode(err: unknown): string | null {
   } catch {
     return null;
   }
-}
-
-/** cinatra#6433: what the run store's refusal says about a call whose step has no stop of its own, so no decision is
- * ever asked for it: whether that step declares tools. Null for every other refusal and value. */
-export function runCallWithoutStop(err: unknown): { stepDeclaresTools: boolean } | null {
-  const noStop = err instanceof RunStepToolPolicyRefusal ? err.noStop : undefined;
-  return noStop ? { stepDeclaresTools: noStop.stepDeclaresTools === true } : null;
 }
 
 /** A legacy session has no run declaration. A run frame requires actual signed
@@ -2485,9 +2479,15 @@ export function checkOutwardRunAction(input: {
  * the checked action, once. The owner's loaded identity is checked again right
  * before the consumption (it may have been replaced or torn down meanwhile).
  * Throws the consumption's refusal (its fixed code), and
- * `action_person_decision_unavailable` for any other failure.
+ * `action_person_decision_unavailable` for any other failure. With
+ * `standingConsent` a call no decision is ever asked for may be served on a
+ * standing consent instead (cinatra#6433, `consumeRunActionDecision`).
  */
-export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction): Promise<RunActionDecisionConsumption> {
+export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction): Promise<RunActionDecisionConsumption>;
+export async function consumeOutwardRunAction<C>(checked: CheckedOutwardRunAction,
+  standingConsent: StandingConsentReader<C>): Promise<RunActionDecisionConsumption | RunActionStandingConsent<C>>;
+export async function consumeOutwardRunAction<C>(checked: CheckedOutwardRunAction,
+  standingConsent?: StandingConsentReader<C>): Promise<RunActionDecisionConsumption | RunActionStandingConsent<C>> {
   const { action, ownerIdentity } = checked;
   const hostBuiltin = ownerIdentity === null && action.packageName === HOST_PRIMITIVE_OWNER_PACKAGE &&
     action.installId === HOST_BUILTIN_ACTION_OWNER && action.digest === HOST_BUILTIN_ACTION_OWNER;
@@ -2499,11 +2499,12 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
     }
   }
   try {
-    return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
+    const input = { orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
       publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}),
       ...(checked.perItem && checked.contentFromRevision ? { contentFromRevision: true } : {}),
-      ...(checked.passthroughStep ? { passthroughStep: true } : {}) });
+      ...(checked.passthroughStep ? { passthroughStep: true } : {}) };
+    return await (standingConsent ? consumeRunActionDecision(input, standingConsent) : consumeRunActionDecision(input));
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
