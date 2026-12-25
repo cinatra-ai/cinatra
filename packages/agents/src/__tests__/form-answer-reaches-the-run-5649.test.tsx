@@ -447,6 +447,33 @@ it("stepper: the declared fields are what the run resumes with, also where the v
   expect(sentText()).toBe(JSON.stringify({ listName: "Spring" }));
 });
 
+// cinatra#5291: a step that declares its choice sends the picked ids as they are,
+// on both run panels, whatever its component's name ends in. No note is built
+// from the name of one pack's step.
+describe.each(SURFACES.filter(([name]) => name === "run panel" || name === "stepper"))("%s: a declared choice of a list step", (_name, draw) => {
+  it("is what the run resumes with, under the former list step's name too", async () => {
+    const former = "@cinatra-test/pack-agent-former:list-picker";
+    fieldRendererRegistry.register({
+      id: former,
+      priority: 100,
+      midRunHitl: true,
+      condition: (_f: string, schema: unknown, ctx: { xRenderer?: string }) =>
+        (schema as { "x-renderer"?: unknown })?.["x-renderer"] === former || ctx.xRenderer === former,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange({ listIds: ["L1"] })}>
+          Pick one
+        </Button>
+      )) as never,
+    });
+    ask(former, { type: "object", properties: { listIds: { type: "array", items: { type: "string" } } } });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Pick one"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Pick one")!);
+    await pressContinue();
+    expect(sentText()).toBe(JSON.stringify({ listIds: ["L1"] }));
+  });
+});
+
 // The step view draws no JSON box for the product's own form: it draws a Continue alone.
 describe.each(SURFACES.filter(([name]) => name !== "stepper"))("%s: a question described only as an object", (_name, draw) => {
   const HELD = { output: "shown", rows: [{ id: 1 }] };

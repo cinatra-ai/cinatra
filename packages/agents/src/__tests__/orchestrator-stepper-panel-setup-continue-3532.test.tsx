@@ -795,6 +795,16 @@ const TICKING_RENDERER_ID = "@cinatra-test/pack-agent:ticking";
 /** The same, on a gate this panel classifies as mid-run (its binding declares `midRunHitl`). */
 const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent:picks";
 
+/**
+ * A step that declares its choice: the ticked ids are a declared field, so they
+ * are the words the run resumes with (`userResponse`, sent verbatim). A schema
+ * that declares no field would resume the run with the plain approval instead.
+ */
+const DECLARED_PICKS = {
+  type: "object",
+  properties: { listIds: { type: "array", items: { type: "string" } } },
+};
+
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
   const [ticked, setTicked] = React.useState<string[]>([]);
   React.useEffect(() => {
@@ -941,7 +951,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     const view = await mountGate({
       xRenderer: MID_RUN_TICKING_RENDERER_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: DECLARED_PICKS,
       reviewTaskId: "review-run-3562",
     });
 
@@ -963,6 +973,8 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     ];
     expect(taskId).toBe("review-run-3562");
     expect(payload).toMatchObject({ listIds: ["two", "one"], listNames: ["View two", "View one"] });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two", "one"] });
   });
 
   // cinatra#5291: no step is mid-run by the name of one pack's step. A run still
@@ -1074,7 +1086,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     const view = await mountGate({
       xRenderer: MID_RUN_TICKING_RENDERER_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: DECLARED_PICKS,
       reviewTaskId: "review-run-3562",
     });
     const outer = () => view.queryByRole("button", { name: /Continue/ }) as HTMLButtonElement | null;
@@ -1101,6 +1113,8 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     ];
     expect(taskId).toBe("review-run-3562");
     expect(payload).toMatchObject({ listIds: ["two"], listNames: ["View two"] });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two"] });
   });
 
   it("a renderer that takes the gate's place and reports false from a layout effect keeps it held", async () => {
@@ -1454,7 +1468,7 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
     const view = await mountGate({
       xRenderer: MID_RUN_TICKING_RENDERER_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: DECLARED_PICKS,
       reviewTaskId: "review-run-3562",
       values: { stepNumber: 0 },
     });
@@ -1600,7 +1614,7 @@ describe("OrchestratorStepperPanel — one gate's state and answer stay with tha
     const view = await mountGate({
       xRenderer: SILENT_LIST_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: { type: "object", properties: { listId: { type: "string" } } },
       reviewTaskId: "review-run-3562-a",
     });
 

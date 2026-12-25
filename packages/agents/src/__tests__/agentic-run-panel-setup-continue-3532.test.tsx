@@ -414,6 +414,16 @@ const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:picks";
 /** The same, on an `:output` gate, the other mid-run suffix. */
 const OUTPUT_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:output";
 
+/**
+ * A step that declares its choice: the ticked ids are a declared field, so they
+ * are the words the run resumes with (`userResponse`, sent verbatim). A schema
+ * that declares no field would resume the run with the plain approval instead.
+ */
+const DECLARED_PICKS = {
+  type: "object",
+  properties: { listIds: { type: "array", items: { type: "string" } } },
+};
+
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
   const [ticked, setTicked] = React.useState<string[]>([]);
   React.useEffect(() => {
@@ -613,7 +623,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
   });
 
   it("holds a mid-run gate's Continue while nothing is ticked and resumes with every tick", async () => {
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" }, "review-run-3562");
+    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", DECLARED_PICKS, "review-run-3562");
     const view = await renderPanel();
 
     await view.findByRole("checkbox", { name: "View one" });
@@ -637,10 +647,12 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
       listNames: ["View two", "View one"],
       approved: true,
     });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two", "one"] });
   });
 
   it("a mid-run gate held again after a tick is taken back sends nothing until one is ticked", async () => {
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" }, "review-run-3562");
+    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", DECLARED_PICKS, "review-run-3562");
     const view = await renderPanel();
 
     await view.findByRole("checkbox", { name: "View one" });
@@ -660,7 +672,8 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
       Record<string, unknown>,
     ];
     expect(payload).toMatchObject({ type: "list", listIds: ["two"], listNames: ["View two"] });
-    expect(payload).not.toHaveProperty("approvalNote");
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two"] });
   });
 
   it("a report belongs to its own gate: the next gate, whose renderer reports nothing, is not held", async () => {
@@ -747,7 +760,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
 
   it("a mid-run gate's Continue pressed in the same turn as a false report sends nothing", async () => {
     replaceTickingRenderer(MID_RUN_TICKING_RENDERER_ID, HandleRenderer);
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" }, "review-run-3562");
+    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", DECLARED_PICKS, "review-run-3562");
     const view = await renderPanel();
 
     await view.findByText("Handle step");
@@ -775,7 +788,8 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
     ];
     expect(taskId).toBe("review-run-3562");
     expect(payload).toMatchObject({ type: "list", listIds: ["two"], listNames: ["View two"], approved: true });
-    expect(payload).not.toHaveProperty("approvalNote");
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two"] });
   });
 
   it("a held setup field's Continue is unavailable and carries no credential title", async () => {
@@ -1054,7 +1068,7 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
           midRunHitl: true,
         });
       }
-      await setGate(xRenderer, "accountScope", { type: "object" }, "review-run-3562");
+      await setGate(xRenderer, "accountScope", DECLARED_PICKS, "review-run-3562");
       const view = await renderPanel();
 
       await view.findByRole("checkbox", { name: "View one" });
@@ -1069,6 +1083,8 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
       expect(taskId).toBe("review-run-3562");
       expect(payload).toMatchObject({ approved: true, listIds: ["one"] });
       expect(payload).not.toHaveProperty("approvalNote");
+      // THE RESUME TEXT the run receives: the ticked id of the declared choice.
+      expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["one"] });
     });
   }
 
@@ -1298,7 +1314,7 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
       renderer: SilentListRenderer,
       midRunHitl: true,
     });
-    await setGate(SILENT_LIST_ID, "accountScope", { type: "object" }, "review-run-3562-a");
+    await setGate(SILENT_LIST_ID, "accountScope", { type: "object", properties: { listId: { type: "string" } } }, "review-run-3562-a");
     const view = await renderMovablePanel();
 
     await view.findByRole("button", { name: "Pick list one" });
@@ -1308,7 +1324,7 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
     // Task A is answered elsewhere; the stream holds no gate, then task B
     // arrives on the same renderer and field.
     await view.clearGate();
-    await view.moveTo(SILENT_LIST_ID, "accountScope", { type: "object" }, "review-run-3562-b");
+    await view.moveTo(SILENT_LIST_ID, "accountScope", { type: "object", properties: { listId: { type: "string" } } }, "review-run-3562-b");
     await view.findByRole("button", { name: "Pick list one" });
     await waitFor(() => expect(productContinue()).not.toBeNull());
     fireEvent.click(productContinue()!);
@@ -1316,6 +1332,7 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
     const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [string, Record<string, unknown>];
     expect(taskId).toBe("review-run-3562-b");
     expect(payload).not.toHaveProperty("listId");
+    expect(payload).not.toHaveProperty("userResponse");
   });
 });
 
