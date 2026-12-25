@@ -112,7 +112,7 @@ const TYPES: Record<string, { identityKey?: (data: Record<string, unknown>) => s
 };
 
 type FixtureRow = { id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
-type FixtureRun = { id: string; orgId: string; parentRunId: string | null };
+type FixtureRun = { id: string; orgId: string; parentRunId: string | null; startedByRunId?: string | null; inputParams?: unknown };
 
 const RUNS: Record<string, FixtureRun> = {
   [RUN.id]: { id: RUN.id, orgId: ORG, parentRunId: PARENT_RUN },
@@ -594,5 +594,69 @@ describe("the request is read once as plain data — the run's identity never ri
         }),
       });
     }
+  });
+});
+
+describe("a run that another run started reads the records of its starter that its inputs name (cinatra#6834)", () => {
+  const STARTER = "run-fixture-starter";
+  const STARTERS_PARENT = "run-fixture-starters-parent";
+  const STARTERS_STARTER = "run-fixture-starters-starter";
+  const SIBLING = "run-fixture-sibling";
+  const FOREIGN_STARTER = "run-fixture-foreign-starter";
+  const row = (id: string, runId: string, orgId = ORG): FixtureRow => ({ id, type: RECORD, data: { key: id }, runId, orgId });
+  const rows = [
+    row("obj-task", STARTER), row("obj-task-2", STARTER), row("obj-of-starters-parent", STARTERS_PARENT),
+    row("obj-of-starters-starter", STARTERS_STARTER), row("obj-of-sibling", SIBLING), row("obj-of-foreign-run", FOREIGN_STARTER),
+    row("obj-of-other-org", STARTER, OTHER_ORG),
+  ];
+  const run = (id: string, over: object = {}) => ({ id, orgId: ORG, parentRunId: null, ...over });
+  const started = (inputParams: unknown, startedByRunId: string | null = STARTER) =>
+    harness({
+      rows,
+      runs: Object.fromEntries([
+        run(RUN.id, { startedByRunId, inputParams }),
+        run(STARTER, { parentRunId: STARTERS_PARENT, startedByRunId: STARTERS_STARTER }),
+        run(STARTERS_PARENT), run(STARTERS_STARTER), run(SIBLING, { startedByRunId: STARTER }),
+        run(FOREIGN_STARTER, { orgId: OTHER_ORG }),
+      ].map((entry) => [entry.id, entry])),
+    });
+  const everyId = { ids: rows.map((entry) => entry.id) };
+
+  // Fails when the starter is not admitted at all, or when only the top level of the inputs is read.
+  it.each([
+    ["at the top", { task: "obj-task" }],
+    ["inside a list of the inputs", { work: { tasks: [{ id: "obj-other" }, { id: "obj-task" }] } }],
+  ])("reads the record its inputs name %s", async (_where, inputs) => {
+    const h = started(inputs);
+    await expect(h.port.read({ objectId: "obj-task" })).resolves.toEqual({ objectId: "obj-task", type: RECORD, data: { key: "obj-task" } });
+    expect(h.audit.mock.calls.map(([event]) => event.decision)).toEqual(["allowed"]);
+  });
+
+  // Fails when the starter's records are admitted without asking the inputs, or by a part of a text or a key.
+  it.each([
+    ["name another record", { task: "obj-task-2" }],
+    ["only contain its id in a longer text", { note: "see obj-task" }],
+    ["only carry its id as a key", { "obj-task": true }],
+    ["are empty", {}],
+    ["are missing", null],
+  ])("refuses a record of the starter when the inputs %s", async (_how, inputs) => {
+    const h = started(inputs);
+    await expect(h.port.read({ objectId: "obj-task" })).rejects.toThrow(
+      "extension_tool: objects.read: obj-task is not an object of this run or of a run it descends from",
+    );
+    expect(h.audit.mock.calls[0]![0]).toMatchObject({ decision: "denied", metadata: { reason: "not-in-lineage" } });
+  });
+
+  // Fails when a name in the inputs is enough by itself, or when the walk goes on past the direct starter.
+  it.each(["obj-of-starters-parent", "obj-of-starters-starter", "obj-of-sibling", "obj-of-foreign-run", "obj-of-other-org"])(
+    "refuses %s, a record of a third run or of another organisation, though the inputs name it",
+    async (objectId) => {
+      await expect(started(everyId).port.read({ objectId })).rejects.toThrow("is not an object of this run");
+    },
+  );
+
+  it("refuses the named record when no run or a run of another organisation started this one", async () => {
+    await expect(started(everyId, null).port.read({ objectId: "obj-task" })).rejects.toThrow("is not an object of this run");
+    await expect(started(everyId, FOREIGN_STARTER).port.read({ objectId: "obj-of-foreign-run" })).rejects.toThrow("is not an object of this run");
   });
 });

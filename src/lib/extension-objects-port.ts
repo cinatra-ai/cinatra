@@ -11,6 +11,8 @@ import "server-only";
 //     version and its own manifest block — and it must be of the agent kind.
 //   * THE READ admits by PROVENANCE: one object of the run's organisation whose
 //     run is the bound run or an ancestor of it through the parent-run link.
+//     A run that another run started (cinatra#6834) also reads the records of
+//     its starter that its own inputs name by id, and no other record of it.
 //   * THE SAVE admits by DECLARATION: the same dependency admission the artifact
 //     reads use, a type this process holds, and an identity the type's own key
 //     gives the record. It then goes through the host's own objects save, the
@@ -67,6 +69,9 @@ export type ExtensionObjectsPortRow = {
 export type ExtensionObjectsPortRun = {
   orgId?: string | null;
   parentRunId?: string | null;
+  /** The run whose tool call started this one, never its parent. */
+  startedByRunId?: string | null;
+  inputParams?: unknown;
 };
 
 /** What the port reads of one registered type. */
@@ -126,6 +131,13 @@ export type ExtensionObjectsPortInput = {
    */
   saveActor?: PrimitiveActorContext;
 };
+
+/** Is `id` one whole text value of the inputs, at any depth? A key, or a part of a text, names nothing. */
+function namesId(value: unknown, id: string): boolean {
+  if (typeof value === "string") return value === id;
+  if (typeof value !== "object" || value === null) return false;
+  return Object.values(value).some((entry) => namesId(entry, id));
+}
 
 async function defaultReadObject(
   id: string,
@@ -393,6 +405,19 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     return false;
   }
 
+  /**
+   * Is `row` a record of the run that started the bound run, which the bound run's
+   * inputs name (cinatra#6834)? Only the direct starter counts: not its own starter,
+   * not its parents, and no other run it started.
+   */
+  async function namedByStarter(row: ExtensionObjectsPortRow): Promise<boolean> {
+    if (!row.runId) return false;
+    const bound = await readRun(run.id);
+    if (!bound || bound.orgId !== run.orgId || bound.startedByRunId !== row.runId) return false;
+    if (!namesId(bound.inputParams, row.id)) return false;
+    return (await readRun(row.runId))?.orgId === run.orgId;
+  }
+
   async function read(request: Record<string, unknown>): Promise<unknown> {
     let objectId = "";
     let actor: ActorContext;
@@ -416,8 +441,9 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     }
 
     const row = await readObject(objectId, { orgId: run.orgId }, actor);
-    if (!row || row.orgId !== run.orgId || !(await inLineage(row.runId))) {
-      // ONE sentence for a missing object, an object outside the lineage and an
+    if (!row || row.orgId !== run.orgId || !((await inLineage(row.runId)) || (await namedByStarter(row)))) {
+      // ONE sentence for a missing object, an object outside the lineage (also one of
+      // the starter that the inputs do not name) and an
       // object of another organisation: no answer says whether it exists.
       await auditRow("objects_read", "denied", objectId, { reason: "not-in-lineage" });
       throw new ExtensionToolRefusal(
