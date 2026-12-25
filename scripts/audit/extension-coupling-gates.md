@@ -2646,7 +2646,7 @@ defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
 Each finding names the pinned package(s) whose words it carries
-(`gmail-sender (@cinatra-ai/gmail-connector)`), so the ledger keeps such a
+(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
 pack in the universe after it leaves the locks and the row stays until the
 kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
 gate's ledger, each naming the issue that removes it; the ledger's `rules`
@@ -2661,7 +2661,7 @@ retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`, `send-confirmation`) is not seen.
+words match no pack (`final-list-review`) is not seen.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity
