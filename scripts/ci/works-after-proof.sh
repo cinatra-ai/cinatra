@@ -25,7 +25,7 @@ set -euo pipefail
 #              redis 7→8 path (scripts/upgrade/redis-upgrade-major.sh) against
 #              a data-bearing prior-version AOF volume — positive + failure
 #              injection (rollback lands on the intact source volume with the
-#              source ledger entry) + fail-closed downgrade/valkey negatives.
+#              source ledger entry) + fail-closed downgrade/unlisted-hop negatives.
 #   upgrade-mariadb  UPGRADE-FROM fixture (cinatra#1421/#1422): the guarded
 #              MariaDB in-place path (scripts/upgrade/mariadb-upgrade-major.sh,
 #              explicit mariadb-upgrade on a CANDIDATE volume) — positive +

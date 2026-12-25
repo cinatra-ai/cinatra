@@ -44,48 +44,29 @@ platform secrets in the platform DB).
 | `cinatra-twenty-db` | `twenty-db` (twenty) | `postgres:16` | canonical-data | logical dump→fresh-volume→restore |
 | `cinatra-twenty-server` | `twenty-server` + `twenty-worker` (twenty) | `twentycrm/twenty:v2.7.3` | object-store (.local-storage uploads) | app-managed boot migration |
 | `cinatra-twenty-redis` | `twenty-redis` (twenty) | `redis:7` | cache | discard-recreate |
-| `cinatra-plane-pgdata` | `plane-db` (plane) | `postgres:15.7-alpine` | canonical-data | logical dump→fresh-volume→restore |
-| `cinatra-plane-redisdata` | `plane-redis` (plane) | `valkey/valkey:7.2.11-alpine` | cache | discard-recreate |
-| `cinatra-plane-rabbitmq` | `plane-mq` (plane) | `rabbitmq:3.13.6-management-alpine` | queue (drainable) | discard-recreate |
-| `cinatra-plane-uploads` | `plane-minio` (plane) | `minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493…` | object-store | in-place roll-forward |
 
 Bind mounts (source checkouts, generated configs, the cinatra WP plugin dir) carry no
-engine state and are out of scope. `nango-server` and the Plane app services own **no
-volume** but run implicit DB migrations at boot, so they are tracked as
-`coupledAppImages` (of `nango-db` and `plane-db` respectively) and pin-drift-checked.
+engine state and are out of scope. `nango-server` owns **no volume** but
+runs implicit DB migrations at boot, so it is tracked under `coupledAppImages` (of
+`nango-db`) and pin-drift-checked. The demo services a connector declares
+(`cinatra.devServices`) live in that connector's repository and are not listed here.
 The gate additionally enforces a **repo-level net**: any compose service whose image
-repo is tracked by any matrix pin must carry a matrix pin string exactly — so a single
-Plane consumer, `twenty-worker`, or `nango-server` cannot drift off while its siblings
+repo is tracked by any matrix pin must carry a matrix pin string exactly — so
+`twenty-worker` or `nango-server` cannot drift off while its siblings
 stay pinned.
 
 ## Bundled apps run their OWN schema migrations
 
-Plane, Twenty, WordPress and Drupal each run their own schema migrations at boot, **on
+Twenty, WordPress and Drupal each run their own schema migrations at boot, **on
 top of** their engine data dir. The platform's drizzle migration ledger
 (`packages/migrations`) covers **only** the platform DB (`cinatra-postgres`); Nango
 likewise migrates its own DB at boot. The matrix records this per service as
 `appManagedSchema: true` — an engine upgrade for those families is only half the story,
 and app-image majors must arrive as reviewable pin diffs too.
 
-## The two floating tags are frozen (this slice)
-
-| Before (floating) | After (immutable, digest-bound) |
-| --- | --- |
-| `minio/minio:latest` | `minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493…` (the `latest` digest at pin time) |
-| `makeplane/plane-{backend,live,frontend,space,admin,proxy}:stable` | `…:v1.3.1@sha256:…` per image (≡ the CE 1.3.1 the #315/#320 smoke ran), via the `${PLANE_TAG:-…}` default |
-
-Plane app images run implicit DB migrations at boot, so a floating `stable` could
-silently cross a schema-migrating major on a plain `docker pull`. Existing
-`latest`/`stable` volumes have an **unknown last-writer version** — recorded in the
-matrix as an explicitly fail-closed `unknown-latest` source for MinIO until the
-deployed-version ledger (cinatra-cli#128) classifies the running release at preflight.
-From this slice on, a major arrives only as a reviewable pin diff — never absorbed by a
-pull. The `${PLANE_TAG}`/`${TWENTY_TAG}` override knobs remain for explicit,
-operator-chosen overrides.
-
 ## Per-family skipped-major rules (summary — the matrix is normative)
 
-- **Postgres (×4: platform 18, nango 17, twenty 16, plane 15.7):** logical
+- **Postgres (×3: platform 18, nango 17, twenty 16):** logical
   dump→fresh-volume→restore crosses any span in one hop (`skippedMajor: allowed`).
   Mount layout is dictated by the **target** major: `≤17` mounts at
   `/var/lib/postgresql/data`, `≥18` at the parent `/var/lib/postgresql`
@@ -97,14 +78,9 @@ operator-chosen overrides.
 - **Neo4j (2026.05 CalVer):** one-way in-place store-format upgrade on first start;
   an old binary cannot open a new-format store, so take a `neo4j-admin database dump`
   before rolling the pin (rollback = the dump). Downgrade unsupported.
-- **redis 8 / redis 7 / valkey 7.2.11:** forward RDB is readable; **downgrade is
+- **redis 8 / redis 7:** forward RDB is readable; **downgrade is
   unsafe** (Redis 8 writes RDB v14 that Redis 7 refuses — crash-loop). State is
   regenerable cache/queue, so discard-recreate is the fail-safe path.
-- **rabbitmq 3.13.6:** the 3.x→4.x hop is **feature-flag-gated** — all stable 3.13
-  flags must be enabled before 4.0, which refuses to boot otherwise; unsupported until
-  that hop is proven. Queue state is drainable (discard-recreate fallback).
-- **minio:** in-place roll-forward on the pinned server line; unknown `latest` sources
-  are fail-closed until classified.
 - **verdaccio 6:** dev package cache; discard-recreate (re-publish repopulates).
 - **graphiti:** derived; repin + rebuild, paired with the neo4j pin. Since cinatra#2591 the
   "pin" is a pair of BUILD ARGS, not a registry digest: Zep publishes the same upstream source
