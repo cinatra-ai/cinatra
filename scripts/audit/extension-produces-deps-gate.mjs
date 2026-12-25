@@ -1041,6 +1041,8 @@ async function main() {
 
   const baseline = existsSync(BASELINE_FILE) ? JSON.parse(readFileSync(BASELINE_FILE, "utf8")) : {};
   let baselineAbsentOnBase = false;
+  // The tool-owner class is compared with the same commit as the other classes.
+  let toolGuardEnv = process.env;
 
   // Base-ref ratchet: block the regenerate-to-pass bypass (add an undeclared
   // produces edge + `--write-baseline` in the same PR). Mirrors the sibling
@@ -1068,12 +1070,14 @@ async function main() {
       );
       process.exit(1);
     }
-    // A base branch without the file is the gate's own bootstrap. Else the floor
-    // is compared with the merge base when the base moved and the change left
-    // the baseline as it was, as the tool-owner class below is.
+    // The commit is chosen first: the merge base when the base moved and the
+    // change left the baseline as it was. Only the copy at the chosen commit is
+    // judged. A base branch without the file stays the gate's own bootstrap.
+    const chosen = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
     const tip = readBaseFloor(REPO_ROOT, baseRef, BASELINE_REL, "object");
-    const ref = tip.value === undefined ? baseRef : floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const ref = tip.absent ? baseRef : chosen;
     const base = ref === baseRef ? tip : readBaseFloor(REPO_ROOT, ref, BASELINE_REL, "object");
+    toolGuardEnv = { ...process.env, EXTENSION_PRODUCES_DEPS_BASE: ref };
     if (base.problem !== undefined) {
       console.error(`[extension-produces-deps] FAIL — ${base.problem}. Failing closed.`);
       process.exit(1);
@@ -1122,6 +1126,7 @@ async function main() {
       parse: (text) => JSON.parse(text),
       grown: toolClassGrowth,
       repoRoot: REPO_ROOT,
+      env: toolGuardEnv,
     });
     toolGuardOk = reportFloorGuard(guard);
     if (guard.baseFloor !== undefined) {

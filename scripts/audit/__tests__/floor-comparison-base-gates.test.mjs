@@ -158,7 +158,7 @@ describe.each(GATES)("$name, run as a script", (gate) => {
     if (main !== point) {
       const change = fixtureGit(root, ["rev-parse", "HEAD"]).trim();
       fixtureGit(root, ["checkout", "-q", "--detach", "HEAD~1"]);
-      writeFileSync(join(root, gate.floorPath), JSON.stringify(main));
+      writeFileSync(join(root, gate.floorPath), typeof main === "string" ? main : JSON.stringify(main));
       fixtureGit(root, ["commit", "-q", "-am", "main moves on"]);
       fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
       fixtureGit(root, ["checkout", "-q", "--detach", change]);
@@ -194,8 +194,9 @@ describe.each(GATES)("$name, run as a script", (gate) => {
     expect(r.out).toMatch(/BASELINE GREW/i);
   });
 
-  it("fails a floor the change itself raises while the base moved", () => {
-    const r = run(repoOf({ point: gate.none, head: gate.one, main: { note: "main moves on", ...gate.none } }));
+  it("compares a floor the change edits with the lowered base, not with the merge base", () => {
+    // The merge base lists the occurrence as well, so only the base's own copy shows the growth.
+    const r = run(repoOf({ point: gate.one, head: { note: "an edited floor", ...gate.one }, main: gate.none }));
     expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/BASELINE GREW/i);
   });
@@ -206,15 +207,26 @@ describe.each(GATES)("$name, run as a script", (gate) => {
     expect(r.out).toMatch(/not resolve|cannot be read|flag-like/);
   });
 
-  it.each([
+  describe.each([
     ["zero bytes", ""],
     ["null", "null"],
     ["an array", "[]"],
     ["not JSON", "not json"],
-  ])("fails closed on a base floor of %s", (_name, content) => {
-    const r = run(repoOf({ point: content, head: gate.one }));
-    expect([1, 2], r.out).toContain(r.status);
-    expect(r.out).toMatch(/the floor \S+ on the base "origin\/main" is/);
+  ])("a base floor of %s", (_name, content) => {
+    const failsClosed = (r) => {
+      expect([1, 2], r.out).toContain(r.status);
+      expect(r.out).toMatch(/the floor \S+ on the base "origin\/main" is/);
+    };
+
+    it("fails closed when it is the copy compared", () => {
+      failsClosed(run(repoOf({ point: content, head: gate.one })));
+      failsClosed(run(repoOf({ point: gate.one, head: { note: "an edited floor", ...gate.one }, main: content })));
+    });
+
+    it("is not read when the untouched floor is compared with the merge base", () => {
+      const r = run(repoOf({ point: gate.one, main: content }));
+      expect(r.status, r.out).toBe(0);
+    });
   });
 });
 
