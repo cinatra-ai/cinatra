@@ -253,11 +253,6 @@
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connection-identity-seam.ts::reads the hand catalog",
-      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
-    },
-    {
-      "rule": "hand-catalog-reader-in-core",
       "key": "src/lib/connection-use-gate.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
@@ -823,11 +818,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::apify, apollo, drupal, gemini, github, gmail, linkedin, openai, tailscale, wordpress, youtube (object keys)",
-      "reason": "standing debt: the hand list of the connector catalog; cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/google-oauth-connection/src/index.ts::gmail, youtube (union type)",
       "reason": "standing debt: the Google connection logic in core; cinatra#4526 removes it."
     },
@@ -1188,17 +1178,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::a2a-server-connector (@cinatra-ai/a2a-server-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::anthropic-connector (@cinatra-ai/anthropic-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::anthropic-connector (@cinatra-ai/anthropic-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1208,17 +1188,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::apify-connector (@cinatra-ai/apify-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::apollo-connector (@cinatra-ai/apollo-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1233,17 +1203,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::gemini-connector (@cinatra-ai/gemini-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::gemini-connector (@cinatra-ai/gemini-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1253,17 +1213,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::github-connector (@cinatra-ai/github-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::gmail-connector (@cinatra-ai/gmail-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::gmail-connector (@cinatra-ai/gmail-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1283,27 +1233,12 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::google-calendar-connector (@cinatra-ai/google-calendar-connector) (occurrence 3)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::google-oauth-connector (@cinatra-ai/google-oauth-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::linkedin-connector (@cinatra-ai/linkedin-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::linkedin-connector (@cinatra-ai/linkedin-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1328,27 +1263,12 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::openai-connector (@cinatra-ai/openai-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::plane-connector (@cinatra-ai/plane-connector)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
       "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::tailscale-connector (@cinatra-ai/tailscale-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::tailscale-connector (@cinatra-ai/tailscale-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::tailscale-connector (@cinatra-ai/tailscale-connector) (occurrence 3)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1368,17 +1288,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::youtube-connector (@cinatra-ai/youtube-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::youtube-connector (@cinatra-ai/youtube-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
