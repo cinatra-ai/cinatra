@@ -1061,10 +1061,19 @@ const API_RETRY_WAIT_MAX_MS = 60_000;
  */
 let apiRetryLeftMs = 180_000;
 
-/** A refusal for the rate of requests: 429, or a 403 that names a limit. */
+/** A refusal for the rate of requests that the status and the headers show. */
 function isRateLimit(res) {
   if (res.status === 429) return true;
   return res.status === 403 && (Boolean(res.headers?.get("retry-after")) || res.headers?.get("x-ratelimit-remaining") === "0");
+}
+
+/**
+ * A secondary rate limit can be a 403 that names it in the message only. A body
+ * that cannot be read, or is no JSON, names nothing.
+ */
+async function namesRateLimit(res) {
+  const body = await res.json().catch(() => null);
+  return /rate limit/i.test(String(body?.message));
 }
 
 /** One attempt: { body }, or { failure, retry, askedMs } with `retry` false for an answer that stands. */
@@ -1080,6 +1089,10 @@ async function apiAttempt(token, urlPath) {
       signal: AbortSignal.timeout(API_ATTEMPT_TIMEOUT_MS),
     });
     if (res.ok) return { body: await res.json() };
+    if (res.status === 403 && !isRateLimit(res)) {
+      // GitHub asks for a wait of at least one minute when no header names one.
+      return { failure: `${res.status} ${res.statusText}`, retry: await namesRateLimit(res), askedMs: 60_000 };
+    }
     const askedMs = Number(res.headers?.get("retry-after")) * 1000;
     return { failure: `${res.status} ${res.statusText}`, retry: res.status >= 500 || isRateLimit(res), askedMs: askedMs > 0 ? askedMs : 0 };
   } catch (err) {

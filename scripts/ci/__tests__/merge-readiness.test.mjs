@@ -1361,7 +1361,10 @@ globalThis.fetch = async (url) => {
     failing.times -= 1;
     if (failing.network) throw new TypeError("fetch failed");
     if (failing.notJson) return { ...reply(200), json: async () => JSON.parse("<html>") };
-    return { ok: false, status: failing.status, statusText: failing.statusText, headers: new Headers(failing.headers), json: async () => ({}) };
+    return { ok: false, status: failing.status, statusText: failing.statusText, headers: new Headers(failing.headers), json: async () => {
+      if (failing.brokenBody) throw new TypeError("terminated");
+      return failing.htmlBody ? JSON.parse("<html>") : { message: failing.message };
+    } };
   }
   if (pathname.endsWith("/check-runs")) {
     if (searchParams.get("page") === "1") poll += 1;
@@ -1681,6 +1684,7 @@ esac
   };
   const UNAVAILABLE = { status: 503, statusText: "Service Unavailable" };
   const FORBIDDEN = { status: 403, statusText: "Forbidden" };
+  const SECONDARY_LIMIT = { ...FORBIDDEN, message: "You have exceeded a secondary rate limit" };
 
   it("asks again after a network error, a 5xx, a 429 and a 403 that names a rate limit", () => {
     for (const [name, failure, wait] of [
@@ -1695,6 +1699,19 @@ esac
       expect(stdout, name).toContain("merge-readiness: PASS");
       expect([status, sleeps, reads], name).toEqual([0, [wait], 2]);
     }
+  });
+
+  it("asks again a minute later after a 403 that names a rate limit in its message only", () => {
+    const { status, stdout, sleeps, reads } = failingRead(SECONDARY_LIMIT);
+    expect(stdout, "the message-only limit ended the run").toContain("merge-readiness: PASS");
+    expect([status, sleeps, reads]).toEqual([0, [60_000], 2]);
+  });
+
+  it("fails after the third 403 that names a rate limit in its message only", () => {
+    const { status, stdout, stderr, sleeps, reads } = failingRead({ ...SECONDARY_LIMIT, times: 99 });
+    expect(stderr).toContain("-> 403 Forbidden (after 3 attempts)");
+    expect(stdout).toBe("");
+    expect([status, sleeps, reads]).toEqual([1, [60_000, 60_000], 3]);
   });
 
   it("asks again for the pull request's own reads as well", () => {
@@ -1726,6 +1743,9 @@ esac
   it("fails at once on every other status and on an answer that is not JSON", () => {
     for (const [failure, text] of [
       [FORBIDDEN, "403 Forbidden"],
+      [{ ...FORBIDDEN, message: "Resource not accessible by integration" }, "403 Forbidden"],
+      [{ ...FORBIDDEN, htmlBody: true }, "403 Forbidden"],
+      [{ ...FORBIDDEN, brokenBody: true }, "403 Forbidden"],
       [{ ...FORBIDDEN, headers: { "x-ratelimit-remaining": "12" } }, "403 Forbidden"],
       [{ status: 404, statusText: "Not Found", headers: { "retry-after": "5" } }, "404 Not Found"],
       [{ notJson: true }, "the answer is not JSON"],
