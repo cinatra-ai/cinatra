@@ -79,7 +79,7 @@ describe("cinatra#4517 — the shared tile keeps what each place drew", () => {
     const [card, step] = Array.from(container.children) as HTMLElement[];
     expect(card.tagName).toBe("DIV");
     expect(card.className).toBe(
-      "flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy",
+      "flex h-10 w-10 items-center justify-center rounded-[var(--connector-logo-radius,var(--radius-xl))] border border-line bg-logo-tile text-brand-navy",
     );
     expect(card.getAttribute("aria-hidden")).toBeNull();
     expect(step.tagName).toBe("SPAN");

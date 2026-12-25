@@ -763,7 +763,7 @@ describe("ConnectorsClient design-system contract", () => {
     // over its bottom gutter draws nothing and the gutter is only empty
     // space. The list has no fade and no bottom gutter.
     const listClass = () => {
-      const m = SRC.match(/data-conformance-id="connector-grid"[\s\S]*?className=\{cn\(([\s\S]*?)\)\}/);
+      const m = SRC.match(/data-conformance-id="connector-grid"\s*className="([^"]*)"/);
       expect(m).not.toBeNull();
       return m![1];
     };
@@ -808,5 +808,118 @@ describe("ConnectorsClient design-system contract", () => {
         /<ConnectorLogoTile[^>]*\blogo=\{connector\.logo\}[^>]*>\s*\{iconForSlug\(connector\.slug\)\}\s*<\/ConnectorLogoTile>/,
       );
     });
+  });
+});
+
+// The connector card draws the Card primitive of the default theme (the
+// connectors drawing, section I, and the components drawing, Card): the 24px
+// card radius, a 1px ring at foreground 5% in place of a border, the
+// shadow-sm, a name at 18px / 500 with -0.012em tracking, a 14px logo tile
+// corner, a 14px grid gap and auto-fill columns of at least 300px. On hover
+// the ground stays and the shadow deepens to shadow-md. Each value that the
+// retro pack draws differently is a variable whose fallback is the default
+// value; the ONE retro pack rule sets the retro value, so retro does not
+// change.
+describe("the connector card draws the Card primitive", () => {
+  const RETRO = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "retro.css"), "utf8");
+  const TOKENS = readFileSync(join(__dirname, "..", "..", "..", "design", "src", "tokens.css"), "utf8");
+  const PACK = RETRO.match(/\n  \[data-theme="retro"\] \{([^}]*)\}/)?.[1] ?? "";
+  const card = (SRC.match(/data-testid="connector-card"[\s\S]*?className="([^"]+)"/)?.[1] ?? "").split(/\s+/);
+  const grid = (SRC.match(/data-conformance-id="connector-grid"\s*className="([^"]+)"/)?.[1] ?? "").split(/\s+/);
+  const name = (SRC.match(/<h3 data-slot="connector-card-name" className="([^"]+)"/)?.[1] ?? "").split(/\s+/);
+  // The paired tile is drawn in this file; the single tile is the card size of
+  // the shared ConnectorLogoTile (cinatra#4517).
+  const tile = [
+    ...[...SRC.matchAll(/className="([^"]*bg-logo-tile[^"]*)"/g)].map((m) => m[1]),
+    ...[...TILE_SRC.matchAll(/\bcard: "([^"]*bg-logo-tile[^"]*)"/g)].map((m) => m[1]),
+  ].map((c) => c.split(/\s+/));
+
+  it("takes the card radius token (--r-card) of the pack, and retro keeps 16px", () => {
+    // The card reads rounded-card, the --r-card token of the pack. The
+    // default-pack value (24px, the stock Card) comes with the token change
+    // of its own PR; this card does not depend on the value.
+    expect(card).toContain("rounded-card");
+    expect(card.some((c) => /^rounded-(?!card$)/.test(c))).toBe(false);
+    const retro = TOKENS.match(/:root\[data-theme="retro"\]:not\(\[data-mode="dark"\]\),[\s\S]*?--r-card: ([^;]+);/)?.[1];
+    expect(retro).toBe("1rem");
+  });
+
+  it("draws a ring in place of the border; retro keeps the 1px border and no ring", () => {
+    expect(card).toEqual(expect.arrayContaining([
+      "border-[length:var(--connector-card-border-width,0px)]",
+      "border-line",
+      "ring-[length:var(--connector-card-ring-width,1px)]",
+      "ring-foreground/5",
+      "shadow-sm",
+      "bg-surface",
+    ]));
+    expect(card).not.toContain("border");
+    expect(PACK).toContain("--connector-card-border-width: 1px;");
+    expect(PACK).toContain("--connector-card-ring-width: 0px;");
+  });
+
+  it("keeps the ground on hover and deepens the shadow; retro keeps its hover", () => {
+    const hover = card.filter((c) => c.startsWith("hover:"));
+    expect(hover).toEqual([
+      "hover:border-foreground/30",
+      "hover:bg-[var(--connector-card-hover-ground,var(--color-surface))]",
+      "hover:shadow-[var(--connector-card-hover-shadow,var(--shadow-md))]",
+    ]);
+    expect(PACK).toContain("--connector-card-hover-ground: var(--color-surface-muted);");
+    expect(PACK).toContain("--connector-card-hover-shadow: var(--shadow-sm);");
+  });
+
+  it("keeps the 16px card padding of 6742 (no 20px)", () => {
+    expect(card).toContain("p-[var(--connector-card-padding,calc(var(--spacing)*4))]");
+    expect(card).not.toContain("p-5");
+  });
+
+  it("draws the name at 18px / 500 with -0.012em tracking; retro keeps 16px / 600", () => {
+    expect(name).toEqual([
+      "[font-size:var(--connector-name-size,var(--text-lg))]",
+      "[line-height:var(--connector-name-leading,1.5)]",
+      "[letter-spacing:var(--connector-name-tracking,-0.012em)]",
+      "[font-weight:var(--connector-name-weight,var(--font-weight-medium))]",
+      "text-foreground",
+    ]);
+    expect(PACK).toContain("--connector-name-size: var(--text-base);");
+    expect(PACK).toContain("--connector-name-leading: var(--text-base--line-height);");
+    expect(PACK).toContain("--connector-name-tracking: normal;");
+    expect(PACK).toContain("--connector-name-weight: var(--font-weight-semibold);");
+  });
+
+  it("gives every logo tile the 14px corner; retro keeps the control radius", () => {
+    expect(tile.length).toBe(2);
+    for (const t of tile) {
+      expect(t).toContain("rounded-[var(--connector-logo-radius,var(--radius-xl))]");
+      expect(t).not.toContain("rounded-control");
+    }
+    expect(PACK).toContain("--connector-logo-radius: var(--r-control);");
+  });
+
+  it("lays the grid out as auto-fill columns of at least 300px with a 14px gap; retro keeps 1-5 columns and 16px", () => {
+    expect(grid).toEqual([
+      "grid",
+      "gap-[var(--connector-grid-gap,calc(var(--spacing)*3.5))]",
+      "pt-4",
+      "grid-cols-[var(--connector-grid-cols,repeat(auto-fill,minmax(min(300px,100%),1fr)))]",
+      "md:grid-cols-[var(--connector-grid-cols-md,repeat(auto-fill,minmax(min(300px,100%),1fr)))]",
+      "lg:grid-cols-[var(--connector-grid-cols-lg,repeat(auto-fill,minmax(min(300px,100%),1fr)))]",
+      "xl:grid-cols-[var(--connector-grid-cols-xl,repeat(auto-fill,minmax(min(300px,100%),1fr)))]",
+      "2xl:grid-cols-[var(--connector-grid-cols-2xl,repeat(auto-fill,minmax(min(300px,100%),1fr)))]",
+    ]);
+    // The list does not clip, so the ring and the shadow show at every edge.
+    expect(grid).not.toContain("overflow-auto");
+    expect(PACK).toContain("--connector-grid-gap: calc(var(--spacing) * 4);");
+    expect(PACK).toContain("--connector-grid-cols: repeat(1, minmax(0, 1fr));");
+    expect(PACK).toContain("--connector-grid-cols-md: repeat(2, minmax(0, 1fr));");
+    expect(PACK).toContain("--connector-grid-cols-lg: repeat(3, minmax(0, 1fr));");
+    expect(PACK).toContain("--connector-grid-cols-xl: repeat(4, minmax(0, 1fr));");
+    expect(PACK).toContain("--connector-grid-cols-2xl: repeat(5, minmax(0, 1fr));");
+  });
+
+  it("keeps the count of a connected badge visible (2 connections)", () => {
+    expect(SRC).toMatch(/<ConnectorBadge\s+connected=\{connector\.connected\}\s+label=\{connector\.connectedLabel\}\s*\/>/);
+    expect(BADGE_SRC).toMatch(/\{label \? <span aria-hidden="true">\{label\}<\/span> : null\}/);
   });
 });

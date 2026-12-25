@@ -22,8 +22,10 @@ import * as React from "react";
 // The two sizes the surfaces draw today, each a complete class list so the
 // Tailwind scanner reads every utility literally.
 const TILE_CLASS = {
-  // The /connectors card: 40px, the spec's tile.
-  card: "flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy",
+  // The /connectors card: 40px, the spec's tile, with the 14px corner of the
+  // default theme (the retro pack rule sets --connector-logo-radius to its
+  // control radius).
+  card: "flex h-10 w-10 items-center justify-center rounded-[var(--connector-logo-radius,var(--radius-xl))] border border-line bg-logo-tile text-brand-navy",
   // The setup provider card: 32px, beside the provider's name.
   step: "flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-logo-tile text-brand-navy",
 } as const;
