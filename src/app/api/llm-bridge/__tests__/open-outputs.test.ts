@@ -57,6 +57,8 @@ vi.mock("@cinatra-ai/agents", async () => {
 
 import { runResolvedSkillAwareDeterministicLlmTask } from "@cinatra-ai/llm";
 import { POST } from "../route";
+// The loader's suite holds these five against the pinned agents (docker/wayflow/tests/test_bridge_output_schema.py).
+import OPEN_STEPS from "../../../../../docker/wayflow/tests/fixtures/open_output_steps.json";
 
 const BRIDGE_TOKEN = "open-outputs-token-32chars-AAAAA";
 
@@ -100,37 +102,37 @@ const root = (properties: Record<string, unknown>) => ({
 });
 const FAILURE = root({ url: TEXT, error: TEXT });
 
-// The five outputs the pinned agents leave open on purpose, as the loader sends them.
-const SCRAPE = root({ items: LIST(OPEN), sourceUrls: LIST(TEXT), failures: LIST(FAILURE) });
-const SCRAPED = { items: [{ sourceUrl: "https://a.test", name: "Acme" }], sourceUrls: ["https://a.test"], failures: [] };
-const FIVE = [
+const SCRAPED = { items: [{ sourceUrl: "https://a.test", name: "Acme" }], sourceUrls: ["https://a.test"], extractionNotes: "", failures: [] };
+const ANSWERS = [
   {
     of: "list curator, proposed schema",
-    output: "outputSchema",
-    schema: root({ seedUrls: LIST(TEXT), outputSchema: OPEN, plan: TEXT }),
     filled: { seedUrls: [], outputSchema: { type: "object", properties: { name: TEXT } }, plan: "p" },
     bad: { seedUrls: [], outputSchema: "name", plan: "p" },
     says: "outputSchema is of type string, not object",
   },
   {
     of: "list curator, member rows",
-    output: "candidateMembers",
-    schema: root({ candidateMembers: LIST(OPEN), failures: LIST(FAILURE) }),
-    filled: { candidateMembers: [{ name: "Ada" }, { name: "Bo" }], failures: [] },
-    bad: { candidateMembers: [{ name: "Ada" }, {}], failures: [] },
+    filled: { candidateMembers: [{ name: "Ada" }, { name: "Bo" }], dispatchedRuns: [{ runId: "r", agent: "a", status: "done" }], failures: [] },
+    bad: { candidateMembers: [{ name: "Ada" }, {}], dispatchedRuns: [], failures: [] },
     says: "candidateMembers[1] is an entry without any field",
   },
   {
     of: "web research, enriched rows",
-    output: "enrichedRows",
-    schema: root({ enrichedRows: LIST(OPEN), failures: LIST(FAILURE) }),
-    filled: { enrichedRows: [{ company: "Acme", size: 12 }], failures: [{ url: "u", error: "e" }] },
-    bad: { enrichedRows: [{}], failures: [] },
+    filled: { enrichedRows: [{ company: "Acme", size: 12 }], extractionNotes: "", failures: [{ rowIndex: 1, error: "no_data", detail: "" }], webChecks: [] },
+    bad: { enrichedRows: [{}], extractionNotes: "", failures: [], webChecks: [] },
     says: "enrichedRows[0] is an entry without any field",
   },
-  { of: "web scrape, items", output: "items", schema: SCRAPE, filled: SCRAPED, bad: { ...SCRAPED, items: [{}] }, says: "items[0] is an entry without any field" },
-  { of: "blog pipeline, items of its web reading step", output: "items", schema: SCRAPE, filled: SCRAPED, bad: { sourceUrls: [], failures: [] }, says: "items is missing" },
+  { of: "web scrape, items", filled: SCRAPED, bad: { ...SCRAPED, items: [{}] }, says: "items[0] is an entry without any field" },
+  { of: "blog pipeline, items of its web reading step", filled: SCRAPED, bad: { ...SCRAPED, items: undefined }, says: "items is missing" },
 ];
+
+/** The five outputs the pinned agents leave open on purpose; one that is not found throws. */
+const FIVE = ANSWERS.map((answers) => {
+  const found = OPEN_STEPS.find(({ step: name }) => name === answers.of);
+  if (!found) throw new Error(`no step "${answers.of}"`);
+  return { ...answers, output: found.output, schema: found.schema as Record<string, unknown> };
+});
+const SCRAPE = FIVE[3]!.schema;
 
 describe("a step with an output whose fields it does not name", () => {
   it.each(FIVE)("returns the filled answer and asks no provider to enforce the schema: $of", async ({ schema, filled }) => {
@@ -180,7 +182,7 @@ describe("a step with an output whose fields it does not name", () => {
     const res = await step({ open_output_schema: SCRAPE }, answer);
     expect(res.status).toBe(422);
     expect(res.body.message).toBe(
-      "The step stopped: its answer is not a JSON object with the declared outputs items, sourceUrls, failures.",
+      "The step stopped: its answer is not a JSON object with the declared outputs items, sourceUrls, extractionNotes, failures.",
     );
   });
 
@@ -191,17 +193,93 @@ describe("a step with an output whose fields it does not name", () => {
     ["a nullable type", { type: ["string", "null"] }, 3, "rows[0] is of type number, not string or null"],
     ["an enum", { type: "string", enum: ["a", "b"] }, "SECRET", "rows[0] is not one of its declared values"],
     ["a branch", { anyOf: [{ type: "string" }, { type: "null" }] }, 3, "rows[0] fits none of its declared shapes"],
+    ["exactly one branch", { oneOf: [{ type: "number" }, { type: "integer" }] }, 3, "rows[0] does not fit exactly one of its declared shapes"],
+    ["a range", { type: "integer", minimum: 1 }, 0, "rows[0] does not hold the declared minimum"],
+    ["a reference", { $ref: "#/$defs/failure" }, { url: "u" }, "rows[0].error is missing"],
+    ["an inherited name", root({ constructor: TEXT }), {}, "rows[0].constructor is missing"],
+    ["the type of unnamed fields", { type: "object", additionalProperties: TEXT }, { SECRET: 1 }, "rows[0].(a field the schema does not name) is of type number, not string"],
   ])("holds %s of a declared level", async (_what, items, entry, says) => {
-    const schema = root({ rows: LIST(items), extra: OPEN });
+    const schema = { ...root({ rows: LIST(items), extra: OPEN }), $defs: { failure: FAILURE } };
     const res = await step({ open_output_schema: schema }, { rows: [entry], extra: {} });
-    expect(res).toMatchObject({ status: 422, body: { message: expect.stringContaining(says) } });
+    expect(res).toMatchObject({ status: 422, body: { message: expect.stringContaining(`output "rows": ${says}.`) } });
     expect(JSON.stringify(res.body)).not.toContain("SECRET");
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("SECRET");
   });
 
-  // red-first-pin: lets an empty list, an unnamed extra field and every fitting value pass
-  it("lets an empty list, an unnamed extra field and every fitting value pass", async () => {
+  // red-first-pin: accepts an object of a declared list of values whatever the order of its fields
+  it("accepts an object of a declared list of values whatever the order of its fields", async () => {
+    const schema = root({ one: { enum: [{ a: 1, b: 2 }] }, two: { const: { c: 1, d: [2] } }, extra: OPEN });
+    const res = await step({ open_output_schema: schema }, '{"one":{"b":2,"a":1},"two":{"d":[2],"c":1},"extra":{}}');
+    expect(res).toEqual({ status: 200, body: { one: { a: 1, b: 2 }, two: { c: 1, d: [2] }, extra: {} } });
+  });
+
+  it.each([
+    ["below a field nobody declared", { ...SCRAPED, items: [{ contacts: [{}] }] }, "items[0].(a field the schema does not name)[0]"],
+    ["deeper still", { ...SCRAPED, items: [{ a: { b: [[{ c: 1 }, {}]] } }] }, "[0][1]"],
+  ])("stops the step on a list entry without a field %s", async (_where, answer, at) => {
+    const res = await step({ open_output_schema: SCRAPE }, answer);
+    expect(res).toMatchObject({ status: 422, body: { message: expect.stringContaining(`${at} is an entry without any field.`) } });
+  });
+
+  // red-first-pin: lets an object without fields pass where it is no list entry
+  it("lets an object without fields pass where it is no list entry", async () => {
+    const answer = { ...SCRAPED, items: [{ name: "Acme", address: {} }] };
+    expect(await step({ open_output_schema: SCRAPE }, answer)).toEqual({ status: 200, body: answer });
+  });
+
+  it("hands on no field that a closed object does not declare, on any level, and keeps those of an open one", async () => {
+    const answer = {
+      ...SCRAPED,
+      note: "extra",
+      items: [{ name: "Acme", anything: { goes: true } }],
+      failures: [{ url: "u", error: "e", retry: true }],
+    };
+    expect(await step({ open_output_schema: SCRAPE }, answer)).toEqual({
+      status: 200,
+      body: { ...SCRAPED, items: answer.items, failures: [{ url: "u", error: "e" }] },
+    });
+  });
+
+  it("still stops a closed object that misses a field once the undeclared one is gone", async () => {
+    const res = await step({ open_output_schema: SCRAPE }, { ...SCRAPED, failures: [{ url: "u", err: "e" }] });
+    expect(res).toMatchObject({ status: 422, body: { message: expect.stringContaining("failures[0].error is missing") } });
+  });
+
+  it.each(["anyOf", "oneOf", "allOf", "$ref"])("removes an undeclared field behind %s and keeps the branch that holds most", async (keyword) => {
+    const both = root({ url: TEXT, error: TEXT });
+    const items = { anyOf: { anyOf: [root({ url: TEXT }), both] }, oneOf: { oneOf: [root({ id: TEXT }), both] }, allOf: { allOf: [both] }, $ref: { $ref: "#/$defs/both" } }[keyword]!;
+    const schema = { ...root({ rows: LIST(items), extra: OPEN }), $defs: { both } };
+    const res = await step({ open_output_schema: schema }, { rows: [{ url: "u", error: "e", more: 1 }], extra: {} });
+    expect(res).toEqual({ status: 200, body: { rows: [{ url: "u", error: "e" }], extra: {} } });
+  });
+
+  // They run on a model's text: each of these would hold the server for minutes.
+  // red-first-pin: judges no pattern and no format, also not where dropping it would refuse the answer
+  it("judges no pattern and no format, also not where dropping it would refuse the answer", async () => {
+    const slow = { type: "string", pattern: "^(a+)+$" };
+    const schema = root({
+      text: slow,
+      either: { oneOf: [slow, { type: "string", pattern: "^b" }] },
+      never: { not: slow },
+      link: { type: "string", format: "url" },
+      named: { type: "object", patternProperties: { "^(x+)+$": TEXT }, additionalProperties: false },
+      extra: OPEN,
+    });
+    const long = `${"a".repeat(60)}!`;
+    const answer = { text: long, either: long, never: long, link: `http://${long}`, named: { [`${"x".repeat(60)}!`]: "v" }, extra: {} };
+    expect(await step({ open_output_schema: schema }, answer)).toEqual({ status: 200, body: answer });
+  });
+
+  it("stops the step on a schema that cannot be judged", async () => {
+    const schema = root({ rows: LIST({ $ref: "#/$defs/none" }), extra: OPEN });
+    const res = await step({ open_output_schema: schema }, { rows: [{ SECRET: 1 }], extra: {} });
+    expect(res).toMatchObject({ status: 422, body: { message: "The step stopped: its declared outputs cannot be checked." } });
+  });
+
+  // red-first-pin: lets an empty list and every fitting value pass
+  it("lets an empty list and every fitting value pass", async () => {
     const schema = root({ rows: LIST(OPEN), kind: { enum: ["a"] }, note: { anyOf: [TEXT, { type: "null" }] }, any: LIST() });
-    const answer = { rows: [], kind: "a", note: null, any: [1, "x"], extra: true };
+    const answer = { rows: [], kind: "a", note: null, any: [1, "x"] };
     expect(await step({ open_output_schema: schema }, answer)).toEqual({ status: 200, body: answer });
   });
 

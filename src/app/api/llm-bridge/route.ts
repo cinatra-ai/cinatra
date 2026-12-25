@@ -2727,7 +2727,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
 
     const declaredFailure = declaredStepFailureBody(
-      text,
+      openOutputs?.said ?? text,
       body.completed_error_codes,
       body.agent_id ?? "wayflow",
     );

@@ -1009,27 +1009,50 @@ def test_every_reported_free_form_path_is_genuinely_undeclared(package_dir):
             )
 
 
+def _shape_only(schema):
+    if isinstance(schema, list):
+        return [_shape_only(entry) for entry in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: _shape_only(value)
+        for key, value in schema.items()
+        if not (key in ("title", "description") and isinstance(value, str))
+    }
+
+
 def test_the_outputs_shipped_agents_leave_open_on_purpose_are_enforced_by_no_provider():
     """An output whose own description records that it stays open ("intentionally
-    free-form") is the case of cinatra#7092. Read from the files, so no agent is
-    named here; which outputs the pins hold is stated in the host's suite
+    free-form") is the case of cinatra#7092. The pinned agents have the five of
+    fixtures/open_output_steps.json, which the bridge's own suites answer too
+    (src/app/api/llm-bridge/__tests__): an expected output that is not found, or
+    that this pass closes, fails here. No agent is named; the host's suite does
     (packages/agents/src/__tests__/lifecycle-d-w6-bridge-output-declarations.test.ts).
     """
-    recorded = []
-    for package_dir in _shipped_agent_dirs():
+    package_dirs = _shipped_agent_dirs()
+    if not package_dirs:
+        pytest.skip("agent tree not mounted — nothing to walk")
+    found = []
+    for package_dir in package_dirs:
         doc = _shipped_oas(package_dir)
         agent_loader._derive_bridge_output_schemas(doc, package_dir)
         for node in _bridge_nodes_with_outputs(doc):
             for output in node["outputs"]:
                 if "intentionally free-form" not in str(output.get("description", "")).lower():
                     continue
-                where = f"{package_dir} {node.get('id')}/{output['title']}"
-                recorded.append(where)
-                assert "output_schema" not in node["data"], where
-                prop = node["data"]["open_output_schema"]["properties"][output["title"]]
-                level = prop["items"] if prop["type"] == "array" else prop
-                assert level["type"] == "object", where
-                assert "properties" not in level, where
-                assert level.get("additionalProperties") is not False, where
-    if not recorded:
-        pytest.skip("no mounted agent leaves an output open on purpose")
+                assert "output_schema" not in node["data"], f"{package_dir} {output['title']}"
+                schema = _shape_only(node["data"]["open_output_schema"])
+                found.append((output["title"], schema["properties"][output["title"]]))
+
+    fixture = Path(__file__).parent / "fixtures" / "open_output_steps.json"
+    expected = [
+        (step["output"], step["schema"]["properties"][step["output"]])
+        for step in json.loads(fixture.read_text(encoding="utf-8"))
+    ]
+    assert len(expected) == 5
+    for _title, prop in expected:
+        level = prop["items"] if prop["type"] == "array" else prop
+        assert level["type"] == "object"
+        assert "properties" not in level
+        assert level.get("additionalProperties") is not False
+    assert sorted(found, key=repr) == sorted(expected, key=repr)

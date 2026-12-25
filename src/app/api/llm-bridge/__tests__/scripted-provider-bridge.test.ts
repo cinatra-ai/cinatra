@@ -130,6 +130,7 @@ vi.mock("@cinatra-ai/agents", async () => {
 });
 
 import { UAT_SENTINEL } from "@cinatra-ai/llm/scripted-test-provider";
+import OPEN_STEPS from "../../../../../docker/wayflow/tests/fixtures/open_output_steps.json";
 
 const BRIDGE_TOKEN = "scripted-bridge-token-32chars-AAA";
 
@@ -201,21 +202,20 @@ describe("/api/llm-bridge under the scripted test provider (cinatra#2910)", () =
     expect(String(body.title)).toContain(UAT_SENTINEL);
   });
 
-  it("answers a step with an open output with filled entries, so a scripted run goes on (cinatra#7092)", async () => {
-    const res = await POST(
-      bridgeRequest({
-        user: "collect the rows",
-        agent_id: "collector",
-        open_output_schema: {
-          type: "object",
-          required: ["rows"],
-          properties: { rows: { type: "array", items: { type: "object" } } },
-          additionalProperties: false,
-        },
-      }),
-    );
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ rows: [{ value: expect.stringContaining(UAT_SENTINEL) }] });
+  // The loader's suite holds these five against the pinned agents
+  // (docker/wayflow/tests/test_bridge_output_schema.py).
+  // red-first-pin: knows the five steps of the pinned agents with an open output
+  it("knows the five steps of the pinned agents with an open output", () => {
+    expect(OPEN_STEPS.map(({ output }) => output)).toEqual(["outputSchema", "candidateMembers", "enrichedRows", "items", "items"]);
+  });
+
+  it.each(OPEN_STEPS)("answers $step so that the bridge's own check accepts it, filled (cinatra#7092)", async ({ output, schema }) => {
+    const res = await POST(bridgeRequest({ user: "do the work", agent_id: "worker", open_output_schema: schema }));
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(Object.keys(body)).toEqual(schema.required);
+    const filled = { value: expect.stringContaining(UAT_SENTINEL) };
+    expect(body[output]).toEqual(output === "outputSchema" ? filled : [filled]);
   });
 
   it("answers a STRING-ARRAY output with five members, each opening with a Title: line", async () => {

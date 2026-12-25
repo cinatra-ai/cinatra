@@ -1,4 +1,5 @@
 import "server-only";
+import { dereference, validate, type OutputUnit, type Schema } from "@cfworker/json-schema";
 import { parseStructuredJson } from "@cinatra-ai/llm/structured-json";
 
 /**
@@ -37,69 +38,173 @@ export function systemWithOpenOutputs(system: string | undefined, schema: OpenOu
   return system ? `${system}\n\n${outputs}` : outputs;
 }
 
-const TYPE_FITS: Record<string, (value: unknown) => boolean> = {
-  object: isObject,
-  array: Array.isArray,
-  string: (value) => typeof value === "string",
-  number: (value) => typeof value === "number",
-  integer: (value) => Number.isInteger(value),
-  boolean: (value) => typeof value === "boolean",
-  null: (value) => value === null,
-};
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+/** Keywords whose value is data or a map of names, never a schema. */
+const NO_SCHEMA = new Set(["const", "default", "dependentRequired", "enum", "examples", "required", "type"]);
+/** Keywords whose value maps free names to schemas. */
+const SCHEMAS_BY_NAME = new Set(["$defs", "definitions", "dependencies", "dependentSchemas", "properties"]);
+
+/** Keywords that run a regular expression on the answer. */
+const PATTERNS = new Set(["format", "pattern", "patternProperties"]);
+
+/**
+ * A copy of the schema without the keywords of PATTERNS. The answer is a model's
+ * text, and a flow's pattern, or the library's own one for the format `url`, can
+ * hold the server for minutes on it. They are described to the model and not
+ * judged. An object with `patternProperties` counts as open: which of its fields
+ * are declared is not known here.
+ */
+function withoutPatterns(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(withoutPatterns);
+  if (!isObject(schema)) return schema;
+  const copy: Record<string, unknown> = {};
+  for (const [keyword, value] of Object.entries(schema)) {
+    if (PATTERNS.has(keyword)) continue;
+    if (NO_SCHEMA.has(keyword)) copy[keyword] = structuredClone(value);
+    else if (SCHEMAS_BY_NAME.has(keyword) && isObject(value)) {
+      copy[keyword] = Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, withoutPatterns(sub)]));
+    } else copy[keyword] = withoutPatterns(value);
+  }
+  if ("patternProperties" in schema) {
+    delete copy.additionalProperties;
+    delete copy.unevaluatedProperties;
+  }
+  // A schema that lost a pattern fits more values. Where fitting more would
+  // refuse an answer, the keyword is not judged either.
+  const lost = (keyword: string) => JSON.stringify(schema[keyword]) !== JSON.stringify(copy[keyword]);
+  if (lost("not")) delete copy.not;
+  if (lost("if")) for (const keyword of ["if", "then", "else"]) delete copy[keyword];
+  if (lost("contains")) delete copy.maxContains;
+  if (lost("oneOf")) {
+    copy.allOf = [...list(copy.allOf), { anyOf: copy.oneOf }];
+    delete copy.oneOf;
+  }
+  return copy;
+}
+
+type Lookup = Record<string, Schema | boolean>;
+
+function judge(value: unknown, schema: unknown, lookup: Lookup) {
+  return validate(value, schema as Schema, "2020-12", lookup);
+}
+
+/**
+ * `value` without the fields a CLOSED object (`additionalProperties: false`)
+ * does not declare, on every level. No provider holds the model to this schema,
+ * so an extra field is ordinary: it does not stop the step, and it does not
+ * reach the next one. Where a schema offers branches and none fits the value as
+ * it is, the branch that fits with the fewest fields removed decides.
+ */
+function declaredPart(value: unknown, declared: unknown, lookup: Lookup): unknown {
+  if (!isObject(declared)) return value;
+  let part = value;
+  if (isObject(part)) {
+    const members = isObject(declared.properties) ? declared.properties : {};
+    const kept: Record<string, unknown> = Object.create(null);
+    for (const [name, member] of Object.entries(part)) {
+      if (Object.hasOwn(members, name)) kept[name] = declaredPart(member, members[name], lookup);
+      else if (declared.additionalProperties !== false) kept[name] = declaredPart(member, declared.additionalProperties, lookup);
+    }
+    part = kept;
+  } else if (Array.isArray(part)) {
+    const positions = Array.isArray(declared.items) ? declared.items : list(declared.prefixItems);
+    const rest = Array.isArray(declared.items) ? declared.additionalItems : declared.items;
+    part = part.map((entry, index) => declaredPart(entry, index < positions.length ? positions[index] : rest, lookup));
+  }
+  if (typeof declared.$ref === "string") {
+    // The library notes the resolved address on the schema; an address it does not know is refused by `judge`.
+    part = declaredPart(part, lookup[String(declared.__absolute_ref__)], lookup);
+  }
+  for (const branch of list(declared.allOf)) part = declaredPart(part, branch, lookup);
+  for (const branches of [list(declared.anyOf), list(declared.oneOf)]) {
+    if (branches.some((branch) => judge(part, branch, lookup).valid)) continue;
+    const fitting = branches
+      .map((branch) => ({ branch, part: declaredPart(part, branch, lookup) }))
+      .filter((option) => judge(option.part, option.branch, lookup).valid)
+      .map((option) => ({ part: option.part, size: JSON.stringify(option.part).length }))
+      .sort((one, other) => other.size - one.size);
+    if (fitting[0]) part = fitting[0].part;
+  }
+  return part;
+}
+
+/** The way to the first list entry without any field, on any depth, or null. */
+function emptyEntry(value: unknown): string[] | null {
+  if (!isObject(value) && !Array.isArray(value)) return null;
+  for (const [step, member] of Object.entries(value)) {
+    if (Array.isArray(value) && isObject(member) && Object.keys(member).length === 0) return [step];
+    const below = emptyEntry(member);
+    if (below) return [step, ...below];
+  }
+  return null;
+}
 
 function typeOf(value: unknown): string {
   if (value === null) return "null";
   return Array.isArray(value) ? "array" : typeof value;
 }
 
+/** Errors that only say that a level below, or a schema beside, did not fit; the reason follows them. */
+const ONLY_LEADS_ON = new Set([
+  "$ref", "$recursiveRef", "additionalItems", "additionalProperties", "allOf", "dependentSchemas", "if", "items",
+  "prefixItems", "properties", "propertyNames", "unevaluatedItems", "unevaluatedProperties",
+]);
+
 /**
- * Where `value` first leaves its declaration, or null. It reads what an
- * enforced schema would have held: types, required members, `enum`, `const`,
- * list entries and branches. Every other keyword, `$ref` included, and a field
- * the declaration does not name are not judged. The text names declared
- * outputs and types only, never a word of the answer.
+ * What the first error says, in words of the DECLARATION only. The library's
+ * own sentences can quote the answer (a field's name), so just the declared
+ * types and the declared name of a missing field are read from them.
  */
-function misfit(value: unknown, declared: unknown, at: string): string | null {
-  if (!isObject(declared)) return null;
-
-  const types = (Array.isArray(declared.type) ? declared.type : [declared.type]).filter(
-    (type): type is string => typeof type === "string",
-  );
-  if (types.length > 0 && !types.some((type) => TYPE_FITS[type]?.(value) ?? true)) {
-    return `${at} is of type ${typeOf(value)}, not ${types.join(" or ")}`;
-  }
-  const allowed = Array.isArray(declared.enum) ? declared.enum : "const" in declared ? [declared.const] : null;
-  if (allowed && !allowed.some((entry) => JSON.stringify(entry) === JSON.stringify(value))) {
-    return `${at} is not one of its declared values`;
-  }
-  for (const branches of [declared.anyOf, declared.oneOf]) {
-    if (Array.isArray(branches) && branches.length > 0 && branches.every((branch) => misfit(value, branch, at))) {
+function reasonOf({ keyword, error }: OutputUnit, at: string, value: unknown): string {
+  const quoted = /"([^]*)"\.$/;
+  switch (keyword) {
+    case "required":
+      return `${at ? `${at}.` : ""}${quoted.exec(error)?.[1] ?? "a required field"} is missing`;
+    case "type":
+      return `${at} is of type ${typeOf(value)}, not ${quoted.exec(error.slice(error.indexOf("Expected")))?.[1]?.replaceAll('", "', " or ")}`;
+    case "enum":
+    case "const":
+      return `${at} is not one of its declared values`;
+    case "anyOf":
       return `${at} fits none of its declared shapes`;
-    }
+    case "oneOf":
+      return `${at} does not fit exactly one of its declared shapes`;
+    case "false":
+      return `${at} is not declared`;
+    default:
+      return `${at} does not hold the declared ${keyword}`;
   }
-  for (const branch of Array.isArray(declared.allOf) ? declared.allOf : []) {
-    const found = misfit(value, branch, at);
-    if (found) return found;
-  }
+}
 
-  if (isObject(value)) {
-    for (const name of Array.isArray(declared.required) ? declared.required : []) {
-      if (typeof name === "string" && !Object.hasOwn(value, name)) return `${at}.${name} is missing`;
-    }
-    for (const [name, member] of Object.entries(isObject(declared.properties) ? declared.properties : {})) {
-      const found = Object.hasOwn(value, name) ? misfit(value[name], member, `${at}.${name}`) : null;
-      if (found) return found;
-    }
+/** The place in the answer. A field's name is shown only when the schema declares that name. */
+function placeOf(steps: string[], answer: unknown, lookup: Lookup): { at: string; value: unknown } {
+  const names = new Set(
+    Object.values(lookup).flatMap((schema) => (isObject(schema) && isObject(schema.properties) ? Object.keys(schema.properties) : [])),
+  );
+  let at = "";
+  let value = answer;
+  for (const step of steps) {
+    if (Array.isArray(value)) at += `[${step}]`;
+    else at += `${at ? "." : ""}${names.has(step) ? step : "(a field the schema does not name)"}`;
+    value = (value as Record<string, unknown>)[step];
   }
-  if (Array.isArray(value)) {
-    for (const [index, entry] of value.entries()) {
-      const entryAt = `${at}[${index}]`;
-      if (isObject(entry) && Object.keys(entry).length === 0) return `${entryAt} is an entry without any field`;
-      const found = misfit(entry, Array.isArray(declared.items) ? declared.items[index] : declared.items, entryAt);
-      if (found) return found;
-    }
-  }
-  return null;
+  return { at, value };
+}
+
+/** Where the answer first leaves its declaration, as the output's name and a reason, or null. */
+function misfit(answer: unknown, schema: Schema, lookup: Lookup): { output: string; reason: string } | null {
+  const { valid, errors } = judge(answer, schema, lookup);
+  const error = valid ? undefined : (errors.find(({ keyword }) => !ONLY_LEADS_ON.has(keyword)) ?? errors[0]);
+  const steps = error
+    ? error.instanceLocation.split("/").slice(1).map((step) => decodeURI(step).replaceAll("~1", "/").replaceAll("~0", "~"))
+    : emptyEntry(answer);
+  if (!steps) return null;
+  const { at, value } = placeOf(steps, answer, lookup);
+  const reason = error ? reasonOf(error, at, value) : `${at} is an entry without any field`;
+  // A missing output has no place in the answer; the reason starts with its name.
+  const output = steps.length > 0 ? placeOf(steps.slice(0, 1), answer, lookup).at : reason.replace(/ is missing$/, "");
+  return { output, reason };
 }
 
 /** One bounded line of printable ASCII: it reaches the run's error and the logs. */
@@ -108,21 +213,38 @@ function sentence(reason: string): string {
 }
 
 /**
- * The step's answer as JSON text, and the sentence that stops the step when the
- * answer does not hold the declared outputs. The JSON may stand in a code fence
- * or between other text (`parseStructuredJson`); `text` is then the JSON alone.
+ * Reads the step's answer. The JSON may stand in a code fence or between other
+ * text (`parseStructuredJson`). `said` is that JSON as the model wrote it; in it
+ * the route looks for a failure the step reports. `text` is what goes on to the
+ * next step: the JSON without undeclared fields. `mismatch` is the sentence that
+ * stops the step when the answer does not hold the declared outputs.
  */
-export function readOpenOutputs(raw: string, schema: OpenOutputSchema): { text: string; mismatch: string | null } {
-  const answer = parseStructuredJson<unknown>(raw);
-  const outputs = isObject(schema.properties) ? schema.properties : {};
-  if (!isObject(answer)) {
-    const names = Object.keys(outputs).join(", ");
-    return { text: raw, mismatch: sentence(`its answer is not a JSON object with the declared outputs ${names}`) };
+export function readOpenOutputs(
+  raw: string,
+  schema: OpenOutputSchema,
+): { said: string; text: string; mismatch: string | null } {
+  const parsed = parseStructuredJson<unknown>(raw);
+  if (!isObject(parsed)) {
+    const names = Object.keys(isObject(schema.properties) ? schema.properties : {}).join(", ");
+    return { said: raw, text: raw, mismatch: sentence(`its answer is not a JSON object with the declared outputs ${names}`) };
   }
-  const text = JSON.stringify(answer);
-  for (const [name, declared] of Object.entries(outputs)) {
-    const found = Object.hasOwn(answer, name) ? misfit(answer[name], declared, name) : `${name} is missing`;
-    if (found) return { text, mismatch: sentence(`its answer does not fit the declared output "${name}": ${found}`) };
+  const said = JSON.stringify(parsed);
+  try {
+    const checked = withoutPatterns(schema) as Schema;
+    const lookup = dereference(checked);
+    // Objects without a prototype: the library asks `name in object`, and an inherited name is no field.
+    const bare: unknown = JSON.parse(said, (_name, value) =>
+      isObject(value) ? Object.assign(Object.create(null), value) : value,
+    );
+    const answer = declaredPart(bare, checked, lookup);
+    const found = misfit(answer, checked, lookup);
+    return {
+      said,
+      text: JSON.stringify(answer),
+      mismatch: found && sentence(`its answer does not fit the declared output "${found.output}": ${found.reason}`),
+    };
+  } catch {
+    // A reference that leads nowhere, or nesting without end. The library's text is not passed on: it can quote the answer.
+    return { said, text: said, mismatch: sentence("its declared outputs cannot be checked") };
   }
-  return { text, mismatch: null };
 }

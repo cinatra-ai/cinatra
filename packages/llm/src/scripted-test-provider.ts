@@ -1287,8 +1287,8 @@ function scriptedEmptyCodeFollowsAnswer(schema: unknown, depth: number): boolean
  *    first member's shape;
  *  - `type` — `object` (the members named in `required`, or every declared
  *    property when `required` is absent; a required name with no declared
- *    property schema still appears; an object with neither keyword answers one
- *    field, `value`), `array` (see below), `string`,
+ *    property schema still appears; an object that names no fields and is not
+ *    closed answers one field, `value`), `array` (see below), `string`,
  *    `number` / `integer`, `boolean`, `null`. A node with no usable type
  *    yields a string;
  *  - `array` — a STRING array (its `items` declares `type: "string"`, or a
@@ -1360,9 +1360,6 @@ function scriptedValueForSchema(
       const required = Array.isArray(node.required)
         ? (node.required as string[])
         : null;
-      // An object that names no fields at all, not even an empty map, may hold
-      // any: one scripted field, because a model fills it in (cinatra#7092).
-      if (node.properties === undefined && node.required === undefined) return { value: scriptedString };
       // Required-only when the schema names required members (the minimal
       // conforming object); otherwise every declared property. A required name
       // with no declared property schema still appears — omitting it would
@@ -1371,6 +1368,12 @@ function scriptedValueForSchema(
       const out: Record<string, unknown> = {};
       for (const name of names) {
         out[name] = scriptedValueForSchema(properties[name], name, depth + 1, objectDepth + 1);
+      }
+      // An object that names no fields and is not closed may hold any: one
+      // scripted field, because a model fills it in (cinatra#7092).
+      if (names.length === 0 && Object.keys(properties).length === 0 && node.additionalProperties !== false) {
+        const unnamed = node.additionalProperties === true ? {} : node.additionalProperties;
+        out.value = scriptedValueForSchema(unnamed, "value", depth + 1, objectDepth + 1);
       }
       // A step's top-level `error` output is how it answers a FAILURE: the
       // bridge ends the step failed on a non-empty `error.code` the step does
@@ -1395,7 +1398,7 @@ function scriptedValueForSchema(
       }
       return out;
     }
-    case "array":
+    case "array": {
       // A STRING array: a fixed five members, each opening with a `Title:`
       // line, so a fan-out binding can title every member and a list step has
       // rows to pick from. `minItems` / `maxItems` are still not consulted.
@@ -1407,10 +1410,11 @@ function scriptedValueForSchema(
       // Every other array: ONE element, ALWAYS: enough for a consumer that
       // iterates, small enough that a scripted payload never grows unbounded —
       // and `minItems` is not consulted, so a schema demanding more is not
-      // satisfied.
-      return [
-        scriptedValueForSchema(node.items, `${propertyName} item`, depth + 1, objectDepth + 1),
-      ];
+      // satisfied. An entry that can hold no field is left out: the bridge stops a step on
+      // a list entry without a field (cinatra#7092).
+      const entry = scriptedValueForSchema(node.items, `${propertyName} item`, depth + 1, objectDepth + 1);
+      return typeof entry === "object" && entry !== null && Object.keys(entry).length === 0 ? [] : [entry];
+    }
     case "number":
     case "integer":
       return 0;
