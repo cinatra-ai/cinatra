@@ -248,6 +248,10 @@ describe("the license entry of package.json", () => {
       "Apache 2.0": "other",
       "MIT OR GPL-fictional": "other",
       "MIT AND GPL-fictional": "other",
+      // Blanks and tabs separate; one letter outside ASCII makes the text no expression.
+      "MIT  OR\tISC": "permissive",
+      "MIT OR ISC\u00e4": "other",
+      "MIT AND GPL-3.0-only\u00e4": "other",
       "(GPL-3": "other",
       "GPL 3": "other",
       GPLv3: "other",

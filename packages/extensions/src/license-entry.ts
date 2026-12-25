@@ -64,7 +64,7 @@ function readLicense(token: string | undefined): Terms | null {
 /** Reads a whole SPDX expression; null when it is not well-formed or names something unknown. */
 function readExpression(entry: string): Terms | null {
   // Lower case turns some other letters, such as the Kelvin sign, into ASCII ones.
-  if (/[^ -~\s]/.test(entry)) return null;
+  if (/[^!-~\s]/.test(entry)) return null;
   const tokens = entry.match(/[()]|[^ \t-\r()]+/g) ?? [];
   let at = 0;
   const one = (): Terms | null => {
