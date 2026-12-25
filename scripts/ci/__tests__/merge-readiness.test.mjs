@@ -1321,7 +1321,13 @@ globalThis.fetch = async (url) => {
     return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
-  if (pathname.endsWith("/files")) return reply(200, [fixture.file]);
+  if (pathname.endsWith("/files")) {
+    if (fixture.listedFiles === null) return reply(200, [fixture.file]);
+    // A listing of that many files, served 100 to a page.
+    const from = (Number(searchParams.get("page")) - 1) * 100;
+    const length = Math.max(0, Math.min(100, fixture.listedFiles - from));
+    return reply(200, Array.from({ length }, (_, i) => ({ ...fixture.file, filename: "src/listed-" + (from + i) + ".ts" })));
+  }
   if (pathname.endsWith("/pulls/7")) return reply(200, fixture.pull);
   return reply(404, { message: "not in the fixture" });
 };
@@ -1358,7 +1364,7 @@ esac
     return { PATH: `${bin}:/usr/bin:/bin` };
   }
 
-  function runEvaluator(polls, eventName = "pull_request") {
+  function runEvaluator(polls, eventName = "pull_request", row = null, listed = null) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
     const queued = eventName === "merge_group";
     try {
@@ -1368,8 +1374,9 @@ esac
         ? { merge_group: { head_sha: GROUP, base_sha: BASE, base_ref: "refs/heads/main" } }
         : { pull_request: { number: 7, base: { ref: "main" } } }));
       const { state } = queueTransport();
-      const file = { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
-      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file }));
+      const file = row ?? { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+      const pull = listed ? { ...state.pull, changed_files: listed.reported } : state.pull;
+      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull, file, listedFiles: listed?.files ?? null }));
       fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
       const run = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "fetch-standin.mjs")).href, SCRIPT], {
@@ -1430,7 +1437,6 @@ esac
     expect(status).toBe(1);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: ends at once as pending while one check still runs", () => {
     const { status, stdout, stderr, sleeps } = runEvaluator([buildRunning(), allGreen()]);
     expect(sleeps, "slept on a pull request").toEqual([]);
@@ -1440,7 +1446,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: an expected check that is not registered yet is pending, not missing", () => {
     const { status, stdout, stderr, sleeps } = runEvaluator([poll([release(), ...otherChecks()], "in_progress"), allGreen()]);
     expect(sleeps, "slept on a pull request").toEqual([]);
@@ -1451,7 +1456,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: a failed check beside a running one is named, and judged only on the re-run", () => {
     const { status, stderr, sleeps } = runEvaluator([
       poll([checkRun(1001, 1000, 100, "build", "completed", "failure"), checkRun(1002, 1000, 100, "Create GitHub Release", "queued"), ...otherChecks()], "in_progress"),
@@ -1462,7 +1466,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: a check that never registers stays pending and named, never green", () => {
     for (const p of [poll([release(), ...otherChecks()]), { checkRuns: [], runs: listing([SELF_RUN]) }]) {
       const { status, stdout, stderr, sleeps } = runEvaluator([p]);
@@ -1484,7 +1487,6 @@ esac
     expect(status).toBe(0);
   });
 
-  // red-first-expect: slept on a pull request
   it("passes a draft pull request made ready seconds later on the re-run after the newer run is green", () => {
     const [first, second] = [
       // The first read: the first run of gates.yml was cancelled, its build killed;
@@ -1533,6 +1535,95 @@ esac
       expect(stderr).toContain("::error::");
       expect(stdout).not.toContain("merge-readiness: PASS");
       expect(status).toBe(1);
+    }
+  });
+
+  // A renamed file is listed under its new name, with the old one beside it
+  // (cinatra#6863). `design-visual-verify` is expected for `src/**` only.
+  const renamed = (from, to) => ({ filename: to, previous_filename: from, status: "renamed", sha: HEAD, additions: 0, deletions: 0, changes: 0 });
+  const movedOut = () => renamed("src/app/page.tsx", "docs/page.tsx");
+  const withoutDesign = () => ({
+    checkRuns: [checkRun(1001, 1000, 100, "build"), release(), otherChecks()[0]],
+    runs: listing([workflowRun(100, 1000, GATES), SELF_RUN, otherRuns()[0]]),
+  });
+  const withDesign = (status, conclusion) => ({
+    checkRuns: [...withoutDesign().checkRuns, checkRun(4001, 4000, 400, "design-visual-verify", status, conclusion)],
+    runs: listing([...withoutDesign().runs.workflow_runs, workflowRun(400, 4000, DESIGN, status, conclusion)]),
+  });
+
+  it("on a pull request: a file moved out of a check's paths keeps that check, and its failure fails the job", () => {
+    const { status, stderr } = runEvaluator([withDesign("completed", "failure")], "pull_request", movedOut());
+    expect(status, "the old name of a renamed file was not counted").toBe(1);
+    expect(stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+  });
+
+  it("on a pull request: a file moved out of a check's paths keeps that check, and is pending while it runs", () => {
+    const { status, stderr } = runEvaluator([withDesign("in_progress")], "pull_request", movedOut());
+    expect(status, "the old name of a renamed file was not counted").toBe(EXIT_PENDING);
+    expect(stderr).toContain("pending: 'design-visual-verify' is still 'in_progress'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  });
+
+  it("on a pull request: a file moved out of the paths of a workflow with no run at the head expects nothing from it", () => {
+    const { status, stdout, stderr } = runEvaluator([withoutDesign()], "pull_request", movedOut());
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(stdout).toContain('not applicable to this candidate (paths ["src/**"]): design-visual-verify');
+    expect(stderr).not.toContain("::error::");
+    expect(status).toBe(0);
+  });
+
+  it("on a pull request: a new name in a check's paths expects the check, with a run of its workflow or without one", () => {
+    const movedIn = renamed("docs/page.tsx", "src/app/page.tsx");
+    const failed = runEvaluator([withDesign("completed", "failure")], "pull_request", movedIn);
+    expect(failed.stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+    expect(failed.status).toBe(1);
+    const absent = runEvaluator([withoutDesign()], "pull_request", movedIn);
+    expect(absent.stderr).toContain("not judged yet: missing: no check run named 'design-visual-verify'");
+    expect(absent.status).toBe(EXIT_PENDING);
+  });
+
+  it("on a pull request: a row without an old name is read by its name alone", () => {
+    const row = { filename: "docs/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+    const { status, stdout } = runEvaluator([withDesign("completed", "failure")], "pull_request", row);
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(status).toBe(0);
+  });
+
+  // The listed files are counted against the number the pull request reports
+  // (cinatra#6863). `reported` is that number, `files` is what the listing holds.
+  const mismatch = (reported, gave) => `the pull request reports ${reported} changed files and the files listing gave ${gave}`;
+  const judgeFiles = (reported, files) => runEvaluator([allGreen()], "pull_request", null, { reported, files });
+
+  // red-first-expect: a file list shorter than the reported count was judged
+  it("on a pull request: refuses a file list shorter than the count the pull request reports", () => {
+    const { status, stdout, stderr } = judgeFiles(102, 101);
+    expect(status, "a file list shorter than the reported count was judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(102, 101)} \u2014 refusing`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  // red-first-expect: a file list cut at the page limit was judged
+  it("on a pull request: refuses a file listing that is still full at its page limit", () => {
+    const { status, stdout, stderr } = judgeFiles(3100, 3100);
+    expect(status, "a file list cut at the page limit was judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(3100, 3100)} and reached its page limit`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  // red-first-expect: more files than the listing returns were judged
+  it("on a pull request: refuses more changed files than GitHub's listing returns, and names both numbers", () => {
+    const { status, stdout, stderr } = judgeFiles(3001, 3000);
+    expect(status, "more files than the listing returns were judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(3001, 3000)} (it returns at most 3000)`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  it("on a pull request: judges a list that equals the reported count, over several pages and up to 3000 files", () => {
+    for (const count of [101, 3000]) {
+      const { status, stdout, stderr } = judgeFiles(count, count);
+      expect(stderr).not.toContain("::error::");
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
     }
   });
 });
