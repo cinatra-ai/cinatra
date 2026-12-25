@@ -138,3 +138,30 @@ describe("cinatra#5714 — /connectors carries the anchors spec §I names", () =
     expect(anchored[0].getAttribute("data-testid")).toBe("connectors-grid-list");
   });
 });
+
+describe("cinatra#4517 — /connectors: a declared logo suppresses the host icon map's fallback", () => {
+  // The same mapped slug is mounted without and with a declared logo: without
+  // one the tile draws the host icon, so there is a mark for the logo to
+  // suppress. main already draws one or the other, never both.
+  // red-first-pin: the card of a mapped slug draws only the declared logo
+  it("the card of a mapped slug draws only the declared logo", () => {
+    const mapped = { slug: "github-connector", name: "GitHub", connected: false, href: "/c/b" };
+    const tileWith = (logo: string | null) =>
+      tileOf(
+        render(
+          <ConnectorsClient
+            cards={[{ ...mapped, logo }]}
+            scopeValue={[]}
+            scopes={{ orgs: [], projects: [], canGrantWorkspace: false }}
+            canReachMarketplace
+          />,
+        ).container,
+        mapped.slug,
+      );
+    expect(tileWith(null).querySelector("svg")).not.toBeNull();
+    const declared = tileWith(LOGO);
+    expect(declared.children).toHaveLength(1);
+    expect(declared.firstElementChild?.tagName).toBe("IMG");
+    expect(declared.querySelector("svg")).toBeNull();
+  });
+});

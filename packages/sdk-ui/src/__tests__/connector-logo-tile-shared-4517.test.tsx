@@ -103,4 +103,17 @@ describe("cinatra#4517 — the shared tile keeps what each place drew", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('[data-testid="fallback-mark"]')).not.toBeNull();
   });
+
+  it("a declared logo suppresses the caller's fallback when both are given", async () => {
+    const Tile = await load();
+    const { container } = render(
+      <Tile as="div" logo={LOGO}>
+        <svg data-testid="fallback-mark" />
+      </Tile>,
+    );
+    const tile = container.firstElementChild as HTMLElement;
+    expect(tile.children).toHaveLength(1);
+    expect(tile.firstElementChild?.tagName).toBe("IMG");
+    expect(container.querySelector('[data-testid="fallback-mark"]')).toBeNull();
+  });
 });
