@@ -74,6 +74,8 @@ const proxyState = vi.hoisted(() => ({
   shouldReject: false,
 }));
 
+// The organization is open.
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: vi.fn(async () => false) }));
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: async () => {
     if (!sess.user) throw new Error("unauthorized");

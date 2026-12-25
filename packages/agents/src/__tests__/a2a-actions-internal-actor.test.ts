@@ -97,6 +97,8 @@ const extState = vi.hoisted(() => ({
   lastOptions: null as Record<string, unknown> | null,
 }));
 
+// The organization is open.
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: vi.fn(async () => false) }));
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: async () => {
     if (!sess.user) throw new Error("unauthorized");

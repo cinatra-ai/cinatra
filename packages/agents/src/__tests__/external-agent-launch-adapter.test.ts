@@ -36,6 +36,8 @@ const startExternalSseProxyFromStream = vi.fn<
 const streamTask = vi.fn();
 const createAgentRun = vi.fn();
 
+// The organization is open.
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: vi.fn(async () => false) }));
 vi.mock("../lifecycle-coordinator", () => ({
   launchAgentRun: (...a: unknown[]) => launchAgentRun(...a),
 }));
