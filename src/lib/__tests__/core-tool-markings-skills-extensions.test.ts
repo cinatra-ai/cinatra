@@ -79,7 +79,8 @@ describe("the markings of core's skill and extension tools", () => {
       skills_match_schedule_set: writes("Set the skill match schedule", { destructive: true, idempotent: true, openWorld: false }),
       skills_match_batch_run_now: writes("Start a skill match run", NOT_REPEATABLE),
       skills_match_evaluate_pair: writes("Evaluate a skill match", NOT_REPEATABLE),
-      skills_match_batch_cancel: writes("Cancel a skill match run", NOT_REPEATABLE),
+      // Its only outside call goes to the configured language model, which is not the open world.
+      skills_match_batch_cancel: writes("Cancel a skill match run", { destructive: true, idempotent: false, openWorld: false }),
     });
   });
 

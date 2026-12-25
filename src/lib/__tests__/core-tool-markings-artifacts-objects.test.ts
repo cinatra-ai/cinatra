@@ -89,12 +89,12 @@ describe("the markings of core's artifact, context, approval, memory and object 
 
   it("the object, change set and memory recall tools", () => {
     expect(markingsOf(registerObjectsPrimitives)).toStrictEqual({
-      objects_save: writes("Save an object", "destructiveHint", "openWorldHint"),
+      objects_save: writes("Save an object", "destructiveHint"),
       objects_list: reads("List objects"),
       objects_get: reads("Read an object"),
       objects_update: writes("Update an object", "destructiveHint"),
       objects_delete: writes("Delete an object", "destructiveHint", "idempotentHint"),
-      objects_classify: writes("Classify data", "openWorldHint"),
+      objects_classify: writes("Classify data"),
       objects_types_list: reads("List object types"),
       memory_recall: reads("Recall memory"),
       change_set_undo: writes("Undo a change set", "destructiveHint", "openWorldHint"),

@@ -10,7 +10,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Save a structured data object. REQUIRED: rawData must contain the actual data as a JSON object (e.g. {\"title\":\"...\", \"items\":[...]}). typeHint must be a namespaced type identifier of the form '@<scope>/<package>:<type>', defined by an installed artifact extension; a save under a type that is not registered, is retired or is kept only for reads is refused. It is NOT a description of the data. Never put data inside typeHint.",
     inputSchema: schemas.objectsSaveSchema,
-    annotations: { title: "Save an object", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    annotations: { title: "Save an object", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "objects_list": {
     description: "List objects filtered by type, category, or free-text query.",
@@ -39,7 +39,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     inputSchema: schemas.objectsClassifySchema,
     // Writes no object, but the classifier may call the model provider, and that call
     // adds a usage row.
-    annotations: { title: "Classify data", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { title: "Classify data", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   "objects_types_list": {
     description: "List all registered object types.",
