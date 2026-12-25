@@ -276,10 +276,11 @@ Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manif
 leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
 exact path, and every `.json` file that is a direct child of `migrations/manifest.d/`. The first is the
 hand-written input of `scripts/config/generate-build-config.mjs`, which writes `tsconfig.json`'s
-`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift;
-nothing generates it from the locks or the extension manifests, and
-`scripts/extensions/generate-extension-manifest.mjs` requires a hand-written alias in it for an agent's
-renderer component. The second are the migration ledger fragments, read by
+`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift.
+Since cinatra#5367 it names no extension package: `scripts/extensions/generate-extension-manifest.mjs`
+writes the path alias of every extension specifier its generated maps import (the connector entries
+and pages, an agent's renderer component) into `src/lib/generated/artifact-renderer-aliases.json`, and
+the build config generator merges them into `tsconfig.json`. The second are the migration ledger fragments, read by
 `migrations/manifest-reader.mjs` for the schema-migration gate and the upgrade proof; they are
 hand-written, one per migration. Not read, as comments for people that no reader acts on: the
 manifest's top-level `//` lines and the `comment` member of an item of a `next*Packages` list (the

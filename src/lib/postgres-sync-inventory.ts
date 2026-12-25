@@ -502,11 +502,6 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
     justification:
       "Moves resources between projects on request paths. Migratable to async pooled access.",
   },
-  "src/lib/trigger-email-send-use-cases.ts": {
-    class: "migratable-request-path",
-    justification:
-      "Trigger email-send use-case reads on request paths. Migratable to async pooled access.",
-  },
   "src/lib/webhook-outbound-deadletter.server.ts": {
     class: "migratable-request-path",
     justification:

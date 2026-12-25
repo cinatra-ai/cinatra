@@ -121,7 +121,6 @@ afterEach(async () => {
 
 describe("cinatra#5961 — the completer escalates only when the run's execution is over", () => {
   for (const status of ["completed", "failed", "stopped"]) {
-    // red-first-expect: expected +0 to be 1
     it(`a ${status} repair run whose last leg recorded its end, with nothing claimable, is escalated`, async () => {
       oneRepairWhoseRunIs({ status, executionLegEndedAt: "2026-12-15 10:00:00+00" });
       const summary = await (await completer())();
@@ -130,14 +129,12 @@ describe("cinatra#5961 — the completer escalates only when the run's execution
     });
   }
 
-  // red-first-expect: expected +0 to be 1
   it("a repair run stopped before it ever began (no attempt, no leg), with nothing claimable, is escalated", async () => {
     oneRepairWhoseRunIs({ status: "stopped", executionAttemptId: null, executionLeg: null });
     const summary = await (await completer())();
     expect(summary.escalated).toBe(1);
   });
 
-  // red-first-expect: expected +0 to be 1
   it("a repair run parked on the review of its own work, its leg ended, with nothing claimable, is escalated", async () => {
     oneRepairWhoseRunIs({
       status: "pending_approval",
@@ -148,7 +145,6 @@ describe("cinatra#5961 — the completer escalates only when the run's execution
     expect(summary.escalated).toBe(1);
   });
 
-  // red-first-expect: expected +0 to be 1
   it("a repair run whose first leg failed with nothing (its first dispatch recorded the end) is escalated", async () => {
     oneRepairWhoseRunIs({ status: "failed", executionLeg: 1, executionLegEndedAt: "2026-12-15 10:00:00+00" });
     const summary = await (await completer())();
@@ -190,22 +186,21 @@ describe("cinatra#5961 — the completer escalates only when the run's execution
     expect(summary).toMatchObject({ escalated: 0, unresolved: 1 });
   });
 
-  // red-first-expect: expected +0 to be 1
-  it("the claim the escalation asks again is the completer's own: nothing claimable answers true", async () => {
+  it("the reading the escalation asks for under its lock is the completer's own: nothing claimable answers the reason to record", async () => {
     oneRepairWhoseRunIs({ status: "completed", executionLegEndedAt: "2026-12-15 10:00:00+00" });
-    let recheck: (() => Promise<boolean>) | undefined;
-    ports.escalateRepairOfEndedRun.mockImplementation(async (_id: string, again: () => Promise<boolean>) => {
+    let recheck: ((lockedRun: { inputParams: string | null }) => Promise<string | null>) | undefined;
+    ports.escalateRepairOfEndedRun.mockImplementation(async (_id: string, again: typeof recheck) => {
       recheck = again;
       return true;
     });
     const summary = await (await completer())();
     expect(summary.escalated).toBe(1);
-    expect(await recheck!()).toBe(true);
+    // red-first-expect: expected true to be 'the repair run ended
+    expect(await recheck!({ inputParams: "{}" })).toBe("the repair run ended without new work");
   });
 });
 
 describe("cinatra#5961 — the owed-notice pass", () => {
-  // red-first-expect: is not a function
   it("hands an owed notice to the notifier for the reviewed run", async () => {
     fake.owed = [{ id: "repair-1", gateId: "gate-1", orgId: "org-1" }];
     fake.gate = { runId: "run-reviewed" };
@@ -222,7 +217,6 @@ describe("cinatra#5961 — the owed-notice pass", () => {
     expect(fake.updates).toEqual([]);
   });
 
-  // red-first-expect: is not a function
   it("discharges an owed notice as 'none' when the reviewed run names no one to tell", async () => {
     fake.owed = [{ id: "repair-1", gateId: "gate-1", orgId: "org-1" }];
     fake.gate = { runId: "run-reviewed" };
@@ -234,7 +228,6 @@ describe("cinatra#5961 — the owed-notice pass", () => {
 });
 
 describe("cinatra#5961 — the notice's fence", () => {
-  // red-first-expect: is not a function
   it("gates the insert on the repair still owing the notice, holds its row, and marks it sent only with the inserted row", async () => {
     const { buildRepairEndedNoticeFence } = await import("../run-wait-notifier");
     const fence = buildRepairEndedNoticeFence({ schema: 'we"ird', repairId: "repair-1", insertedCte: "notification_write" });
