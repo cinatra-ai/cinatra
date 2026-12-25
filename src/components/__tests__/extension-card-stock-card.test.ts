@@ -126,6 +126,9 @@ describe("the retro pack keeps the retro extension card", () => {
       "--extension-card-button-height: calc(var(--spacing) * 7);",
       "--extension-card-button-gap: calc(var(--spacing) * 1);",
       "--extension-card-button-icon-pad: calc(var(--spacing) * 2);",
+      "--extension-card-button-radius: min(var(--radius-md), 12px);",
+      "--extension-card-button-text: 0.8rem;",
+      "--extension-card-button-icon-size: calc(var(--spacing) * 3.5);",
       "--extension-sdk-banner-min-h: 96px;",
       "--extension-sdk-name-lines: 3;",
       "--extension-actions-top: calc(var(--spacing) * 3);",
@@ -189,7 +192,7 @@ describe("the marketplace listing card and the installed card", () => {
     // Every button and link-button that P22 named on the cards and their
     // install, update and detail controls carries the card button height and
     // gap; none keeps size sm.
-    const CB = "h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))]";
+    const CB = "h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]";
     const read = (...p: string[]) => readFileSync(join(ROOT, ...p), "utf8");
     const SCREENS = ["packages", "extensions", "src", "screens"];
     const sites: [string, number][] = [

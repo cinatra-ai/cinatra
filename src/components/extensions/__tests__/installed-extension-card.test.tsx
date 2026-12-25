@@ -408,11 +408,11 @@ describe("InstalledStatusIndicator — §VI lifecycle glyphs (cinatra#1570)", ()
     expect(html).toContain(">Archived<");
   });
 
-  it("every status keeps the canonical badge kicker treatment (named tokens only)", () => {
+  it("every status draws the mono uppercase label at the 12px badge size (retro: badge-2xs)", () => {
     for (const status of ["active", "locked", "archived"] as const) {
       const html = render(status);
       expect(html).toContain("font-mono");
-      expect(html).toContain("text-badge-2xs");
+      expect(html).toContain("[font-size:var(--extension-badge-size,var(--text-xs))]");
       expect(html).toContain("uppercase");
     }
   });
@@ -630,9 +630,9 @@ describe("InstalledExtensionCard — post-install needs-review strip", () => {
   // row is ever moved off the card element (a wrapper regression) for those
   // two states.
   const ROW_ON_CARD =
-    "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 bg-surface-strong shadow-sm md:flex-row md:items-stretch";
+    "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring bg-surface-strong shadow-sm md:flex-row md:items-stretch";
   const CARD_AS_COLUMN =
-    "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 bg-surface-strong shadow-sm\"";
+    "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring bg-surface-strong shadow-sm\"";
   const INNER_ROW_WRAPPER = "flex flex-col md:flex-row md:items-stretch";
 
   it("active card carries the flex row on the card element itself — no layout wrapper (main-parity)", () => {
