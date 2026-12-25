@@ -162,6 +162,20 @@ describe("POST /api/cli/extensions/submit", () => {
     expect(text).not.toContain(STORED_LOGIN_HEADER);
   });
 
+  it("sends the needed extensions on and passes the marketplace's notices back", async () => {
+    TOOLS["cinatra-extension-submit-for-review"] = (args) => ({
+      ...(ORIGINAL_SUBMIT_TOOL(args) as object),
+      notices: [{ code: "lower_than_published", message: "Version 1.2.3 is lower than the published version 2.0.0." }],
+    });
+    const withDeps = { ...SUBMISSION, deps: ["@acme/needed@1.0.0"] };
+    const res = await POST(post(withDeps));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      notices: [{ code: "lower_than_published", message: "Version 1.2.3 is lower than the published version 2.0.0." }],
+    });
+    expect(stub.calls.map((c) => c.args)).toEqual([withDeps]);
+  });
+
   it("never forwards the marketplace's error text, which may echo a header", async () => {
     TOOLS["cinatra-extension-submit-for-review"] = (_args, authorization) => ({
       [RAW_RESULT]: { isError: true, content: [{ type: "text", text: `refused for ${authorization}` }] },
