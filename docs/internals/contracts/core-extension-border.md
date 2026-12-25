@@ -51,6 +51,10 @@ Where the code holds it today:
   (`packages/connectors/src/capability-provider-section.tsx`). It offers the providers that check
   accepts. For `crm-provider` and `social-post` an extension asks for the chosen provider's id and
   checks the implementation itself, so the section offers every registered provider of them.
+  It lists a capability when two or more providers are accepted or a choice is stored. A stored
+  provider that is missing or not accepted is shown as such and can be cleared, not saved again.
+  Every accepted save writes what was submitted: the save action does not read the stored choice,
+  which each process caches for some seconds.
 - The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
   system, so the facade routes.
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
