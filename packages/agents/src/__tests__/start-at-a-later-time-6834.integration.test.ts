@@ -754,23 +754,24 @@ describe.skipIf(!hasDb)("a flow step without a model starts later runs (cinatra#
     else process.env.CINATRA_CONTEXT_ATTEST_KEY = before;
   });
 
-  /** A made-up agent, a flow step, and the two starts the step asks for. */
+  /** Two made-up agents, a flow step, and the two starts the step asks for, one of each agent. */
   async function plan(name: string) {
     const packageName = `${LATER_AGENT}-step-${name}`;
-    await makeTemplate(packageName);
+    const other = `${packageName}-other`;
+    const agents = [await makeTemplate(packageName), await makeTemplate(other)];
     const step = await flowStep();
     const t0 = Date.now();
     const start = (key: string, startAt: number) => ({ packageName, startAt: iso(startAt), idempotencyKey: `${step.starter}:${key}`, inputParams: { note: key } });
-    return { ...step, t0, start, two: [start("first", t0 + HOUR), start("second", t0 + 2 * HOUR)] };
+    return { ...step, t0, start, agents, two: [start("first", t0 + HOUR), { ...start("second", t0 + 2 * HOUR), packageName: other }] };
   }
 
-  it("two later runs with their own inputs start at their times and not before, and a repeat of the step starts none", async () => {
-    const { starter, call, runs, t0, two } = await plan("two");
+  it("two later runs of two agents with their own inputs start at their times and not before, and a repeat of the step starts none", async () => {
+    const { starter, call, runs, t0, agents, two } = await plan("two");
     const made = await call(two);
     expect(made).toMatchObject({ status: 200, body: { runs: [{ status: "armed", startAt: iso(t0 + HOUR) }, { status: "armed", startAt: iso(t0 + 2 * HOUR) }] } });
     const [first, second] = made.body.runs!.map((run) => run.runId!);
-    for (const [id, note] of [[first, "first"], [second, "second"]] as const) {
-      expect(await runOf(id!)).toMatchObject({ runBy: PERSON, orgId: ORG, projectId: PROJECT, startedByRunId: starter, inputParams: { note } });
+    for (const [id, note, templateId] of [[first, "first", agents[0]], [second, "second", agents[1]]] as const) {
+      expect(await runOf(id!)).toMatchObject({ templateId, runBy: PERSON, orgId: ORG, projectId: PROJECT, startedByRunId: starter, inputParams: { note } });
     }
 
     expect(await call(two)).toMatchObject({ status: 200, body: { runs: [{ runId: first, alreadyStarted: true }, { runId: second, alreadyStarted: true }] } });

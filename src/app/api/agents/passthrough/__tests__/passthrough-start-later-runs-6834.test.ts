@@ -123,20 +123,34 @@ describe("agent_runs_start_later (cinatra#6834)", () => {
     expect(h.agentRun).not.toHaveBeenCalled();
   });
 
-  // Each entry fails when the list is not checked with agent_run's own input rules before the first start:
-  // the good first entry would be started and only the second one refused.
+  // The first group fails when the list is not checked with agent_run's own input rules before the first start; the
+  // second when the list's own schema takes what agent_run alone would take or read as absent. Either way the good
+  // first entry would be started.
   it.each([
-    ["names no agent", { packageName: undefined }, "Pass exactly one of templateId or packageName"],
-    ["names an empty agent", { packageName: "" }, "Pass exactly one of templateId or packageName"],
-    ["names two agents", { templateId: "tpl-2" }, "Pass exactly one of templateId or packageName"],
-    ["has a time that is no exact instant", { startAt: "tomorrow at nine" }, "startAt must be one exact instant"],
-    ["has a key outside the grammar", { idempotencyKey: "a key\nof two lines" }, "idempotencyKey must be"],
-    ["has inputs that are no JSON text", { inputParams: "{note" }, "inputParams must be a valid JSON string"],
-    ["has a timeout beyond a day", { timeoutSeconds: 86_401 }, "timeoutSeconds must be an integer between 1 and 86400"],
-  ])("starts nothing of a list whose second entry %s", async (_name, over, why) => {
+    ["names no agent", { packageName: undefined }, ": Pass exactly one of templateId or packageName"],
+    ["names two agents", { templateId: "tpl-2" }, ": Pass exactly one of templateId or packageName"],
+    ["has a time that is no exact instant", { startAt: "tomorrow at nine" }, ": startAt must be one exact instant"],
+    ["has a key outside the grammar", { idempotencyKey: "a key\nof two lines" }, ": idempotencyKey must be"],
+    ["has a timeout of zero", { timeoutSeconds: 0 }, ": timeoutSeconds must be an integer between 1 and 86400"],
+    ["has a timeout with a fraction", { timeoutSeconds: 1.5 }, ": timeoutSeconds must be an integer between 1 and 86400"],
+    ["has a timeout beyond a day", { timeoutSeconds: 86_401 }, ": timeoutSeconds must be an integer between 1 and 86400"],
+
+    ["names an empty agent", { packageName: "" }, ".packageName"],
+    ["names an empty agent beside a good one", { templateId: "" }, ".templateId"],
+    ["names an agent of spaces", { packageName: " " }, ".packageName"],
+    ["names null as an agent", { templateId: null }, ".templateId"],
+    ["has a timeout as a text", { timeoutSeconds: "60" }, ".timeoutSeconds"],
+    ["has null as a timeout", { timeoutSeconds: null }, ".timeoutSeconds"],
+    ["has null as a time", { startAt: null }, ".startAt"],
+    ["has null as a key", { idempotencyKey: null }, ".idempotencyKey"],
+    ["has an unknown field", { runBy: "user-2" }, ": "],
+    ["repeats the first key", { idempotencyKey: "task-1" }, ".idempotencyKey names another start of this list"],
+    ...["", " ", "{note", "null", "[]", "5", "true", '"x"', null, 5, ["a"]].map((inputParams) =>
+      [`has the inputs ${JSON.stringify(inputParams)}`, { inputParams }, ".inputParams: must be a record, or the JSON text of one"] as const),
+  ] as const)("starts nothing of a list whose second entry %s", async (_name, over, why) => {
     const { status, body } = await call({ starts: [start(1), start(2, over)] });
     expect({ status, calls: h.agentRun.mock.calls.length }).toEqual({ status: 400, calls: 0 });
-    expect(body.error).toContain(`agent_runs_start_later: starts.1: ${why}`);
+    expect(body.error).toContain(`agent_runs_start_later: starts.1${why}`);
     expect(body.error!.match(/Nothing was started\./g)).toHaveLength(1);
   });
 

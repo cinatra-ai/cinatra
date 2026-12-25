@@ -20,14 +20,29 @@ import { z } from "zod";
 
 export const LATER_STARTS_MAX = 30;
 
+/** Inputs are a record, or the JSON text of one. `agent_run` alone also takes an empty text and other JSON values. */
+function isInputs(value: unknown): value is Record<string, unknown> | string {
+  let read = value;
+  if (typeof value === "string") {
+    try {
+      read = JSON.parse(value);
+    } catch {
+      return false;
+    }
+  }
+  return typeof read === "object" && read !== null && !Array.isArray(read);
+}
+
+/** The name of an agent is absent, or a text with more than spaces. */
+const AGENT = z.string().regex(/\S/, "must not be empty").optional();
+
 const START = z
   .object({
-    packageName: z.string().optional(),
-    templateId: z.string().optional(),
+    packageName: AGENT,
+    templateId: AGENT,
     startAt: z.string().min(1),
     idempotencyKey: z.string().min(1),
-    /** A record, or the JSON text `agent_run` takes. */
-    inputParams: z.union([z.record(z.string(), z.unknown()), z.string()]).optional(),
+    inputParams: z.custom<Record<string, unknown> | string>(isInputs, "must be a record, or the JSON text of one").optional(),
     timeoutSeconds: z.number().optional(),
   })
   .strict();
