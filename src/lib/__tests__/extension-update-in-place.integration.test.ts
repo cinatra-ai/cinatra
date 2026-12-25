@@ -354,6 +354,7 @@ async function install(
   pkg: string,
   orgId: string,
   rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
+  version = "1.0.0",
 ) {
   if (kind === "connector") {
     // An administrator has approved the one port the connector asks for.
@@ -368,7 +369,7 @@ async function install(
   }
   await registry.install(
     kind,
-    ref(pkg, "1.0.0"),
+    ref(pkg, version),
     adminOf(orgId),
     (rowOwnership ? { rowOwnership } : undefined) as never,
   );
@@ -843,29 +844,36 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     });
 
     it("connector: the bundled row of a connector this image ships keeps what it declares", async () => {
-      // On the shipped list, so its bundled row has a declaration of the image to be written.
-      const pkg = "@cinatra-ai/crm-connector";
+      // Whichever connector this image ships: only for one on that list is there a
+      // declaration of the image to be written. Its own version and the next one stay inside
+      // the range a required connector is pinned to.
       const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
-      expect(STATIC_EXTENSION_RECORDS.map((r) => r.packageName)).toContain(pkg);
-      await publish("connector", pkg, "1.0.0");
-      await install("connector", pkg, ORG_A, WORKSPACE);
+      // (One without a fixed access scope: the made-up package declares an open one.)
+      const shipped = STATIC_EXTENSION_RECORDS.find(
+        (r) => r.kind === "connector" && !JSON.stringify(r.accessConfig ?? {}).includes('"only"'),
+      )!;
+      const pkg = shipped.packageName;
+      const now = shipped.version!;
+      const next = now.replace(/\d+$/, (patch) => String(Number(patch) + 1));
+      await publish("connector", pkg, now);
+      await install("connector", pkg, ORG_A, WORKSPACE, now);
       const bundled = await bundledRow("connector", pkg, []);
       const { recordExtensionConnectorConnectionDeclaration } = await import(
         "@cinatra-ai/extensions/lifecycle-primitive"
       );
       await recordExtensionConnectorConnectionDeclaration(
         bundled,
-        { mcpPrimitivePrefixes: ["crm_", "crm_earlier_"] },
+        { mcpPrimitivePrefixes: ["earlier_"] },
         { actor: { source: "test" }, reason: "an earlier image" },
       );
       const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
-      await publish("connector", pkg, "2.0.0");
+      await publish("connector", pkg, next);
 
-      await update("connector", pkg, "2.0.0", ORG_B);
+      await update("connector", pkg, next, ORG_B);
 
       const after = await rowsOf(pkg);
       expect(after.find((r) => r.id === bundled)).toEqual(before);
-      expect(after.find((r) => r.id !== bundled)).toMatchObject({ source: { version: "2.0.0" } });
+      expect(after.find((r) => r.id !== bundled)).toMatchObject({ source: { version: next } });
     });
 
     it.each(KINDS)("%s: a dependent of the workspace installation still blocks its update", async (kind) => {
