@@ -190,18 +190,19 @@ async function offeredOnEachRoad(): Promise<Record<string, boolean>> {
 }
 
 describe("execution switched off on the agent's settings page (cinatra#6956)", () => {
-  // red-first-pin: a run of an agent that is switched off is offered no sandbox, on each road to a model step
   it("a run of an agent that is switched off is offered no sandbox, on each road to a model step", async () => {
     expect(await save(AGENT.packageName, "off")).toEqual({ ok: true });
     expect(await offeredOnEachRoad()).toEqual({ "the configured provider": false, "the provider the step pins": false });
   });
 
+  // red-first-pin: a run of an agent that is switched on again is offered the sandbox
   it("a run of an agent that is switched on again is offered the sandbox", async () => {
     expect(await save(AGENT.packageName, "off")).toEqual({ ok: true });
     expect(await save(AGENT.packageName, "on")).toEqual({ ok: true });
     expect(await offeredOnEachRoad()).toEqual({ "the configured provider": true, "the provider the step pins": true });
   });
 
+  // red-first-pin: a run of an agent with no setting is offered the sandbox, also when another agent is switched off
   it("a run of an agent with no setting is offered the sandbox, also when another agent is switched off", async () => {
     expect(await save(OTHER.packageName, "off")).toEqual({ ok: true });
     expect(await offeredOnEachRoad()).toEqual({ "the configured provider": true, "the provider the step pins": true });
