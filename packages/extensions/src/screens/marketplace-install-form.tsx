@@ -124,7 +124,6 @@ export function MarketplaceInstallSubmit({
     // 70% opacity applies exactly to the busy state (default disabled is 50%).
     <Button
       type="submit"
-      size="sm"
       variant={variant}
       disabled={pending}
       // Conformance contract (cinatra#985): stable hook for the pending-aware

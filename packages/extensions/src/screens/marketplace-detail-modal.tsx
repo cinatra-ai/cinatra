@@ -253,7 +253,7 @@ export function MarketplaceDetailModal({
             // spec §IV "More details") — always underlined in the action
             // colour, not just on hover. Still a real button (modal trigger),
             // only the visual treatment is a link.
-            <Button size="sm" variant="link" className="underline">
+            <Button variant="link" className="underline">
               More details
             </Button>
           )}

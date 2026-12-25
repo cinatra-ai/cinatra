@@ -158,7 +158,6 @@ export function buildMarketplaceCardNodes({
         // the plain footer-meta row (CompatMeta in marketplace-listing-card.tsx —
         // spec §IV L631 is not a badge).
         <Button
-          size="sm"
           disabled
           className="cursor-not-allowed disabled:pointer-events-auto disabled:opacity-40"
           title="Requires a newer Cinatra version"
@@ -187,7 +186,6 @@ export function buildMarketplaceCardNodes({
           // title reachable (the Button primitive ships
           // `disabled:pointer-events-none`, which would swallow the hover).
           <Button
-            size="sm"
             disabled
             className="cursor-not-allowed disabled:pointer-events-auto disabled:opacity-40"
             title="Connect the package registry to install"
@@ -218,7 +216,7 @@ export function buildMarketplaceCardNodes({
         )
       ) : cta.state === "update" ? (
         cta.disabled ? (
-          <Button size="sm" disabled title="Connect the package registry to update">
+          <Button disabled title="Connect the package registry to update">
             Update now
           </Button>
         ) : (
@@ -238,7 +236,7 @@ export function buildMarketplaceCardNodes({
         // reach ("Installed (Workspace: All)" / "Installed (Workspace: Admins
         // only)") — cinatra#2698 change 3. Same pill, same spec state; only the
         // label carries the extra clause, so no new control is introduced.
-        <Button size="sm" variant="secondary" disabled className="disabled:opacity-90">
+        <Button variant="secondary" disabled className="disabled:opacity-90">
           {cta.workspaceReach ? workspaceReachLabel(cta.workspaceReach) : "Installed"}
         </Button>
       );

@@ -63,9 +63,10 @@
     --retro-radius-scale: 1;
     /* The retro extension card: the 1px border-line, no ring, no shadow,
        the 1px lift and shadow-strong on hover, the 11px logo tile corner,
-       the italic 800 name, 16px of body padding and the kind emblem in a
-       tile without a logo. The default theme draws the Card primitive and
-       the first letter; each value falls back to it at the call site. */
+       the italic 800 name, 16px of body padding, the muted description
+       (1.625, 1.5 on the listing card), the bold price and the 10px meta
+       text. The default theme draws the Card primitive; each value falls
+       back to it at the call site. */
     --extension-card-border-width: 1px;
     --extension-card-ring-width: 0px;
     --extension-card-shadow: 0 0 transparent;
@@ -76,8 +77,11 @@
     --extension-name-style: italic;
     --extension-body-pad-x: calc(var(--spacing) * 4);
     --extension-body-pad-y: calc(var(--spacing) * 4);
-    --extension-tile-letter: none;
-    --extension-tile-emblem: contents;
+    --extension-desc-leading: var(--leading-relaxed);
+    --extension-desc-ink: var(--color-muted-foreground);
+    --extension-listing-desc-leading: var(--leading-normal);
+    --extension-price-weight: var(--font-weight-bold);
+    --extension-meta-size: var(--text-badge-xs);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */

@@ -356,7 +356,7 @@ export function InstalledExtensionCard({
         {description && (
           <p
             className={cn(
-              "text-sm leading-relaxed text-muted-foreground",
+              "text-sm [line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]",
               descriptionLineClamp === 2 ? "line-clamp-2" : "line-clamp-3",
             )}
           >
@@ -421,7 +421,7 @@ export function InstalledExtensionCard({
         data-accent={accentColor}
         data-archived={archived ? "" : undefined}
         className={cn(
-          "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm md:flex-row md:items-stretch",
+          "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 bg-surface-strong shadow-sm md:flex-row md:items-stretch",
           className,
         )}
       >
@@ -443,7 +443,7 @@ export function InstalledExtensionCard({
       data-archived={archived ? "" : undefined}
       data-needs-review=""
       className={cn(
-        "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm",
+        "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 bg-surface-strong shadow-sm",
         className,
       )}
     >

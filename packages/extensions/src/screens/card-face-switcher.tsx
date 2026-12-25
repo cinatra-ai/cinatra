@@ -172,7 +172,6 @@ export function InstallPanelOpenButton({
     <Button
       ref={registerCta}
       type="button"
-      size="sm"
       className={className}
       aria-expanded={open}
       onClick={openPanel}

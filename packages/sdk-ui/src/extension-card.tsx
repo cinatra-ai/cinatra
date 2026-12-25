@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Button } from "./ui/button";
 import { cn } from "./lib/utils";
+import { ExtensionCardIconImage } from "./extension-card-icon-image";
 import {
   ACCENT_PALETTE,
   type ExtensionAccent,
@@ -161,7 +162,7 @@ export function ExtensionCard({
       )}
       <div className="flex flex-1 flex-col gap-3 bg-surface px-[var(--extension-body-pad-x,14px)] py-[var(--extension-body-pad-y,12px)]">
         {description && (
-          <p className="text-sm leading-relaxed text-muted-foreground">
+          <p className="text-sm [line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]">
             {description}
           </p>
         )}
@@ -252,7 +253,7 @@ export function ExtensionCardListingBanner({
     <div
       data-slot="extension-card-banner"
       className={cn(
-        "relative flex min-h-[96px] items-center gap-3 p-[14px]",
+        "relative flex min-h-[88px] items-center gap-3 p-[14px]",
         className,
       )}
       style={{ background: bg, color: fg }}
@@ -263,39 +264,17 @@ export function ExtensionCardListingBanner({
         style={{ color: mark }}
       >
         {iconUrl ? (
-          // An arbitrary remote marketplace asset host; a sanitized hosted asset
-          // (rasterized, never a raw SVG blob). Not a build-time-known image.
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={iconUrl}
-            alt=""
-            className="h-full w-full object-cover"
-            loading="lazy"
-            decoding="async"
-          />
+          // A logo image that fails to load falls back to the kind emblem,
+          // as in the app file (never a blank tile).
+          <ExtensionCardIconImage key={iconUrl} src={iconUrl} emblem={emblem} />
         ) : (
-          // No logo (the extensions drawing, rule of the card without a
-          // logo): the tile shows the capital first letter of the name in the
-          // avatar type (upright sans, 600, 20px on the 46px tile) and the
-          // colour the glyph takes. The retro pack rule hides the letter and
-          // keeps the kind emblem (--extension-tile-letter: none,
-          // --extension-tile-emblem: contents).
-          <>
-            <span
-              aria-hidden="true"
-              data-slot="extension-card-letter"
-              className="[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-xl leading-none"
-            >
-              {name.trim().charAt(0).toLocaleUpperCase()}
-            </span>
-            <span className="[display:var(--extension-tile-emblem,none)]">{emblem}</span>
-          </>
+          emblem
         )}
       </span>
       <div
         data-slot="extension-card-name"
         className={cn(
-          "line-clamp-3 min-w-0 font-display text-listing-title [font-weight:var(--extension-name-weight,var(--font-weight-medium))] [font-style:var(--extension-name-style,normal)]",
+          "line-clamp-2 min-w-0 font-display text-listing-title [font-weight:var(--extension-name-weight,var(--font-weight-medium))] [font-style:var(--extension-name-style,normal)]",
           // Reserve room for the top-right badge overlay so a long, line-clamped
           // name never runs underneath the badges. Without badges, the italic
           // overhang safe-area (cinatra#2409) keeps the final right-leaning

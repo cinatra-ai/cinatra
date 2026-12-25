@@ -192,7 +192,7 @@ export function ExtensionCard({
       )}
       <div className="flex flex-1 flex-col gap-3 bg-surface px-[var(--extension-body-pad-x,14px)] py-[var(--extension-body-pad-y,12px)]">
         {description && (
-          <p className="text-sm leading-relaxed text-muted-foreground">
+          <p className="text-sm [line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]">
             {description}
           </p>
         )}
@@ -415,22 +415,7 @@ export function ExtensionCardListingBanner({
           // state when the resolved URL changes (cinatra#1003).
           <ExtensionCardIconImage key={iconUrl} src={iconUrl} emblem={emblem} />
         ) : (
-          // No logo (the extensions drawing, rule of the card without a
-          // logo): the tile shows the capital first letter of the name in the
-          // avatar type (upright sans, 600, 20px on the 46px tile) and the
-          // colour the glyph takes. The retro pack rule hides the letter and
-          // keeps the kind emblem (--extension-tile-letter: none,
-          // --extension-tile-emblem: contents).
-          <>
-            <span
-              aria-hidden="true"
-              data-slot="extension-card-letter"
-              className="[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-xl leading-none"
-            >
-              {name.trim().charAt(0).toLocaleUpperCase()}
-            </span>
-            <span className="[display:var(--extension-tile-emblem,none)]">{emblem}</span>
-          </>
+          emblem
         )}
       </span>
       {/* Name + byline column (design spec 0.5.0 §I): 5px apart, both inside the
