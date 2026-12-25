@@ -16,7 +16,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
-import { rememberFiledAnswer } from "../../../../../../packages/agents/src/run-action-decision-consumption";
+import { openFiledAnswer, rememberFiledAnswer } from "../../../../../../packages/agents/src/run-action-decision-consumption";
 
 const TOOL = "agent_creation_request_propose";
 const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
@@ -55,7 +55,11 @@ const h = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/a2a", () => ({
   resolveLatestWayflowGateTaskId: async () => null,
-  rememberModelStepAnswer: async (run: string, attempt: string, step: string, digests: Record<string, string>) => {
+  openModelStepAnswer: async (run: string, attempt: string, step: string) => {
+    h.answers.set(`${run}/${attempt}/${step}`, new Map());
+    return "invocation";
+  },
+  rememberModelStepAnswer: async (run: string, attempt: string, step: string, _invocation: string, digests: Record<string, string>) => {
     h.answers.set(`${run}/${attempt}/${step}`, new Map(Object.entries(digests)));
   },
   readModelStepAnswer: async (run: string, attempt: string, step: string) => {
@@ -133,9 +137,13 @@ async function call(input: Record<string, unknown>, over: { step?: string; ctx?:
         "x-cinatra-raw-source": HASHES[0]!, "x-cinatra-executed-source": HASHES[1]!, "x-cinatra-declaration-source": HASHES[2]! }) } }));
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
+/** The author step of the run is asked: the model bridge opens its record. */
+const asked = (runId = "run-1", executionAttemptId = "attempt-1", stepId = "author") =>
+  openFiledAnswer({ source: FLOW, runId, executionAttemptId, stepId });
 /** The author step of the run answers, as the model bridge records it. */
-const answered = (draft: unknown, runId = "run-1", executionAttemptId = "attempt-1") =>
-  rememberFiledAnswer({ source: FLOW, runId, executionAttemptId, stepId: "author", answer: { draft } });
+const answered = async (draft: unknown, runId = "run-1", executionAttemptId = "attempt-1") =>
+  rememberFiledAnswer({ source: FLOW, runId, executionAttemptId, stepId: "author",
+    invocation: (await asked(runId, executionAttemptId))!, answer: { draft } });
 async function expectRefused(answer: { status: number; body: Record<string, unknown> }, code?: string) {
   expect(answer.status).toBe(403);
   if (code) expect(answer.body.code).toBe(code);
@@ -182,6 +190,14 @@ describe("cinatra#6472: the author agent's proposal is filed without a publish c
     await answered(DRAFT);
     h.answersDown = true;
     await expectRefused(await call({ draft: DRAFT }), "passthrough_step_argument_not_answered");
+  });
+
+  it("refuses an earlier answer of this attempt when the step was asked again and that answer was not recorded", async () => {
+    await answered(DRAFT);
+    expect(await asked()).toBe("invocation");
+    expect((await call({ draft: DRAFT })).body.code).toBe("passthrough_step_argument_not_answered");
+    // A step whose answer no step files opens nothing.
+    expect(await asked("run-1", "attempt-1", "propose")).toBeNull();
   });
 
   it("refuses what an earlier attempt of the run answered when this attempt's answer was not recorded", async () => {

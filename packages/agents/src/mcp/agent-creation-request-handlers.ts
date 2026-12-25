@@ -10,6 +10,7 @@ import {
   markAgentCreationRequestPublished,
   markAgentCreationRequestNotificationSent,
   recordAgentCreationRequestProposalPackage,
+  returnApprovedRequestToProposed,
   computeSnapshotHash,
   AgentCreationRequestNotFoundError,
   StaleProposalError,
@@ -1193,8 +1194,8 @@ async function findPublishBlocker(): Promise<PublishBlocker | null> {
 
 // ---------------------------------------------------------------------------
 // Shared approve→publish pipeline. Performs the CAS proposed → approved, the
-// STRICT audit, the author notification, then materialize + publish under the
-// admin actor, then markPublished. Used by BOTH the manual reviewer decide
+// STRICT audit, the registry write of a proposal without a package, the author
+// notification, then the install under the admin actor, then markPublished. Used by BOTH the manual reviewer decide
 // path (handleAgentCreationRequestDecide, after reviewer policy — admin gate +
 // self-approval guard — has passed) AND the platform_admin authoring
 // "instant grant" path (handleAgentCreationRequestPropose). Extracting it
@@ -1210,7 +1211,8 @@ async function findPublishBlocker(): Promise<PublishBlocker | null> {
 // Returns the published-row envelope on success, or { error, request } when a
 // materialize/publish step fails (the row stays at `approved`; the admin can
 // retry via agent_creation_request_retry_publish — same recovery contract as
-// the manual decide path). An error WITHOUT `request` means nothing was decided.
+// the manual decide path). An error WITHOUT `request` means nothing is decided:
+// the request is still proposed, or proposed again (approvalTakenBack).
 // ---------------------------------------------------------------------------
 async function approveAndPublishCreationRequest(input: {
   current: AgentCreationRequestRow;
@@ -1278,30 +1280,34 @@ async function approveAndPublishCreationRequest(input: {
   if (!placement.ok) return { error: placement.error, code: placement.code };
   // cinatra#6332 — the approval installs the version this snapshot was published
   // as. A proposal without one (filed by an agent run, filed before this rule, or a failed build) is
-  // published now; a failure refuses before anything is decided. A row that left
-  // `proposed` or holds another snapshot is left to the CAS below.
+  // built here up to the registry write, so a refusal of the build refuses
+  // before anything is decided; its package is published only once the approval
+  // below is won (cinatra#6472). A row that left `proposed` or holds another
+  // snapshot is left to the CAS below.
   let pkg = proposalPackageOf(cur, expectedSnapshotHash);
   if (pkg && cur.status === "proposed") {
     // A record whose registry write never happened (a stop between the two) is built again.
     const inRegistry = await recordedVersionPublished(pkg);
-    if (typeof inRegistry === "object") return { error: inRegistry.error, code: "proposal_publish_failed" };
+    if (typeof inRegistry === "object") return refusalFor(inRegistry, true);
     if (!inRegistry) pkg = null;
   }
-  if (!pkg && cur.status === "proposed" && cur.snapshotHash === expectedSnapshotHash) {
-    const built = await publishProposalPackage({ request: cur, actor: adminActor, orgId });
-    if ("error" in built) return refusalFor(built, true);
-    pkg = built.proposalPackage;
+  const undecided = cur.status === "proposed" && cur.snapshotHash === expectedSnapshotHash;
+  if (!pkg && undecided) {
+    const checked = await checkProposalPackage({ request: cur, actor: adminActor, orgId });
+    if ("error" in checked) return refusalFor(checked, true);
   }
-  if (pkg) {
-    const taken = await packageNameTakenRefusal(pkg.packageName, {
-      orgId, version: pkg.packageVersion, updateOf: cur.proposalSnapshot.updateOf,
+  if (pkg || undecided) {
+    const checkedName = pkg?.packageName ?? `@${resolveInstanceVendorSegment()}/${cur.packageSlug}`;
+    const checkedVersion = pkg?.packageVersion ?? cur.packageVersion;
+    const taken = await packageNameTakenRefusal(checkedName, {
+      orgId, version: checkedVersion, updateOf: cur.proposalSnapshot.updateOf,
     });
     if (taken) return refusalFor({ ...taken, code: "proposal_name_taken" }, true);
     // cinatra#6317 — the check above admits a held name only for the agent the
     // proposal was filed as a new version of; its author must still be allowed to edit it.
     const target = cur.proposalSnapshot.updateOf
       ? await installTargetRefusal({
-          packageName: pkg.packageName, version: pkg.packageVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
+          packageName: checkedName, version: checkedVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
         })
       : null;
     if (target) return target;
@@ -1309,9 +1315,10 @@ async function approveAndPublishCreationRequest(input: {
 
   // cinatra#6315 — the access this approval states is kept with the request, so
   // a retry of a failed publish applies exactly it. Written before the CAS: a
-  // failed write decides nothing; a lost CAS leaves an entry the next approval
-  // of this request overwrites.
-  writeApprovedAccessTarget(orgId, cur.id, accessDecision.target);
+  // failed write decides nothing. It is kept under the administrator who
+  // decides, whom the CAS records on the row, so of two administrators
+  // approving at once the access of the one who won is read back (cinatra#6472).
+  writeApprovedAccessTarget(orgId, cur.id, decidedBy, accessDecision.target);
 
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
   // changed since this approval was prepared.
@@ -1354,17 +1361,24 @@ async function approveAndPublishCreationRequest(input: {
     },
   });
 
+  // cinatra#6472 — the package goes to the registry only now: the CAS above has
+  // one winner, and no rejection can follow it. A failed publish, or a stop
+  // anywhere from here on, leaves the row at `approved`, where the retry
+  // finishes it. Only a version the registry holds with other content cannot be
+  // finished: that approval is taken back, and the author is told nothing.
+  const ready = pkg ? { proposalPackage: pkg } : await publishApprovedProposal({ request: after, actor: adminActor, orgId });
+  if ("error" in ready && (await approvalTakenBack(ready, after, decidedBy))) return approvalTakenBackAnswer(ready);
+
   // Author-facing decision notification — winning the decide CAS above IS the
-  // notification claim. The decision stands regardless of the publish outcome
-  // below (retry_publish never re-notifies).
+  // notification claim. The decision stands regardless of the outcome of the
+  // publish or the install (retry_publish never re-notifies).
   await notifyAuthorOfDecision(after);
+  if ("error" in ready) return { ...refusalFor(ready, true), request: after };
 
   // cinatra#6332 — install exactly the published version through the install
   // pipeline. The row stays at `approved` if it fails (admin retries via
   // retry_publish; no auto-rollback — by design).
-  const result = pkg
-    ? await installProposalPackage({ pkg, request: after, adminActor, orgId })
-    : { error: "the proposal has no published package for the approved snapshot" };
+  const result = await installProposalPackage({ pkg: ready.proposalPackage, request: after, adminActor, orgId });
   if (result.error) {
     return { error: result.error, request: after };
   }
@@ -1423,17 +1437,19 @@ async function approveAndPublishCreationRequest(input: {
 }
 
 /** The access target an approval of this request stated (cinatra#6315). */
-function approvedAccessTargetKey(orgId: string, requestId: string): string {
-  return `agent_creation_approved_access:${JSON.stringify([orgId, requestId])}`;
+function approvedAccessTargetKey(orgId: string, requestId: string, decidedBy: string | null): string {
+  return `agent_creation_approved_access:${JSON.stringify([orgId, requestId, decidedBy])}`;
 }
 
-function writeApprovedAccessTarget(orgId: string, requestId: string, target: AgentApprovalAccessTarget): void {
-  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId), { level: target.level, id: target.id });
+function writeApprovedAccessTarget(orgId: string, requestId: string, decidedBy: string, target: AgentApprovalAccessTarget): void {
+  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId, decidedBy), { level: target.level, id: target.id });
 }
 
-function readApprovedAccessTarget(orgId: string, requestId: string): AgentApprovalAccessTarget | null {
+function readApprovedAccessTarget(row: AgentCreationRequestRow): AgentApprovalAccessTarget | null {
   const parsed = AgentApprovalAccessTargetSchema.safeParse(
-    readMetadataValueFromDatabase<unknown>(approvedAccessTargetKey(orgId, requestId), null),
+    readMetadataValueFromDatabase<unknown>(approvedAccessTargetKey(row.orgId, row.id, row.decidedBy), null)
+      // An approval recorded before the key named the administrator.
+      ?? readMetadataValueFromDatabase<unknown>(`agent_creation_approved_access:${JSON.stringify([row.orgId, row.id])}`, null),
   );
   return parsed.success ? parsed.data : null;
 }
@@ -1621,7 +1637,7 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
   // cinatra#6315 — the retry applies exactly the access the approval stated,
   // checked again as the approval decision checks it. A request without one is
   // not published by a retry.
-  const accessTarget = readApprovedAccessTarget(orgId, input.id);
+  const accessTarget = readApprovedAccessTarget(cur);
   if (!accessTarget) {
     return {
       code: "access_scope_missing",
@@ -1668,24 +1684,13 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     decision: "allowed",
     metadata: { snapshotHash: cur.snapshotHash, packageName: cur.packageName },
   });
-  // cinatra#6332 — the recorded version (if the registry holds it), else a build
-  // now; a row approved by the one-step approval of before installs the version
-  // that approval recorded for the trust check.
-  let pkg = proposalPackageOf(cur, cur.snapshotHash);
-  if (pkg) {
-    const inRegistry = await recordedVersionPublished(pkg);
-    if (typeof inRegistry === "object") return { error: inRegistry.error, code: "proposal_publish_failed", request: cur };
-    if (!inRegistry) pkg = null;
+  // cinatra#6332 — the recorded version (if the registry holds it), else a build now.
+  const ready = await publishApprovedProposal({ request: cur, actor: req.actor, orgId });
+  if ("error" in ready) {
+    if (await approvalTakenBack(ready, cur, userId)) return approvalTakenBackAnswer(ready);
+    return { ...refusalFor(ready, true), request: cur };
   }
-  if (!pkg) {
-    const built = await publishProposalPackage({ request: cur, actor: req.actor, orgId });
-    if ("error" in built) {
-      pkg = built.code === "proposal_version_taken" ? await previouslyRecordedPackage(cur) : null;
-      if (!pkg) return { ...refusalFor(built, true), request: cur };
-    } else {
-      pkg = built.proposalPackage;
-    }
-  }
+  const pkg = ready.proposalPackage;
   // cinatra#6317 — what holds the name now, asked again before the install.
   const target = await installTargetRefusal({
     packageName: pkg.packageName, version: pkg.packageVersion, orgId, authorId: cur.authorId, updateOf: cur.proposalSnapshot.updateOf,
@@ -1738,6 +1743,9 @@ type ProposalPackage = {
   packageVersion: string;
   integrity: string;
   origin: { destinationId: string | null; scope: string; registryUrl: string };
+  /** Until when the build that recorded it may still write to the registry
+   *  (cinatra#6472). Before that no other build writes the version. */
+  writingUntil?: string;
 };
 
 /** The published package the row records for this snapshot, or null. */
@@ -1775,6 +1783,8 @@ export const proposalBuildLimits = { buildMs: 120_000, registryMs: 60_000, tarba
 /** The dist-tag a proposal is published under: `latest` (what an install or an
  *  update by name resolves to) moves only at the approval. */
 const PROPOSAL_DIST_TAG = "proposed";
+/** The registry holds the version with content that is not this proposal's. */
+const VERSION_TAKEN = "proposal_version_taken";
 
 let proposalBuildQueue: Promise<unknown> = Promise.resolve();
 
@@ -1794,6 +1804,53 @@ function checkProposalPackage(input: ProposalBuildInput): Promise<{ proposalPack
 }
 
 type ProposalBuildInput = { request: AgentCreationRequestRow; actor: ActorEnvelope; orgId: string };
+
+/** The package of an approved request, for its approval and its retry
+ *  (cinatra#6472): the recorded version when the registry holds its bytes, so a
+ *  stop after the write is finished without a second one; otherwise it is built
+ *  and published now. */
+async function publishApprovedProposal(input: ProposalBuildInput): Promise<{ proposalPackage: ProposalPackage } | BuildRefusal> {
+  const recorded = proposalPackageOf(input.request, input.request.snapshotHash);
+  if (recorded) {
+    const inRegistry = await recordedVersionPublished(recorded);
+    if (typeof inRegistry === "object") return inRegistry;
+    if (inRegistry) return { proposalPackage: recorded };
+  }
+  return publishProposalPackage(input);
+}
+
+/** Take the approval of `request` back when `refusal` says its version can
+ *  never be published. False when it says something else, or when another call
+ *  has moved the row on since it was read. */
+async function approvalTakenBack(refusal: BuildRefusal, request: AgentCreationRequestRow, userId: string): Promise<boolean> {
+  if (refusal.code !== VERSION_TAKEN) return false;
+  const { id, orgId, snapshotHash } = request;
+  // The refused build cleared its own record; one the row held before it is the row's still.
+  const back = [request.publishResult, null].some((publishResult) =>
+    returnApprovedRequestToProposed({ id, orgId, snapshotHash, publishResult }));
+  if (!back) return false;
+  await logAuditEventStrict({
+    organizationId: orgId,
+    actorPrincipalId: userId,
+    actorPrincipalType: "human",
+    authSource: "ui",
+    resourceType: "agent_creation_request",
+    resourceId: id,
+    operation: "approval_taken_back",
+    decision: "allowed",
+    metadata: { snapshotHash, packageName: request.packageName, reason: refusal.code },
+  });
+  return true;
+}
+
+function approvalTakenBackAnswer(refusal: BuildRefusal): { error: string; code: string } {
+  return {
+    code: refusal.code,
+    error:
+      `${refusal.error} The approval was taken back and nothing was installed. ` +
+      "Reject the proposal with this reason, so its author can edit it to a new version.",
+  };
+}
 
 function queueProposalBuild(
   input: ProposalBuildInput & { checkOnly: boolean },
@@ -1946,6 +2003,17 @@ async function buildProposalPackage(input: {
     if (claim) return { error: claim.error, code: claim.code ?? "proposal_name_taken" };
 
     let recorded: ProposalPackage | null = null;
+    const record = (replaces: unknown, proposalPackage: ProposalPackage | null) =>
+      recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, replaces, proposalPackage });
+    const versionTaken = {
+      error: `${packageName}@${version} is already in the registry, so this proposal cannot be published under that version. Give it a new version.`,
+      code: VERSION_TAKEN,
+    };
+    // The write of an earlier build of this proposal may arrive late: its bytes are this proposal's too.
+    const arrivedEarlier = async (): Promise<ProposalPackage | null> => {
+      const earlier = proposalPackageOf(request, request.snapshotHash);
+      return earlier && (await recordedVersionPublished(earlier)) === true ? earlier : null;
+    };
     let changed = false;
     let checked = false;
     const { publishAgentPackageFromGitDir } = await import("../verdaccio/client");
@@ -1962,8 +2030,9 @@ async function buildProposalPackage(input: {
               checked = true;
               throw new Error("the build ends before the registry write");
             }
-            const pkg: ProposalPackage = { stage: "proposal", snapshotHash: request.snapshotHash, ...p, origin };
-            if (!recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, proposalPackage: pkg })) {
+            const writingUntil = new Date(Date.now() + proposalBuildLimits.registryMs).toISOString();
+            const pkg: ProposalPackage = { stage: "proposal", snapshotHash: request.snapshotHash, ...p, origin, writingUntil };
+            if (!record(request.publishResult ?? null, pkg)) {
               changed = true;
               throw new Error("the proposal changed during the build");
             }
@@ -1973,16 +2042,25 @@ async function buildProposalPackage(input: {
         config,
       );
       if (result.alreadyPublished || !recorded) {
-        return {
-          error: `${packageName}@${version} is already in the registry, so this proposal cannot be published under that version. Give it a new version.`,
-          code: "proposal_version_taken",
-        };
+        const earlier = await arrivedEarlier();
+        return earlier ? { proposalPackage: earlier } : versionTaken;
       }
     } catch (err) {
       if (checked) return { proposalPackage: null };
-      // No half state: a record whose bytes did not reach the registry is cleared.
+      // A failed answer does not say whether the bytes arrived, so the registry
+      // is asked (cinatra#6472). Bytes that arrived are published. A version
+      // with other content is taken. Otherwise no half state: the record of a
+      // proposal is cleared; an approved request keeps it without its write
+      // time, so its retry looks for the bytes first and then builds again.
       if (recorded) {
-        recordAgentCreationRequestProposalPackage({ id: request.id, orgId, snapshotHash: request.snapshotHash, proposalPackage: null });
+        const written = recorded as ProposalPackage;
+        const held = await recordedVersionPublished(written);
+        if (held === true) return { proposalPackage: written };
+        const taken = typeof held === "object" && held.code === VERSION_TAKEN;
+        const earlier = taken ? await arrivedEarlier() : null;
+        if (earlier && record(written, earlier)) return { proposalPackage: earlier };
+        record(written, request.status === "approved" && !taken ? { ...written, writingUntil: undefined } : null);
+        if (taken) return versionTaken;
       }
       if (changed) return { error: "The proposal changed while it was built; it was not published.", code: "proposal_changed" };
       const message = scrub(err instanceof Error ? err.message : String(err));
@@ -2039,18 +2117,27 @@ async function packageNameTakenRefusal(
   }
 }
 
-/** Whether the recorded version is in the registry (a build that stopped
- *  between the record and the registry write leaves a record without it). */
-async function recordedVersionPublished(pkg: ProposalPackage): Promise<boolean | { error: string }> {
+/** Whether the registry holds the recorded version with the recorded bytes (a
+ *  build that stopped between the record and the registry write leaves a record
+ *  without it). A build that may still be writing it answers a refusal. */
+async function recordedVersionPublished(pkg: ProposalPackage): Promise<boolean | BuildRefusal> {
   const resolved = await resolveAgentPublishConfig("private");
-  if ("error" in resolved) return { error: resolved.error };
+  if ("error" in resolved) return { error: resolved.error, code: "proposal_publish_failed" };
   try {
     const { isVersionPublished } = await import("../verdaccio/client");
-    return await isVersionPublished(resolved.config, pkg.packageName, pkg.packageVersion, {
-      signal: AbortSignal.timeout(proposalBuildLimits.registryMs),
+    const held = await isVersionPublished(resolved.config, pkg.packageName, pkg.packageVersion, {
+      signal: AbortSignal.timeout(proposalBuildLimits.registryMs), integrity: pkg.integrity,
     });
+    if (held || !pkg.writingUntil || Date.parse(pkg.writingUntil) <= Date.now()) return held;
+    return { error: "The package is being published right now. Try again in a minute.", code: "proposal_publish_running" };
   } catch (err) {
-    return { error: `the registry could not be read: ${err instanceof Error ? err.message : String(err)}` };
+    if ((err as { code?: unknown } | null)?.code === "VERSION_HOLDS_OTHER_BYTES") {
+      return {
+        error: `${pkg.packageName}@${pkg.packageVersion} is in the registry with other content, so this proposal cannot be published under that version. Give it a new version.`,
+        code: VERSION_TAKEN,
+      };
+    }
+    return { error: `the registry could not be read: ${err instanceof Error ? err.message : String(err)}`, code: "proposal_publish_failed" };
   }
 }
 
@@ -2128,34 +2215,6 @@ async function installProposalPackage(input: {
       integrity: pkg.integrity,
       published: true,
       installed: true,
-    },
-  };
-}
-
-/** A row approved by the one-step approval of before cinatra#6332, whose
- *  version that approval published and recorded for the trust check, but
- *  whose install failed: its retry installs that recorded version. The record
- *  binds name and version, not this row's snapshot: where two rows share slug
- *  and version, it installs the bytes an administrator approved for either of
- *  them (both were approved). */
-async function previouslyRecordedPackage(row: AgentCreationRequestRow): Promise<ProposalPackage | null> {
-  const packageName = `@${resolveInstanceVendorSegment()}/${row.packageSlug}`;
-  const version = (row.proposalSnapshot.packageJson as { version?: unknown }).version;
-  if (typeof version !== "string") return null;
-  const { readInstanceLocalPublishIntegrity } = await import("@/lib/extension-trust-config");
-  const integrity = await readInstanceLocalPublishIntegrity(packageName, version);
-  const resolved = await resolveAgentPublishConfig("private");
-  if (!integrity || "error" in resolved) return null;
-  return {
-    stage: "proposal",
-    snapshotHash: row.snapshotHash,
-    packageName,
-    packageVersion: version,
-    integrity,
-    origin: {
-      destinationId: (resolved.config as { destinationId?: string }).destinationId ?? null,
-      scope: originScopeOfPublishedAgent(packageName, resolved.config.packageScope),
-      registryUrl: resolved.config.registryUrl,
     },
   };
 }

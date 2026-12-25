@@ -351,7 +351,7 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
@@ -415,8 +415,8 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
-        proposalSnapshot: SAMPLE_INPUT,
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
+        packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
       const out = (await handleAgentCreationRequestDecide(
@@ -457,8 +457,8 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
-        proposalSnapshot: SAMPLE_INPUT,
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
+        packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
       const out = (await handleAgentCreationRequestDecide(
@@ -478,8 +478,8 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
-        proposalSnapshot: SAMPLE_INPUT,
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
+        packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
       const out = (await handleAgentCreationRequestDecide(
@@ -539,7 +539,7 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.markAgentCreationRequestPublished.mockReturnValue({ id: "req-1", status: "published" });
@@ -585,7 +585,7 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       // cinatra#2597 — the gate is an EXACT lookup now, not a paginated scan, so
@@ -615,7 +615,7 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       storeReadMock.readAgentTemplateByPackageName.mockRejectedValueOnce(new Error("db unreachable"));
@@ -646,7 +646,7 @@ describe("agent_creation_request handlers", () => {
         proposalSnapshot: SAMPLE_INPUT,
       });
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        id: "req-1", status: "approved", packageName: "@test/test-agent", packageSlug: "test-agent",
+        id: "req-1", status: "approved", reviewReport: CLEAN_REPORT, snapshotHash: "fakehash", packageName: "@test/test-agent", packageSlug: "test-agent",
         packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
       });
       const out = (await handleAgentCreationRequestDecide(
@@ -979,7 +979,7 @@ describe("agent_creation_request handlers", () => {
     it("approve notifies the author even when the downstream install fails (decision stands)", async () => {
       storeMock.readAgentCreationRequestById.mockReturnValue(PROPOSED_ROW);
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        ...DECIDED_ROW, status: "approved",
+        ...DECIDED_ROW, status: "approved", snapshotHash: "fakehash", reviewReport: CLEAN_REPORT,
         notificationState: { decision: "approved", claimedAt: "2026-06-10T12:00:01.000Z" },
       });
       pipelineMock.installExtensionWithDependencies.mockRejectedValueOnce(new Error("install blew up"));
@@ -1029,7 +1029,7 @@ describe("agent_creation_request handlers", () => {
       betterAuthDbMock.readUserIsPlatformAdmin.mockRejectedValueOnce(new Error("db down"));
       storeMock.readAgentCreationRequestById.mockReturnValue(PROPOSED_ROW);
       storeMock.decideAgentCreationRequestCas.mockReturnValue({
-        ...DECIDED_ROW, status: "approved",
+        ...DECIDED_ROW, status: "approved", snapshotHash: "fakehash", reviewReport: CLEAN_REPORT,
       });
       innerHandlersMock.createAgentBuilderPrimitiveHandlers.mockReturnValue({
         agent_source_write: vi.fn(async () => ({ written: true })),

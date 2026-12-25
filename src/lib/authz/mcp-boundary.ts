@@ -197,6 +197,8 @@ const NEVER_ADMITTED_ON_RUN_FRAME: ReadonlySet<string> = new Set([
   // Files a proposal as the run's owner. A run files one only through its flow's own step on the deterministic
   // passthrough, which proves the run, the step and the arguments; never through a tool call of a model or a module.
   "agent_creation_request_propose",
+  // Files an edited proposal as the run's owner and publishes its package.
+  "agent_creation_request_edit",
   // Grants membership and a role to any address.
   "permissions_members_invite",
 ]);

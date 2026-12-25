@@ -810,14 +810,24 @@ export function filedAnswerOutputs(source: string, stepId: string): string[] {
   return [...new Set(names)];
 }
 
-/** Record what the model bridge answers the proven step, when the run's bound flow hands it to a filing step. Every
- * other step writes nothing. `answer` is the bridge's answer object, whose keys are the step's outputs. */
+/** Open the record for one invocation of the proven step, before the model is reached, when the run's bound flow hands
+ * the step's answer to a filing step. An answer of an earlier invocation is gone from then on, whatever happens to this
+ * one. Answers the invocation's id, or null for every other step, which has no record. Throws when the store does not
+ * take it: the model is then not asked, so no answer stands beside an older record. */
+export async function openFiledAnswer(input: { source: string; runId: string; executionAttemptId: string; stepId: string }):
+  Promise<string | null> {
+  if (filedAnswerOutputs(input.source, input.stepId).length === 0) return null;
+  const { openModelStepAnswer } = await import("@cinatra-ai/a2a");
+  return await openModelStepAnswer(input.runId, input.executionAttemptId, input.stepId);
+}
+
+/** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is the bridge's
+ * answer object, whose keys are the step's outputs. */
 export async function rememberFiledAnswer(input: { source: string; runId: string; executionAttemptId: string; stepId: string;
-  answer: unknown }): Promise<void> {
+  invocation: string; answer: unknown }): Promise<void> {
   const outputs = filedAnswerOutputs(input.source, input.stepId);
-  if (outputs.length === 0) return;
   const { rememberModelStepAnswer } = await import("@cinatra-ai/a2a");
-  await rememberModelStepAnswer(input.runId, input.executionAttemptId, input.stepId, Object.fromEntries(outputs.flatMap((name) => {
+  await rememberModelStepAnswer(input.runId, input.executionAttemptId, input.stepId, input.invocation, Object.fromEntries(outputs.flatMap((name) => {
     const value = isRecord(input.answer) ? ownValue(input.answer, name) : undefined;
     return value === undefined ? [] : [[name, answerDigest(value)]];
   })));

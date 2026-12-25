@@ -295,7 +295,7 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     storeReadMock.readAgentTemplates.mockResolvedValue({ items: [], total: 0 });
     storeReadMock.templateRowsByPackageName.clear();
     storeMock.createAgentCreationRequest.mockReturnValue(ROW);
-    storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved" });
+    storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved", decidedBy: "user-admin" });
     // The install writes the agent's template row under its published name.
     pipelineMock.installExtensionWithDependencies.mockImplementation(async () => {
       storeReadMock.templateRowsByPackageName.set(PUBLISHED_NAME, { id: "tmpl-1", orgId: "org-1" });
@@ -345,7 +345,7 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     expect(storeMock.markAgentCreationRequestPublished).not.toHaveBeenCalled();
     expect(accessMock.setExtensionInstallAccess).not.toHaveBeenCalled();
 
-    storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved", decidedBy: "user-admin" });
     authzMock.assertTargetBelongsToActiveOrg.mockClear();
     const retried = (await handleAgentCreationRequestRetryPublish(
       req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
@@ -365,7 +365,7 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
   });
 
   it("a retry of a request with no recorded access scope publishes nothing", async () => {
-    storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
+    storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved", decidedBy: "user-admin" });
     const out = (await handleAgentCreationRequestRetryPublish(
       req("agent_creation_request_retry_publish", { id: "req-1" }, ADMIN),
     )) as ProposeAnswer;

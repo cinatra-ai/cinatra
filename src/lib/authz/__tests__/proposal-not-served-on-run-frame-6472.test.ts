@@ -44,6 +44,15 @@ describe("cinatra#6472: filing an agent proposal", () => {
     expect(audit).toHaveBeenCalledWith(expect.objectContaining({ operation: TOOL, decision: "denied", runId: "run-1" }));
   });
 
+  // An edit of a rejected proposal files it again as the run's owner, and publishes its package.
+  // red-first-expect: to deeply equal { allowed: false
+  it.each([["a member's run", member], ["an administrator's run", admin]])("the edit of one is refused as a tool call of %s, and kept for a person", async (_label, who) => {
+    const edit = { primitiveName: "agent_creation_request_edit", delegatedRestricted: false };
+    expect(await enforceMcpBoundary({ ...edit, ctx: { ...who, runId: "run-1" } }))
+      .toEqual({ allowed: false, reason: "tool_not_served_on_run_frame", shouldBlock: true });
+    expect((await enforceMcpBoundary({ ...edit, ctx: who })).allowed).toBe(true);
+  });
+
   // red-first-expect: to match object { allowed: false
   it("is refused to a package job that a run queued, with or without a decision", async () => {
     const host = globalThis as unknown as Record<symbol, unknown>;

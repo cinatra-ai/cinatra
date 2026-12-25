@@ -68,11 +68,12 @@ const storeMock = vi.hoisted(() => {
       });
       return read(input.id);
     }),
-    decideAgentCreationRequestCas: vi.fn((input: { id: string; decision: string; expectedSnapshotHash: string }) => {
+    decideAgentCreationRequestCas: vi.fn((input: { id: string; decision: string; expectedSnapshotHash: string; decidedBy: string }) => {
       const r = state.rows.get(input.id)!;
       if (r.status !== "proposed") throw new InvalidStateTransitionError(`from ${String(r.status)}`);
       if (r.snapshotHash !== input.expectedSnapshotHash) throw new StaleProposalError("stale");
       r.status = input.decision === "approve" ? "approved" : "rejected";
+      r.decidedBy = input.decidedBy;
       return read(input.id);
     }),
     markAgentCreationRequestPublished: vi.fn((input: { id: string; publishResult: unknown }) => {
@@ -82,13 +83,20 @@ const storeMock = vi.hoisted(() => {
     }),
     markAgentCreationRequestNotificationSent: vi.fn(),
     recordAgentCreationRequestProposalPackage: vi.fn(
-      (input: { id: string; snapshotHash: string; proposalPackage: unknown }) => {
+      (input: { id: string; snapshotHash: string; replaces: unknown; proposalPackage: unknown }) => {
         const r = state.rows.get(input.id);
         if (!r || r.snapshotHash !== input.snapshotHash || !["proposed", "approved"].includes(String(r.status))) return false;
+        if ("replaces" in input && hash(r.publishResult) !== hash(input.replaces)) return false;
         r.publishResult = input.proposalPackage;
         return true;
       },
     ),
+    returnApprovedRequestToProposed: vi.fn((input: { id: string; snapshotHash: string; publishResult: unknown }) => {
+      const r = state.rows.get(input.id)!;
+      if (r.status !== "approved" || r.snapshotHash !== input.snapshotHash || hash(r.publishResult) !== hash(input.publishResult)) return false;
+      Object.assign(r, { status: "proposed", decidedBy: null, publishResult: null });
+      return true;
+    }),
   };
 });
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
@@ -230,6 +238,8 @@ const registry = {
   hangPublishOf: new Set<string>(),
   failPublishOf: new Set<string>(),
   puts: [] as string[],
+  /** What another administrator does while a package is written, once. */
+  onPut: null as (() => Promise<unknown>) | null,
 };
 
 async function bodyOf(req: IncomingMessage): Promise<string> {
@@ -263,6 +273,9 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   if (req.method === "PUT") {
     const body = JSON.parse(await bodyOf(req)) as Packument & { _attachments?: Record<string, { data: string }> };
     registry.puts.push(pathname);
+    const during = registry.onPut;
+    registry.onPut = null;
+    await during?.();
     if (registry.hangPublishOf.has(pathname)) return; // never answers
     if (registry.failPublishOf.has(pathname)) return answer(res, 503, { error: "registry is busy" });
     const pkg = registry.packages.get(pathname) ?? { name: pathname, versions: {}, "dist-tags": {} };
@@ -650,6 +663,17 @@ describe("agent creation: built in a private folder, published under `proposed`,
       await decide(rowOf(out), "reject", admin);
       expect(rowOf(out).status).toBe("rejected");
       expect(registry.puts).toEqual([]);
+    });
+
+    // red-first-expect: expected 'rejected' to be 'published'
+    it("refuses a rejection that arrives while the approved package is written", async () => {
+      const out = await fileFromRun(proposal("lantern-notes-agent", "0.1.0"));
+      let rejection: Answer | undefined;
+      registry.onPut = async () => { rejection = await decide(rowOf(out), "reject", { ...admin, userId: "user-second" }); };
+      await decide(rowOf(out), "approve", admin);
+      expect(rowOf(out).status).toBe("published");
+      expect(rejection?.error).toBeTruthy();
+      expect(registry.puts).toEqual(["@fixture-ns/lantern-notes-agent"]);
     });
 
     // red-first-pin: still answers every build refusal when it is filed: flow, licence, name, version taken, size

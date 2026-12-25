@@ -83,7 +83,23 @@ const road = vi.hoisted(() => ({
   sources: "",
   /** cinatra#6317: `<name>@<version>` whose activation fails, or null. */
   failActivationOf: null as string | null,
+  /** cinatra#6472: the audited operation at which the process stops, once. */
+  stopAt: null as string | null,
 }));
+// cinatra#6472: a stop of the process right after a step, at the audit write that follows it.
+vi.mock("@/lib/authz/audit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/authz/audit")>();
+  return {
+    ...actual,
+    logAuditEventStrict: async (...args: Parameters<typeof actual.logAuditEventStrict>) => {
+      if (road.stopAt === args[0].operation) {
+        road.stopAt = null;
+        throw new Error("the process stopped here");
+      }
+      return actual.logAuditEventStrict(...args);
+    },
+  };
+});
 vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
   resolveDevExtensionSourceRoot: () => road.sources,
@@ -189,6 +205,11 @@ const registry = {
   writes: [] as Array<{ name: string; authorization: string | undefined }>,
   /** Answer the next writes with this status instead of taking them. */
   failWritesWith: null as number | null,
+  /** cinatra#6472: what happens elsewhere while a package is read or written, once. */
+  onRead: null as (() => Promise<unknown>) | null,
+  onWrite: null as ((name: string) => Promise<unknown>) | null,
+  /** Take the next write, but answer it with this status. */
+  loseAnswerWith: null as number | null,
 };
 
 async function bodyOf(req: IncomingMessage): Promise<string> {
@@ -216,6 +237,9 @@ async function startRegistry(): Promise<void> {
     if (req.method === "PUT") {
       const body = await bodyOf(req);
       registry.writes.push({ name, authorization: req.headers.authorization });
+      const during = registry.onWrite;
+      registry.onWrite = null;
+      await during?.(name);
       if (registry.failWritesWith) return answer(registry.failWritesWith, {});
       if (req.headers.authorization !== `Bearer ${REGISTRY_CREDENTIAL}`) {
         return answer(401, { error: `authorization required to publish package ${name}` });
@@ -232,8 +256,13 @@ async function startRegistry(): Promise<void> {
       }
       Object.assign(packument["dist-tags"], sent["dist-tags"]);
       registry.packages.set(name, packument);
-      return answer(201, { ok: true });
+      const lost = registry.loseAnswerWith;
+      registry.loseAnswerWith = null;
+      return answer(lost ?? 201, { ok: true });
     }
+    const during = registry.onRead;
+    registry.onRead = null;
+    await during?.();
     const packument = registry.packages.get(name);
     if (!packument) return answer(404, { error: "no such package available" });
     if (!tarball) {
@@ -388,6 +417,13 @@ function smallestAgent(slug: string): Record<string, unknown> {
 /** Propose through the REAL request store, then approve through the REAL
  *  decide primitive with a team access scope. Returns the decide envelope. */
 async function proposeThenApprove(proposedScope: string) {
+  const { slug, packageName, row } = await proposeOnly(proposedScope);
+  const out = await decideRow(row, "approve");
+  return { slug, packageName, out, requestId: row.id };
+}
+
+/** A proposal without a package, as an agent run files it. */
+async function proposeOnly(proposedScope: string) {
   const slug = `uat2597-${randomUUID().slice(0, 8)}`;
   const packageName = `${proposedScope}/${slug}`;
   proposedNameBySlug.set(slug, packageName);
@@ -410,34 +446,57 @@ async function proposeThenApprove(proposedScope: string) {
     } as any,
     reviewReport: CLEAN_REVIEW_REPORT,
   });
+  return { slug, packageName, row };
+}
 
+type AccessTarget = { level: "organization" | "team"; id: string };
+type DecideAnswer = {
+  error?: string;
+  code?: string;
+  request?: { status?: string };
+  structuredContent?: { agentTemplateId?: string | null };
+};
+
+async function decideRow(
+  row: { id: string; snapshotHash: string },
+  decision: "approve" | "reject",
+  userId = ADMIN_ID,
+  accessTarget: AccessTarget = { level: "team", id: TEAM_ID },
+): Promise<DecideAnswer> {
   const { handleAgentCreationRequestDecide } = await import(
     "../mcp/agent-creation-request-handlers"
   );
-  const out = (await handleAgentCreationRequestDecide({
+  return (await handleAgentCreationRequestDecide({
     primitiveName: "agent_creation_request_decide",
     input: {
       id: row.id,
-      decision: "approve",
+      decision,
       expectedSnapshotHash: row.snapshotHash,
-      accessTarget: { level: "team", id: TEAM_ID },
+      ...(decision === "approve" ? { accessTarget } : { reason: "needs work" }),
     },
     actor: {
       actorType: "human",
       source: "ui",
-      userId: ADMIN_ID,
+      userId,
       organizationId: ORG_ID,
       platformRole: "platform_admin",
     },
     mode: "deterministic",
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any)) as {
-    error?: string;
-    code?: string;
-    request?: { status?: string };
-    structuredContent?: { agentTemplateId?: string | null };
-  };
-  return { slug, packageName, out, requestId: row.id };
+  } as any)) as DecideAnswer;
+}
+
+async function retryRow(requestId: string): Promise<DecideAnswer> {
+  const { handleAgentCreationRequestRetryPublish } = await import(
+    "../mcp/agent-creation-request-handlers"
+  );
+  return (await handleAgentCreationRequestRetryPublish({
+    primitiveName: "agent_creation_request_retry_publish",
+    input: { id: requestId },
+    actor: { actorType: "human", source: "ui", userId: ADMIN_ID, organizationId: ORG_ID, platformRole: "platform_admin" },
+    mode: "deterministic",
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any)) as DecideAnswer;
 }
 
 describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED template (real DB)", () => {
@@ -610,37 +669,18 @@ describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the regist
     expect(out.structuredContent?.agentTemplateId).toBe(await expectPublished(slug));
   }, 120_000);
 
-  it("a publish that fails records no approval, and the next approval publishes and installs", async () => {
+  // red-first-expect: expected undefined to match object
+  it("a publish that fails leaves the approval recorded, and its retry publishes and installs", async () => {
     registry.failWritesWith = 503;
     const { slug, out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
-    // cinatra#6332 — the publish comes before the approval is recorded.
+    // cinatra#6472 — the approval is won before anything goes to the registry.
     expect(out.error).toMatch(/^The registry did not take the package\. \(/);
-    expect(out.request).toBeUndefined();
-    expect(await statusOf(requestId)).toBe("proposed");
+    expect(out.request).toMatchObject({ status: "approved" });
+    expect(await statusOf(requestId)).toBe("approved");
     expect(registry.packages.has(`@${INSTANCE_VENDOR}/${slug}`)).toBe(false);
 
     registry.failWritesWith = null;
-    const [{ snapshot_hash: snapshotHash }] = await pg<{ snapshot_hash: string }>(
-      `SELECT snapshot_hash FROM cinatra.agent_creation_request WHERE id = $1`,
-      [requestId],
-    );
-    const { handleAgentCreationRequestDecide } = await import(
-      "../mcp/agent-creation-request-handlers"
-    );
-    const retried = (await handleAgentCreationRequestDecide({
-      primitiveName: "agent_creation_request_decide",
-      input: { id: requestId, decision: "approve", expectedSnapshotHash: snapshotHash, accessTarget: { level: "team", id: TEAM_ID } },
-      actor: {
-        actorType: "human",
-        source: "ui",
-        userId: ADMIN_ID,
-        organizationId: ORG_ID,
-        platformRole: "platform_admin",
-      },
-      mode: "deterministic",
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any)) as { error?: string };
-    expect(retried.error).toBeUndefined();
+    expect((await retryRow(requestId)).error).toBeUndefined();
     expect(await statusOf(requestId)).toBe("published");
     expect(await expectPublished(slug)).toBeTruthy();
   }, 120_000);
@@ -653,6 +693,214 @@ describe.skipIf(!hasDb)("cinatra#6177 — an approval goes through to the regist
     expect(await statusOf(requestId)).toBe("proposed");
     expect(registry.writes).toEqual([]);
   });
+});
+
+// cinatra#6472 — a proposal an agent run filed has no package until it is
+// approved, so its approval writes to the registry. Every order of two
+// administrators, of a stop and of a failed write, on the real row:
+//
+//   while the approval checks       a rejection wins        nothing is written
+//   while the approval is recorded  a rejection wins        nothing is written
+//   while the package is written    a rejection is refused  published, one write
+//   two approvals at once           one wins                one write, the winner's access
+//   an approval, a retry meanwhile  both refused            one write
+//   a stop after the approval       approved                the retry writes once
+//   a stop before the write         approved                no second writer until the first one's time is over
+//   a stop after the write          approved                the retry installs without a write
+//   the write is refused            approved                the retry writes
+//   the write's answer is lost      published               one write
+//   a first write arrives late      published               the first write's bytes, also while a retry writes
+//   the version got other content   proposed again          nothing installed; can be rejected and edited
+describe.skipIf(!hasDb)("cinatra#6472 — the approval is won before the package is published (real DB)", () => {
+  const SECOND_ADMIN = `admin2-6472-${randomUUID().slice(0, 8)}`;
+  const PUBLISH_RUNNING = "proposal_publish_running";
+  type Row = { status: string; decided_by: string | null; publish_result: Record<string, unknown> | null; notification_state: unknown };
+  const rowOf = async (id: string) => (await pg<Row>(
+    `SELECT status, decided_by, publish_result, notification_state FROM cinatra.agent_creation_request WHERE id = $1`, [id]))[0]!;
+  const nameOf = (slug: string) => `@${INSTANCE_VENDOR}/${slug}`;
+  const versionsOf = (slug: string) => Object.keys(registry.packages.get(nameOf(slug))?.versions ?? {});
+  const installed = (slug: string) => publishedTemplateIdBySlug.has(slug);
+  /** The version, put into the registry by somebody else. */
+  const plantOtherContent = (name: string) => registry.packages.set(name, {
+    versions: { "0.1.0": { dist: { tarball: `${registry.url}/other.tgz`, integrity: "sha512-b3RoZXI=" } as never } },
+    "dist-tags": { proposed: "0.1.0" }, _attachments: {},
+  });
+
+  afterEach(() => {
+    Object.assign(registry, { failWritesWith: null, onRead: null, onWrite: null, loseAnswerWith: null, writes: [] });
+    road.stopAt = null;
+  });
+
+  // red-first-pin: a rejection while the approval still checks wins, and nothing is written
+  it("a rejection while the approval still checks wins, and nothing is written", async () => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    let rejected: DecideAnswer | undefined;
+    registry.onRead = async () => { rejected = await decideRow(row, "reject", SECOND_ADMIN); };
+    const out = await decideRow(row, "approve");
+    expect(rejected?.error).toBeUndefined();
+    expect(out.error).toBeTruthy();
+    expect(await rowOf(row.id)).toMatchObject({ status: "rejected", decided_by: SECOND_ADMIN, publish_result: null });
+    expect(registry.writes).toEqual([]);
+    expect(installed(slug)).toBe(false);
+  }, 120_000);
+
+  // red-first-pin: a rejection that is being written when the approval is recorded wins, and nothing is written
+  it("a rejection that is being written when the approval is recorded wins, and nothing is written", async () => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    const other = new Client({ connectionString: dbUrl });
+    await other.connect();
+    try {
+      let committed: Promise<unknown> = Promise.resolve();
+      // The rejection holds the row, uncommitted, from the approval's check until after its own write has begun to wait.
+      registry.onRead = async () => {
+        await other.query("BEGIN");
+        await other.query(`UPDATE cinatra.agent_creation_request SET status = 'rejected', decided_by = $2 WHERE id = $1`, [row.id, SECOND_ADMIN]);
+        committed = other.query("SELECT pg_sleep(4); COMMIT");
+      };
+      const out = await decideRow(row, "approve");
+      await committed;
+      expect(out.error).toBeTruthy();
+      expect(await rowOf(row.id)).toMatchObject({ status: "rejected", decided_by: SECOND_ADMIN });
+      expect(registry.writes).toEqual([]);
+      expect(installed(slug)).toBe(false);
+    } finally {
+      await other.end();
+    }
+  }, 120_000);
+
+  // red-first-expect: expected 'rejected' to be 'published'
+  it("a rejection, an approval and a retry while the package is written are refused; it is written once and published", async () => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    let during: DecideAnswer[] = [];
+    registry.onWrite = async () => {
+      during = [await decideRow(row, "reject", SECOND_ADMIN), await decideRow(row, "approve", SECOND_ADMIN), await retryRow(row.id)];
+    };
+    const out = await decideRow(row, "approve");
+    expect((await rowOf(row.id)).status).toBe("published");
+    expect(during.map((d) => Boolean(d.error))).toEqual([true, true, true]);
+    expect(during[2]!.code).toBe(PUBLISH_RUNNING);
+    expect(out.error).toBeUndefined();
+    expect(registry.writes).toHaveLength(1);
+    expect(versionsOf(slug)).toEqual(["0.1.0"]);
+  }, 120_000);
+
+  it("of two approvals at once one wins, with one write and the access the winner chose", async () => {
+    const { row } = await proposeOnly(PROPOSED_SCOPE);
+    const outs = await Promise.all([
+      decideRow(row, "approve", ADMIN_ID, { level: "team", id: TEAM_ID }),
+      decideRow(row, "approve", SECOND_ADMIN, { level: "organization", id: ORG_ID }),
+    ]);
+    expect(outs.filter((o) => o.error)).toHaveLength(1);
+    expect(registry.writes).toHaveLength(1);
+    const { status, decided_by: winner } = await rowOf(row.id);
+    expect(status).toBe("published");
+    expect(winner).toBe(outs[0]!.error ? SECOND_ADMIN : ADMIN_ID);
+    // What a retry would read: kept under the administrator the row names.
+    const { readMetadataValueFromDatabase } = await import("@/lib/database");
+    expect(readMetadataValueFromDatabase(`agent_creation_approved_access:${JSON.stringify([ORG_ID, row.id, winner])}`, null))
+      .toEqual(winner === ADMIN_ID ? { level: "team", id: TEAM_ID } : { level: "organization", id: ORG_ID });
+  }, 120_000);
+
+  it("of two builds of one proposal only one records its package", async () => {
+    const { row } = await proposeOnly(PROPOSED_SCOPE);
+    const { recordAgentCreationRequestProposalPackage: record } = await import("@/lib/agent-creation-requests-store");
+    const base = { id: row.id, orgId: ORG_ID, snapshotHash: row.snapshotHash };
+    const [a, b] = [{ integrity: "a", n: 1 }, { integrity: "b", n: 2 }];
+    expect(record({ ...base, replaces: null, proposalPackage: a })).toBe(true);
+    expect(record({ ...base, replaces: null, proposalPackage: b })).toBe(false);
+    expect(record({ ...base, replaces: b, proposalPackage: null })).toBe(false);
+    expect((await rowOf(row.id)).publish_result).toEqual(a);
+    expect(record({ ...base, replaces: { n: 1, integrity: "a" }, proposalPackage: b })).toBe(true);
+    await decideRow(row, "reject");
+    expect(record({ ...base, replaces: b, proposalPackage: a })).toBe(false);
+  }, 120_000);
+
+  it.each([
+    ["the approval, before the package is built", "approve", 0],
+    ["the write, before the install", "publish_proposal", 1],
+  ])("a stop after %s leaves it approved, and the retry finishes it with one write in all", async (_label, operation, written) => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    road.stopAt = operation;
+    await expect(decideRow(row, "approve")).rejects.toThrow("the process stopped here");
+    expect((await rowOf(row.id)).status).toBe("approved");
+    expect(registry.writes).toHaveLength(written);
+    expect(installed(slug)).toBe(false);
+    expect((await decideRow(row, "reject", SECOND_ADMIN)).error).toBeTruthy();
+    await retryRow(row.id);
+    expect(installed(slug)).toBe(true);
+    expect(registry.writes).toHaveLength(1);
+  }, 120_000);
+
+  it("after a stop between the record and the write nobody writes until the first writer's time is over", async () => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    registry.failWritesWith = 503;
+    await decideRow(row, "approve");
+    registry.failWritesWith = null;
+    const recorded = (await rowOf(row.id)).publish_result!;
+    expect(recorded).not.toHaveProperty("writingUntil");
+    const leaveRecord = (writingUntil: number) => pg(`UPDATE cinatra.agent_creation_request SET publish_result = $2 WHERE id = $1`,
+      [row.id, JSON.stringify({ ...recorded, writingUntil: new Date(writingUntil).toISOString() })]);
+    await leaveRecord(Date.now() + 60_000);
+    expect((await retryRow(row.id)).code).toBe(PUBLISH_RUNNING);
+    expect(registry.writes).toHaveLength(1);
+    await leaveRecord(Date.now() - 1);
+    await retryRow(row.id);
+    expect(registry.writes).toHaveLength(2);
+    expect(versionsOf(slug)).toEqual(["0.1.0"]);
+    expect(installed(slug)).toBe(true);
+  }, 120_000);
+
+  it("a write whose answer is lost is published without a second one", async () => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    registry.loseAnswerWith = 504;
+    expect((await decideRow(row, "approve")).error).toBeUndefined();
+    expect((await rowOf(row.id)).status).toBe("published");
+    expect(registry.writes).toHaveLength(1);
+    expect(installed(slug)).toBe(true);
+  }, 120_000);
+
+  it.each(["before the retry builds", "while the retry writes"])("a first write that arrives %s is installed, not taken for other content", async (when) => {
+    const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+    registry.failWritesWith = 503;
+    await decideRow(row, "approve");
+    registry.failWritesWith = null;
+    const { integrity } = (await rowOf(row.id)).publish_result as { integrity: string };
+    const arrive = async () => {
+      plantOtherContent(nameOf(slug));
+      Object.assign(registry.packages.get(nameOf(slug))!.versions["0.1.0"]!.dist, { integrity });
+    };
+    if (when === "while the retry writes") registry.onWrite = arrive;
+    // The retry's first read finds nothing; the write lands after it.
+    else registry.onRead = async () => { registry.onRead = arrive; };
+    await retryRow(row.id);
+    expect(installed(slug)).toBe(true);
+    expect((await rowOf(row.id)).publish_result).toMatchObject({ integrity });
+    expect(registry.writes).toHaveLength(when === "while the retry writes" ? 2 : 1);
+  }, 120_000);
+
+  it.each(["while the approval writes", "before a retry"])(
+    "a version that gets other content %s takes the approval back: nothing is installed and it can be rejected", async (when) => {
+      const { slug, row } = await proposeOnly(PROPOSED_SCOPE);
+      let out: DecideAnswer;
+      if (when === "before a retry") {
+        registry.failWritesWith = 503;
+        await decideRow(row, "approve");
+        registry.failWritesWith = null;
+        plantOtherContent(nameOf(slug));
+        out = await retryRow(row.id);
+      } else {
+        registry.onWrite = async (name) => plantOtherContent(name);
+        out = await decideRow(row, "approve");
+      }
+      expect(out.code).toBe("proposal_version_taken");
+      expect(out.request).toBeUndefined();
+      expect(await rowOf(row.id)).toEqual({ status: "proposed", decided_by: null, publish_result: null, notification_state: null });
+      expect(installed(slug)).toBe(false);
+      // Approving again is refused before anything is decided; rejecting is possible.
+      expect((await decideRow(row, "approve")).code).toBe("proposal_version_taken");
+      expect((await rowOf(row.id)).status).toBe("proposed");
+      expect((await decideRow(row, "reject")).error).toBeUndefined();
+    }, 120_000);
 });
 
 // cinatra#6316 — an agent a reviewer approved from the chat is installed for

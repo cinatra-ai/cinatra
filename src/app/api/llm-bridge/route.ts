@@ -1,5 +1,5 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
+import { openFiledAnswer, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
 import "server-only";
 
@@ -1283,15 +1283,26 @@ function toPersonalDelta(
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
-): Promise<{ refused: Response; stepToolPolicy?: undefined; source?: undefined } |
-  { refused: null; stepToolPolicy: StepToolReading | undefined; source?: string }> {
+): Promise<{ refused: Response; stepToolPolicy?: undefined; filed?: undefined } |
+  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: { source: string; invocation: string } }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
+  let source: string;
+  let stepToolPolicy: StepToolReading | undefined;
   try {
-    const { source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource);
-    return { refused: null, source, stepToolPolicy: readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId) };
+    ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
+    stepToolPolicy = readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId);
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
+  }
+  // cinatra#6472: a step whose answer another step files opens its record before the provider is reached, so an earlier
+  // answer of the step is gone before there can be a new one.
+  try {
+    const { executionAttemptId, stepId } = verifiedExecutedSource;
+    const invocation = await openFiledAnswer({ source, runId: run.id, executionAttemptId, stepId });
+    return { refused: null, stepToolPolicy, ...(invocation === null ? {} : { filed: { source, invocation } }) };
+  } catch {
+    return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
 }
 
@@ -2721,10 +2732,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       const parsed = JSON.parse(text);
       // cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
       // record that cannot be written does not fail this step: the filing step then finds none and is refused.
-      if (runForPorts && verifiedExecutedSource && policyRead.source !== undefined) {
+      if (runForPorts && verifiedExecutedSource && policyRead.filed) {
         try {
-          const { rememberFiledAnswer } = await import("@cinatra-ai/agents/store");
-          await rememberFiledAnswer({ source: policyRead.source, runId: runForPorts.id,
+          await rememberFiledAnswer({ ...policyRead.filed, runId: runForPorts.id,
             executionAttemptId: verifiedExecutedSource.executionAttemptId, stepId: verifiedExecutedSource.stepId,
             answer: parsed });
         } catch {

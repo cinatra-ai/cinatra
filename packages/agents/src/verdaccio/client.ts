@@ -418,11 +418,17 @@ async function registryJson<T>(
 // must not refuse a republish that this function would classify as
 // `alreadyPublished`, because that publish writes nothing and never reaches the
 // DB claim. One oracle, one definition — the preflight asks THIS.
+/** The code of the refusal of `isVersionPublished` when a caller names the bytes it expects and the version holds others. */
+export const VERSION_HOLDS_OTHER_BYTES = "VERSION_HOLDS_OTHER_BYTES";
+
+/** Whether the registry holds the version. With `integrity`, whether it holds
+ *  the version with exactly those bytes; it throws `VERSION_HOLDS_OTHER_BYTES`
+ *  when it holds the version with others (cinatra#6472). */
 export async function isVersionPublished(
   config: VerdaccioConfig,
   packageName: string,
   version: string,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; integrity?: string } = {},
 ): Promise<boolean> {
   // Single packument fetch — eliminates the TOCTOU race from two sequential calls.
   try {
@@ -430,7 +436,13 @@ export async function isVersionPublished(
       packageName,
       pacoteOptions(config, { fullMetadata: true, ...(opts.signal ? { signal: opts.signal } : {}) }),
     )) as RegistryPackument;
-    return Boolean(packument.versions?.[version]);
+    const held = packument.versions?.[version];
+    if (held && opts.integrity && (held as { dist?: { integrity?: string } }).dist?.integrity !== opts.integrity) {
+      throw Object.assign(new Error(`${packageName}@${version} is in the registry with other content.`), {
+        code: VERSION_HOLDS_OTHER_BYTES,
+      });
+    }
+    return Boolean(held);
   } catch (error) {
     const status = (error as { statusCode?: number; code?: string }).statusCode;
     const code = (error as { code?: string }).code;

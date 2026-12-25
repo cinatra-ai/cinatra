@@ -460,33 +460,62 @@ WHERE id = $1 AND org_id = $2 AND status = 'approved'`,
 /** cinatra#6332 — record the package a proposal is published as (name, version,
  *  integrity) in `publish_result`, bound to the snapshot it was built from, or
  *  clear it (null) when that publish failed. The write lands only while the row
- *  still holds that snapshot and is not decided against it (proposed, or
- *  approved for a retry); false when it did not land. */
+ *  still holds that snapshot, is not decided against it (proposed, or
+ *  approved), and still holds the publish result the writer read (`replaces`):
+ *  of two builds of one proposal only one records its package, and only that
+ *  one goes on to the registry. False when it did not land. */
 export function recordAgentCreationRequestProposalPackage(input: {
   id: string;
   orgId: string;
   snapshotHash: string;
+  replaces: unknown;
   proposalPackage: unknown;
 }): boolean {
+  return updateRequestHolding(input, input.replaces, "publish_result = $5", "status IN ('proposed', 'approved')", [
+    jsonOrNull(input.proposalPackage),
+  ]);
+}
+
+const jsonOrNull = (value: unknown): string | null => (value === null || value === undefined ? null : JSON.stringify(value));
+
+/** One atomic change of a request that still holds the snapshot and the publish
+ *  result its writer read. False when it holds others or `where` does not hold. */
+function updateRequestHolding(
+  request: { id: string; orgId: string; snapshotHash: string },
+  publishResult: unknown,
+  set: string,
+  where: string,
+  values: unknown[],
+): boolean {
   ensurePostgresSchema();
-  const schema = q();
   const [res] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `UPDATE "${schema}"."agent_creation_request"
-SET publish_result = $4, updated_at = now()
-WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 'approved')`,
-        values: [
-          input.id,
-          input.orgId,
-          input.snapshotHash,
-          input.proposalPackage === null ? null : JSON.stringify(input.proposalPackage),
-        ],
+        text: `UPDATE "${q()}"."agent_creation_request"
+SET ${set}, updated_at = now()
+WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND publish_result IS NOT DISTINCT FROM $4::jsonb AND ${where}`,
+        values: [request.id, request.orgId, request.snapshotHash, jsonOrNull(publishResult), ...values],
       },
     ],
   });
   return (res?.rowCount ?? 0) === 1;
+}
+
+/** cinatra#6472 — take an approval back whose version can never be published,
+ *  because the registry holds other content under it: approved → proposed, with
+ *  the decision cleared, so it can be rejected and edited to a new version. It
+ *  lands only on the approved snapshot and the publish result the caller read;
+ *  false when another call moved the row on. */
+export function returnApprovedRequestToProposed(input: {
+  id: string;
+  orgId: string;
+  snapshotHash: string;
+  publishResult: unknown;
+}): boolean {
+  return updateRequestHolding(input, input.publishResult,
+    "status = 'proposed', decided_by = NULL, decided_at = NULL, notification_state = NULL, publish_result = NULL",
+    "status = 'approved'", []);
 }
 
 export function countPendingAgentCreationRequests(orgId: string): number {

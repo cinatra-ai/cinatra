@@ -602,8 +602,10 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
     const out = await approve();
     expect(out.error).toBeUndefined();
     expect(storeMock.decideAgentCreationRequestCas).toHaveBeenCalled();
-    // cinatra#6332 road: the approval builds and publishes the package, then installs that version once.
-    expect(publisherMock.publishAgentPackageFromGitDir).toHaveBeenCalledTimes(1);
+    // cinatra#6332 road: the approval checks the package, publishes it once the decision is won, then installs that version once.
+    const recorded = storeMock.recordAgentCreationRequestProposalPackage.mock.invocationCallOrder;
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toBeGreaterThan(storeMock.decideAgentCreationRequestCas.mock.invocationCallOrder[0]!);
     expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledTimes(1);
     expect(pipelineMock.installExtensionWithDependencies).toHaveBeenCalledWith(
       expect.objectContaining({ agentDependencies: "refuse" }),
