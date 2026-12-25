@@ -7,14 +7,14 @@ import * as path from "node:path";
 // with whatever the code says about them.
 //
 // The root config excludes `**/*.integration.test.ts`; this one includes
-// exactly one file. Point it at a scratch Postgres:
+// exactly one file. It creates a database of its own on the server it is given:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:connection-use-for-call
 // The REPOSITORY ROOT. This config lives in `vitest/integration/`, so `__dirname`
 // is that directory and every path below has to climb back out of it — the paths
 // themselves are unchanged, and still name the same files they always did.
 const root = path.resolve(__dirname, "..", "..");
 
-/** The throwaway schema this tier builds and drops. */
+/** The schema this tier builds in its own database (7169.global-setup.ts). */
 const TEST_SCHEMA = "cinatra_x7169";
 
 export default defineConfig({
@@ -29,6 +29,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    globalSetup: [path.join(__dirname, "7169.global-setup.ts")],
     testTimeout: 120_000,
     hookTimeout: 120_000,
     // Serial: the suite owns ONE shared schema.

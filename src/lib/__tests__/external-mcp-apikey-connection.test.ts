@@ -271,10 +271,21 @@ describe("a KEYLESS external-MCP registration (cinatra#3485)", () => {
     expect(externalMcpKeylessConnectionId("row-1")).not.toBe(CONN);
   });
 
-  it("a keyless server mints NO bearer and never fetches a credential", async () => {
+  it("a keyless server is judged by its own identity, mints NO bearer and never fetches a credential", async () => {
     const keyless: ExternalMcpServerRecord = { ...bearerRow("user"), nangoConnectionId: null };
     expect(await resolveExternalMcpServerBearer(keyless)).toBeNull();
+    expect(readNangoConnectionByNaturalKey).toHaveBeenCalledWith(
+      "externalMcp",
+      externalMcpKeylessConnectionId(keyless.id),
+    );
+    expect(enforceConnectionUseForCall).toHaveBeenCalledTimes(1);
     expect(getNangoCredentials).not.toHaveBeenCalled();
+  });
+
+  it("a keyless server without a recorded identity stays usable", async () => {
+    readNangoConnectionByNaturalKey.mockResolvedValue(null);
+    const keyless: ExternalMcpServerRecord = { ...bearerRow("user"), nangoConnectionId: null };
+    expect(await resolveExternalMcpServerBearer(keyless)).toBeNull();
     expect(enforceConnectionUseForCall).not.toHaveBeenCalled();
   });
 

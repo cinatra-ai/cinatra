@@ -114,6 +114,7 @@ export async function resolveOrSeedInstanceIdentity(input: {
 /** Refusal of a connection whose owner is not known and cannot be derived. */
 async function refuseUnownedConnection(input: {
   connectorKey: string;
+  connectionId: string;
   source: string;
   runId?: string;
 }, call: ConnectionCall): Promise<never> {
@@ -196,6 +197,7 @@ export async function enforcePerUserInstanceConnectionUse(input: {
   if (call.userId !== input.userId) {
     return refuseConnectionForCall({
       connectorKey: input.connectorKey,
+      connectionId: input.connectionId,
       source: input.source,
       runId: input.runId,
       call,

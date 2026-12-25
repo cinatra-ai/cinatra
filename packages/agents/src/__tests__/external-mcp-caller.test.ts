@@ -200,16 +200,15 @@ describe("credential wiring", () => {
     expect(transportCtorCalls.map(([url]) => String(url))).toEqual(["https://peer-b.example/mcp"]);
   });
 
-  it("proceeds without auth when the identity store throws", async () => {
+  it("leaves out a server whose use could not be decided, without contacting it", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
-    resolveExternalMcpServerBearer.mockRejectedValue(new Error("nango down"));
+    resolveExternalMcpServerBearer.mockRejectedValue(new Error("identity store down"));
     script = [{ tools: [{ name: "alpha" }] }];
+    vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["alpha"]);
-
-    const options = transportCtorCalls[0][1] as { requestInit?: unknown };
-    expect(options.requestInit).toBeUndefined();
+    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    expect(transportCtorCalls).toEqual([]);
   });
 });
 

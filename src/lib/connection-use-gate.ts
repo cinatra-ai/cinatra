@@ -464,6 +464,13 @@ export async function enforceConnectionUse(input: {
   return settleConnectionUse({ ...input, decision });
 }
 
+/** Repeats of one refusal are recorded once per cooldown. The refusal of
+ * another connection, for another reason or from another organization is a
+ * record of its own. */
+function refusalCooldown(...parts: Array<string | null | undefined>) {
+  return { discriminator: JSON.stringify(parts.map((part) => part ?? null)) };
+}
+
 /** Audit a decision, then return it or throw the refusal. The deny row is
  * written before the throw. */
 async function settleConnectionUse(input: {
@@ -514,7 +521,10 @@ async function settleConnectionUse(input: {
 
   // DENY is durable + flood-controlled and AWAITED before the throw — nothing
   // can fetch after a deny that wasn't audited first.
-  await logDeniedAuditEventStrictWithCooldown(auditBase);
+  await logDeniedAuditEventStrictWithCooldown({
+    ...auditBase,
+    deniedCooldown: refusalCooldown(identity.id, decision.reason, actor?.organizationId),
+  });
 
   if (decision.reason === "no_actor") {
     throw new ConnectionUseDeniedError({
@@ -601,18 +611,20 @@ function connectionCallMissing(): ConnectionUseDeniedError {
  * before it has a connection's identity row. */
 export async function requireConnectionCall(asked: {
   connectorKey: string;
+  connectionId?: string;
   source: string;
   runId?: string;
 }): Promise<ConnectionCall> {
   const call = await resolveConnectionCall();
   if (call) return call;
-  const { connectorKey, source, runId } = asked;
+  const { connectorKey, connectionId, source, runId } = asked;
   await logDeniedAuditEventStrictWithCooldown({
     resourceType: "connection",
     resourceId: `connector:${connectorKey}`,
     operation: "use",
     runId,
     metadata: { connectorKey, source, reason: "no_actor" },
+    deniedCooldown: refusalCooldown(connectorKey, connectionId, "no_actor"),
   });
   throw connectionCallMissing();
 }
@@ -645,13 +657,16 @@ export async function enforceConnectionUseForCall(input: {
       operation: "use",
       runId: input.runId,
       metadata: { connectorKey: identity.connectorKey, source, reason: "no_actor" },
+      deniedCooldown: refusalCooldown(identity.id, "no_actor"),
     });
     throw connectionCallMissing();
   }
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
   const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
-  const grants = await resolveActorGrantsForUserInOrg(call.userId, call.organizationId);
+  const grants = await resolveActorGrantsForUserInOrg(call.userId, call.organizationId, {
+    uncached: true,
+  });
   const actor: ActorContext = {
     principalType: "HumanUser",
     principalId: call.userId,
@@ -690,12 +705,13 @@ export async function enforceConnectionUseForCall(input: {
  * judge. */
 export async function refuseConnectionForCall(input: {
   connectorKey: string;
+  connectionId?: string;
   call: ConnectionCall;
   source: string;
   runId?: string;
   message: string;
 }): Promise<never> {
-  const { connectorKey, call, source, message } = input;
+  const { connectorKey, connectionId, call, source, message } = input;
   await logDeniedAuditEventStrictWithCooldown({
     organizationId: call.organizationId,
     actorPrincipalId: call.userId,
@@ -706,6 +722,7 @@ export async function refuseConnectionForCall(input: {
     operation: "use",
     runId: input.runId ?? call.runId,
     metadata: { connectorKey, source, reason: "no_candidate" },
+    deniedCooldown: refusalCooldown(connectorKey, connectionId, "no_candidate", call.organizationId),
   });
   throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message });
 }
@@ -754,6 +771,7 @@ export async function auditSentinelDeny(input: {
       reason,
       ...(candidateCount != null ? { candidateCount } : {}),
     },
+    deniedCooldown: refusalCooldown(connectorKey, reason, actor.organizationId),
   });
 }
 

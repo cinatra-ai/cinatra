@@ -13,7 +13,6 @@ import {
   resolveExternalMcpServerBearer,
   type ExternalMcpServerRecord,
 } from "@/lib/external-mcp-registry";
-import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 
 // ---------------------------------------------------------------------------
 // Internal helper — resolve the bearer for a server row. Routed through the
@@ -26,15 +25,10 @@ import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 async function resolveAuthHeader(
   row: ExternalMcpServerRecord,
 ): Promise<{ Authorization: string } | undefined> {
-  try {
-    const bearer = await resolveExternalMcpServerBearer(row);
-    if (bearer) return { Authorization: `Bearer ${bearer}` };
-  } catch (err) {
-    // The caller may not use this server's connection: skip the server.
-    if (isConnectionUseDeniedError(err)) throw err;
-    // Nango/identity store unavailable — proceed without auth header
-  }
-  return undefined;
+  // Throws when the caller may not use this server's connection, and when that
+  // cannot be decided. Either way the walk skips the server.
+  const bearer = await resolveExternalMcpServerBearer(row);
+  return bearer ? { Authorization: `Bearer ${bearer}` } : undefined;
 }
 
 // ---------------------------------------------------------------------------

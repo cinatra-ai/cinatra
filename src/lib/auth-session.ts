@@ -237,26 +237,33 @@ export type AuthzOrgRole = "org_owner" | "org_admin" | "member";
  *   - The role string is unknown (defensive — should not happen in practice)
  */
 /**
+ * The role of a person in an organization, read from the membership table on
+ * every call. For a decision that must see the membership as it is now.
+ */
+export async function readOrgRoleForUserUncached(
+  orgId: string,
+  userId: string,
+): Promise<AuthzOrgRole | undefined> {
+  const rows = await betterAuthDb
+    .select({ role: betterAuthMembers.role })
+    .from(betterAuthMembers)
+    .where(
+      and(
+        eq(betterAuthMembers.organizationId, orgId),
+        eq(betterAuthMembers.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  return mapMembershipRoleToOrgRole(rows[0]?.role);
+}
+
+/**
  * Per-request cached lookup keyed by `(orgId, userId)`. The cache scope is
  * a single React render pass — multiple call sites in one request (server
  * action gate + screen-level admin-button visibility) hit the DB once.
  */
-const cachedResolveOrgRole = cache(
-  async (orgId: string, userId: string): Promise<AuthzOrgRole | undefined> => {
-    const rows = await betterAuthDb
-      .select({ role: betterAuthMembers.role })
-      .from(betterAuthMembers)
-      .where(
-        and(
-          eq(betterAuthMembers.organizationId, orgId),
-          eq(betterAuthMembers.userId, userId),
-        ),
-      )
-      .limit(1);
-
-    return mapMembershipRoleToOrgRole(rows[0]?.role);
-  },
-);
+const cachedResolveOrgRole = cache(readOrgRoleForUserUncached);
 
 export async function resolveOrgRoleForSession(
   session: SessionWithUserAndActiveOrg,
@@ -418,9 +425,14 @@ export type ResolvedActorGrants = {
 export async function resolveActorGrantsForUserInOrg(
   userId: string,
   orgId: string,
+  /** `uncached`: read the membership now, not once per render. */
+  options?: { uncached?: boolean },
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
-  const orgRole = await cachedResolveOrgRole(orgId, userId);
+  const orgRole = await (options?.uncached ? readOrgRoleForUserUncached : cachedResolveOrgRole)(
+    orgId,
+    userId,
+  );
   const teams = await readTeamsForUser(userId, orgId);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);

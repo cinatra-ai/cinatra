@@ -444,14 +444,16 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
   return rows.length > 0 ? toRecord(rows[0]) : null;
 }
 
-/** The live identity of a row's connection, or null (no connection saved, or
- * its identity is gone): both mean "no bearer". */
+/** The live identity of a row's connection, or null when none is recorded. A
+ * server without a key has its own identity, under the id derived from the row. */
 async function readExternalMcpConnectionIdentity(row: ExternalMcpServerRecord) {
-  if (!row.nangoConnectionId) return null;
   const { readNangoConnectionByNaturalKey } = await import(
     "@cinatra-ai/extensions/connection-identity-store"
   );
-  return readNangoConnectionByNaturalKey("externalMcp", row.nangoConnectionId);
+  return readNangoConnectionByNaturalKey(
+    "externalMcp",
+    row.nangoConnectionId ?? externalMcpKeylessConnectionId(row.id),
+  );
 }
 
 /** The stored key of a row whose use was decided already. */
@@ -474,21 +476,20 @@ async function readExternalMcpStoredKey(connectionId: string): Promise<string | 
 }
 
 /**
- * Decide whether the call may use the connection of a row. Throws
+ * Decide whether the call may use the server of a row. Throws
  * `ConnectionUseDeniedError` on a refusal; false means that the row has no
- * connection to use. Every road that offers or calls a server asks here first,
+ * stored key to send. Every road that offers or calls a server asks here first,
  * whoever attaches the key later.
  */
 async function enforceExternalMcpServerUse(
   row: ExternalMcpServerRecord,
   call?: ConnectionCall,
 ): Promise<boolean> {
-  if (!row.nangoConnectionId || !isNangoConfigured()) return false;
   const identity = await readExternalMcpConnectionIdentity(row);
   if (!identity) return false;
   const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
   await enforceConnectionUseForCall({ identity, call, source: "external-mcp-registry" });
-  return true;
+  return Boolean(row.nangoConnectionId) && isNangoConfigured();
 }
 
 /**
