@@ -32,8 +32,12 @@ export type LiveConnectorRecord = {
 };
 
 export type LiveConnectorReading = {
-  /** "removed": there is a record and it is not live. "absent": there is none. */
-  record: LiveConnectorRecord | "removed" | "absent";
+  /**
+   * The records that answer: the live default one, or, when there is not exactly
+   * one, every live one. "removed": there is a record and none is live.
+   * "absent": there is none.
+   */
+  records: LiveConnectorRecord[] | "removed" | "absent";
   /** What the organization stored in the older per-organization table. */
   olderVisibility: string | null;
 };
@@ -45,6 +49,7 @@ type Row = {
   organization_id: string | null;
   access_declaration: unknown;
   status: string;
+  is_default: boolean;
   has_policy: boolean;
   policy: unknown;
   installed_by_user_id: string | null;
@@ -61,6 +66,10 @@ const anchorOf = (row: Row) => ({
  * The record that answers for `orgId`: the workspace's before the
  * organization's; the one of the boot step only when neither has any.
  *
+ * Several versions of one connector can be installed side by side
+ * (`extension-side-by-side-install.ts`). The access rule is stored for the
+ * default one and the others carry none, so the default one answers.
+ *
  * One statement reads the record, its state and its rule, so a removal at the
  * same time cannot leave a record without the rule stored for it. Rejects when
  * the database does not answer, and when the stored declaration or rule does
@@ -73,7 +82,7 @@ export async function readLiveConnectorRecord(orgId: string, packageName: string
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT i.id, i.owner_level, i.owner_id, i.organization_id, i.access_declaration, i.status,
+        text: `SELECT i.id, i.owner_level, i.owner_id, i.organization_id, i.access_declaration, i.status, i.is_default,
                       p.resource_id IS NOT NULL AS has_policy, p.policy, p.installed_by_user_id,
                       ARRAY(SELECT c.user_id::text FROM ${schema}."extension_co_owners" c
                             WHERE c.resource_kind = 'connector' AND c.resource_id = i.id) AS co_owner_user_ids
@@ -101,24 +110,28 @@ export async function readLiveConnectorRecord(orgId: string, packageName: string
   ];
   const shipped = installs.length === 0;
   const candidates = shipped ? rows.filter((row) => isPlatformAnchoredRow(anchorOf(row))) : installs;
-  if (candidates.length === 0) return { record: "absent", olderVisibility };
-  const live = candidates.find(({ status }) => status === "active" || status === "locked");
-  if (!live) return { record: "removed", olderVisibility };
+  if (candidates.length === 0) return { records: "absent", olderVisibility };
+  const live = candidates.filter(({ status }) => status === "active" || status === "locked");
+  if (live.length === 0) return { records: "removed", olderVisibility };
+  const versions = live.filter(({ owner_level }) => owner_level === live[0].owner_level);
+  const defaults = versions.filter(({ is_default }) => is_default);
 
-  const declaration = live.access_declaration ?? null;
-  if (declaration !== null && !isResolvedConnectorAccessDeclaration(declaration)) {
-    throw new Error(`the stored access declaration of ${packageName} is not one`);
-  }
   return {
     olderVisibility,
-    record: {
-      resourceId: live.id,
-      shipped,
-      owner: anchorOf(live) as ExtensionOwnerContext,
-      accessDeclaration: declaration as ResolvedConnectorAccessDeclaration | null,
-      policy: live.has_policy ? AgentAuthPolicySchema.parse(live.policy) : null,
-      installedByUserId: live.installed_by_user_id,
-      coOwnerUserIds: live.co_owner_user_ids,
-    },
+    records: (defaults.length === 1 ? defaults : versions).map((row) => {
+      const declaration = row.access_declaration ?? null;
+      if (declaration !== null && !isResolvedConnectorAccessDeclaration(declaration)) {
+        throw new Error(`the stored access declaration of ${packageName} is not one`);
+      }
+      return {
+        resourceId: row.id,
+        shipped,
+        owner: anchorOf(row) as ExtensionOwnerContext,
+        accessDeclaration: declaration as ResolvedConnectorAccessDeclaration | null,
+        policy: row.has_policy ? AgentAuthPolicySchema.parse(row.policy) : null,
+        installedByUserId: row.installed_by_user_id,
+        coOwnerUserIds: row.co_owner_user_ids,
+      };
+    }),
   };
 }

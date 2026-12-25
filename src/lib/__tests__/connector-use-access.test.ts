@@ -1,7 +1,7 @@
 // cinatra#7121: one question for every caller, "may this person, or everyone in
 // this area, use this connector?". The database rows are made up; what is read
 // from them, the person who comes out, and the decision itself are the real ones.
-// The same rows in a real database: install-semantics-connector-substrate.integration.test.ts.
+// The same question on real rows: install-semantics-connector-use.integration.test.ts.
 //
 // The module is new and is loaded inside the tests, so the file itself loads
 // without it and every test then says what is missing.
@@ -20,7 +20,8 @@ const state = vi.hoisted(() => ({
   installed: [] as InstalledRow[],
   // The older table: what an organization stored for a connector without a record of its own.
   older: null as string | null,
-  shipped: null as { scope: string } | null,
+  // What the image ships for the connector, as the file of the package states it.
+  shipped: null as unknown,
   statements: [] as string[],
   databaseDown: false,
   whilePersonIsRead: () => {},
@@ -49,9 +50,12 @@ vi.mock("@/lib/postgres-async", () => ({
 }));
 // Not used by the question itself; the module of the pages loads it.
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: vi.fn() }));
-vi.mock("@/lib/connector-access-config-host", () => ({
-  connectorCatalogAccessDeclaration: () => state.shipped,
-  connectorCatalogDefaultVisibility: () => (state.shipped?.scope === "workspace" ? "workspace" : "admin"),
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_MANIFEST: {
+    get "@example/provider-connector"() {
+      return state.shipped === null ? undefined : { kind: "connector", accessConfig: state.shipped };
+    },
+  },
 }));
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({ getConnectorDescriptorByPackageId: vi.fn() }));
 // A lookup that React keeps for a page render answers the same all through it.
@@ -139,6 +143,7 @@ type InstalledRow = {
   organization_id: string | null;
   access_declaration: unknown;
   status: string;
+  is_default: boolean;
   has_policy: boolean;
   policy: unknown;
   installed_by_user_id: string | null;
@@ -146,6 +151,7 @@ type InstalledRow = {
 };
 
 const declaration = (mode: string, scope: string) => ({ formatVersion: 1, mode, scope, source: "declared" });
+const ships = (mode: string, scope: string) => ({ formatVersion: 1, access: { scope: { [mode]: scope } } });
 const WORKSPACE = { owner_level: "workspace", owner_id: "__platform__", organization_id: null };
 // The record that the boot step writes for a connector that ships with the image.
 const SHIPPED = { owner_level: "platform", owner_id: "__platform__", organization_id: null };
@@ -161,6 +167,7 @@ function rule(tokens: string[] | null, over: Partial<InstalledRow> = {}): Instal
       organization_id: ORG,
       access_declaration: declaration("default", "admin"),
       status: "active",
+      is_default: true,
       has_policy: tokens !== null,
       policy: tokens && {
         runListVisibility: tokens,
@@ -359,6 +366,18 @@ describe("mayUseConnector: without a rule to read", () => {
     }
   });
 
+  it("rejects when the declaration in the image is not one, and does not take it for none", async () => {
+    for (const shipped of [ships("only", "nobody"), { access: "admin" }, "admin", {}]) {
+      state.shipped = shipped;
+      for (const installed of [[], rule(["workspace"]), rule(["workspace"], SHIPPED)]) {
+        state.installed = installed;
+        for (const subject of [person("member"), person("admin"), organization]) {
+          await expect(ask(subject)).rejects.toThrow("could not be read");
+        }
+      }
+    }
+  });
+
   it("rejects an organization that is not known, also with a connector open to all", async () => {
     state.installed = rule(["workspace"], WORKSPACE);
     for (const subject of [organization, person("operator"), team("sales")]) {
@@ -382,7 +401,7 @@ describe("mayUseConnector: only a live record counts", () => {
       expect(await ask(organization)).toEqual({ allowed: true });
       state.installed = rule(["workspace"], { ...over, status: "archived" });
       state.older = "workspace";
-      state.shipped = declaration("default", "workspace");
+      state.shipped = ships("default", "workspace");
       for (const subject of everybody) {
         expect(await ask(subject)).toMatchObject({ allowed: false, reason: "not_installed" });
       }
@@ -401,12 +420,12 @@ describe("mayUseConnector: only a live record counts", () => {
 
   it("what an organization removed does not come back through the copy in the image", async () => {
     state.installed = [...rule(["workspace"], { status: "archived" }), ...rule(null, SHIPPED)];
-    state.shipped = declaration("default", "workspace");
+    state.shipped = ships("default", "workspace");
     expect(await ask(person("member"))).toMatchObject({ allowed: false, reason: "not_installed" });
   });
 
   it("the record that was read decides, also when it disappears before the person is read", async () => {
-    state.shipped = declaration("default", "workspace");
+    state.shipped = ships("default", "workspace");
     state.whilePersonIsRead = () => {
       state.installed = [];
     };
@@ -416,14 +435,61 @@ describe("mayUseConnector: only a live record counts", () => {
   });
 });
 
+// A second version of a connector is installed beside the default one. It has its
+// own declaration, and no access rule is stored for it.
+describe("mayUseConnector: two live versions of one connector", () => {
+  const OPEN = { id: "install-2", is_default: false, access_declaration: declaration("default", "workspace") };
+  const inBothOrders = async (rows: InstalledRow[], check: () => Promise<void>) => {
+    for (const installed of [rows, [...rows].reverse()]) {
+      state.installed = installed;
+      await check();
+    }
+  };
+
+  it("the default one answers, whichever row comes first", async () => {
+    for (const over of [{}, WORKSPACE, SHIPPED]) {
+      await inBothOrders([...rule(["team:support"], over), ...rule(null, { ...over, ...OPEN })], async () => {
+        for (const subject of [person("member"), organization, team("sales"), project("launch")]) {
+          expect(await ask(subject)).toMatchObject({ allowed: false, reason: "not_open" });
+        }
+        expect(await ask(team("support"))).toEqual({ allowed: true });
+      });
+      await inBothOrders([...rule(["workspace"], over), ...rule(["admin"], { ...over, is_default: false })], async () => {
+        expect(await ask(person("member"))).toEqual({ allowed: true });
+      });
+    }
+  });
+
+  it("without exactly one default, each of them must admit", async () => {
+    for (const is_default of [true, false]) {
+      await inBothOrders([...rule(["team:sales"], { is_default }), ...rule(null, { ...OPEN, is_default })], async () => {
+        expect(await ask(organization)).toMatchObject({ allowed: false, reason: "not_open" });
+        for (const subject of [team("sales"), person("member")]) expect(await ask(subject)).toEqual({ allowed: true });
+      });
+      await inBothOrders([...rule(["admin"], { is_default }), ...rule(null, { ...OPEN, is_default })], async () => {
+        for (const subject of [team("sales"), person("member")]) {
+          expect(await ask(subject)).toMatchObject({ allowed: false, reason: "administrators_only" });
+        }
+        expect(await ask(person("admin"))).toEqual({ allowed: true });
+      });
+    }
+  });
+
+  it("a removed version does not count", async () => {
+    await inBothOrders([...rule(["admin"], { ...OPEN, status: "archived" }), ...rule(["workspace"])], async () => {
+      expect(await ask(organization)).toEqual({ allowed: true });
+    });
+  });
+});
+
 describe("mayUseConnector: a connector that ships with the image", () => {
   const subjects = [person("member"), organization, team("sales"), project("launch")];
 
   it("follows its declaration, with the record of the boot step and without any record", async () => {
     for (const recorded of [true, false]) {
       const ship = (mode: string, scope: string) => {
-        state.shipped = declaration(mode, scope);
-        state.installed = recorded ? rule(null, { ...SHIPPED, access_declaration: state.shipped }) : [];
+        state.shipped = ships(mode, scope);
+        state.installed = recorded ? rule(null, { ...SHIPPED, access_declaration: declaration(mode, scope) }) : [];
       };
       ship("default", "workspace");
       for (const subject of subjects) expect(await ask(subject)).toEqual({ allowed: true });
@@ -447,7 +513,7 @@ describe("mayUseConnector: a connector that ships with the image", () => {
   });
 
   it("stays with the administrators when the organization stored that, also beside a wider rule", async () => {
-    state.shipped = declaration("default", "workspace");
+    state.shipped = ships("default", "workspace");
     state.older = "admin";
     for (const installed of [[], rule(null, SHIPPED), rule(["workspace"], SHIPPED)]) {
       state.installed = installed;
@@ -459,8 +525,8 @@ describe("mayUseConnector: a connector that ships with the image", () => {
   });
 
   it("obeys a rule stored for its record", async () => {
-    state.shipped = declaration("default", "workspace");
-    state.installed = rule(["admin"], { ...SHIPPED, access_declaration: state.shipped });
+    state.shipped = ships("default", "workspace");
+    state.installed = rule(["admin"], { ...SHIPPED, access_declaration: declaration("default", "workspace") });
     for (const subject of subjects) {
       expect(await ask(subject)).toMatchObject({ allowed: false, reason: "administrators_only" });
     }
@@ -477,6 +543,13 @@ describe("mayUseConnector: every combination of what can be stored", () => {
     closed: declaration("default", "admin"),
     "only administrators": declaration("only", "admin"),
   };
+  const SHIPS = {
+    none: null,
+    open: ships("default", "workspace"),
+    closed: ships("default", "admin"),
+    "only administrators": ships("only", "admin"),
+    unreadable: ships("only", "nobody"),
+  };
   const POLICIES = {
     none: null,
     workspace: ["workspace"],
@@ -490,7 +563,7 @@ describe("mayUseConnector: every combination of what can be stored", () => {
     record: "absent" | "live" | "archived" | "error";
     owner: keyof typeof OWNERS;
     cached: Declared;
-    shipped: Declared;
+    shipped: keyof typeof SHIPS;
     policy: keyof typeof POLICIES;
     older: "admin" | "workspace" | null;
   };
@@ -502,7 +575,7 @@ describe("mayUseConnector: every combination of what can be stored", () => {
   for (const record of ["absent", "live", "archived", "error"] as const)
     for (const owner of keys(OWNERS))
       for (const cached of keys(DECLARED))
-        for (const shipped of keys(DECLARED))
+        for (const shipped of keys(SHIPS))
           for (const policy of keys(POLICIES))
             for (const older of [null, "admin", "workspace"] as const) {
               // Without a record there is nothing that hangs off one.
@@ -512,7 +585,7 @@ describe("mayUseConnector: every combination of what can be stored", () => {
 
   /** What the rule says: who is let in, or why nobody is. */
   function expected(c: Combination): "rejects" | "not installed" | { people: string[]; areas: boolean } {
-    if (c.record === "error") return "rejects";
+    if (c.record === "error" || c.shipped === "unreadable") return "rejects";
     if (c.record === "archived") return "not installed";
     const live = c.record === "live";
     if (!live && c.shipped === "none") return "not installed";
@@ -554,7 +627,7 @@ describe("mayUseConnector: every combination of what can be stored", () => {
   function store(c: Combination): void {
     const tokens = POLICIES[c.policy];
     state.databaseDown = c.record === "error";
-    state.shipped = DECLARED[c.shipped];
+    state.shipped = SHIPS[c.shipped];
     state.older = c.older;
     state.installed =
       c.record === "absent"
@@ -577,7 +650,7 @@ describe("mayUseConnector: every combination of what can be stored", () => {
   }
 
   it("follows the rule in each one, for each person and each area", async () => {
-    expect(all).toHaveLength(2172);
+    expect(all).toHaveLength(2715);
     const wrong: unknown[] = [];
     for (const c of all) {
       store(c);

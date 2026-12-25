@@ -33,7 +33,7 @@
     {
       "config": "vitest/integration/2696.config.ts",
       "slice": "https://github.com/cinatra-ai/cinatra/issues/2696",
-      "reason": "Reached by `pnpm test:install-semantics`, which no workflow invokes. Four suites, a real Postgres and its own provisioning; giving it one is that slice's call, not this CI-wiring change's."
+      "reason": "Reached by `pnpm test:install-semantics`, which no workflow step names. CI runs it with only the required extensions present, through scripts/ci/required-only-root-integration-suite.list.json, which this audit does not read. A step of its own in the full tree is a workflow change, and that is the slice's call."
     },
     {
       "config": "vitest/integration/2823.config.ts",

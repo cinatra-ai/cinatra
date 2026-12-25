@@ -21,11 +21,13 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { evaluateExtensionAccess } from "@cinatra-ai/extensions/enforce-extension-access";
 import type {
-  ConnectorUseAnswer,
   ConnectorUseSubject,
   HostConnectorAccessService,
 } from "@cinatra-ai/sdk-extensions";
-import { connectorAccessVisibilityTier } from "@cinatra-ai/sdk-extensions/access-config";
+import {
+  connectorAccessVisibilityTier,
+  type ResolvedConnectorAccessDeclaration,
+} from "@cinatra-ai/sdk-extensions/access-config";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildActorContext } from "@/lib/authz/enforce";
 import {
@@ -38,15 +40,11 @@ import {
   readTeamForOrg,
   readTeamsForUser,
 } from "@/lib/better-auth-db";
-import {
-  connectorCatalogAccessDeclaration,
-  connectorCatalogDefaultVisibility,
-} from "@/lib/connector-access-config-host";
+import { requireReadableCatalogAccessDeclaration } from "@/lib/connector-access-config-host";
 import { isOrgAdmin } from "@/lib/connector-policy";
-import { readLiveConnectorRecord } from "@/lib/live-connector-record";
+import { readLiveConnectorRecord, type LiveConnectorRecord } from "@/lib/live-connector-record";
 
 type Area = Exclude<ConnectorUseSubject, { kind: "person" }>;
-type Refusal = Extract<ConnectorUseAnswer, { allowed: false }>;
 
 const ORGANIZATION_ROLES: Record<string, ActorContext["orgRole"]> = {
   owner: "org_owner",
@@ -144,27 +142,32 @@ type AccessRule = {
   admits: (actor: ActorContext) => boolean;
 };
 
-/** The rule that governs the connector for the organization, or `null` when it
- *  is not installed there. Throws when it cannot be read. */
-async function readAccessRule(packageName: string, orgId: string): Promise<AccessRule | null> {
-  const { record, olderVisibility } = await readLiveConnectorRecord(orgId, packageName).catch((cause: unknown) => {
+/** The rules that govern the connector for the organization, all of which must
+ *  admit; none when it is not installed there. Throws when one cannot be read. */
+async function readAccessRules(packageName: string, orgId: string): Promise<AccessRule[]> {
+  try {
+    const { records, olderVisibility } = await readLiveConnectorRecord(orgId, packageName);
+    const shipped = requireReadableCatalogAccessDeclaration(packageName);
+    if (records === "removed") return [];
+    if (records !== "absent") return records.map((record) => accessRuleOf(record, shipped, olderVisibility));
+    // No record at all: only a connector that ships with the image is there.
+    return shipped ? [accessRuleOf(null, shipped, olderVisibility)] : [];
+  } catch (cause) {
     throw new Error(`The access rule of ${packageName} could not be read.`, { cause });
-  });
-  const shipped = connectorCatalogAccessDeclaration(packageName);
-  // No record at all: only a connector that ships with the image is there.
-  if (record === "removed" || (record === "absent" && !shipped)) return null;
-  const live = record === "absent" ? null : record;
+  }
+}
 
+function accessRuleOf(
+  live: LiveConnectorRecord | null,
+  shipped: ResolvedConnectorAccessDeclaration | null,
+  olderVisibility: string | null,
+): AccessRule {
   // Each source can only narrow. A declaration that fixes the connector to
   // administrators holds, whichever of the two states it and whatever is stored.
   const declarations = [live?.accessDeclaration, shipped].filter((declaration) => declaration != null);
   const fixed = declarations.some(({ mode, scope }) => mode === "only" && scope === "admin");
   const [declaration] = declarations;
-  const declared = fixed
-    ? "admin"
-    : declaration
-      ? connectorAccessVisibilityTier(declaration)
-      : connectorCatalogDefaultVisibility(packageName);
+  const declared = fixed || !declaration ? "admin" : connectorAccessVisibilityTier(declaration);
 
   // The older table holds what an organization stored for a connector that ships
   // with the image, and takes no new entries. "admin" there closes the connector
@@ -218,23 +221,26 @@ export const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = as
   await requireOrganization(orgId);
   if (subject.kind !== "person") await requireAreaInOrganization(subject, orgId);
 
-  const rule = await readAccessRule(packageName, orgId);
-  if (!rule) return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
+  const rules = await readAccessRules(packageName, orgId);
+  if (rules.length === 0) return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
 
-  const { openTo, fixedToAdministrators } = rule;
-  const refusal: Refusal = {
-    allowed: false,
-    reason:
-      fixedToAdministrators || openTo.every((token) => token === "admin") ? "administrators_only" : "not_open",
-    accessGivenBy: fixedToAdministrators ? null : rule.openedBy,
-  };
-
+  let admits: (rule: AccessRule) => boolean;
   if (subject.kind === "person") {
     const actor = await readPerson(subject.userId, orgId);
     if (!actor) return { allowed: false, reason: "not_a_member", accessGivenBy: "organization_admin" };
-    return rule.admits(actor) ? { allowed: true } : refusal;
+    admits = (rule) => rule.admits(actor);
+  } else {
+    const opening = tokensOpeningArea(subject, orgId);
+    admits = ({ fixedToAdministrators, openTo }) =>
+      !fixedToAdministrators && openTo.some((token) => opening.includes(token));
   }
 
-  const opening = tokensOpeningArea(subject, orgId);
-  return !fixedToAdministrators && openTo.some((token) => opening.includes(token)) ? { allowed: true } : refusal;
+  const refusing = rules.find((rule) => !admits(rule));
+  if (!refusing) return { allowed: true };
+  const { openTo, fixedToAdministrators, openedBy } = refusing;
+  return {
+    allowed: false,
+    reason: fixedToAdministrators || openTo.every((token) => token === "admin") ? "administrators_only" : "not_open",
+    accessGivenBy: fixedToAdministrators ? null : openedBy,
+  };
 };
