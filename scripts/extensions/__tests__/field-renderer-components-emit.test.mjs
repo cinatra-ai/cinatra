@@ -28,77 +28,15 @@ const COMMITTED = join(REPO_ROOT, "src/lib/generated/field-renderer-components.t
 
 // The migrated S8/M3 claimant entries (cinatra#1625) — list-curator-agent (the
 // retiring auditor claimant left this set with the cinatra#1796 teardown;
-// blog-wordpress-publish-agent left it with cinatra#3650 and
-// blog-linkedin-publish-agent with cinatra#4150, and the blog pipeline with its
-// idea step as a declared choice; their pinned packs declare no field renderer at
-// all) —
+// blog-wordpress-publish-agent left it with cinatra#3650,
+// blog-linkedin-publish-agent with cinatra#4150, the blog pipeline with its
+// idea step as a declared choice and the email artifact package with the move
+// of its step screens, cinatra#3828; their pinned packs declare no field
+// renderer at all) —
 // in the generator's bindingId-sorted order. This mirrors what
 // generate-extension-manifest derives from the extensions'
 // cinatra.fieldRenderers[].component declarations. Append the next claimant here.
 const MIGRATED_ENTRIES = [
-  {
-    bindingId: "@cinatra-ai/email-delivery-agent:output",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/send-confirmation",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-delivery-agent:send-confirmation",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/send-confirmation",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-drafting-agent:email-drafts-review",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/email-drafts-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-drafting-agent:follow-up-cadence",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/follow-up-cadence",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-follow-up-agent:email-drafts-review",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/email-drafts-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-follow-up-agent:follow-up-cadence",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/follow-up-cadence",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-outreach-agent:gmail-sender",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/gmail-sender",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/campaign-recipients-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
-  {
-    bindingId: "@cinatra-ai/email-test-delivery-agent:input",
-    packageName: "@cinatra-ai/email-artifacts",
-    specifier: "@cinatra-ai/email-artifacts/src/renderers/test-delivery-input",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
   {
     bindingId: "@cinatra-ai/list-curator-agent:final-list-review",
     packageName: "@cinatra-ai/list-curator-agent",

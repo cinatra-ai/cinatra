@@ -52,6 +52,39 @@ export interface ResumeEnvelopeTarget {
 }
 
 /**
+ * The decision on ONE artifact of the review step (cinatra#6846), named as the
+ * envelope names it: `artifactId` and `representationRevisionId` as in `targets`,
+ * `decision` and `comment` as on `review`.
+ *   approved      a person continued with this revision (for work that was made
+ *                 again, the revision they continued with); `comment` is their note.
+ *   not_approved  the revision last reviewed; `comment` is what the person typed.
+ *   waived        no person was asked.
+ */
+export interface ReviewedArtifact extends ResumeEnvelopeTarget {
+  decision: "approved" | "not_approved" | "waived";
+  comment: string | null;
+}
+
+/**
+ * Add `review.artifacts`, the decision on each artifact of the step, to a stored
+ * resume text (cinatra#6846). ADDITIVE: every field the text already carries keeps
+ * its name, value and version, so a flow that reads those reads the same. `targets`
+ * and `comment` stay the ones of the single decision whose answer is sent. A text
+ * with no typed `review` block is returned as it is.
+ */
+export function withReviewedArtifacts(responseText: string, artifacts: readonly ReviewedArtifact[]): string {
+  let answer: unknown;
+  try {
+    answer = JSON.parse(responseText);
+  } catch {
+    return responseText;
+  }
+  const review = (answer as { review?: unknown } | null)?.review;
+  if (!review || typeof review !== "object" || Array.isArray(review)) return responseText;
+  return JSON.stringify({ ...(answer as object), review: { ...review, artifacts } });
+}
+
+/**
  * The APPROVE resume envelope — the review-surface analog of a WayFlow approval's
  * `userResponse`. Carries the approval marker the existing approve wire expects
  * (`approved: true`) PLUS the typed `review` block so a review-aware workflow can
