@@ -176,3 +176,50 @@ test.describe("/design-fixtures in the neutral pack (cinatra#4728)", () => {
     });
   }
 });
+
+// The Connectors page itself: the REAL ConnectorsClient of the seeded harness
+// (/design-fixtures/conformance/seeded, the "populated" mount of
+// connector-grid-fixture.tsx: eight seeded cards, the toolbar and the closing
+// CTA). The /design-fixtures index above does not show the page. One picture
+// per pack and mode, of that region only. A missing baseline skips its test by
+// name, as the neutral baselines above do, until the CI runner draws it
+// (design-baselines-refresh).
+const CONNECTORS_PATH = "/design-fixtures/conformance/seeded";
+const CONNECTORS_REGION = '[data-surface-id="connector-grid"][data-variant="populated"]';
+
+async function openConnectors(page: import("@playwright/test").Page, theme: "cinatra" | "dark") {
+  await page.goto(CONNECTORS_PATH, { waitUntil: "domcontentloaded" });
+  await page.evaluate((t) => {
+    window.localStorage.setItem("theme", t);
+  }, theme);
+  await page.reload({ waitUntil: "load" });
+  await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
+  const region = page.locator(CONNECTORS_REGION);
+  await expect(region.locator('[data-testid="connector-card"]').first()).toBeVisible();
+  return region;
+}
+
+for (const pack of ["retro", "neutral"] as const) {
+  test.describe(`the Connectors page in the ${pack} pack`, () => {
+    if (pack === "retro") openInPack(test, "retro");
+    for (const [mode, theme] of [
+      ["light", "cinatra"],
+      ["dark", "dark"],
+    ] as const) {
+      test(`connectors ${pack} ${mode}: pixel-diff`, async ({ page, context, baseURL }, testInfo) => {
+        const baseline = pack === "retro" ? `design-fixtures-connectors-${mode}.png` : `design-fixtures-connectors-neutral-${mode}.png`;
+        const drawing = testInfo.config.updateSnapshots === "all" || testInfo.config.updateSnapshots === "changed";
+        test.skip(
+          !drawing && !existsSync(testInfo.snapshotPath(baseline)),
+          `the connectors baseline ${baseline} is pending: the CI runner draws it (design-baselines-refresh)`,
+        );
+        if (pack === "neutral") {
+          await context.addCookies([{ name: THEME_PACK_COOKIE, value: "neutral", url: baseURL! }]);
+        }
+        const region = await openConnectors(page, theme);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
+        await expect(region).toHaveScreenshot(baseline);
+      });
+    }
+  });
+}
