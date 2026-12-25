@@ -5,7 +5,7 @@
  * Real here: the tools, `requireAdminActor`, the actor adapter and the role
  * function behind it. Stand-ins: the session, the stored role, the stores.
  *
- * red-first-pin: a stated administrator passes
+ * red-first-pin: a stated administrator passes every administrator-only tool
  * red-first-pin: a person beside their own session reads in its organization
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,7 +93,7 @@ beforeEach(() => {
   state.actorContexts = [];
 });
 
-describe.each([
+const ADMIN_ONLY = [
   "skills_packages_install_from_github",
   "skills_packages_uninstall",
   "skills_matches_refresh",
@@ -102,7 +102,9 @@ describe.each([
   "skills_match_batch_run_now",
   "skills_match_evaluate_pair",
   "skills_match_batch_cancel",
-])("%s asks for the caller's own role", (name) => {
+] as const;
+
+describe.each(ADMIN_ONLY)("%s asks for the caller's own role", (name) => {
   // Catches: a session read beside the caller coming back into the check.
   it("a caller that states no role and names no user is refused beside an administrator's session", async () => {
     signIn("user-admin", "admin");
@@ -124,10 +126,13 @@ describe.each([
     signIn("user-member", "user");
     expect(await call(name, actor({ userId: "user-admin" }))).toBe("passed");
   });
+});
 
-  it("a stated administrator passes", async () => {
-    expect(await call(name, actor({ userId: "user-admin", platformRole: "platform_admin" }))).toBe("passed");
-  });
+// Catches: a tool that no longer lets a stated administrator through.
+it("a stated administrator passes every administrator-only tool", async () => {
+  for (const name of ADMIN_ONLY) {
+    expect(await call(name, actor({ userId: "user-admin", platformRole: "platform_admin" })), name).toBe("passed");
+  }
 });
 
 describe("the organization of a skills read", () => {

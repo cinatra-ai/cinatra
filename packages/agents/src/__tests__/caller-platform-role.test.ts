@@ -11,7 +11,7 @@
  * red-first-pin: a stated administrator is an administrator
  * red-first-pin: an administrator beside their own session is an administrator
  * red-first-pin: a caller without a user id and without a session has no role
- * red-first-pin: a stated administrator passes
+ * red-first-pin: a stated administrator passes every administrator-only tool
  * red-first-pin: a stated organization wins over the caller's own session
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -203,10 +203,13 @@ describe.each(ADMIN_ONLY)("%s asks for the caller's own role", (name) => {
     signIn(MEMBER);
     expect(await call(name, model({ userId: ADMIN }))).not.toMatch(REFUSED);
   });
+});
 
-  it("a stated administrator passes", async () => {
-    expect(await call(name, model({ userId: ADMIN, platformRole: "platform_admin" }))).not.toMatch(REFUSED);
-  });
+// Catches: a tool that no longer lets a stated administrator through.
+it("a stated administrator passes every administrator-only tool", async () => {
+  for (const name of ADMIN_ONLY) {
+    expect(await call(name, model({ userId: ADMIN, platformRole: "platform_admin" })), name).not.toMatch(REFUSED);
+  }
 });
 
 describe("the organization of a caller", () => {
