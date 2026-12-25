@@ -75,8 +75,13 @@ export function negotiateWidgetThemeFormat(param: string | null | undefined): Wi
   return digits.length > 1 || Number(digits) >= 2 ? WIDGET_THEME_FORMAT : WIDGET_THEME_DEFAULT_FORMAT;
 }
 
-/** The ground a role is composited over when its token is translucent. */
-type Ground = "page" | "surface";
+/**
+ * The ground a role is composited over when its token is translucent. `base`
+ * is the colour under the page itself (white in light, black in dark): the
+ * frame role is the background token, so it lies on the base, as the page
+ * does. Laying the background over the page would count it twice.
+ */
+type Ground = "base" | "page" | "surface";
 
 type Role = { readonly property: string; readonly token: string; readonly ground: Ground };
 
@@ -92,7 +97,7 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-muted-foreground", token: "--muted-foreground", ground: "surface" },
   { property: "--cinatra-widget-hover", token: "--accent", ground: "surface" },
   { property: "--cinatra-widget-hover-foreground", token: "--accent-foreground", ground: "surface" },
-  { property: "--cinatra-widget-frame", token: "--background", ground: "page" },
+  { property: "--cinatra-widget-frame", token: "--background", ground: "base" },
   { property: "--cinatra-widget-launcher", token: "--card", ground: "page" },
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
@@ -130,12 +135,13 @@ export function widgetThemeValues(
 
   const page = opaque(read("--background") ?? base, base);
   const surface = opaque(read("--card") ?? page, page);
+  const grounds: Record<Ground, Rgba> = { base, page, surface };
 
   const out: Array<[string, string]> = [];
   for (const role of WIDGET_THEME_ROLES) {
     const colour = read(role.token);
     if (colour === null) continue;
-    out.push([role.property, toHex(opaque(colour, role.ground === "page" ? page : surface))]);
+    out.push([role.property, toHex(opaque(colour, grounds[role.ground]))]);
   }
   return out;
 }
