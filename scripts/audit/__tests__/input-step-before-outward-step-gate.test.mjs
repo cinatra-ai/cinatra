@@ -1,4 +1,4 @@
-// red-first-expect: the input step before an outward step check does not load
+// red-first-expect: scanner error: cannot read src/lib/authz/mcp-boundary.ts
 //
 // Tests for the input step before an outward step check (cinatra#6424). Every case
 // reads a made-up pack (`@example-org/...`), committed in its own git repository and

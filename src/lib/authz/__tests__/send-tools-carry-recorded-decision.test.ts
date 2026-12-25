@@ -100,8 +100,7 @@ const CORE_MEMBERS = [
   "approvals_decide",
 ] as const;
 
-/** `package`: the extension that registers the tool (a copy on an earlier base may not name it). */
-type HeldByNameList = { note?: string; entries: { name: string; issue: string; package?: string }[] };
+type HeldByNameList = { note?: string; entries: { name: string; issue: string }[] };
 
 /** The recorded list of extension tools the boundary once held by name; throws when the text is not one. */
 function parseHeldByName(text: string): HeldByNameList {
@@ -117,8 +116,13 @@ function parseHeldByName(text: string): HeldByNameList {
 
 const HELD_BY_NAME_LIST = parseHeldByName(readFileSync(path.join(REPO_ROOT, HELD_BY_NAME_FILE), "utf8"));
 const HELD_BY_NAME: readonly string[] = HELD_BY_NAME_LIST.entries.map((e) => e.name);
-/** The recorded entries whose own extension is on disk: another extension that is missing takes none of them away. */
-const heldByNameOnDisk = (missing: readonly string[]) => HELD_BY_NAME_LIST.entries.filter((e) => !e.package || !missing.includes(e.package));
+/** The extension that registers each recorded tool; a tool the file does not name (or no file) has no known owner and is always tested. */
+const OWNER_FILE = "scripts/audit/send-tools-held-by-name.packages.json";
+const OWNERS: Readonly<Record<string, string | undefined>> = existsSync(path.join(REPO_ROOT, OWNER_FILE))
+  ? (JSON.parse(readFileSync(path.join(REPO_ROOT, OWNER_FILE), "utf8")) as { packages: Record<string, string> }).packages
+  : {};
+/** The recorded tools whose own extension is on disk: another extension that is missing takes none of them away. */
+const heldByNameOnDisk = (missing: readonly string[]) => HELD_BY_NAME.filter((name) => !missing.includes(OWNERS[name] ?? ""));
 
 const runMemberCtx = () => ({ orgId: "org-1", userId: "user-1", runId: "run-1" });
 const runAdminCtx = () => ({
@@ -195,7 +199,7 @@ async function readInstalledTools(): Promise<InstalledTool[]> {
 }
 
 /** The tools the boundary once held by name that this tree registers: an extension tool whenever its own extension is on disk. */
-const FORMER_MEMBERS: readonly string[] = [...CORE_MEMBERS, ...heldByNameOnDisk(PINS.missing).map((e) => e.name)];
+const FORMER_MEMBERS: readonly string[] = [...CORE_MEMBERS, ...heldByNameOnDisk(PINS.missing)];
 
 // Of these, the tools no decision of a person covers on a run's frame.
 const REFUSED_WHATEVER_IS_DECIDED: ReadonlySet<string> = new Set([
@@ -597,30 +601,33 @@ describe("outward-effect tools on an agent run's frame", () => {
   });
 
   describe("the recorded extension tools", () => {
-    it("each entry names a pinned extension, and only the tools of an extension that is not on disk are left out", () => {
+    it("each belongs to a pinned extension, and only the tools of an extension that is not on disk are left out", () => {
       expect(PINS.pinned, "the pin files name extensions").toBeGreaterThan(0);
-      for (const entry of HELD_BY_NAME_LIST.entries) {
-        expect(PINS.names, `${entry.name}: its package is pinned`).toContain(entry.package);
-        expect(heldByNameOnDisk([entry.package!, "@example-org/other"])).toEqual(HELD_BY_NAME_LIST.entries.filter((e) => e.package !== entry.package));
+      expect(Object.keys(OWNERS).sort(), `${OWNER_FILE} names the owner of each recorded tool, and of no other`).toEqual([...HELD_BY_NAME].sort());
+      for (const name of HELD_BY_NAME) {
+        const owner = OWNERS[name]!;
+        expect(PINS.names, `${name}: its package is pinned`).toContain(owner);
+        expect(heldByNameOnDisk([owner, "@example-org/other"])).toEqual(HELD_BY_NAME.filter((n) => OWNERS[n] !== owner));
       }
-      expect(heldByNameOnDisk(["@example-org/other"])).toEqual(HELD_BY_NAME_LIST.entries);
+      expect(heldByNameOnDisk(["@example-org/other"])).toEqual(HELD_BY_NAME);
     });
 
-    it("each tool of the recorded list is registered by the extension its entry names, when that extension is on disk", async () => {
+    it("each tool of the recorded list is registered by the extension that owns it, when that extension is on disk", async () => {
       await installedTools();
       const { GENERATED_CONNECTOR_MCP_MODULES, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
       const notRegistered: string[] = [];
-      for (const entry of heldByNameOnDisk(PINS.missing)) {
-        const names = new Set(extensionRegistryModule.listExtensionMcpTools().filter((t) => t.packageName === entry.package).map((t) => t.name));
-        const sourceDir = Object.values(STATIC_EXTENSION_MANIFEST).find((m) => m.packageName === entry.package)?.sourceDir;
+      for (const name of heldByNameOnDisk(PINS.missing)) {
+        const owner = OWNERS[name];
+        const names = new Set(extensionRegistryModule.listExtensionMcpTools().filter((t) => t.packageName === owner).map((t) => t.name));
+        const sourceDir = Object.values(STATIC_EXTENSION_MANIFEST).find((m) => m.packageName === owner)?.sourceDir;
         const connector = sourceDir ? GENERATED_CONNECTOR_MCP_MODULES[path.posix.basename(sourceDir)] : undefined;
         if (connector) {
           const factory = (await connector.load() as Record<string, unknown>)[connector.factory] as (o: object) => { registerCapabilities: (server: never) => unknown };
-          await factory({ resolveActor: async () => ({ userId: undefined, orgId: undefined }) }).registerCapabilities(recordingServer((name) => names.add(name)));
+          await factory({ resolveActor: async () => ({ userId: undefined, orgId: undefined }) }).registerCapabilities(recordingServer((tool) => names.add(tool)));
         }
-        if (!names.has(entry.name)) notRegistered.push(`${entry.package}: ${entry.name}`);
+        if (!names.has(name)) notRegistered.push(`${owner}: ${name}`);
       }
-      expect(notRegistered, `the extension no longer registers the tool: remove its entry from ${HELD_BY_NAME_FILE}`).toEqual([]);
+      expect(notRegistered, `the extension no longer registers the tool: remove its entry from ${HELD_BY_NAME_FILE} and ${OWNER_FILE}`).toEqual([]);
     }, 300_000);
 
     it("the recorded list does not grow against the base branch", () => {
