@@ -133,6 +133,19 @@ async function repairRow(repairId: string) {
   return r.rows[0] as { status: string; successor_gate_id: string | null; successor_artifact_id: string | null } | undefined;
 }
 
+/** The run's pending reviews that pin `artifactId`, each with every artifact it pins. */
+async function pendingGatesOver(runId: string, artifactId: string) {
+  const r = await pool(
+    `SELECT id, pinned_targets FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
+      WHERE run_id=$1 AND status='pending' AND pinned_targets @> $2::jsonb`,
+    [runId, JSON.stringify([{ artifactId }])],
+  );
+  return (r.rows as Array<{ id: string; pinned_targets: Array<{ artifactId: string }> }>).map((g) => ({
+    id: g.id,
+    pinned: g.pinned_targets.map((t) => t.artifactId),
+  }));
+}
+
 async function gateRow(gateId: string) {
   const r = await pool(
     `SELECT status, pinned_targets FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE id=$1`,
@@ -338,17 +351,13 @@ describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work go
     expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
 
     await orch.sweepReviewOrchestration({ limit: 50 });
-    const siblingGates = await pool(
-      `SELECT id FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
-        WHERE run_id=$1 AND status='pending' AND pinned_targets @> $2::jsonb`,
-      [ctx.repairRunId, JSON.stringify([{ artifactId: sibling.artifactId }])],
-    );
-    expect(siblingGates.rows).toHaveLength(1);
+    const siblingGates = await pendingGatesOver(ctx.repairRunId, sibling.artifactId);
+    expect(siblingGates.map((g) => g.pinned)).toEqual([[sibling.artifactId]]);
     expect((await effectHold.isArtifactEffectHeld(sibling)).held).toBe(true);
     expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: false, reason: "still-held" });
     expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
 
-    const siblingGateId = (siblingGates.rows[0] as { id: string }).id;
+    const siblingGateId = siblingGates[0]!.id;
     await decidePendingGatesOf(ctx.repairRunId, (gateId) => (gateId === siblingGateId ? "reject" : "approve"));
     expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
     expect(await runStatus(ctx.repairRunId)).toBe("failed");
@@ -552,27 +561,28 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — the write of the reviewed artifact an
     expect(await pointerOf(ctx.baseArtifactId)).toBe((await revisionsOf(ctx.baseArtifactId))[0]!.id);
 
     await orch.sweepReviewOrchestration({ limit: 50 });
-    for (const other of others) {
-      const gates = await pool(
-        `SELECT id FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE run_id=$1 AND status='pending' AND pinned_targets @> $2::jsonb`,
-        [ctx.repairRunId, JSON.stringify([{ artifactId: other.artifactId }])],
-      );
-      expect(gates.rows).toHaveLength(1);
-    }
+    // One review each, pinning that artifact alone: never one review over both.
+    const gates = [
+      ...(await pendingGatesOver(ctx.repairRunId, others[0]!.artifactId)),
+      ...(await pendingGatesOver(ctx.repairRunId, others[1]!.artifactId)),
+    ];
+    expect(gates.map((g) => g.pinned)).toEqual([[others[0]!.artifactId], [others[1]!.artifactId]]);
+    expect(new Set(gates.map((g) => g.id)).size).toBe(2);
   });
 
-  // red-first-pin: one new artifact written twice is one artifact
-  it("one new artifact written twice is one artifact: its latest write is filed onto the reviewed one", async () => {
+  it.each(["final", "draft"] as const)("one new artifact written twice is one artifact: its highest revision is filed onto the reviewed one, the %s's event being the later one", async (later) => {
     const ctx = await driveToRepairOfRevisionOne();
     const answer = await writeRunAnswer(ctx.repairRunId);
-    await ageEvent(answer.artifactId, answer.representationRevisionId);
-    await reviseReviewed(ctx.repairRunId, answer.artifactId, 2);
+    const final = await reviseReviewed(ctx.repairRunId, answer.artifactId, 2);
+    await ageEvent(answer.artifactId, later === "final" ? answer.representationRevisionId : final);
 
     const { repair } = await completeTheRepair(ctx);
     expect(repair?.status).toBe("repaired");
     const revisions = await revisionsOf(ctx.baseArtifactId);
     expect(revisions.map((r) => r.revision)).toEqual([1, 2]);
-    expect(revisions[1]?.resource_id).toBe((await revisionsOf(answer.artifactId))[1]?.resource_id);
+    const filed = (await revisionsOf(answer.artifactId)).find((r) => r.resource_id === revisions[1]?.resource_id);
+    // red-first-expect: expected 1 to be 2
+    expect(filed?.revision).toBe(2);
   });
 
   // red-first-pin: one new artifact of a type the reviewed one does not accept

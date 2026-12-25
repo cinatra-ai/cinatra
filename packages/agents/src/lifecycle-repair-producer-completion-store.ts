@@ -261,22 +261,25 @@ const representationRef = appSchema.table("representation", { id: text("id").pri
  * THE REVIEWED ARTIFACT FIRST (cinatra#6861). A run may write several artifacts.
  * A write to the reviewed artifact itself is the answer, whatever else the run
  * wrote and in whatever order: taking the run's last write instead filed another
- * artifact's content as a revision of the reviewed one. Of several such writes the one with
- * the highest REVISION NUMBER counts, never the one with the latest event: a
- * draft's event can carry the same or a later time than the final write's.
+ * artifact's content as a revision of the reviewed one.
  *
  * FAILING THAT, THE ONE OTHER ARTIFACT. A producing step that writes through the
  * create road mints an artifact of its own, so a run that wrote exactly one
- * artifact, and not the reviewed one, answers with it: with its LATEST write, not
- * its first, because pinning an intermediate write into the successor gate would
- * ask a reviewer to decide on a draft the producer had already moved past.
- * Whether the reviewed artifact accepts its type is the re-file door's question.
+ * artifact, and not the reviewed one, answers with it. Whether the reviewed
+ * artifact accepts its type is the re-file door's question.
  *
  * FAILING THAT, NOTHING. Of several other artifacts none says that it answers the
  * request, so none is taken (`SEVERAL_OTHER_ARTIFACTS`): the repair is not
  * repaired, and each of them gets its ordinary review once the repair has ended.
  * Artifacts are counted, not writes, and also those of a type the reviewed
  * artifact does not accept.
+ *
+ * OF SEVERAL WRITES OF THE ANSWERING ARTIFACT, THE HIGHEST REVISION, whichever
+ * artifact it is. Pinning an intermediate write into the successor gate would ask
+ * a reviewer to decide on a draft the producer had already moved past, and the
+ * event time does not tell which write that is: a draft's event can carry the
+ * same or a later time than the final write's. It only settles the order of
+ * writes for which no revision is recorded.
  *
  * STATED LIMIT: the claim reads what is written when it runs. A stopped or
  * failed run whose execution leg is still active can write the reviewed artifact
@@ -316,13 +319,14 @@ async function claimProduction(
     .orderBy(
       // A write of the reviewed artifact stands before every other write.
       desc(sql`(${ofTheReviewed})`),
-      // Among those, by revision number. The outer columns are named through
-      // their table: a bare column of a one-table select is rendered without it.
-      sql`CASE WHEN ${ofTheReviewed} THEN (
+      // Then by revision number, for every artifact alike. The outer columns are
+      // named through their table: a bare column of a one-table select is rendered
+      // without it.
+      sql`(
         SELECT written.revision FROM ${representationRef} written
          WHERE written.id = ${artifactProducedOutbox}.representation_revision_id
            AND written.org_id = ${orgId}
-           AND written.artifact_id = ${artifactProducedOutbox}.artifact_id) END DESC NULLS LAST`,
+           AND written.artifact_id = ${artifactProducedOutbox}.artifact_id) DESC NULLS LAST`,
       desc(artifactProducedOutbox.createdAt),
     )
     .limit(1);
