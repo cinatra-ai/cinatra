@@ -100,14 +100,6 @@ export type AgentSkillExclusion = {
   reason: string;
 };
 
-function slugify(value: string) {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
 function titleize(value: string) {
   return value
     .split(/[-_\s]+/g)

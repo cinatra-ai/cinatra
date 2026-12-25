@@ -290,3 +290,20 @@ describe("write-target eligibility — assistants ADMITTED, everything else fail
     ).resolves.toEqual({ ok: true });
   });
 });
+
+describe("agentPackageSlug", () => {
+  it("keeps the slug of ordinary names", async () => {
+    const { agentPackageSlug } = await import("./agent-package-resolver");
+    expect(
+      ["@example-org/note-agent", "@example-org/Note.Agent_", "note agent"].map((name) => agentPackageSlug(name)),
+    ).toEqual(["note-agent", "note-agent", "note-agent"]);
+    expect(agentPackageSlug("", "Fall.Back")).toBe("fall-back");
+  });
+  it("ends at once on a name of 50,000 '-'", async () => {
+    const { agentPackageSlug } = await import("./agent-package-resolver");
+    const dashes = "-".repeat(50_000);
+    const started = Date.now();
+    expect([agentPackageSlug(`@example-org/${dashes}`), agentPackageSlug(`a${dashes}b`)]).toEqual(["", "a-b"]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
