@@ -44,12 +44,14 @@ function isSignInClientProvider(impl: unknown): impl is SignInClientProvider {
   return typeof candidate.signInId === "string" && typeof candidate.readClient === "function";
 }
 
+const isFilled = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
+
 /** The client of one sign-in method, or null when no connector supplies a complete one. */
 async function readSignInClient(id: SignInMethodId): Promise<SignInClient | null> {
   for (const { impl } of resolveCapabilityProviders(SIGN_IN_CLIENT_CAPABILITY)) {
     if (!isSignInClientProvider(impl) || impl.signInId !== id) continue;
     const client = await impl.readClient();
-    if (client?.clientId && client.clientSecret) return client;
+    if (client && isFilled(client.clientId) && isFilled(client.clientSecret)) return client;
   }
   return null;
 }

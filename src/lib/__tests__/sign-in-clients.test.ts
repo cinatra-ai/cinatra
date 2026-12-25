@@ -4,7 +4,8 @@
 // The connector registers its client after Better Auth has built its context,
 // as it does at boot. So the client has to be looked up when a request needs it.
 //
-// This file is about the new module, so nothing of it can load before it.
+// The module is loaded before each case and not at the top, so that without it
+// every case fails by itself.
 // red-first-expect: Cannot find package '@/lib/sign-in-clients'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,13 +15,15 @@ import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
 } from "@/lib/extension-capabilities-registry";
-import { connectorSignInMethods, listSignInMethods } from "@/lib/sign-in-clients";
 
 type Client = { clientId: string; clientSecret: string; redirectUri?: string };
 
 const BASE = "http://localhost:3000";
 const PERSON = { email: "ada@example.test", password: "correct-horse-battery", name: "Ada" };
 const SECRET_IN_ERROR = "SYNTHETIC-SECRET-IN-ERROR";
+
+let connectorSignInMethods: typeof import("@/lib/sign-in-clients").connectorSignInMethods;
+let listSignInMethods: typeof import("@/lib/sign-in-clients").listSignInMethods;
 
 function buildAuth() {
   return betterAuth({
@@ -60,7 +63,8 @@ const cookiesOf = (response: Response) =>
 
 let warn: ReturnType<typeof vi.spyOn>;
 
-beforeEach(() => {
+beforeEach(async () => {
+  ({ connectorSignInMethods, listSignInMethods } = await import("@/lib/sign-in-clients"));
   __resetCapabilityRegistry();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -72,6 +76,19 @@ afterEach(() => {
 });
 
 describe("a sign-in method whose client a connector supplies", () => {
+  // Breaks when starting up reads a client, also when its answer is not used.
+  it("is not read while the auth context is built", async () => {
+    const read = vi.fn(async () => ({ clientId: "id-1", clientSecret: "secret-1" }));
+    supply("google", read);
+
+    const auth = buildAuth();
+    await auth.$context;
+    expect(read).not.toHaveBeenCalled();
+
+    expect((await startSignIn(auth, "google")).response.status).toBe(200);
+    expect(read).toHaveBeenCalled();
+  });
+
   // Breaks when the client is read while the context is built again.
   it("works for a client registered after the auth context was built", async () => {
     const auth = buildAuth();
@@ -226,6 +243,19 @@ describe("the sign-in methods the form offers", () => {
     registerCapabilityProvider("sign-in-client", { packageName: "@example/shapeless", impl: { signInId: "gitlab" } });
 
     expect(await listSignInMethods()).toEqual([]);
+  });
+
+  // Breaks when a truthy value is enough to count as a credential.
+  it.each([
+    ["a blank id", { clientId: "  ", clientSecret: "secret-1" }],
+    ["a blank secret", { clientId: "id-1", clientSecret: " \t\n" }],
+    ["an id that is no text", { clientId: 42, clientSecret: "secret-1" }],
+    ["a secret that is no text", { clientId: "id-1", clientSecret: { value: "secret-1" } }],
+  ])("leave out a client with %s, and its sign-in answers as for an unknown method", async (_name, client) => {
+    supply("google", async () => client as unknown as Client);
+
+    expect(await listSignInMethods()).toEqual([]);
+    expect((await startSignIn(buildAuth(), "google")).response.status).toBe(404);
   });
 
   it("name every method with a complete client", async () => {
