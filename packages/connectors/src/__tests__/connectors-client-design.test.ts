@@ -751,7 +751,7 @@ describe("ConnectorsClient design-system contract", () => {
     // over its bottom gutter draws nothing and the gutter is only empty
     // space. The list has no fade and no bottom gutter.
     const listClass = () => {
-      const m = SRC.match(/data-conformance-id="connector-grid"[\s\S]*?className=\{cn\(([\s\S]*?)\)\}/);
+      const m = SRC.match(/data-conformance-id="connector-grid"\s*className="([^"]*)"/);
       expect(m).not.toBeNull();
       return m![1];
     };

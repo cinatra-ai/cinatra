@@ -32,7 +32,6 @@ import { CinatraLogo } from "@/app/cinatra-logo";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Public catalog-driven shape: cards keep their look while the boolean-prop
@@ -105,7 +104,7 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
       role="img"
       aria-label={`${brand} connects to Cinatra`}
       data-slot="connector-logo-tile"
-      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-logo-tile px-2.5 text-brand-navy"
+      className="inline-flex h-10 items-center gap-1.5 rounded-[var(--connector-logo-radius,var(--radius-xl))] border border-line bg-logo-tile px-2.5 text-brand-navy"
     >
       {icon}
       {/* The arrow inks the tile's own navy, softened: on the white tile a
@@ -472,11 +471,15 @@ export function ConnectorsClient({
         // "replaced" is only assertable if the container can be named — a
         // count of zero cards would pass against a panel rendered ABOVE a
         // still-present empty grid.
+        // The grid of the connectors drawing: auto-fill columns of at least
+        // 300px with a 14px gap (min() keeps one column inside a narrower
+        // window). The retro pack rule sets its 1 to 5 columns per
+        // breakpoint and its 16px gap through the variables. The list does
+        // not clip, so the ring and the shadow of the cards show at every
+        // edge.
         data-testid="connectors-grid-list"
         data-conformance-id="connector-grid"
-        className={cn(
-          "no-scrollbar grid gap-4 overflow-auto pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
-        )}
+        className="grid gap-[var(--connector-grid-gap,calc(var(--spacing)*3.5))] pt-4 grid-cols-[var(--connector-grid-cols,repeat(auto-fill,minmax(min(300px,100%),1fr)))] md:grid-cols-[var(--connector-grid-cols-md,repeat(auto-fill,minmax(min(300px,100%),1fr)))] lg:grid-cols-[var(--connector-grid-cols-lg,repeat(auto-fill,minmax(min(300px,100%),1fr)))] xl:grid-cols-[var(--connector-grid-cols-xl,repeat(auto-fill,minmax(min(300px,100%),1fr)))] 2xl:grid-cols-[var(--connector-grid-cols-2xl,repeat(auto-fill,minmax(min(300px,100%),1fr)))]"
       >
         {filteredConnectors.map((connector) => {
           const paired = PAIRED_BRAND_BY_SLUG.get(connector.slug);
@@ -490,7 +493,12 @@ export function ConnectorsClient({
               data-testid="connector-card"
               data-connector-slug={connector.slug}
               data-connected={connector.connected ? "" : undefined}
-              className="group flex flex-col gap-4 rounded-card border border-line bg-surface p-[var(--connector-card-padding,calc(var(--spacing)*4))] shadow-sm transition hover:border-foreground/30 hover:bg-surface-muted cursor-pointer"
+              // The Card primitive of the default theme: the card radius
+              // (24px), a 1px ring at foreground 5% in place of the border,
+              // shadow-sm, 16px padding. On hover the ground stays and the
+              // shadow deepens. The retro pack rule sets the 1px border, no
+              // ring, its muted hover ground and the shadow-sm on hover.
+              className="group flex flex-col gap-4 rounded-card border-[length:var(--connector-card-border-width,0px)] border-line bg-surface p-[var(--connector-card-padding,calc(var(--spacing)*4))] shadow-sm ring-[length:var(--connector-card-ring-width,1px)] ring-foreground/5 transition hover:border-foreground/30 hover:bg-[var(--connector-card-hover-ground,var(--color-surface))] hover:shadow-[var(--connector-card-hover-shadow,var(--shadow-md))] cursor-pointer"
               onClick={() => router.push(connector.href)}
             >
               <div className="flex items-start justify-between gap-3">
@@ -503,7 +511,7 @@ export function ConnectorsClient({
                   // navy ink keeps a `currentColor` mark legible on that white.
                   <div
                     data-slot="connector-logo-tile"
-                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy"
+                    className="flex h-10 w-10 items-center justify-center rounded-[var(--connector-logo-radius,var(--radius-xl))] border border-line bg-logo-tile text-brand-navy"
                   >
                     {connector.logo ? (
                       // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
@@ -534,7 +542,9 @@ export function ConnectorsClient({
                 {/* Conformance field binding: the card name renders the
                     connector manifest displayName (never the slug) — see
                     packages/connectors/src/pages.tsx card assembly. */}
-                <h3 data-slot="connector-card-name" className="text-base font-semibold text-foreground">
+                {/* The name is 18px / 500 with -0.012em tracking in the
+                    default theme; the retro pack rule sets its 16px / 600. */}
+                <h3 data-slot="connector-card-name" className="[font-size:var(--connector-name-size,var(--text-lg))] [line-height:var(--connector-name-leading,1.5)] [letter-spacing:var(--connector-name-tracking,-0.012em)] [font-weight:var(--connector-name-weight,var(--font-weight-medium))] text-foreground">
                   {connector.name}
                 </h3>
               </div>
