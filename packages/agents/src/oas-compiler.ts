@@ -75,7 +75,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
-import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, HOST_TRANSPORT_KEYS, stepFiresRendererGate, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -1448,6 +1448,11 @@ export type CompiledAgentOasStep = {
   // pause can be signed with; a pause signed with this node is placed on this
   // step (placePauseByNode). Absent: the pause is placed by position.
   pauseNode?: string;
+  // cinatra#5971: ONLY on a root InputMessageNode gate whose
+  // `metadata.cinatra.drawingHintFrom` names one of its declared inputs: the
+  // place of the step's drawing hint (readPausedStepDrawingHintFrom). Absent:
+  // the step has no hint. Absent leaves the gate byte-identical.
+  drawingHintFrom?: string;
   // cinatra#6415: ONLY on a root step whose node declares `metadata.cinatra.optional`
   // (checked by checkOptionalSteps): the failures it tolerates and the defaults the
   // following steps receive. Absent leaves the step byte-identical.
@@ -2439,6 +2444,60 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
+  // cinatra#5971: the declared place of a step's drawing hint. Only a gate of
+  // the root flow's own steps can declare it (a gate elsewhere is no step the
+  // host reads it from); it names one of the gate's own declared inputs, whose
+  // value reaches the host only in the gate's own message (surfaceGateInputs).
+  // An input named like a key the host sets itself (HOST_TRANSPORT_KEYS) is
+  // stripped from the gate's values, so it is no place for a hint either.
+  // Core draws an artifact review and a context ask itself and reads no hint
+  // there, so neither gate can declare one (the choice rule below refuses both).
+  // Any other declaration is a compile error, so it is never silently unread.
+  const drawingHintFromByNode = new Map<string, string>();
+  {
+    const rootGates = new Map<unknown, string>(inputMessageNodeIds.map((id) => [localRefs[id], id]));
+    let refused: string | undefined;
+    forEachNestedObject(parsed, (value) => {
+      if (refused !== undefined || value["component_type"] !== "InputMessageNode") return;
+      const cinatra = (value["metadata"] as { cinatra?: unknown } | undefined)?.cinatra;
+      if (cinatra === null || typeof cinatra !== "object" || !hasOwn(cinatra, "drawingHintFrom")) return;
+      const where = `INVALID_DRAWING_HINT_DECLARATION: InputMessageNode ${JSON.stringify(value["id"] ?? null)} in ${opts.packageName ?? "(no package)"} metadata.cinatra.drawingHintFrom`;
+      const rootId = rootGates.get(value);
+      if (rootId === undefined) {
+        refused = `${where} is on a gate that is not a step of the root flow (a gate of a subflow or of a tool flow); only a step of the root flow can declare it`;
+        return;
+      }
+      const from = (cinatra as { drawingHintFrom?: unknown }).drawingHintFrom;
+      if (typeof from !== "string" || from === "") {
+        refused = `${where} is not a non-empty text naming one of the gate's declared inputs`;
+        return;
+      }
+      const inputs = value["inputs"];
+      const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+      if (!titles.includes(from)) {
+        refused = `${where} names no declared input of this step: ${JSON.stringify(from)}`;
+        return;
+      }
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        refused = `${where} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")}); core draws that step itself`;
+        return;
+      }
+      if (readArtifactReviewTargetsInput(value) !== undefined) {
+        refused = `${where} cannot be on a gate that declares metadata.cinatra.artifactReview; core draws that step itself`;
+        return;
+      }
+      if (HOST_TRANSPORT_KEYS.includes(from)) {
+        refused = `${where} names ${JSON.stringify(from)}, a key the host sets itself and strips from the gate's inputs; rename the input`;
+        return;
+      }
+      if ((cinatra as { surfaceGateInputs?: unknown }).surfaceGateInputs !== true) {
+        refused = `${where} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)`;
+        return;
+      }
+      drawingHintFromByNode.set(rootId, from);
+    });
+    if (refused !== undefined) return { ok: false, error: refused };
+  }
   // cinatra#5666: a choice is admitted only on a gate listed directly in this
   // flow's own nodes, whose id is written once in the whole document and is
   // named by a `$component_ref` only in this flow's own node list and edges.
@@ -2576,6 +2635,7 @@ export async function compileOasAgentJson(opts: {
           : [];
       const choice = choiceByNode.get(id);
       const pauseNode = rootGatePauseNode(id);
+      const drawingHintFrom = drawingHintFromByNode.get(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2592,6 +2652,7 @@ export async function compileOasAgentJson(opts: {
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
         ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
         ...(pauseNode ? { pauseNode } : {}),
+        ...(drawingHintFrom ? { drawingHintFrom } : {}),
       };
     }
 

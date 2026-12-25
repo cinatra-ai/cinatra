@@ -16,8 +16,12 @@ import type {
   ConnectionServiceSetupProvider,
   SignInClientProvider,
   SourceRepositoryProvider,
+  ModelPriceListProvider,
+  ModelPriceListRow,
+  ResolvedCapabilityProvider,
   LlmProviderSurface,
   HostUsageEvent,
+  HostEmailRoutingService,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
@@ -41,14 +45,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.14.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.16.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.14.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.16.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -107,7 +111,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.14.0");
+    expect(ctxAbi).toBe("2.16.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -210,6 +214,17 @@ describe("SDK ABI 2.2.0 foundation", () => {
     expect(fiveMarkings).toBe(true);
   });
 
+  it("takes the provider package of a sent email as an OPTIONAL routing field (additive 2.16.0 minor)", () => {
+    // cinatra#5121. A caller built against an older minor states none.
+    type Routing = Parameters<NonNullable<HostEmailRoutingService["saveSentEmailObject"]>>[0]["routing"];
+    const older: Routing = { connectorId: "example" };
+    expect(older.providerPackageName).toBeUndefined();
+    const stated: Routing = { connectorId: "example", providerPackageName: "@example/mail-provider" };
+    expect(stated.providerPackageName).toBe("@example/mail-provider");
+    const optionalString: Expect<Equals<Routing["providerPackageName"], string | undefined>> = true;
+    expect(optionalString).toBe(true);
+  });
+
   it("lets a registration state that its tool does not act outward, on both shapes (additive 2.9.0 minor)", () => {
     // cinatra#4515. `"none"` is the one text of the field's type; a boolean or
     // another text does not type-check, because the host reads it as outward.
@@ -298,6 +313,18 @@ describe("SDK ABI 2.2.0 foundation", () => {
     ] as const) {
       expect(indexSource).toContain(`export type { ${name} } from "./${module}";`);
     }
+  });
+
+  it("exports the two types of the model-price-list capability from the public root, as types only (additive 2.15.0 minor)", () => {
+    // cinatra#5066. The provider has one read; its rows carry prices per
+    // million tokens, and only the cached-input price is optional.
+    const row: Expect<Equals<ModelPriceListRow, {
+      provider: string; model: string; inputPerMillion: number; outputPerMillion: number; cachedInputPerMillion?: number;
+    }>> = true;
+    const provider: Expect<Equals<ModelPriceListProvider, { readPriceList(): Promise<ModelPriceListRow[]> }>> = true;
+    const resolved: Expect<Equals<ResolvedCapabilityProvider<"model-price-list">["impl"], ModelPriceListProvider>> = true;
+    expect(row && provider && resolved).toBe(true);
+    expect(indexSource).toContain('export type { ModelPriceListRow, ModelPriceListProvider } from "./model-price-list-contract";');
   });
 
   it("declares readPricing as OPTIONAL on LlmProviderSurface (additive 2.13.0 minor)", () => {
