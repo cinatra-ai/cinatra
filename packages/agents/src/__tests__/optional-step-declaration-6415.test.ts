@@ -26,14 +26,15 @@ import {
 } from "../validate-oas-runtime-invariants";
 import { validateOasAgentJson } from "../validate-agent-json";
 import { readTrustedOptionalStepToolLimit } from "../agent-run-serde";
-import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
+import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 
 type Node = Record<string, unknown>;
 type Doc = Record<string, unknown>;
 
 const BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
-const OUTWARD = [...OUTWARD_EFFECT_TOOL_NAMES][0]!;
+/** A tool of core whose registration states that it acts outward. */
+const OUTWARD = Object.keys(AGENT_BUILDER_TOOL_META).find((name) => AGENT_BUILDER_TOOL_META[name]!.outward !== undefined)!;
 
 const DECL = { tolerates: ["could_not_run"], defaults: { cues: "" }, reason: "The page may be down." };
 
@@ -281,14 +282,14 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
     expect(check(optionalAround([modelStep("think", [])]))).toBe("ok");
   });
   it("a model step's tools: outward, a write by name, a non-read or unclassified action are refused; a read is accepted", async () => {
-    expect(await compileError(optionalAround([modelStep("think", [OUTWARD])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that acts outward/);
+    expect(await compileError(optionalAround([modelStep("think", [OUTWARD])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that core does not classify as a read/);
     for (const tool of ["objects_save", "dashboards_create", "made_up_connector_post", "made_up_connector_lookup"]) {
       expect(check(optionalAround([modelStep("think", [tool])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*does not classify as a read/);
     }
     await compiled(optionalAround([modelStep("think", ["objects_get"])]));
   });
   it("a passthrough step: outward, writes, other actions, an unreadable or missing tool are refused; a read is accepted", async () => {
-    expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*acts outward/);
+    expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*not classify as a read/);
     for (const tool of ["objects_save", "trigger_config_set", "dashboards_create", "artifact_image_generate", "extension_tool", "run_refuse", "{{ tool }}"]) {
       expect(check(optionalAround([passthroughStep("call", tool)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "call" .*not classify as a read/);
     }

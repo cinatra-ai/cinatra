@@ -17,14 +17,14 @@
  * every change.
  *
  * WHAT IT READS (the stated scope of this stage). No word list and no
- * per-extension data in core: the outward names come from core's own set, the
- * steps from the pinned packages' own flows.
- *   - The OUTWARD SET: the names of `OUTWARD_EFFECT_TOOL_NAMES` in
- *     src/lib/authz/mcp-boundary.ts, the set the MCP boundary holds behind a
- *     person's recorded decision, read from the file's syntax tree. Its census
- *     test (src/lib/authz/__tests__/send-tools-carry-recorded-decision.test.ts)
- *     holds its members. An entry the reader cannot read as a plain text value
- *     is a scanner error.
+ * per-extension data in core: the outward names come from the statements of
+ * core's own tool registrations, the steps from the pinned packages' own flows.
+ *   - CORE'S OUTWARD TOOLS: the tools whose registration in core states that they
+ *     act outward (`outward`), the statement the MCP boundary holds a call by. Read
+ *     from the source of the registrations by `readCoreOutwardTools`
+ *     (scripts/audit/lib/core-outward-tools.mjs), which
+ *     src/lib/__tests__/extension-tools-state-outward.test.ts compares with the
+ *     host's real registration pass. When it finds none, that is a scanner error.
  *   - The pinned packs: both extension locks and `cinatra.devExtensions`, each
  *     pack at its lock's commit, through the shared reading of the pinned packs
  *     (scripts/audit/lib/assert-extensions-cloned.mjs). Only git objects at the
@@ -59,7 +59,7 @@
  *     node: the pack's own word may not make an outward step optional.
  *
  * STATED LIMITS (this stage).
- *   - A tool acts outward here only when core's set names it. A connector
+ *   - A tool acts outward here only when a registration of core states it. A connector
  *     states that its tool acts outward with `outward` on the tool's
  *     registration, in code at run time (packages/sdk-extensions/src/mcp-connector-contract.ts,
  *     read by packages/mcp-server/src/capability-plan.ts); no pinned manifest
@@ -79,12 +79,12 @@
  *     are not read, except the key `metadata.cinatra.optional`; a child agent's
  *     own flow is judged in its own pack; flow files other than
  *     `cinatra/oas.json` are not read.
- *   - A step that declares `optional` and names no tool of the outward set is
+ *   - A step that declares `optional` and names no tool of core that acts outward is
  *     not judged here (the compile refuses what is not provably a read).
  *   - A step's wording is never read: a pack's own confirm step (an input step
  *     in front of the step) does not count as the publish card, and the step
- *     behind it is judged by the rule above. A step that names no tool of the
- *     set behind such a confirm step is not seen (see the first limit).
+ *     behind it is judged by the rule above. A step that names no such
+ *     tool behind such a confirm step is not seen (see the first limit).
  *   - Deliberate disguise is outside the rule: a tool name built at run time is
  *     not seen.
  *
@@ -113,10 +113,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { namedTools } from "./step-tools-provided-gate.mjs";
 
@@ -124,8 +124,6 @@ export const GATE = "outward-tool-publishing-step";
 export const ISSUE = "cinatra#6422";
 export const GATE_REL = "scripts/audit/outward-tool-publishing-step-gate.mjs";
 export const LIST_REL = "scripts/audit/outward-tool-publishing-step-gate.recorded.json";
-export const BOUNDARY_REL = "src/lib/authz/mcp-boundary.ts";
-export const OUTWARD_SET_NAME = "OUTWARD_EFFECT_TOOL_NAMES";
 export const BASE_VAR = "OUTWARD_TOOL_PUBLISHING_STEP_BASE";
 export const FLOW_REL = "cinatra/oas.json";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -145,58 +143,6 @@ export async function loadProduct() {
     findPublishingAncestor: invariants.findPublishingAncestor,
     findOptionalDeclarationOnPath: invariants.findOptionalDeclarationOnPath,
   };
-}
-
-/** An expression without parentheses, `as`, `satisfies` and `!`. */
-function unwrap(node) {
-  let n = node;
-  for (;;) {
-    if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
-    else return n;
-  }
-}
-
-/**
- * The names of core's outward set, read from the syntax tree of `text`: the one
- * declaration `OUTWARD_EFFECT_TOOL_NAMES = new Set([...])` whose every entry is a
- * text value. Throws a ScannerError on anything else, and on an empty set.
- */
-export function readOutwardSetFromText(text, file = BOUNDARY_REL) {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const decls = [];
-  const visit = (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === OUTWARD_SET_NAME) decls.push(n);
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  if (decls.length !== 1) throw new ScannerError(`${file} declares ${OUTWARD_SET_NAME} ${decls.length} times; the reader needs exactly one declaration`);
-  const init = decls[0].initializer && unwrap(decls[0].initializer);
-  if (!init || !ts.isNewExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "Set") {
-    throw new ScannerError(`${OUTWARD_SET_NAME} in ${file} is not written as new Set([...])`);
-  }
-  const arg = init.arguments?.[0] && unwrap(init.arguments[0]);
-  if (!arg || !ts.isArrayLiteralExpression(arg)) throw new ScannerError(`${OUTWARD_SET_NAME} in ${file} is not built from a list written in place`);
-  const names = new Set();
-  for (const el of arg.elements) {
-    const e = unwrap(el);
-    if (!ts.isStringLiteral(e) && !ts.isNoSubstitutionTemplateLiteral(e)) {
-      throw new ScannerError(`an entry of ${OUTWARD_SET_NAME} in ${file} is not a text value the reader can read (line ${sf.getLineAndCharacterOfPosition(el.getStart(sf)).line + 1})`);
-    }
-    names.add(e.text);
-  }
-  if (names.size === 0) throw new ScannerError(`${OUTWARD_SET_NAME} in ${file} names no tool; refusing to pass vacuously`);
-  return names;
-}
-
-/** Core's outward set in the tree at `root`. */
-export function readOutwardSet(root) {
-  let text;
-  try {
-    text = readFileSync(join(root, BOUNDARY_REL), "utf8");
-  } catch (e) {
-    throw new ScannerError(`cannot read ${BOUNDARY_REL}: ${e?.message ?? e}`);
-  }
-  return readOutwardSetFromText(text);
 }
 
 function requiredNames(root) {
@@ -283,12 +229,12 @@ export function forEachPinnedAgentFlow(root, visit) {
 /**
  * Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each
  * item (`<package>: cinatra/oas.json <step> <tool>`) to its reason. `outwardNames`
- * (a Set of tool names) replaces core's outward set: the connector stage of the
+ * (a Set of tool names) replaces core's outward tools: the connector stage of the
  * check (outward-tool-publishing-step-connectors-gate.mjs) passes the tools the
  * pinned connectors state as outward.
  */
 export function scan(root, product, outwardNames) {
-  const outward = outwardNames ?? readOutwardSet(root);
+  const outward = outwardNames ?? readCoreOutwardTools(root);
   const found = new Map();
   let toolsNamed = 0;
   let outwardSteps = 0;
@@ -377,7 +323,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)}`));
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items are not judged.`);
   const summary =
-    `${counts.outwardTools} tool(s) in core's outward set; ${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read (${counts.agentsWithoutFlow} agent(s) without ${FLOW_REL}); ` +
+    `${counts.outwardTools} tool(s) core states as outward; ${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read (${counts.agentsWithoutFlow} agent(s) without ${FLOW_REL}); ` +
     `${counts.toolsNamed} named tool(s), ${counts.outwardSteps} of them outward; ${found.size} step(s) off the publish road, ${recorded.length} of them recorded.`;
   lines.push(ok ? `${TAG} OK — ${summary}` : `${TAG} ${summary} See ${ISSUE} and scripts/audit/extension-coupling-gates.md.`);
   return { ok, lines, counts: { ...counts, found: found.size, recorded: recorded.length }, found, notRead };

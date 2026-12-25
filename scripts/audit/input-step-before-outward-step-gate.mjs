@@ -20,7 +20,7 @@
  *     `nodes`, `control_flow_connections` and `data_flow_connections`.
  *   - AN OUTWARD STEP is a listed node that declares `metadata.cinatra.publishes: true`
  *     on an action kind (ApiNode, AgentNode, FlowNode, ParallelFlowNode), or an ApiNode
- *     that names a tool of core's outward set (`readOutwardSet`, `namedTools`), or a node
+ *     that names a tool core states as outward (`readCoreOutwardTools`, `namedTools`), or a node
  *     that embeds a flow holding one of these. A step that names a tool a CONNECTOR
  *     states as outward must declare `publishes: true` already (the connector stage of
  *     cinatra#6422), so it is read by its declaration.
@@ -90,7 +90,8 @@ import { fileURLToPath } from "node:url";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
-import { FLOW_REL, forEachPinnedAgentFlow, listGrowth, loadProduct as loadStepReaders, parseList, readOutwardSet } from "./outward-tool-publishing-step-gate.mjs";
+import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
+import { FLOW_REL, forEachPinnedAgentFlow, listGrowth, loadProduct as loadStepReaders, parseList } from "./outward-tool-publishing-step-gate.mjs";
 import { namedTools } from "./step-tools-provided-gate.mjs";
 
 export const GATE = "input-step-before-outward-step";
@@ -279,7 +280,7 @@ export function judgeDocument(product, document, outwardNames, label) {
 
 /** Scan the pinned packs. Returns `{ found, notRead, counts }`; `found` maps each item to its reason. */
 export function scan(root, product) {
-  const outwardNames = readOutwardSet(root);
+  const outwardNames = readCoreOutwardTools(root);
   const found = new Map();
   let inputSteps = 0;
   const { notRead, counts } = forEachPinnedAgentFlow(root, (name, flow) => {

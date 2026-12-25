@@ -584,8 +584,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      a reading of the tool's marking, a lookup that gives a marking its value,
      or a lookup in the condition of a branch that holds the call. It runs as
      a unit test in the root suite; it has no workflow step of its own. List:
-     `scripts/audit/outward-tool-name-list-gate.recorded.json` (today
-     `OUTWARD_EFFECT_TOOL_NAMES`, removed by cinatra#6471); a new or widened
+     `scripts/audit/outward-tool-name-list-gate.recorded.json` (empty since
+     cinatra#6473: what a tool's registration states decides); a new
      entry fails, and the list is compared with the base. A list of tools
      refused on a run frame whatever a person decides
      (`NEVER_ADMITTED_ON_RUN_FRAME`) is a different rule and not read. Not
@@ -1790,9 +1790,8 @@ start input name>`).
 ## Every tool registration states whether it acts outward (cinatra#6423)
 
 During an agent run the host holds a tool call for a person's recorded decision
-when the tool's name is in core's own set or its registration states that it
-acts outward. The SDK contract gives a registration three states:
-`outward: {}` (or a subject or binding) acts outward, `outward: "none"` does
+when its registration states that it acts outward. The SDK contract gives a
+registration three states: `outward: {}` (or a subject or binding) acts outward, `outward: "none"` does
 not, and no field states nothing. A tool that states nothing is not held. The
 check `scripts/audit/tools-state-outward-gate.mjs` fails for every tool
 registration of a pinned extension that states nothing; its test of record
@@ -1829,9 +1828,9 @@ of three connectors and a core count of 189 when the check landed.
   after the pass; the primitive handler maps
   (`GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`), which carry no registration. A
   name that core and an extension both register is judged as the extension's.
-- **Next stages.** Stage 2: core's registrations and the generated
-  authorization inventory carry the statement, and core's name set
-  (`OUTWARD_EFFECT_TOOL_NAMES`) shrinks as they state it. Stage 3: the
+- **Next stages.** Stage 2: the rest of core's registrations and the generated
+  authorization inventory carry the statement (core's own outward tools state
+  it since cinatra#6473, and core holds no set of their names). Stage 3: the
   publishing-step check of cinatra#6422 reads the connectors' statements.
 - **An absent pack.** A pack pinned only for development that is not on disk
   (the tree pruned to the required extensions) is not read and is named; its
@@ -1963,9 +1962,12 @@ are recorded in `scripts/audit/outward-tool-publishing-step-gate.recorded.json`
 `<package>: cinatra/oas.json <step id> <tool>`); the list may only shrink. It
 was empty when the check landed.
 
-- **What it reads (first stage).** Core's outward set: the names of
-  `OUTWARD_EFFECT_TOOL_NAMES` in `src/lib/authz/mcp-boundary.ts`, read from
-  the file's syntax tree (an entry that is no text value is a scanner error).
+- **What it reads (first stage).** Core's outward tools: those whose
+  registration in core states that they act outward (`outward`), read from the
+  source of the registrations by `scripts/audit/lib/core-outward-tools.mjs` (an
+  entry of a `*TOOL_META*` table, or a `registerTool("<name>", { ... })` call).
+  `src/lib/__tests__/extension-tools-state-outward.test.ts` compares that
+  reading with the host's real registration pass, by name.
   Both extension locks and `cinatra.devExtensions`, each pack at its pinned
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
@@ -1985,7 +1987,7 @@ was empty when the check landed.
   optional (cinatra#6415). The decision consumption refuses the same step at
   its call (`action_decision_node_not_publishing`). No word list and no
   per-extension data in core.
-- **Stated limits.** A tool acts outward here only when core's set names it: a
+- **Stated limits.** A tool acts outward here only when core states it: a
   connector states it with `outward` on the tool's registration, in code at run
   time; no pinned manifest carries it and the generated authorization
   inventory carries no outward mark, so the connectors' tools are judged by
@@ -2047,8 +2049,8 @@ landed.
   written here). A module's tools are owned by the package whose manifest record
   has the module's folder, a replayed registration by the package its
   provenance stamp names. A tool is outward here when a served registration
-  states "acts-outward" and core's set (`OUTWARD_EFFECT_TOOL_NAMES`) does not
-  already name it (the first stage judges those). Everything else is read as the
+  states "acts-outward" and core does not state it itself for the same
+  name (the first stage judges those). Everything else is read as the
   first stage reads it: the pinned packs, the agents' `cinatra/oas.json`, the
   tools each step names, `findPublishingAncestor` and the step's own `publishes`
   and `riskClass`. No word list, no per-extension data and no extension name in
@@ -2281,9 +2283,11 @@ component's name.
   The name is the string the call gives (a literal, a same-file constant, a
   `?:` of literals, a loop over literals, or the literal arguments of every
   same-file call of a non-exported helper; a helper in a local export list,
-  `export { call }`, or `export default call` is exported). A name in
-  `OUTWARD_EFFECT_TOOL_NAMES` (read from `src/lib/authz/mcp-boundary.ts`) is
-  outward; a name the check cannot fix, and road (3), can reach any tool and
+  `export { call }`, or `export default call` is exported). The name of
+  a tool whose registration in core states that it acts outward (read by
+  `scripts/audit/lib/core-outward-tools.mjs`) is outward, and so is the name of
+  a tool a pinned connector states as outward (handed in by
+  `src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts`); a name the check cannot fix, and road (3), can reach any tool and
   are read as outward.
 - **The call check.** `scripts/audit/outward-call-decision-road-gate.mjs`
   reads the tracked `.ts` and `.tsx` files under `src/` and `packages/`
@@ -2294,8 +2298,8 @@ component's name.
   consumption). The host's own roads (`callHostPrimitive`,
   `callDeclaredStepPrimitive`) and the passthrough route pass by that rule.
   The anchors fail closed: both decision functions must be declared where the
-  check reads them and call `consumeOutwardRunAction`, the outward set must be
-  a `new Set` of string literals, and the registry, the host capture, the
+  check reads them and call `consumeOutwardRunAction`, at least one registration of core
+  must state an outward tool, and the registry, the host capture, the
   transport and the extension dispatch must be declared in their files.
 - **The writer guard.** `scripts/audit/publish-decision-writer-gate.mjs`:
   `agent_run_publish_decisions` has one writer,
@@ -2372,7 +2376,7 @@ only shrink. It was empty when the check landed.
   `package.json` says `cinatra.kind` "agent"; in it, the root flow and each flow
   its listed nodes embed, each on its own nodes, control edges and data edges.
   An outward step is a listed node of an action kind that declares
-  `publishes: true`, an ApiNode that names a tool of core's outward set, or a
+  `publishes: true`, an ApiNode that names a tool core states as outward, or a
   node that embeds a flow holding one of these. An input step is a listed
   InputMessageNode; one that declares a readable artifact review is core's
   review card and is not judged. The input step is in front of the outward step
@@ -2399,7 +2403,7 @@ only shrink. It was empty when the check landed.
   field on a form that also asks for a value the outward step takes is not seen,
   unless rule (2) reads its options. A step's wording and the rows of a declared
   choice are never read. A step that declares no `publishes: true` and names no
-  tool of core's outward set is not known as outward here (a tool a connector
+  tool core states as outward is not known as outward here (a tool a connector
   states as outward must be on a publishing step already, cinatra#6422). Flow
   files other than `cinatra/oas.json` are not read; a child agent's flow is
   judged in its own pack. An answer wired into a step that does not use it is

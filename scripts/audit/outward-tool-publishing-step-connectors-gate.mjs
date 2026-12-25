@@ -3,7 +3,7 @@
  * epic cinatra#5056).
  *
  * THE RULE. The first stage (outward-tool-publishing-step-gate.mjs) holds the rule for
- * the tools core's own set names: a step of a pinned agent's flow that names a tool
+ * the tools core itself states as outward: a step of a pinned agent's flow that names a tool
  * that acts outward is a publishing step, or sits under one (core's publish card
  * stands only in front of a top-level node that declares `metadata.cinatra.publishes:
  * true`), and does not declare `publishes: false` or the risk class `read_only`. This
@@ -28,8 +28,8 @@
  *     src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts, as the reading
  *     of the check of cinatra#6423 does (a static reading of the connectors' files would
  *     guess: they register their tools in a loop over a handler map). A tool is outward
- *     here when a served registration states "acts-outward" and core's outward set
- *     (OUTWARD_EFFECT_TOOL_NAMES) does not already name it (the first stage judges those).
+ *     here when a served registration states "acts-outward" and no registration of core
+ *     states it for the same name (`readCoreOutwardTools`; the first stage judges those).
  *   - THE CONDITIONS READ. The host hands every connector module the trusted actor
  *     resolver of src/lib/mcp-server.ts (`connectorModuleHostOptions.resolveActor`: the
  *     subject user and the organisation of the current request), so a module may register
@@ -87,7 +87,8 @@ import { fileURLToPath } from "node:url";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
-import { loadProduct, readOutwardSet, scan } from "./outward-tool-publishing-step-gate.mjs";
+import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
+import { loadProduct, scan } from "./outward-tool-publishing-step-gate.mjs";
 
 export const GATE = "outward-tool-publishing-step-connectors";
 export const ISSUE = "cinatra#6422";
@@ -101,7 +102,7 @@ const TAG = `[${GATE}]`;
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /**
- * The tools the connectors state as outward and core's set does not name: a Map from
+ * The tools the connectors state as outward and core does not: a Map from
  * the tool name to the sorted package names that register it with that statement.
  */
 export function connectorOutwardTools(reading, coreNames) {
@@ -158,7 +159,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
     if (!reading || !Array.isArray(reading.extension) || reading.extension.length === 0) {
       throw new ScannerError("the reading holds no tool registration of a pinned extension; refusing to pass vacuously");
     }
-    connectorTools = connectorOutwardTools(reading, readOutwardSet(repoRoot));
+    connectorTools = connectorOutwardTools(reading, readCoreOutwardTools(repoRoot));
     scanned = scan(repoRoot, product ?? (await loadProduct()), new Set(connectorTools.keys()));
   } catch (e) {
     return { ok: false, lines: [`${TAG} scanner error: ${e?.message ?? e}`], counts: null };
@@ -206,7 +207,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   if (recorded.length) lines.push(`${TAG} recorded (each with its issue in ${LIST_REL}):`, ...recorded.map((i) => `  = ${i} — ${found.get(i)} (the tool is registered by ${connectorOf(i)})`));
   if (notRead.length) lines.push(`${TAG} not read (not checked out, pinned only for development): ${notRead.join(", ")}; their recorded items, and the recorded items of their tools, are not judged.`);
   const summary =
-    `${connectorTools.size} connector tool(s) state that they act outward (and core's set does not name them); ${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read; ` +
+    `${connectorTools.size} connector tool(s) state that they act outward (and core does not state it for them); ${counts.packsRead} pack(s) read, ${counts.agentsRead} agent flow(s) read; ` +
     `${counts.toolsNamed} named tool(s), ${counts.outwardSteps} of them outward by a connector's statement; ${found.size} step(s) off the publish road, ${recorded.length} of them recorded.`;
   lines.push(ok ? `${TAG} OK — ${summary}` : `${TAG} ${summary} See ${ISSUE} and scripts/audit/extension-coupling-gates.md.`);
   return { ok, lines, counts: { ...counts, connectorTools: connectorTools.size, found: found.size, recorded: recorded.length }, found, notRead };

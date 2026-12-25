@@ -49,8 +49,8 @@ const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 type Statement = "acts-outward" | "none" | "unstated";
 /** One registration of an extension's tool: its owning package, its name and what it states. */
 type ReadTool = { owner: string; name: string; statement: Statement };
-/** What the reading returns: the extensions' registrations and the statement of each of core's. */
-type Reading = { extension: ReadTool[]; core: Statement[] };
+/** What the reading returns: the extensions' registrations, and the statement of each of core's with its name (same order). */
+type Reading = { extension: ReadTool[]; core: Statement[]; coreNames?: string[] };
 type OutwardStatusList = { items: string[]; core: number };
 type Judgement = { ok: boolean; lines: string[]; counts: Record<string, number>; fresh: string[]; stale: string[] };
 type Gate = {
@@ -147,12 +147,15 @@ async function readAll(): Promise<Reading> {
   const extensionNames = new Set(extension.map((t) => t.name));
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
   const core: Statement[] = [];
+  const coreNames: string[] = [];
   await registerAllCapabilities(
     recordingServer((name, config) => {
-      if (!extensionNames.has(name)) core.push(readOutwardStatement(config).statement);
+      if (extensionNames.has(name)) return;
+      core.push(readOutwardStatement(config).statement);
+      coreNames.push(name);
     }),
   );
-  return { extension, core };
+  return { extension, core, coreNames };
 }
 
 /** The boot loader activates each extension once per run. */
@@ -177,6 +180,20 @@ describe("every tool registration of a pinned extension states whether it acts o
     const result = gate.judge(r, gate.readList(REPO_ROOT), PINS.missing);
     console.log(result.lines.join("\n"));
     expect(result.ok, result.lines.join("\n")).toBe(true);
+  }, 300_000);
+
+  // red-first-expect: the reader of core's outward tools does not load
+  it("the checks' reader of core's outward tools (scripts/audit/lib/core-outward-tools.mjs) reads exactly the core tools whose real registration states that they act outward", async () => {
+    let reader: { readCoreOutwardTools: (root: string) => Set<string> };
+    try {
+      reader = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/core-outward-tools.mjs")).href)) as never;
+    } catch (err) {
+      expect.fail(`the reader of core's outward tools does not load: ${(err as Error)?.message ?? err}`);
+    }
+    const r = await reading();
+    const registered = (r.coreNames ?? []).filter((_, i) => r.core[i] === "acts-outward").sort();
+    expect(registered.length).toBeGreaterThan(0);
+    expect([...reader.readCoreOutwardTools(REPO_ROOT)].sort()).toEqual(registered);
   }, 300_000);
 
   it("the recorded list does not grow against the base branch", async () => {

@@ -42,8 +42,11 @@
  * to the transport or spread into the registry's map (`const h = createX();
  * createInProcessPrimitiveTransport(h)`). A call whose
  * name is one of the outward tools reaches an outward tool. The outward tools
- * are `OUTWARD_EFFECT_TOOL_NAMES` as src/lib/authz/mcp-boundary.ts declares it
- * (read from that file's source, never copied). A call whose name the check
+ * are those whose registration in core states that they act outward (`outward`,
+ * read from the source by scripts/audit/lib/core-outward-tools.mjs, never
+ * copied), and those a caller of `runCheck` adds: the test of record of the
+ * connector stage (src/lib/__tests__/outward-tool-publishing-step-connectors.test.ts)
+ * adds every tool a pinned connector states as outward. A call whose name the check
  * cannot fix (a parameter of an exported function, a computed value, road (3))
  * can reach any tool of its map, outward tools included, and is read as
  * reaching one.
@@ -54,7 +57,7 @@
  * Both are anchored: the check fails closed when `enforceMcpBoundary` is not
  * declared in mcp-boundary.ts or `consumePassthroughOutwardCall` not in
  * extension-host-context.ts, when either no longer calls
- * `consumeOutwardRunAction`, when `OUTWARD_EFFECT_TOOL_NAMES` cannot be read,
+ * `consumeOutwardRunAction`, when no registration of core states an outward tool,
  * or when a map source or a road is no longer declared where the check reads
  * it. The roads that call through the boundary themselves
  * (`callHostPrimitive`, `callDeclaredStepPrimitive` and the extension port
@@ -106,6 +109,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
+import { readCoreOutwardTools } from "./lib/core-outward-tools.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "outward-call-decision-road";
@@ -128,7 +132,6 @@ export const ANCHORS = Object.freeze({
 /** The functions of the one decision road, each declared in its anchor file, each calling the consumption. */
 export const DECISION_ROAD = Object.freeze({ enforceMcpBoundary: ANCHORS.boundary, consumePassthroughOutwardCall: ANCHORS.hostContext });
 export const CONSUMPTION = "consumeOutwardRunAction";
-export const OUTWARD_SET = "OUTWARD_EFFECT_TOOL_NAMES";
 const REGISTRY_FN = "collectAllPrimitiveHandlers";
 const HOST_CAPTURE_FN = "buildHostSelfPrimitiveHandlers";
 const TRANSPORT_FN = "createInProcessPrimitiveTransport";
@@ -591,29 +594,9 @@ function callsIn(node, name) {
   return found;
 }
 
-/** The outward tools as the boundary declares them: `OUTWARD_EFFECT_TOOL_NAMES = new Set([...literals])`. */
-export function readOutwardTools(text, rel = ANCHORS.boundary) {
-  const sf = parse(rel, text);
-  let names = null;
-  walk(sf, (n) => {
-    if (names || !ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || n.name.text !== OUTWARD_SET || !n.initializer) return;
-    const init = unwrap(n.initializer);
-    const arr = init && ts.isNewExpression(init) && init.arguments?.[0] ? unwrap(init.arguments[0]) : null;
-    if (!arr || !ts.isArrayLiteralExpression(arr)) return;
-    const out = [];
-    for (const el of arr.elements) {
-      if (!ts.isStringLiteral(el) && !ts.isNoSubstitutionTemplateLiteral(el)) throw new ScannerError(`${rel}: ${OUTWARD_SET} holds an entry that is not a string literal; the check fails closed`);
-      out.push(el.text);
-    }
-    names = out;
-  });
-  if (!names || !names.length) throw new ScannerError(`${rel}: ${OUTWARD_SET} is not declared as \`new Set([...])\` of string literals; the check fails closed`);
-  return new Set(names);
-}
-
-/** Read the anchors: the decision road, the outward tools, the map sources the registry composes. */
-export function readAnchors(repoRoot) {
-  const outward = readOutwardTools(readText(repoRoot, ANCHORS.boundary));
+/** Read the anchors: the decision road, the outward tools (core's, and `connectorTools`), the map sources the registry composes. */
+export function readAnchors(repoRoot, connectorTools = []) {
+  const outward = new Set([...readCoreOutwardTools(repoRoot), ...connectorTools]);
   for (const [fnName, rel] of Object.entries(DECISION_ROAD)) {
     const fn = declaredFunction(parse(rel, readText(repoRoot, rel)), fnName);
     if (!fn) throw new ScannerError(`${rel} declares no \`${fnName}\`: the one decision road moved; the check fails closed`);
@@ -646,8 +629,8 @@ export function readAnchors(repoRoot) {
 // THE SCAN
 
 /** Every reach of an outward tool in core, with whether it passes. */
-export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot)) {
-  const { outward, mapSources } = readAnchors(repoRoot);
+export function scan(repoRoot = REPO_ROOT, files = trackedFiles(repoRoot), connectorTools = []) {
+  const { outward, mapSources } = readAnchors(repoRoot, connectorTools);
   const texts = new Map(files.map((rel) => [rel, readFileSync(join(repoRoot, rel), "utf8")]));
   // Pass 1: the factories handed to the in-process transport anywhere in core are map sources too.
   for (const [rel, text] of texts) {
@@ -702,8 +685,8 @@ const WHAT_TO_DO =
   "or `enforceMcpBoundary` in the same function), so the person's recorded decision on the publish card is used up once before the effect. " +
   "A second dialog, route or action that calls the tool another way is a second implementation of that decision.";
 
-/** Run the check. Returns `{ ok, lines, counts }`; a failure line starts with `[outward-call-decision-road] FAIL`. */
-export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files } = {}) {
+/** Run the check. `connectorTools` names further outward tools (those the pinned connectors state). Returns `{ ok, lines, counts }`; a failure line starts with `[outward-call-decision-road] FAIL`. */
+export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files, connectorTools } = {}) {
   const lines = [];
   const fail = (title, items, mark) => {
     if (!items.length) return;
@@ -741,7 +724,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, files } = {}
 
   let found;
   try {
-    found = scan(repoRoot, files);
+    found = scan(repoRoot, files, connectorTools);
   } catch (e) {
     return { ok: false, lines: [...lines, `${TAG} scanner error (never a pass): ${e?.message ?? e}`], counts: null };
   }

@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ANCHORS, GATE_REL, RECORDED_REL, REPO_ROOT, readOutwardTools, recordedGrowth, runCheck } from "../outward-call-decision-road-gate.mjs";
+import { ANCHORS, GATE_REL, RECORDED_REL, REPO_ROOT, recordedGrowth, runCheck } from "../outward-call-decision-road-gate.mjs";
 import { PULL_REQUEST_RUN, envWithoutBase, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const roots = [];
@@ -31,11 +31,14 @@ const git = (cwd, ...args) =>
 // ---------------------------------------------------------------------------
 // The made-up core: each anchor in the place the check reads it.
 
+const REGISTRATIONS = `
+export const EXAMPLE_TOOL_META: Record<string, { description: string; outward?: object }> = {
+  "example_post_publish": { outward: {}, description: "example" },
+  "example_mail_send": { outward: {}, description: "example" },
+  "example_search": { description: "example" },
+};
+`;
 const BOUNDARY = `
-export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "example_post_publish",
-  "example_mail_send",
-]);
 export async function enforceMcpBoundary(req: { primitiveName: string }): Promise<{ allowed: boolean }> {
   const host = await import("@/lib/extension-host-context");
   await host.consumeOutwardRunAction(req);
@@ -93,6 +96,7 @@ const EMPTY = { note: "fixture", reaches: [] };
 
 function coreFiles(extra = {}, recorded = EMPTY) {
   return {
+    "packages/example/src/mcp/schemas.ts": REGISTRATIONS,
     [ANCHORS.boundary]: BOUNDARY,
     [ANCHORS.hostContext]: HOST_CONTEXT,
     [ANCHORS.registry]: REGISTRY,
@@ -298,6 +302,15 @@ describe("the publish card's own road passes", () => {
     expect(r.ok, text(r)).toBe(true);
   }, 120_000);
 
+  it("a tool the caller names as a connector's outward tool is read as one", () => {
+    const files = coreFiles({ "src/lib/send-c.ts": action(`  return createExampleHandlers().example_connector_send({ input: { text } });`) });
+    const alone = runCheck({ repoRoot: makeRoot(files), env: envWithoutBase() });
+    expect(alone.ok, text(alone)).toBe(true);
+    const named = runCheck({ repoRoot: makeRoot(files), env: envWithoutBase(), connectorTools: ["example_connector_send"] });
+    expect(named.ok).toBe(false);
+    expect(text(named)).toContain("[handler map] example_connector_send");
+  }, 120_000);
+
   it("tests are not read", () => {
     const r = check({ "src/app/example/__tests__/actions.test.ts": action(`  return createExampleHandlers().example_post_publish({});`) });
     expect(r.ok, text(r)).toBe(true);
@@ -305,10 +318,11 @@ describe("the publish card's own road passes", () => {
 });
 
 describe("the anchors fail closed", () => {
-  it("the outward tools are read from the boundary's own declaration", () => {
-    expect([...readOutwardTools(BOUNDARY)]).toEqual(["example_post_publish", "example_mail_send"]);
-    expect(() => readOutwardTools("export const OTHER = new Set(['x']);")).toThrow(/OUTWARD_EFFECT_TOOL_NAMES is not declared/);
-  });
+  it("a core that states no outward tool is a scanner error, never a pass", () => {
+    const none = check({ "packages/example/src/mcp/schemas.ts": "export const EXAMPLE_TOOL_META = {};\n" });
+    expect(none.ok).toBe(false);
+    expect(text(none)).toContain("scanner error (never a pass): no registration of core states that its tool acts outward");
+  }, 120_000);
 
   it("a decision road that no longer uses the decision up, or a road that moved, is a scanner error, never a pass", () => {
     const noUse = check({ [ANCHORS.boundary]: BOUNDARY.replace("await host.consumeOutwardRunAction(req);", "") });

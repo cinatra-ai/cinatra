@@ -53,6 +53,8 @@ const h = vi.hoisted(() => {
     failNextSend: false,
     /** Whether the registry's send handler carries the mark. */
     markSend: true,
+    /** Whether reading the tools' registrations fails. */
+    registrationsFail: false,
     observed: [] as string[],
     /** cinatra#6322: the author run's proposal filer, as the route hands it the call. */
     filed: [] as Array<Record<string, unknown>>,
@@ -168,17 +170,23 @@ vi.mock("@/lib/primitive-handlers", async () => {
   };
 });
 
-// The real outward list, plus the fixture's sending tool.
-vi.mock("@/lib/authz/mcp-boundary", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/authz/mcp-boundary")>();
+// What the registrations of these tools state about acting outward: the proposal's as core's own table states it, plus the
+// fixture's sending tool (cinatra#6473: the route reads the registration, no list of names).
+vi.mock("@/lib/extension-self-mcp", async () => {
+  const { AGENT_BUILDER_TOOL_META } = await vi.importActual<typeof import("../../../../../../packages/agents/src/mcp/schemas")>(
+    "../../../../../../packages/agents/src/mcp/schemas",
+  );
   return {
-    ...actual,
-    OUTWARD_EFFECT_TOOL_NAMES: new Set([...actual.OUTWARD_EFFECT_TOOL_NAMES, "agent_run_hitl_prompts_exclude"]),
+    readDeclaredStepOf: async () => null,
+    readStatesOutward: async (tool: string) => {
+      if (h.registrationsFail) throw new Error("the registration pass failed under test");
+      return tool === "agent_run_hitl_prompts_exclude" || AGENT_BUILDER_TOOL_META[tool]?.outward !== undefined;
+    },
   };
 });
 
 import { POST } from "@/app/api/agents/passthrough/route";
-import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
+import { readStatesOutward } from "@/lib/extension-self-mcp";
 
 const ATTEST_KEY = "step-attest-key-under-test";
 const CTX = "ctx-run-1";
@@ -186,7 +194,7 @@ const NODE = "flow-step-node-1";
 const ATTEMPT = "attempt-1";
 const DECISION = "decision-2";
 const RUN = { id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-1", packageVersion: null, oboCeiling: null };
-// The fixture's sending tool: an admitted run-scoped tool that the outward list is made to name (see the mock below).
+// The fixture's sending tool: an admitted run-scoped tool whose registration is made to state that it acts outward (the mock above).
 // No real tool on this road uses its release itself today; the route's generic road for one stays held here.
 const SEND = "agent_run_hitl_prompts_exclude";
 const PROPOSE = "agent_creation_request_propose";
@@ -249,6 +257,7 @@ beforeEach(() => {
   h.refuseNext = null;
   h.failNextSend = false;
   h.markSend = true;
+  h.registrationsFail = false;
   h.observed.length = 0;
   h.filed.length = 0;
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
@@ -405,16 +414,27 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(1);
   });
 
-  it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) that the outward tool list names is the author run's proposal", async () => {
+  it("every tool of the route's own allow list (its two spread tool sets are mocked empty here) whose registration states that it acts outward is the author run's proposal", async () => {
     const res = await call("not_a_passthrough_tool", "gate-task-1", {});
     expect(res.status).toBe(403);
     const { error } = (await res.json()) as { error: string };
     const allowed = error.slice(error.indexOf("Allowed: ") + "Allowed: ".length).replace(/\.$/, "").split(", ");
     expect(allowed).toContain(NOT_SENDING);
     // A new sending tool on this road must be added here, and its release is then used up by the route before it
-    // runs, or by its handler when the handler carries the mark. SEND is on the list only by this file's mock.
+    // runs, or by its handler when the handler carries the mark. SEND states it only by this file's mock.
     // cinatra#6322: the author run's proposal is the one real entry; its release is used up by the route.
-    expect(allowed.filter((name) => OUTWARD_EFFECT_TOOL_NAMES.has(name) && name !== SEND)).toEqual([PROPOSE]);
+    const states = await Promise.all(allowed.map((name) => readStatesOutward(name)));
+    expect(allowed.filter((name, i) => states[i] && name !== SEND)).toEqual([PROPOSE]);
+  });
+
+  // red-first-expect: expected 200 to be greater than or equal to 500
+  it("cinatra#6473: under a publishing step's release, a call whose registration cannot be read runs nothing and leaves the release unused", async () => {
+    h.registrationsFail = true;
+    const res = await call(SEND, "gate-task-1");
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(h.consumed).toHaveLength(0);
+    expect(h.observed).toEqual([]);
+    expect(h.sends).toHaveLength(0);
   });
 
   it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {

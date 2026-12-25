@@ -97,13 +97,14 @@ function nestedFlow(steps, cinatra) {
 const agent = (oas) => ({ cinatra: { kind: "agent" }, oas });
 const connector = () => ({ cinatra: { kind: "connector" } });
 
-const boundaryModule = (names) =>
-  `import "server-only";\n\nexport const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([\n${names.map((n) => `  "${n}",`).join("\n")}\n]);\n`;
+/** A module of core whose tool table states that the tools `names` act outward. */
+const registrations = (names) =>
+  `export const EXAMPLE_TOOL_META: Record<string, { description: string; outward?: object }> = {\n${names.map((n) => `  "${n}": { outward: {}, description: "example" },`).join("\n")}\n};\n`;
 
 /**
  * A fixture root. `packs` maps a folder to `{ cinatra, oas? }`; each pack is committed in its own git repository
  * under extensions/example-org/<dir> and pinned in the dev lock (or the required lock, `required`). `absent` packs
- * are pinned and not checked out. Core's outward set is `outward`. `list` is the recorded list's `findings`.
+ * are pinned and not checked out. Core states the tools `outward` as outward. `list` is the recorded list's `findings`.
  */
 function makeRoot({ packs, list = [], absent = [], required = [], outward = [CORE_OUTWARD], root }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "outward-tool-publishing-step-connectors-"));
@@ -125,7 +126,7 @@ function makeRoot({ packs, list = [], absent = [], required = [], outward = [COR
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.dev });
   const all = [...pins.required, ...pins.dev];
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries(all.map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-  writeFile(join(at, "src/lib/authz/mcp-boundary.ts"), boundaryModule(outward));
+  writeFile(join(at, "packages/example/src/mcp/registry.ts"), registrations(outward));
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }
@@ -221,7 +222,7 @@ describe("a step declared optional cannot name such a tool (cinatra#6415)", () =
 });
 
 describe("which tools this stage judges", () => {
-  it("a tool that states nothing, a tool that states it does not act outward and a tool core's set names are not judged here (the first stage judges core's)", async () => {
+  it("a tool that states nothing, a tool that states it does not act outward and a tool core itself states as outward are not judged here (the first stage judges core's)", async () => {
     const packs = { "post-agent": agent(flow([modelStep("a", [UNSTATED]), modelStep("b", [NONE]), passStep("c", CORE_OUTWARD), modelStep("d", ["example_unknown"])])) };
     const r = await check(makeRoot({ packs }));
     expect(r.ok, text(r)).toBe(true);

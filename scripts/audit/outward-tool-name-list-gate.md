@@ -74,8 +74,8 @@ twice.
 `NEVER_ADMITTED_ON_RUN_FRAME` in `src/lib/authz/mcp-boundary.ts` is a list of
 tools that stay refused on an agent run's frame whatever a person decides.
 Such a tool decides for a person, grants access or runs an organization-wide
-job. The list does not decide whether a call writes: the marking (and today's
-recorded list) already holds these calls. The list only refuses more of them.
+job. The list does not decide whether a call writes: the marking already holds
+these calls. The list only refuses more of them.
 It is consulted beside the hold function `needsRecordedDecision`, never beside
 a reading of the marking, and its branch refuses the call without asking a
 person. The check does not read it as an item, and a test keeps that shape
@@ -87,10 +87,10 @@ passing. Whether such a refusal may stay a name list is not this check's rule.
 `{ file, name, consults, issue }`, sorted by file and name. The issue is the
 one whose work removes the entry.
 
-When the check landed it held one entry:
-`src/lib/authz/mcp-boundary.ts :: OUTWARD_EFFECT_TOOL_NAMES`, consulted once
-(in `needsRecordedDecision`), to be removed by cinatra#6471. When cinatra#6471
-removes the set, that change removes the entry, and the list is empty.
+When the check landed it held one entry, the set of tool names in
+`src/lib/authz/mcp-boundary.ts` that `needsRecordedDecision` consulted. That set
+is removed (cinatra#6473): each tool it named states at its own registration
+that it acts outward. The list is empty.
 
 - A consulted list that is not recorded fails.
 - A recorded list that is no longer consulted fails until its entry is
@@ -108,9 +108,9 @@ removes the set, that change removes the entry, and the list is empty.
 The check has to catch what an ordinary change would do. Deliberate evasion
 does not block; these are its stated limits:
 
-- **Outside the three folders.** The passthrough route
-  (`src/app/api/agents/passthrough/route.ts`) consults the recorded list, and
-  other places of `src/` and `packages/` are not read. Next stage.
+- **Outside the three folders.** Other places of `src/` and `packages/` are not
+  read. Next stage. (The passthrough route,
+  `src/app/api/agents/passthrough/route.ts`, reads the tool's registration.)
 - **Other shapes of a list.** A list imported through a package name or more
   than one hop away; a list built at run time (`.add`, a spread of a call,
   `concat`); a list of objects that carry a name.

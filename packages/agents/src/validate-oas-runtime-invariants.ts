@@ -2686,12 +2686,12 @@ function scanEnvironmentPlaceholders(
  *                            node does not declare riskClass "read_only"; a node
  *                            inside it declares another risk class; an agent or a
  *                            tool step (its work is not in this flow); a model step
- *                            without a valid tool list, or listing a tool that is
- *                            outward (OUTWARD_EFFECT_TOOL_NAMES), reads as a write
- *                            or is not classified as a read by core's inventory (the
+ *                            without a valid tool list, or listing a tool that
+ *                            reads as a write or is not classified as a read by
+ *                            core's inventory, as no tool that acts outward is (the
  *                            built-in web search counts as a read: BUILTIN_READ_TOOLS); a
- *                            passthrough step whose tool cannot be read, is outward,
- *                            reads as a write or is not classified as a read by the
+ *                            passthrough step whose tool cannot be read, reads as a
+ *                            write or is not classified as a read by the
  *                            passthrough route; any other call that is not a GET;
  *   OPTIONAL_WAITS         - a node inside it asks a person (an input message; an
  *                            AgentNode whose values, as the compile merges them,
@@ -2760,15 +2760,17 @@ export function declaresOptionalStep(document: unknown): boolean {
 }
 
 /**
- * What the optional-step rules read about the tools a step names: core's
- * outward set (the set the outward tool check, scripts/audit/outward-tool-publishing-step-gate.mjs,
- * and the MCP boundary read), and the action core's authorization inventory
- * classifies each tool with (src/lib/authz/inventory-augment.ts): a model step's
- * tool by its MCP classification, a passthrough step's tool by the passthrough
- * route's classification. A tool without a classification has no action.
+ * What the optional-step rules read about the tools a step names: the action
+ * core's authorization inventory classifies each tool with
+ * (src/lib/authz/inventory-augment.ts): a model step's tool by its MCP
+ * classification, a passthrough step's tool by the passthrough route's
+ * classification. A tool without a classification has no action. There is no
+ * second reading for tools that act outward (cinatra#6473): only a tool
+ * classified as a read passes, and no registration that states that its tool
+ * acts outward is classified as one (held by
+ * src/lib/authz/__tests__/send-tools-carry-recorded-decision.test.ts).
  */
 export type OptionalStepToolReadings = {
-  outwardToolNames: ReadonlySet<string>;
   modelToolAction: (tool: string) => string | undefined;
   passthroughToolAction: (tool: string) => string | undefined;
 };
@@ -2784,13 +2786,10 @@ export type OptionalStepToolReadings = {
  */
 export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
   if (!declaresOptionalStep(document)) return undefined;
-  const [{ OUTWARD_EFFECT_TOOL_NAMES }, { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS }] = await Promise.all([
-    import("@/lib/authz/mcp-boundary"),
-    import("@/lib/authz/inventory-augment"),
-  ]);
+  const { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
   const declaredReads = new Set<string>();
   const unclassified = [...passthroughToolsOf(document)].filter((tool) =>
-    !Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) && !OUTWARD_EFFECT_TOOL_NAMES.has(tool) && !namesAWrite(tool));
+    !Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) && !namesAWrite(tool));
   if (unclassified.length > 0) {
     const reader = await import("@/lib/extension-self-mcp").then((m) => m.readDeclaredStepOf).catch(() => null);
     for (const tool of unclassified) {
@@ -2798,7 +2797,6 @@ export async function readOptionalStepToolReadingsFor(document: unknown): Promis
     }
   }
   return {
-    outwardToolNames: OUTWARD_EFFECT_TOOL_NAMES,
     modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
       Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
@@ -3053,9 +3051,6 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
         return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
       }
       for (const tool of reading.tools) {
-        if (readings.outwardToolNames.has(tool)) {
-          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that acts outward (core's OUTWARD_EFFECT_TOOL_NAMES); an optional step only reads`;
-        }
         const action = readings.modelToolAction(tool);
         if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
           return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
@@ -3067,9 +3062,6 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
       const data = isObj(comp.data) ? comp.data : null;
       const tool = typeof data?.tool === "string" ? data.tool : null;
       if (tool === null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a passthrough step whose tool cannot be read`;
-      if (readings.outwardToolNames.has(tool)) {
-        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that acts outward (core's OUTWARD_EFFECT_TOOL_NAMES); an optional step only reads`;
-      }
       const action = readings.passthroughToolAction(tool);
       if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
         return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a passthrough step whose tool the passthrough route does not classify as a read; an optional step only reads`;

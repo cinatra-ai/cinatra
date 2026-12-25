@@ -101,6 +101,8 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: async () => ({ principalType: "HumanUser", principalId: "user-1", organizationId: "org-1", platformRole: "member" }),
   resolveRunOwnerMembershipOrgRole: async () => "member",
 }));
+// The proposal's registration states that it acts outward (held by src/lib/authz/__tests__/send-tools-carry-recorded-decision.test.ts).
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => null, readStatesOutward: async (tool: string) => tool === TOOL }));
 vi.mock("@/lib/extension-scoped-tools", () => ({ EXTENSION_SCOPED_TOOLS: new Set<string>() }));
 vi.mock("@/lib/run-folder-tools", () => ({ RUN_FOLDER_TOOLS: new Set<string>() }));
 vi.mock("@/lib/primitive-handlers", () => ({ collectAllPrimitiveHandlers: async () => ({ [TOOL]: async () => ({ generic: true }) }) }));

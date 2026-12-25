@@ -8,7 +8,7 @@
 // A made-up package registers a worker through its real jobs port and queues
 // through the real `ctx.jobs.enqueue`; the real outer job dispatcher hands the
 // job to the boot-registered package-job dispatcher; the worker calls the real
-// `enforceMcpBoundary` with a core tool of the outward-effect set. Test doubles:
+// `enforceMcpBoundary` with a core tool that acts outward. Test doubles:
 // the queue (held, no Redis), the per-organisation access slot, the audit
 // writer, and the decision read of the run store.
 
@@ -90,7 +90,7 @@ const loadJobDispatch = () => import("../extension-job-dispatch");
 const PKG = "@made-up-vendor/made-up-run-job-extension";
 const LOCAL = "made-up-send";
 const WORKERS_KEY = Symbol.for("@cinatra-ai/host:extension-job-workers");
-// A core tool of the boundary's outward-effect set; a member may call it off a run frame.
+// A core tool whose registration states that it acts outward; a member may call it off a run frame.
 const OUTWARD_TOOL = "agent_registry_publish";
 const REASON = "outward_effect_requires_recorded_decision";
 
@@ -122,6 +122,7 @@ function registerOutwardWorker() {
     decisions.push(
       await enforceMcpBoundary({
         primitiveName: OUTWARD_TOOL,
+        declaresOutward: true,
         ctx: { orgId: "org-person", userId: "u-person" },
         delegatedRestricted: false,
       }),

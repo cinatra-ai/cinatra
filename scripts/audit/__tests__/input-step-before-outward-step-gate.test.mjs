@@ -1,8 +1,8 @@
-// red-first-expect: the input step before an outward step check does not load
+// red-first-expect: scanner error: cannot read src/lib/authz/mcp-boundary.ts
 //
 // Tests for the input step before an outward step check (cinatra#6424). Every case
 // reads a made-up pack (`@example-org/...`), committed in its own git repository and
-// pinned in a made-up lock, against a made-up core whose outward set the test writes.
+// pinned in a made-up lock, against a made-up core whose outward tool the test writes.
 // The flows are read with the run's own readers. One test runs the check over the real
 // pinned tree (the test of record: this file runs in the root suite, so the recorded
 // list is held there).
@@ -49,7 +49,7 @@ const OUTWARD = "example_post_send";
 
 /** An outward step: it declares itself a publishing step, so core's card stands in front of it too. */
 const publishStep = (id) => ({ component_type: "ApiNode", id, name: id, url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, metadata: { cinatra: { publishes: true } } });
-/** A step that names a tool of core's outward set and declares nothing. */
+/** A step that names a tool (outward when core states it so) and declares nothing. */
 const passStep = (id, tool) => ({ component_type: "ApiNode", id, name: id, url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST", data: { tool, input: {} } });
 const workStep = (id) => passStep(id, "example_lookup");
 const inputStep = (id, cinatra = {}, beside = {}) => ({ component_type: "InputMessageNode", id, name: id, message: "?", outputs: [{ title: "answer", type: "string" }], metadata: { cinatra }, ...beside });
@@ -116,7 +116,7 @@ function makeRoot({ packs, list = [], absent = [], required = [], root }) {
   writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: pins.required });
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.dev });
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries([...pins.required, ...pins.dev].map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-  writeFile(join(at, "src/lib/authz/mcp-boundary.ts"), `export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set(["${OUTWARD}"]);\n`);
+  writeFile(join(at, "packages/example/src/mcp/registry.ts"), `export const EXAMPLE_TOOL_META = { ${OUTWARD}: { outward: {}, description: "example" } };\n`);
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }

@@ -85,6 +85,8 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
     platformRole: "member",
   })),
 }));
+// No tool of these cases states at its registration that it acts outward.
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => null, readStatesOutward: async () => false }));
 vi.mock("@/lib/extension-scoped-tools", () => ({ EXTENSION_SCOPED_TOOLS: new Set<string>() }));
 vi.mock("@/lib/run-folder-tools", () => ({ RUN_FOLDER_TOOLS: new Set<string>() }));
 vi.mock("@/lib/primitive-handlers", async () => {

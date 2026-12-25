@@ -183,6 +183,18 @@ export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
 }
 
 /**
+ * True when the registration served under `primitiveName` states that its tool
+ * acts outward (cinatra#6473): the same planned entry the MCP boundary's callers
+ * read. False for a registration that does not state it, and for a name no
+ * registration has. A registration pass that fails throws, so a caller never
+ * reads a failure as "does not act outward".
+ */
+export async function readStatesOutward(primitiveName: string): Promise<boolean> {
+  const planned = (await getHandlers()).get(primitiveName)?.planned;
+  return planned !== undefined && planned.declaredOutward !== null;
+}
+
+/**
  * Test/back-compat helper — drop the memoised map so the next call rebuilds it.
  * Production invalidation flows through the control-plane generation above (a
  * lifecycle transition bumps it; this cache compares + rebuilds), so production

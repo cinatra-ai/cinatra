@@ -87,17 +87,17 @@ function nestedFlow(steps, cinatra) {
 
 const agent = (oas) => ({ cinatra: { kind: "agent" }, oas });
 
-/** Core's boundary module with the outward set `names`, written in the form the reader reads. */
-const boundaryModule = (names) =>
-  `import "server-only";\n\nexport const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([\n${names.map((n) => `  // a comment\n  "${n}",`).join("\n")}\n]);\n`;
+/** A module of core whose tool table states that the tools `names` act outward. */
+const registrations = (names) =>
+  `export const EXAMPLE_TOOL_META: Record<string, { description: string; outward?: object }> = {\n${names.map((n) => `  "${n}": { outward: {}, description: "example" },`).join("\n")}\n};\n`;
 
 /**
  * A fixture root. `packs` maps a folder to `{ cinatra, oas? }`; each pack is committed in its own git repository
  * under extensions/example-org/<dir> and pinned in the dev lock (or the required lock, `required`). `absent` packs
- * are pinned and not checked out. Core: a boundary module whose outward set is `outward` (or the text `boundary`).
+ * are pinned and not checked out. Core: a registration module that states the tools `outward` as outward (or the text `core`).
  * `list` is the recorded list's `findings`.
  */
-function makeRoot({ packs, list = [], absent = [], required = [], outward = [OUTWARD], boundary, root }) {
+function makeRoot({ packs, list = [], absent = [], required = [], outward = [OUTWARD], core, root }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "outward-tool-publishing-step-"));
   if (!root) roots.push(at);
   const pins = { dev: [], required: [] };
@@ -117,7 +117,7 @@ function makeRoot({ packs, list = [], absent = [], required = [], outward = [OUT
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.dev });
   const all = [...pins.required, ...pins.dev];
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries(all.map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-  writeFile(join(at, "src/lib/authz/mcp-boundary.ts"), boundary ?? boundaryModule(outward));
+  writeFile(join(at, "packages/example/src/mcp/registry.ts"), core ?? registrations(outward));
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }
@@ -263,18 +263,42 @@ describe("a step declared optional cannot name an outward tool (cinatra#6415): t
   }, 120_000);
 });
 
-describe("core's outward set", () => {
-  it("is read from the boundary module's syntax tree; an entry that is no text value is a scanner error", async () => {
-    const g = await gate();
-    expect([...g.readOutwardSetFromText(boundaryModule(["a_send", "b_publish"]))]).toEqual(["a_send", "b_publish"]);
-    expect([...g.readOutwardSetFromText('const X = "x";\nexport const OUTWARD_EFFECT_TOOL_NAMES = new Set<string>(["a_send"] as const);\n')]).toEqual(["a_send"]);
-    const spread = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, boundary: 'const MORE = ["b"];\nexport const OUTWARD_EFFECT_TOOL_NAMES = new Set(["a", ...MORE]);\n' }));
-    expect(spread.ok).toBe(false);
-    expect(text(spread)).toContain("scanner error: an entry of OUTWARD_EFFECT_TOOL_NAMES in src/lib/authz/mcp-boundary.ts is not a text value the reader can read");
-    const empty = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, outward: [] }));
-    expect(text(empty)).toContain("names no tool; refusing to pass vacuously");
-    const none = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, boundary: "export const OTHER = new Set([]);\n" }));
-    expect(text(none)).toContain("declares OUTWARD_EFFECT_TOOL_NAMES 0 times");
+describe("core's outward tools", () => {
+  // red-first-expect: the reader of core's outward tools does not load
+  const reader = async () => {
+    try {
+      return await import("../lib/core-outward-tools.mjs");
+    } catch (err) {
+      expect.fail(`the reader of core's outward tools does not load: ${err?.message ?? err}`);
+    }
+  };
+
+  it("are read from the statement each registration of core writes: a tool table's entry, or a registerTool call", async () => {
+    const { readCoreOutwardToolsFromText: read } = await reader();
+    expect([...read(registrations(["a_send", "b_publish"]))]).toEqual(["a_send", "b_publish"]);
+    expect([...read('const TOOL_META = { c_decide: { outward: { subject: { artifactId: "a", representationRevisionId: "r" } } }, d_read: { description: "outward" } } as const;')]).toEqual(["c_decide"]);
+    expect([...read('server.registerTool("e_send", { title: "e", outward: {} }, handler); server.registerTool("f_read", { title: "f" }, handler);')]).toEqual(["e_send"]);
+  });
+
+  it("are read as the host reads the field: only \"none\" states that a tool does not act outward, and an absent value states nothing", async () => {
+    const { readCoreOutwardToolsFromText: read } = await reader();
+    const table = (value) => `const X_TOOL_META = { a_tool: { outward: ${value} } };`;
+    for (const value of ['"none"', "undefined", "null"]) expect([...read(table(value))], value).toEqual([]);
+    for (const value of ["{}", "false", "true", '"None"', "SOME_CONSTANT"]) expect([...read(table(value))], value).toEqual(["a_tool"]);
+  });
+
+  it("a core that states no outward tool is a scanner error: the check does not pass vacuously", async () => {
+    const none = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, outward: [] }));
+    expect(none.ok).toBe(false);
+    expect(text(none)).toContain("scanner error: no registration of core states that its tool acts outward; refusing to pass vacuously");
+  }, 120_000);
+
+  it("a tool that only a list of names in the boundary module holds is not read: the registration decides (cinatra#6473)", async () => {
+    const root = makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", ["listed_only"])])) } });
+    writeFile(join(root, "src/lib/authz/mcp-boundary.ts"), 'export const EXAMPLE_TOOL_NAMES = new Set(["listed_only"]);\n');
+    const r = await check(root);
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.outwardTools).toBe(1);
   }, 120_000);
 });
 
@@ -324,12 +348,6 @@ describe("the recorded list", () => {
 });
 
 describe("the real tree", () => {
-  it("the reader reads exactly the set the boundary module holds", async () => {
-    const g = await gate();
-    const boundary = await import("../../../src/lib/authz/mcp-boundary.ts");
-    expect([...g.readOutwardSet(g.REPO_ROOT)].sort()).toEqual([...boundary.OUTWARD_EFFECT_TOOL_NAMES].sort());
-  }, 120_000);
-
   it(
     "every step of a pinned agent that names an outward tool is a publishing step or under one, or recorded with its issue (and, on a pull request's run, the list is held against the base)",
     async () => {
