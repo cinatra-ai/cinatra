@@ -255,8 +255,8 @@ describe("an item that cannot be handed over is named where a person is asked", 
   it("an earlier slot takes the item left out for the limit: it is no longer named", async () => {
     earlierSlotReplacesItsFirstItemWith("f");
     const shown = await show();
-    expect(shown.plannedRefs.map((r) => r.artifactId)).toEqual(["b", "c", "d", "e"]);
-    expect(reasons(shown), "no reason is kept from a plan that was given up").toEqual([]);
+    // One assertion for both: the marker text has to stand in the first failure, whichever half is wrong.
+    expect([shown.plannedRefs.map((r) => r.artifactId), reasons(shown)], "no reason is kept from a plan that was given up").toEqual([["b", "c", "d", "e"], []]);
   });
 
   // red-first-expect: an item that cannot be used is not offered
