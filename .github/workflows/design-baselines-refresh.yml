@@ -1,10 +1,10 @@
 # design-baselines-refresh — dispatch-only. Re-draws the four /design-fixtures pixel
-# baselines on the runner class that runs the design comparison (PIXEL, see the
-# class list at the top of build-image.yml), so the committed goldens match the
-# class of machine that compares them. That class is the one the variable
-# CI_RUNNER_PIXEL names when this workflow runs: a self-hosted runner drew the
-# goldens committed on 2026-12-22. After a change of the variable, run this
-# workflow again. The same setup
+# baselines on the pinned GitHub-hosted image that runs the design comparison (the
+# `pixel-diff` job of design-visual-verify.yml), so the committed goldens match the
+# image that compares them. Moving to another image is a change of the `runs-on`
+# line below and of the one in that job, together with a run of this workflow on
+# the new image. A branch that does not carry the pin yet takes main in before it
+# runs this workflow. The same setup
 # as design-visual-verify's job (services, env, install, build, server), minus the
 # contract/ratchet checks; the last step runs the pixel project with
 # --update-snapshots and uploads tests/e2e/design/__screenshots__/ as an artifact
@@ -21,7 +21,7 @@ jobs:
     permissions:
       contents: read
     name: design baselines refresh (pixel runner)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_PIXEL || '"ubuntu-latest"') }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 70
     services:
       redis:
