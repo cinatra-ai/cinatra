@@ -273,18 +273,6 @@ export function recommendationRunHasStartedForRow(
 }
 
 /**
- * IS THIS RUN'S SETUP STILL OPEN (cinatra#6940)? It has not started, and it waits at its
- * setup form, or an answer was sent and its job has not come to the next step yet: the
- * run is `queued` then and still states the form's moment. Its inputs are not complete.
- */
-export function runSetupIsOpen(
-  run: NonNullable<Parameters<typeof recommendationRunHasStartedForRow>[0]> & { lifecycleMoment?: string | null },
-): boolean {
-  if (recommendationRunHasStartedForRow(run)) return false;
-  return run.status === "pending_approval" || (run.status === "queued" && run.lifecycleMoment === "hitl");
-}
-
-/**
  * THE SAME BOUNDARY, FOR A GUARD THAT LIVES IN SQL (cinatra#3062).
  *
  * A statement cannot call the function above, and the pre-start selection write

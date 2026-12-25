@@ -116,7 +116,7 @@ vi.mock("@/lib/agent-run-readiness", () => ({
     state.askedFor.push(asked);
     if (state.checkFails) throw new Error("the check failed (test)");
     const answer = state.missing.length
-      ? { unconfiguredConnectors: state.missing.map((displayName) => ({ displayName, packageName: "@example/x", settingsHref: null })) }
+      ? { error: `Connect ${state.missing.join(", ")} first`, unconfiguredConnectors: state.missing.map((displayName) => ({ displayName, packageName: "@example/x", settingsHref: null })) }
       : null;
     const hook = state.duringCheck;
     state.duringCheck = null;
@@ -223,6 +223,15 @@ describe("a one-off whose start was refused for a missing connection", () => {
     expect((await card()).saveRefusal).toBe(NOT_STARTED);
     state.missing = [];
     expect(await card()).toMatchObject({ canSave: true, saveRefusal: null });
+  });
+
+  it("started now by hand, it is refused while the connection is missing and starts with it -6981", async () => {
+    const now = () => setter("ui", { triggerType: "immediate", scheduledAt: undefined })(SECOND);
+    expect(await now()).toEqual({ ok: false, error: expect.stringContaining("Made-up CRM") });
+    expect(state.trigger).toMatchObject({ triggerType: "scheduled", releasedAt: null });
+    state.missing = [];
+    expect(await now()).toMatchObject({ ok: true });
+    expect(state.starts).toEqual(["2027-01-12T10:05:00.000Z"]);
   });
 
   it("many missing connections still fit the card -6981", async () => {
