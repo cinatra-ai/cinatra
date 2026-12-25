@@ -5,7 +5,6 @@
  * packages/agents/src/__tests__/run-model-store.integration.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { runModelWithdrawnBody } from "../_run-model";
 
 type Runtime = { provider: string; model: string };
 
@@ -276,8 +275,13 @@ describe("the model of a run (cinatra#6978)", () => {
     ["big-1", "no my-big-1", false],
     ["big-1.1", "no big-101", false],
     ["tuned:big-1.1:org/a", "no tuned:big-1.1:org/a, sorry", true],
-  ])("a run on %s: the message %s names its model: %s", (model, message, named) => {
-    const error = Object.assign(new Error(message), { status: 404 });
-    expect(runModelWithdrawnBody(error, { provider: "one" as never, model })?.model).toBe(named ? model : undefined);
+  ])("a run on %s: the message %s names its model: %s", async (model, message, named) => {
+    latest.one = model;
+    llm.runTask.mockImplementation(async (input) => {
+      await orchestrate(input);
+      throw Object.assign(new Error(message), { status: 404 });
+    });
+    const { status, body } = await call();
+    expect([status, body.code === "RUN_MODEL_WITHDRAWN" ? body.model : null]).toEqual(named ? [503, model] : [500, null]);
   });
 });
