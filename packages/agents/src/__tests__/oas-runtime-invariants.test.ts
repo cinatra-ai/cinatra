@@ -14,8 +14,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +43,6 @@ vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "re
 const HERE = dirname(fileURLToPath(import.meta.url));
 // packages/agents/src/__tests__/ → cinatra repo root
 const REPO_ROOT = join(HERE, "..", "..", "..", "..");
-const AGENTS_DIR = join(REPO_ROOT, "extensions", "cinatra-ai");
 
 /**
  * Agents known to violate runtime invariants. Each entry documents the
@@ -60,18 +58,12 @@ const AGENTS_DIR = join(REPO_ROOT, "extensions", "cinatra-ai");
 // same allowlist is honored by the parity test and blog-*-validates tests too
 // (single source of truth for the documented runtime-backed-agent exception).
 
-async function loadAuthoredOas(): Promise<Array<{ slug: string; oas: Record<string, unknown> }>> {
-  if (!existsSync(AGENTS_DIR)) return [];
-  const slugs = await readdir(AGENTS_DIR, { withFileTypes: true });
+/** Every pinned agent's flow, read at its pinned commit by the shared reader. */
+function loadAuthoredOas(): Array<{ slug: string; oas: Record<string, unknown> }> {
   const out: Array<{ slug: string; oas: Record<string, unknown> }> = [];
-  for (const dirent of slugs) {
-    if (!dirent.isDirectory()) continue;
-    const oasPath = join(AGENTS_DIR, dirent.name, "cinatra", "oas.json");
-    if (!existsSync(oasPath)) continue;
-    const raw = await readFile(oasPath, "utf8");
-    const oas = JSON.parse(raw) as Record<string, unknown>;
-    out.push({ slug: dirent.name, oas });
-  }
+  forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>) => {
+    out.push({ slug: name.split("/")[1]!, oas });
+  });
   return out;
 }
 
@@ -85,8 +77,8 @@ describe("pyagentspec runtime invariants", () => {
   // POSITIVE — every shipped OAS must pass.
   // -------------------------------------------------------------------------
   describe("authored OAS files in extensions/cinatra-ai/**/cinatra/oas.json", () => {
-    it("produces zero blocker findings for every authored agent", async () => {
-      const authored = await loadAuthoredOas();
+    it("produces zero blocker findings for every authored agent", () => {
+      const authored = loadAuthoredOas();
       expect(authored.length).toBeGreaterThan(0); // sanity: discovery worked
 
       const breakdown: Array<{

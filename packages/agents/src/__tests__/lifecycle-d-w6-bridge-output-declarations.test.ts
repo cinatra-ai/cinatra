@@ -6,11 +6,10 @@
  * (the strict structured-output contract has no open map), so an undeclared
  * list comes back as empty objects on the credential-free path.
  *
- * This file is the host's durable arm for that rule. It reads the SYNCED
- * pinned tree — the real service descriptions at the pins this repository
- * commits, never a stub — the same way `lifecycle-d-w6-fleet-declarations.ts`
- * reads it, and reddens when a bridge node output reaches an object level that
- * declares no members.
+ * This file is the host's durable arm for that rule. It reads the real service
+ * descriptions at the pins this repository commits, never a stub, through the
+ * shared reader of the pinned flows, and reddens when a bridge node output
+ * reaches an object level that declares no members.
  *
  * The border is unchanged: a declaration lives in the agent's own repository
  * and is changed by a pull request there. Nothing here edits an extension.
@@ -33,28 +32,17 @@
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its first case fails by design.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
 
-const extensionsRoot = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
-/** The pins this repository commits — the authority on what the sync owes. */
-const DEV_LOCK = path.resolve(__dirname, "../../../../cinatra-dev-extensions.lock.json");
-
-/** Every package the dev lock pins, by the directory the sync materializes. */
-function lockedSlugs(): string[] {
-  const lock = JSON.parse(fs.readFileSync(DEV_LOCK, "utf8")) as {
-    packages?: { packageName?: unknown }[];
-  };
-  const packages = Array.isArray(lock.packages) ? lock.packages : [];
-  return packages
-    .map((entry) => (typeof entry.packageName === "string" ? entry.packageName : ""))
-    .filter((name) => name.startsWith("@cinatra-ai/"))
-    .map((name) => name.slice("@cinatra-ai/".length))
-    .sort();
-}
+/** The flow of every pinned agent, by slug, read at its pinned commit by the shared reader. */
+const flows = new Map<string, unknown>();
+const { notRead } = forEachPinnedAgentFlow(path.resolve(__dirname, "../../../.."), (name: string, flow: unknown) => {
+  flows.set(name.split("/")[1]!, flow);
+}) as { notRead: string[] };
 
 /** Only an ApiNode on this host route addresses the model bridge. */
 const LLM_BRIDGE_PATH = "/api/llm-bridge";
@@ -215,18 +203,6 @@ function outputFreeForm(prop: unknown): string[] | null {
 
 /** Every bridge-node output level left open in one agent's pinned OAS. */
 function findingsFor(slug: string): Finding[] {
-  const file = path.join(extensionsRoot, slug, "cinatra", "oas.json");
-  // An unreadable or malformed service description must REDDEN: swallowing it
-  // would drop that package's bridge nodes out of the scan and read as clean.
-  let doc: unknown;
-  try {
-    doc = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (error) {
-    throw new Error(
-      `unreadable or malformed pinned service description: ${file} — ${String(error)}`,
-    );
-  }
-
   const findings: Finding[] = [];
 
   const visit = (node: Record<string, unknown>): void => {
@@ -284,33 +260,23 @@ function findingsFor(slug: string): Finding[] {
     for (const value of Object.values(node)) walk(value);
   };
 
-  walk(doc);
+  walk(flows.get(slug));
   return findings;
 }
 
 function pinnedSlugs(): string[] {
-  return fs
-    .readdirSync(extensionsRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .filter((slug) => fs.existsSync(path.join(extensionsRoot, slug, "cinatra", "oas.json")))
-    .sort();
+  return [...flows.keys()].sort();
 }
 
 describe("cinatra#2959 — the pinned tree is the ground this suite reads", () => {
   it("the extension tree is materialized (run the dev-extension sync first)", () => {
-    expect(fs.existsSync(extensionsRoot)).toBe(true);
     const slugs = pinnedSlugs();
     expect(slugs.length).toBeGreaterThan(0);
     // A PARTIAL sync would shrink this suite's input set in silence, so every
-    // package the dev lock pins must be on disk before anything below reads a
-    // declaration. The scan itself is WIDER than the lock on purpose: the tree
-    // also carries packages this lock does not pin (the code reviewer, linter,
-    // planner, author and security reviewer agents), and a bridge output of
-    // theirs is held to the same rule.
-    const locked = lockedSlugs();
-    expect(locked.length).toBeGreaterThan(0);
-    expect(locked.filter((slug) => !fs.existsSync(path.join(extensionsRoot, slug)))).toEqual([]);
+    // pack the locks pin must be on disk before anything below reads a
+    // declaration. The reader itself refuses a missing required pack, a folder
+    // without its pinned commit and a flow that is no JSON.
+    expect(notRead).toEqual([]);
     // Every package named by the exemptions below must really be on the pin,
     // or an exemption could pass by being absent rather than by being read.
     const named = [...new Set(INTENTIONALLY_FREE_FORM.map((e) => e.slug))].sort();

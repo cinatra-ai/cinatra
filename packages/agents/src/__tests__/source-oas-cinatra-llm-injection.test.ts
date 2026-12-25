@@ -9,20 +9,20 @@
  *   time. Source-as-runtime means runtime-required fields MUST live in source.
  *
  * Rule:
- *   For every authored OAS at `extensions/cinatra-ai/<slug>/cinatra/oas.json` whose
+ *   For the `cinatra/oas.json` of every pinned agent whose
  *   top-level `metadata.cinatra.llm` is set, every `ApiNode` (top-level and
  *   nested-Flow `$referenced_components`) targeting `/api/llm-bridge` MUST
  *   carry `data.cinatra_llm` matching the top-level declaration.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/source-oas-cinatra-llm-injection.test.ts
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
 
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
+
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
-const AGENTS_DIR = path.join(REPO_ROOT, "extensions", "cinatra-ai");
 
 type CinatraLlm = {
   preferredProvider?: string;
@@ -38,11 +38,8 @@ type AgentRow = {
 
 function listAgents(): AgentRow[] {
   const rows: AgentRow[] = [];
-  if (!fs.existsSync(AGENTS_DIR)) return rows;
-  for (const slug of fs.readdirSync(AGENTS_DIR)) {
-    const oasPath = path.join(AGENTS_DIR, slug, "cinatra", "oas.json");
-    if (!fs.existsSync(oasPath)) continue;
-    const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
+  forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>) => {
+    const slug = name.split("/")[1]!;
     const md = ((oas.metadata as Record<string, unknown>) ?? {}).cinatra as
       | Record<string, unknown>
       | undefined;
@@ -50,7 +47,7 @@ function listAgents(): AgentRow[] {
     if (llm && typeof llm === "object") {
       rows.push({ slug, oas, topLevelLlm: llm });
     }
-  }
+  });
   return rows;
 }
 

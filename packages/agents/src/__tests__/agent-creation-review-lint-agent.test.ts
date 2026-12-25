@@ -9,6 +9,8 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
+
 const generated = vi.hoisted(() => ({
   roles: {} as Record<string, string>,
   // The generator's real role map, kept for the pinned-tree test.
@@ -349,12 +351,17 @@ describe("agent_creation_review — the fixed rule check runs through the lint p
   });
 
   it("finds the pinned lint policy agent by its declared role, and nothing warns", async () => {
-    // The generator's real role map, and the pinned extension tree (synced as
-    // CI does) standing in for the runtime mount it is materialised into.
+    // The generator's real role map, and the claimant's flow at its pinned
+    // commit, written into the runtime mount as it is materialised there.
     generated.roles = generated.realRoles;
-    flowRoot.mount = resolve(__dirname, "../../../../extensions");
-    const claimant = generated.realRoles["agent-lint-policy"];
+    const claimant = generated.realRoles["agent-lint-policy"]!;
     expect(typeof claimant).toBe("string");
+    let pinned: unknown;
+    forEachPinnedAgentFlow(resolve(__dirname, "../../../.."), (name: string, flow: unknown) => {
+      if (name === claimant) pinned = flow;
+    });
+    expect(pinned, `${claimant} is a pinned agent with a flow`).toBeDefined();
+    await writeAgentFlow(claimant, pinned);
     const result = await review(candidateFlow());
     expect(result.ranPolicyAgent).toBe(claimant);
     expect(result.warnings).toEqual([]);

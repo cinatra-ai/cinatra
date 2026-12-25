@@ -4,8 +4,6 @@
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   translateChoiceStepToA2Ui,
   type ChoiceStepDeclaration,
@@ -233,22 +231,21 @@ describe("the run page's floor report belongs to the gate whose renderer made it
 });
 
 /*
- * THE PINNED PIPELINE'S IDEA STEP ON THE RUN PAGE (cinatra#3035, cinatra-ai/blog-pipeline-agent#97).
- * The idea step is a one-pick choice that Cinatra draws. Its declaration is read from the pinned
- * flow; the run page draws the surface the run published for the paused step with exactly one
- * Continue: unavailable with zero picks, available after one.
+ * A ONE-PICK CHOICE STEP ON THE RUN PAGE (cinatra#3035). The run page draws the surface the run
+ * published for the paused step with exactly one Continue: unavailable with zero picks, available
+ * after one. The step here is made up; that a pack's own step asks for one pick is proved in that
+ * pack.
  */
-describe("the run page's idea step, as the pinned pipeline declares it", () => {
-  const PACK = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai", "blog-pipeline-agent");
-  const oas = JSON.parse(readFileSync(join(PACK, "cinatra", "oas.json"), "utf8")) as {
-    $referenced_components?: Record<string, { metadata?: { cinatra?: { choice?: ChoiceStepDeclaration } } }>;
+describe("the run page's idea step, declared as a one-pick choice", () => {
+  /** A made-up step: one row, at least one. */
+  const declaration: ChoiceStepDeclaration = {
+    rowsFrom: "ideas", selection: "one", minSelected: 1, question: "Which one?", submitLabel: "Continue",
+    emptyText: "There is nothing to pick.", errorText: "The rows could not be read.",
   };
-  const declaration = oas.$referenced_components?.idea_selection_gate?.metadata?.cinatra?.choice as ChoiceStepDeclaration;
   const TASK = "wayflow-task-idea-3035";
   const ROWS = IDEAS.map((idea, i) => ({ id: `idea-${i}`, title: idea.title, detail: "One line of the idea" }));
 
   it("zero picks: the one Continue is disabled; one press on a row makes it available", async () => {
-    expect(declaration).toMatchObject({ rowsFrom: "ideas", selection: "one", minSelected: 1 });
     const surfaceId = a2uiGateSurfaceId("run-3035", TASK);
     stream.surfaces = {
       [surfaceId]: translateChoiceStepToA2Ui(surfaceId, { declaration, rows: ROWS }).map((m) => readA2UiFrame(m, "run-3035")),

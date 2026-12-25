@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
 /**
  * HARD INVARIANT regression test.
@@ -23,7 +24,6 @@ import path from "node:path";
  */
 
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
-const EXT_DIR = path.join(REPO_ROOT, "extensions/cinatra-ai");
 const SYSTEM_USER_THRESHOLD = 400; // chars — a thin dispatcher fits; a methodology body does not.
 
 /**
@@ -51,23 +51,15 @@ const CREATION_AGENTS_WITH_INLINE_METHODOLOGY = new Set([
  */
 const SKIP_NO_SKILL_IDS_SCAN = new Set(["lint-policy-agent"]);
 
-type OasEntry = { dir: string; oasPath: string; oas: Record<string, unknown> };
+type OasEntry = { dir: string; oas: Record<string, unknown> };
 
+/** Every pinned agent's flow, read at its pinned commit by the shared reader. */
 function walkOasFiles(skip: Set<string>): OasEntry[] {
   const out: OasEntry[] = [];
-  if (!existsSync(EXT_DIR)) return out;
-  for (const entry of readdirSync(EXT_DIR, { withFileTypes: true })) {
-    if (!entry.isDirectory() || skip.has(entry.name)) continue;
-    const oasPath = path.join(EXT_DIR, entry.name, "cinatra", "oas.json");
-    if (!existsSync(oasPath)) continue;
-    let oas: Record<string, unknown>;
-    try {
-      oas = JSON.parse(readFileSync(oasPath, "utf8"));
-    } catch {
-      continue;
-    }
-    out.push({ dir: entry.name, oasPath, oas });
-  }
+  forEachPinnedAgentFlow(REPO_ROOT, (name: string, oas: Record<string, unknown>) => {
+    const dir = name.split("/")[1]!;
+    if (!skip.has(dir)) out.push({ dir, oas });
+  });
   return out;
 }
 
