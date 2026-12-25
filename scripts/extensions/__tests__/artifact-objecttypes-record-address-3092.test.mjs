@@ -56,7 +56,7 @@ describe("the record address declaration", () => {
 
   it("is refused on a type another package owns", () => {
     const errors = validateArtifactObjectTypeClaims(PACK, cin("@fixture-scope/other-artifact:note", schema("page.address")));
-    // red-first-expect: to match /x-cinatra-record-address may only be declared
+    // red-first-expect: expected '' to match /x-cinatra-record-address may only be
     expect(errors.join("\n")).toMatch(/x-cinatra-record-address may only be declared on a type this package owns/);
   });
 });

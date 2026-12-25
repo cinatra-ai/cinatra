@@ -73,7 +73,7 @@ describe("the record address on a target's header", () => {
       input.representationRevisionId === "rev-a" ? RECORD : null,
     );
     const headers = (await read(PENDING))!;
-    // red-first-expect: expected undefined to be 'https://acme.example/wp-admin/post.php?post=42&action=edit'
+    // red-first-expect: expected undefined to be 'https://acme.example/wp-admin/post.ph
     expect(headers[0].recordAddress).toBe(RECORD);
     expect("recordAddress" in headers[1]).toBe(false);
     expect(readDeclaredRecordAddress).toHaveBeenNthCalledWith(1, {
