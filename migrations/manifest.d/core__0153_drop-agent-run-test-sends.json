@@ -1,0 +1,9 @@
+{
+  "seq": "0153",
+  "file": "core/core__0153_drop-agent-run-test-sends.mjs",
+  "summary": "Drop the unused test send ledger (cinatra#4860). core__0067 created agent_run_test_sends for the run-scoped test send in core; that send left core in cinatra#4513 and no core code or pinned extension reads or writes the table. The same change removes it from the fresh-install bootstrap DDL and the Drizzle schema. up: DROP TABLE IF EXISTS agent_run_test_sends (its indexes and its foreign key to agent_runs go with it; no foreign key points to it); rows a database still holds are lost by design, nothing reads them. Idempotent; runs in the runner's default transaction. down() recreates the empty table and indexes in the core__0067 shape; dropped rows are not restored. SEQ IS PROVISIONAL: 0151 is the highest sequence on main and an open change holds 0152 (2026-12-25); a rename-only renumber at merge is normal.",
+  "destructive": true,
+  "tables": [
+    "agent_run_test_sends"
+  ]
+}

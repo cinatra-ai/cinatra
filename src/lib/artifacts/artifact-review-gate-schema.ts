@@ -906,8 +906,8 @@ export function lifecycleRepairSchemaQueries(schemaName: string): QueryInput[] {
 // never replace a newer one. A run that walks several gates keeps one row per
 // gate; the reader takes the newest, which is the gate the run is parked on.
 //
-// FK to agent_runs ON DELETE CASCADE (the agent_run_hitl_prompts /
-// agent_run_test_sends sibling precedent, NOT the FK-less artifact_review_gates
+// FK to agent_runs ON DELETE CASCADE (the agent_run_hitl_prompts
+// sibling precedent, NOT the FK-less artifact_review_gates
 // precedent): this row is meaningless without its run and needs no retention
 // machinery of its own — deleting the run reclaims it.
 //
