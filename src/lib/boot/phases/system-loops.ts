@@ -62,6 +62,19 @@ export function systemLoopPhases(): BootPhase[] {
       run: async () => {
         // Schedule weekly LiteLLM pricing sync (one-time at startup). BullMQ
         // deduplicates by jobId, so restarts don't create duplicates.
+        //
+        // While no price list is stored, a new job is first due after a minute
+        // instead of a week (cinatra#5066). It is the weekly job itself: the one
+        // jobId makes it one read however many processes boot together, a job
+        // that already waits keeps its time, and a failed read re-delays it by
+        // a week like any other cycle.
+        let listStored = true;
+        try {
+          const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
+          listStored = hasStoredPriceList();
+        } catch (err) {
+          console.warn("[metric-cost-api] could not read the stored price list; keeping the weekly schedule:", err);
+        }
         const {
           enqueueBackgroundJob,
           BACKGROUND_JOB_NAMES,
@@ -72,13 +85,17 @@ export function systemLoopPhases(): BootPhase[] {
           {},
           {
             jobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
-            delay: 7 * 24 * 60 * 60 * 1000, // 7 days
+            delay: listStored ? 7 * 24 * 60 * 60 * 1000 : 60_000, // 7 days, or 1 minute
             overwriteIfStale: true,
             skipWorker: true,
             inheritActorContext: false,
           },
         );
-        console.log("[metric-cost-api] LiteLLM weekly sync scheduled (7-day delay)");
+        console.log(
+          listStored
+            ? "[metric-cost-api] LiteLLM weekly sync scheduled (7-day delay)"
+            : "[metric-cost-api] no price list stored: the weekly sync is due in 1 minute unless a job already waits",
+        );
       },
     },
     {
