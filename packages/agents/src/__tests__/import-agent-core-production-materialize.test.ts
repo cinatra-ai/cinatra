@@ -29,6 +29,10 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  *     production loader does under that environment.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/import-agent-core-production-materialize.test.ts
+ *
+ * cinatra#4150: the archive import of a root-flow review step passes before the
+ * change and with it; it is declared for the red-first check.
+ * red-first-pin: ZIP import installs a root-flow review step whose targets the run can supply
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -138,6 +142,7 @@ import { importAgentTemplateCore } from "../import-agent-core";
 import { createZipBuffer } from "../zip-helpers";
 import { PUBLISHED_MARKER_FILENAME } from "../materialize-agent-package";
 import { UNREAD_MODEL_STEP_PATH, withUnreadModelStep } from "./helpers/unread-model-step-oas-4897";
+import { withReviewStep } from "./helpers/review-step-oas-4150";
 
 const OAS = JSON.stringify({
   agentspec_version: "26.1.0",
@@ -446,6 +451,38 @@ it("refuses a model step the run does not read before ZIP import writes or mater
   expect(updateTemplate).not.toHaveBeenCalled();
   expect(reload).not.toHaveBeenCalled();
   await expect(stat(agentDir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+describe("cinatra#4150 — ZIP import applies the review-step rule", () => {
+  const install = (oas: Record<string, unknown>) =>
+    importAgentTemplateCore(zip(JSON.stringify(oas)), undefined, { redirect: false, requireRuntimeMount: true });
+
+  async function expectRefused(oas: Record<string, unknown>, finding: string): Promise<void> {
+    await expect(install(oas)).rejects.toThrow(finding);
+    expect(createTemplate).not.toHaveBeenCalled();
+    expect(updateTemplate).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    await expect(stat(agentDir)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+
+  it("ZIP import refuses a review step inside an embedded flow, naming the step", async () => {
+    await expectRefused(
+      withReviewStep(JSON.parse(OAS), "embedded"),
+      'Review step "embedded-review" names its targets input "reviewTargets" (metadata.cinatra.artifactReview.targetsInput), but it is not an InputMessageNode listed in the root flow',
+    );
+  });
+
+  it("ZIP import refuses a root-flow review step whose targets the run cannot supply", async () => {
+    await expectRefused(
+      withReviewStep(JSON.parse(OAS), "root", { surfaced: false }),
+      'Review step "root-review" names its targets input "reviewTargets"',
+    );
+  });
+
+  it("ZIP import installs a root-flow review step whose targets the run can supply", async () => {
+    await install(withReviewStep(JSON.parse(OAS), "root"));
+    expect(createTemplate).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("cinatra#4897 — the install scan reads the source the compile is handed (the canonical staged file)", () => {
