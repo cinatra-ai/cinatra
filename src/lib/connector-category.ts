@@ -59,10 +59,15 @@ export function connectorCategoryOf(
 
 type RankedRow = { organizationId: string | null; ownerLevel: string };
 
-/** Own installation, then the one for the whole workspace, then the one that comes with the app. */
+/**
+ * The order that holds for connectors everywhere (`findLiveWorkspaceRow`,
+ * connector-access-resolver.ts): a live installation for the whole workspace is in
+ * force for every organization, also beside an own one; then the organization's own;
+ * then the one that comes with the app.
+ */
 function rank(row: RankedRow): number {
-  if (row.organizationId !== null) return 0;
-  return row.ownerLevel === "platform" ? 2 : 1;
+  if (row.organizationId !== null) return 1;
+  return row.ownerLevel === "platform" ? 2 : 0;
 }
 
 /**
@@ -70,10 +75,10 @@ function rank(row: RankedRow): number {
  *
  * Organizations can have different versions of one connector, and the versions can
  * state different categories. So for each package the ONE installation that counts
- * for the organization is taken first: its own, else the one of the whole system (a
- * workspace installation before the one that comes with the app). Only then is its
- * category read: an own version of no category is not replaced by another version
- * that has one. Counted are live records (`active` or `locked`) of the package's
+ * for the organization is taken first: a workspace installation, which replaces the
+ * organizations' own ones, else its own, else the one that comes with the app. Only
+ * then is its category read: an own version of no category is not replaced by
+ * another version that has one. Counted are live records (`active` or `locked`) of the package's
  * default version.
  *
  * `null` = a call without an organization. It gets the installations of the whole

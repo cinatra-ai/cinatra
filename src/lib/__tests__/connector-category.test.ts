@@ -282,10 +282,9 @@ describe("the reader", () => {
       });
     });
 
-    it("without an own version the one of the whole system counts, a workspace installation before the one of the app", async () => {
+    it("without an own version the one that comes with the app counts, also for a call without an organization", async () => {
       const rows = [
-        row(NAME, { is: "older", label: "Older" }),
-        row(NAME, CATEGORY_CONNECTOR, { ownerLevel: "workspace" }),
+        row(NAME, CATEGORY_CONNECTOR),
         row(NAME, NIGHT_MAIL, own("org-2")),
         row(VAN, { provides: ["parcel"] }),
       ];
@@ -293,6 +292,17 @@ describe("the reader", () => {
         expect(await answer("org-1")).toEqual(["parcel", VAN]);
         expect(await answer(null)).toEqual(["parcel", VAN]);
         expect(await answer("org-2")).toEqual(["night-mail"]);
+      });
+    });
+
+    it("a workspace installation is in force for every organization, also beside a locked own one", async () => {
+      const rows = [
+        row(NAME, NIGHT_MAIL),
+        row(NAME, CATEGORY_CONNECTOR, { ownerLevel: "workspace" }),
+        row(NAME, NIGHT_MAIL, { ...own("org-2"), status: "locked" }),
+      ];
+      await inBothOrders(rows, async () => {
+        for (const organization of ["org-1", "org-2", null]) expect(await answer(organization)).toEqual(["parcel"]);
       });
     });
 
