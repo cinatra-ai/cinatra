@@ -23,7 +23,6 @@
     "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": 17,
     "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts": 1,
     "packages/agents/src/__tests__/oas-runtime-invariants.test.ts": 2,
-    "packages/agents/src/__tests__/oas-skill-free.test.ts": 2,
     "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": 2,
     "packages/agents/src/__tests__/run-creation-call-sites.test.ts": 2,
     "packages/agents/src/__tests__/run-page-idea-step-holds-continue-3035.test.tsx": 1,
