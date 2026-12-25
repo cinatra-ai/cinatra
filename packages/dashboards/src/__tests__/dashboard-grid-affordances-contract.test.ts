@@ -96,7 +96,7 @@ describe("react-grid-layout stock CSS (pinned bundle internals, cinatra#2408)", 
 describe("dashboard-theme.css carries the #2408 affordance overrides", () => {
   it("grab/grabbing cursor on the drag handle", () => {
     expect(THEME_CSS).toMatch(
-      /\.dashboard-grid-container \[data-portlet-id\] > \.portlet-drag-handle \{\s*cursor: grab;/,
+      /\.dashboard-grid-container \[data-portlet-id\]:not\(\[data-cinatra-read-only-composition\] \*\) > \.portlet-drag-handle \{\s*cursor: grab;/,
     );
     // `.react-draggable-dragging` lands on the OUTER `.react-grid-item`
     // wrapper (a distinct ancestor element, NOT `[data-portlet-id]` itself —

@@ -20,12 +20,16 @@ import { parseCssColor } from "../../../../src/lib/color-contrast";
  */
 
 const HERE = __dirname;
-// The token block sits beside the read-only composition (cinatra#3092).
-const MOVED = join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css");
-const THEME = readFileSync(
-  existsSync(MOVED) ? MOVED : join(HERE, "..", "components", "dashboard-theme.css"),
-  "utf-8",
-);
+// Every stylesheet of ours the dashboards shell loads, in its order: the token
+// block sits beside the read-only composition (cinatra#3092), and the home's own
+// file could still declare a token a second time.
+const THEME = [
+  join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css"),
+  join(HERE, "..", "components", "dashboard-theme.css"),
+]
+  .filter((file) => existsSync(file))
+  .map((file) => readFileSync(file, "utf-8"))
+  .join("\n");
 const DC_ROOT = realpathSync(join(HERE, "..", "..", "node_modules", "drizzle-cube"));
 const DC_CSS = readFileSync(join(DC_ROOT, "dist", "client", "styles.css"), "utf-8");
 /** The one token source (cinatra#4726): the pack blocks that declare `--primary`. */

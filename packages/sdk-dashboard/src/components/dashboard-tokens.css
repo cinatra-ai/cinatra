@@ -252,8 +252,10 @@
 /* The frame of a portlet in a read-only dashboard is the Card primitive's
  * (src/components/ui/card.tsx): its corner, a 1px ring in the text colour, a
  * small shadow, no border. drizzle-cube writes its border and shadow INLINE, so
- * `!important` is needed. A transparent portlet, which the library draws with no
- * shadow, keeps having no frame. */
+ * `!important` is needed. The ring is an outline drawn INSIDE the edge: the grid
+ * has no padding and its container clips, so a ring around the outside would be
+ * cut off at every outer edge. A transparent portlet, which the library draws
+ * with no shadow, keeps having no frame. */
 [data-cinatra-read-only-composition] {
   --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 5%, transparent);
 }
@@ -266,9 +268,9 @@
   overflow: hidden;
   border-width: 0 !important;
   border-radius: min(var(--radius-4xl, 24px), 24px) !important;
-  box-shadow:
-    0 0 0 1px var(--cinatra-portlet-ring),
-    var(--shadow-sm, var(--dc-shadow-sm)) !important;
+  outline: 1px solid var(--cinatra-portlet-ring);
+  outline-offset: -1px;
+  box-shadow: var(--shadow-sm, var(--dc-shadow-sm)) !important;
 }
 
 /* A read-only dashboard is a view: no control on a portlet (cinatra#3092,

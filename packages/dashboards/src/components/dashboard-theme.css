@@ -110,17 +110,28 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
 }
 
 .dashboard-grid-container [data-portlet-id] {
-  border-radius: var(--radius-xl, 0.75rem) !important;
   overflow: hidden;
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle {
+/* The portlet frame, header and header buttons of the dashboards' own pages.
+ *
+ * NOT IN A READ-ONLY COMPOSITION (cinatra#3092). drizzle-cube's provider puts
+ * `.dashboard-grid-container` around both surfaces, and this file stays loaded
+ * once a dashboards page has been open, so a rule here also reaches a dashboard
+ * drawn as a view. That one has its own frame, no button and no drag, all from
+ * `dashboard-tokens.css`. `:not()` keeps the two apart, so neither file has to
+ * win over the other; `read-only-dashboard-view.test.tsx` pins it. */
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) {
+  border-radius: var(--radius-xl, 0.75rem) !important;
+}
+
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle {
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
   background: var(--card);
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle button {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -130,7 +141,7 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
   border-radius: var(--radius-md, 0.375rem);
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle button svg {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle button svg {
   width: 1rem;
   height: 1rem;
 }
@@ -155,11 +166,11 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
  * react-grid-layout adds to that OUTER `.react-grid-item` wrapper while a drag
  * is in progress (the drag-handle's own `:active` covers the moment between
  * mousedown and the drag actually starting). */
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle {
   cursor: grab;
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle:active,
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle:active,
 .dashboard-grid-container
   .react-grid-item.react-draggable-dragging
   > [data-portlet-id]
