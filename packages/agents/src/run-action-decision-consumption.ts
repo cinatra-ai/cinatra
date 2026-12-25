@@ -210,6 +210,19 @@ function decisionReleasedSubject(decision: PublishDecisionRow, subject: RunActio
   return false;
 }
 
+/** cinatra#6433: is the step one that no person's decision is ever asked for? Only when the bound graph resolves it to a
+ *  top-level node that declares no publication, and neither it nor a node around it declares
+ *  `metadata.cinatra.optional` (cinatra#6415). A graph that cannot be read, and a publishing node, answer false. */
+function stepHasNoStop(source: string, stepId: string): boolean {
+  try {
+    const document: unknown = JSON.parse(source);
+    return findPublishingAncestor(document, stepId).kind === "not_publishing" &&
+      findOptionalDeclarationOnPath(document, stepId).kind !== "declared";
+  } catch {
+    return false;
+  }
+}
+
 /** The top-level publishing node of the bound graph whose decision covers the step; refused when there is none, more
  *  than one, or it declares no publication, and when the step declares `metadata.cinatra.optional` or sits inside a node
  *  that does (cinatra#6415: a step that acts outward is never one a run may carry on past when it fails; the compile
@@ -261,8 +274,12 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       policy.declarationSourceSha256 !== p.declarationSourceSha256) refuse("action_run_source_stale");
   const reading = assertRunStepToolAllowed({ policy, contextId: p.contextId,
     executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName });
+  const stepDeclaresTools = reading.kind === "declared";
   if (input.passthroughStep === true) assertPassthroughStepTool(policy.source, p.stepId, toolName);
-  else if (reading.kind !== "declared") refuse("action_decision_step_undeclared");
+  else if (stepHasNoStop(policy.source, p.stepId)) {
+    throw new RunStepToolPolicyRefusal(stepDeclaresTools ? "action_decision_node_not_publishing" : "action_decision_step_undeclared",
+      { stepDeclaresTools });
+  } else if (!stepDeclaresTools) refuse("action_decision_step_undeclared");
   const decisionNodeId = readDecisionNode(policy.source, p.stepId);
   if (input.passthroughStep === true && decisionNodeId !== p.stepId) refuse("passthrough_step_not_publishing");
 

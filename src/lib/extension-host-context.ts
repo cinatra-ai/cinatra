@@ -2102,6 +2102,13 @@ export function runActionRefusalClassCode(err: unknown): string | null {
   }
 }
 
+/** cinatra#6433: what the run store's refusal says about a call whose step has no stop of its own, so no decision is
+ * ever asked for it: whether that step declares tools. Null for every other refusal and value. */
+export function runCallWithoutStop(err: unknown): { stepDeclaresTools: boolean } | null {
+  const noStop = err instanceof RunStepToolPolicyRefusal ? err.noStop : undefined;
+  return noStop ? { stepDeclaresTools: noStop.stepDeclaresTools === true } : null;
+}
+
 /** A legacy session has no run declaration. A run frame requires actual signed
  * loader proof and current durable run/attempt/source binding, even for reads.
  * `inner` (host only, set from the guarded call's wrapper, never from a request):

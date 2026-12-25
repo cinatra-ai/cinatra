@@ -737,7 +737,8 @@ import { createHash } from "node:crypto";
 import * as invariantReaders from "./validate-oas-runtime-invariants";
 
 export class RunStepToolPolicyRefusal extends Error {
-  constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
+  /** `noStop` (cinatra#6433): set only when the call's step sits in no publishing node, so no decision is ever asked for it. */
+  constructor(readonly code: string, readonly noStop?: { readonly stepDeclaresTools: boolean }) { super(code); this.name = "RunStepToolPolicyRefusal"; }
 }
 export type StepToolReading =
   | { readonly kind: "undeclared" }

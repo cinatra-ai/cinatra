@@ -379,7 +379,7 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     try {
       consumption = await host.consumeOutwardRunAction(checked);
     } catch (err) {
-      if (!(await admittedByStandingConsent(req, checked, refusalCodeOf(err), perimeter))) throw err;
+      if (!(await admittedByStandingConsent(req, checked, host.runCallWithoutStop(err), perimeter))) throw err;
       return decision;
     }
     // 4: this one call is admitted.
@@ -394,29 +394,20 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
 }
 
 /**
- * cinatra#6433: the refusals of the consumption that say the call's step has no stop of its own, so no decision was
- * ever asked for it: the step sits in no publishing step, or declares no tools. Every check before them passed (the run
- * runs under the proof's attempt and source, the step may use the tool). A decision that is open, declined, used up or
- * of another visit gives another code, and a consent never stands in for one of those.
- */
-const NO_DECISION_IS_FOR_THE_CALL: ReadonlySet<string> = new Set([
-  "action_decision_node_not_publishing",
-  "action_decision_step_undeclared",
-]);
-
-/**
  * cinatra#6433: is this outward call of a run covered by a standing consent for its connector in one of the run's
- * recorded scopes? Only a tool of an extension can be: core's own tools and the tools a run never gets are not a
- * connector's. The call's record names the consent's scope, person and time and is written before the call; when it
- * cannot be written the call is refused.
+ * recorded scopes? Only a call whose step has no stop of its own can be (`noStop`, the run store's own answer, given
+ * after its other checks of the run and the step passed): a publishing step's decision, whatever its state, is never
+ * replaced. And only a tool of an extension: core's own tools and the tools a run never gets are not a connector's. The
+ * call's record names the step, whether that step declares tools, and the consent's scope, person and time. It is written
+ * before the call; when it cannot be written the call is refused.
  */
 async function admittedByStandingConsent(
   req: McpBoundaryRequest,
   checked: CheckedOutwardRunAction,
-  refusalCode: string | null,
+  noStop: { stepDeclaresTools: boolean } | null,
   perimeter: BoundaryPerimeter,
 ): Promise<boolean> {
-  if (refusalCode === null || !NO_DECISION_IS_FOR_THE_CALL.has(refusalCode) || checked.ownerIdentity === null) return false;
+  if (noStop === null || checked.ownerIdentity === null) return false;
   const { findWriteConsentForRun } = await import("@/lib/agent-run-write-consent-store");
   const consent = await findWriteConsentForRun({
     runId: checked.runId, orgId: checked.orgId, connectorPackage: checked.action.packageName,
@@ -424,6 +415,7 @@ async function admittedByStandingConsent(
   if (!consent) return false;
   await logAuditEventStrict(auditEventOf(req, "agent_run", "allowed", {
     mode: "enforced", boundary: perimeter, via: "standing_consent", stepId: checked.proof.stepId,
+    stepDeclaresTools: noStop.stepDeclaresTools,
     connectorPackage: consent.connectorPackage, consentId: consent.id, consentScopeKind: consent.scope.scopeKind,
     consentScopeId: consent.scope.scopeId, consentGivenBy: consent.givenBy, consentGivenAt: consent.givenAt,
   }));

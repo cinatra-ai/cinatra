@@ -24,7 +24,7 @@ const [ORG, OTHER_ORG] = ["org-6433", "org-6433-other"];
 const [PERSON, COLLEAGUE] = ["person-6433", "colleague-6433"];
 const [CONNECTOR, OTHER_CONNECTOR] = ["@acme/made-up-connector", "@acme/other-made-up-connector"];
 const TOOL = "made_up_record_update";
-const [WRITE, PUBLISH] = ["write_step", "publish_step"];
+const [WRITE, PUBLISH, BARE, BARE_PUBLISH, OPTIONAL] = ["write_step", "publish_step", "bare_step", "bare_publish_step", "optional_step"];
 const REFUSED = "outward_effect_requires_recorded_decision";
 const dispatchOf = (orgId: string) => ({ orgId, can: (c: string) => c === "run.execute" || c === "run.complete" }) as never;
 
@@ -36,12 +36,16 @@ vi.mock("@/lib/authz/inventory-augment", async (importOriginal) => ({
 const step = (id: string, cinatra: object) => ({ component_type: "ApiNode", id, name: id,
   url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, metadata: { cinatra } });
 const FLOW = JSON.stringify({ component_type: "Flow", agentspec_version: "26.1.0", id: "flow", name: "flow",
-  start_node: { $component_ref: "start" }, nodes: ["start", WRITE, PUBLISH, "end"].map((id) => ({ $component_ref: id })),
+  start_node: { $component_ref: "start" }, nodes: ["start", WRITE, PUBLISH, BARE, BARE_PUBLISH, OPTIONAL, "end"].map((id) => ({ $component_ref: id })),
   control_flow_connections: [], data_flow_connections: [],
   $referenced_components: {
     start: { component_type: "StartNode", id: "start", name: "start" },
     [WRITE]: step(WRITE, { tools: [TOOL] }),
     [PUBLISH]: step(PUBLISH, { publishes: true, tools: [TOOL] }),
+    // Two steps that declare no tools, one of them publishing, and one that may fail while the run goes on.
+    [BARE]: step(BARE, {}),
+    [BARE_PUBLISH]: step(BARE_PUBLISH, { publishes: true }),
+    [OPTIONAL]: step(OPTIONAL, { tools: [TOOL], optional: { tolerates: ["could_not_run"], defaults: {} } }),
     end: { component_type: "EndNode", id: "end", name: "end" } } });
 
 type Scope = { scopeKind: string; scopeId: string };
@@ -139,7 +143,16 @@ describe.skipIf(!HAS_DB)("a write of a run with a standing consent", () => {
     expect(await write(run)).toBe("admitted");
     expect(await records(run)).toEqual([{ decision: "allowed", operation: TOOL, metadata: expect.objectContaining({
       connectorPackage: CONNECTOR, consentId: consent.id, consentScopeKind: "project", consentScopeId: scope.scopeId,
-      consentGivenBy: PERSON, consentGivenAt: consent.givenAt, stepId: WRITE }) }]);
+      consentGivenBy: PERSON, consentGivenAt: consent.givenAt, stepId: WRITE, stepDeclaresTools: true }) }]);
+  });
+
+  it("is admitted in a step that declares no tools, and its record says so", async () => {
+    const scope = project();
+    const run = await seedRun({ projectId: scope.scopeId });
+    expect(await write(run, { stepId: BARE })).toBe("action_decision_step_undeclared");
+    await give(run, scope);
+    expect(await write(run, { stepId: BARE })).toBe("admitted");
+    expect((await records(run)).map((r) => r.metadata)).toEqual([expect.objectContaining({ stepId: BARE, stepDeclaresTools: false })]);
   });
 
   it("holds for a later run of the same scope, started by another person", async () => {
@@ -193,7 +206,14 @@ describe.skipIf(!HAS_DB)("a standing consent never stands in for", () => {
   }
 
   it("the decision of a publishing step", async () => {
-    expect(await write(await covered(), { stepId: PUBLISH })).toBe("action_person_decision_missing");
+    const run = await covered();
+    expect(await write(run, { stepId: PUBLISH })).toBe("action_person_decision_missing");
+    // A publishing step that lists no tools has a decision of its own all the same.
+    expect(await write(run, { stepId: BARE_PUBLISH })).toBe("action_decision_step_undeclared");
+  });
+
+  it("the refusal of a step that may fail while the run goes on", async () => {
+    expect(await write(await covered(), { stepId: OPTIONAL })).toBe(NOT_ASKED);
   });
 
   it("a tool that a run is never given", async () => {

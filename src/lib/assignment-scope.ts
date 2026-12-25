@@ -242,10 +242,10 @@ export function agentRunAssignmentScopeSchemaQueries(
 export const AGENT_RUN_WRITE_CONSENT_TABLE = "agent_run_write_consent";
 
 export function agentRunWriteConsentSchemaQueries(schemaName: string): { text: string }[] {
-  const table = `"${schemaName.replaceAll('"', '""')}"."${AGENT_RUN_WRITE_CONSENT_TABLE}"`;
+  const s = schemaName.replaceAll('"', '""');
   return [
     {
-      text: `CREATE TABLE IF NOT EXISTS ${table} (
+      text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_write_consent" (
       id text PRIMARY KEY,
       org_id text NOT NULL,
       scope_kind text NOT NULL,
@@ -255,14 +255,14 @@ export function agentRunWriteConsentSchemaQueries(schemaName: string): { text: s
       given_at timestamptz NOT NULL DEFAULT now(),
       ended_by text,
       ended_at timestamptz,
-      CONSTRAINT ${AGENT_RUN_WRITE_CONSENT_TABLE}_ended_chk CHECK ((ended_by IS NULL) = (ended_at IS NULL)),
+      CONSTRAINT agent_run_write_consent_ended_chk CHECK ((ended_by IS NULL) = (ended_at IS NULL)),
       ${assignmentScopeConstraintsSql(AGENT_RUN_WRITE_CONSENT_TABLE)}
     )`,
     },
     {
       // At most one open consent per organization, scope and connector.
-      text: `CREATE UNIQUE INDEX IF NOT EXISTS ${AGENT_RUN_WRITE_CONSENT_TABLE}_open_idx
-      ON ${table} (connector_package, scope_kind, scope_id, org_id)
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx
+      ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, org_id)
       WHERE ended_at IS NULL`,
     },
   ];
