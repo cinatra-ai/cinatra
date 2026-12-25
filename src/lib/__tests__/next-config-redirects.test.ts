@@ -16,9 +16,10 @@
  *      built at runtime so this file does not trip the route-banned gate)
  *   - /entity/skills*  → /skills* (4 mapped rules, permanent)
  *   - /profile/skills* → /skills* (3 legacy rules, permanent)
- *   - no redirect spells out one connector's address (cinatra#5367). This case
- *     alone loads the configuration and reads what `redirects()` returns, as
- *     `next-config-referrer-policy-3712.test.ts` does for `headers()`.
+ *   - no redirect source lies under `/connectors/` unless it is listed
+ *     (cinatra#5367). This case alone loads the configuration and reads what
+ *     `redirects()` returns, as `next-config-referrer-policy-3712.test.ts`
+ *     does for `headers()`.
  *
  * Workflow approval notifications cover an emit-time body contract —
  * see `workflow-notifier-body-for.test.ts`. The two files are complementary
@@ -52,33 +53,19 @@ function findRedirect(source: string): Redirect | undefined {
   return REDIRECTS.find((r) => r.source === source);
 }
 
-/**
- * True when an address spells out one connector: under `/connectors`, a literal
- * scope segment followed by a literal package segment. A segment that starts a
- * parameter or a pattern (`:`, `(`, `*`, `{`) is not literal.
- */
-function namesOneConnector(address: string): boolean {
-  const path = address.replace(/^[a-z]+:\/\/[^/]+/i, "").split(/[?#]/)[0];
-  const [, area, scope = "", name = ""] = path.split("/");
-  return area === "connectors" && [scope, name].every((segment) => /^[^:(*{]/.test(segment));
-}
-
 describe("next.config.ts redirects — behavioral table", () => {
   it("loads at least one redirect (sanity)", () => {
     expect(REDIRECTS.length).toBeGreaterThan(5);
   });
 
-  it("no redirect spells out one connector's address (core names no extension)", async () => {
-    // Routes with parameters in those places, and routes outside the area, are fine.
-    for (const address of ["/connectors/:scope/:name/:path*", "/connectors/acme/:name", "/help/add-connector"]) {
-      expect(namesOneConnector(address), address).toBe(false);
-    }
-    expect(namesOneConnector("/connectors/acme/sample-connector/:path*")).toBe(true);
+  it("redirects no source under /connectors/ that is not listed here", async () => {
+    // A redirect whose source lies under this area is added to the list on
+    // purpose, in the change that adds the redirect. The list is empty today.
+    const listed: string[] = [];
 
     const config = (await import("../../../next.config")).default(PHASE_PRODUCTION_SERVER);
-    const rules = await config.redirects!();
-    expect(rules.length).toBeGreaterThan(5);
-    expect(rules.flatMap((rule) => [rule.source, rule.destination]).filter(namesOneConnector)).toEqual([]);
+    const sources = (await config.redirects!()).map((rule) => rule.source);
+    expect(sources.filter((source) => source.startsWith("/connectors/"))).toEqual(listed);
   });
 
   describe("legacy admin-route redirects (branch-state-aware)", () => {
