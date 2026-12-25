@@ -141,9 +141,9 @@ const {
       installed: vi.fn<(id: string) => Promise<unknown>>(async (id) => ({ id, body: `SKILL-TEXT(${id}@live)` })),
       revision: vi.fn<(id: string, rev: string) => unknown>((id, rev) => ({ content: `SKILL-TEXT(${id}@${rev})` })),
       catalog: vi.fn<() => Promise<{ skills: unknown[] }>>(async () => ({ skills: [] })),
-      mount: vi.fn<(input: { mountedSkills: Array<{ id: string; pinnedBody?: string }> }) => unknown>(() => null),
-      // Set below to the real read, which needs the module loader.
-      pinnedBody: vi.fn<(id: string, rev: string | null | undefined) => string | null>(() => null),
+      mount: vi.fn<(input: { mountedSkills: Array<{ id: string; pinned?: { body: string; files: ReadonlyMap<string, Buffer> } }> }) => unknown>(() => null),
+      // cinatra#6966: the stored files of a revision; null when the store keeps none.
+      files: vi.fn<(id: string, rev: string) => { files: Array<{ path: string; bytes: Buffer }> } | null>(() => ({ files: [] })),
     },
     skillLedger: { exposure: vi.fn(), drops: vi.fn() },
   };
@@ -155,20 +155,18 @@ const {
 
 vi.mock("server-only", () => ({}));
 
-vi.mock("@cinatra-ai/llm", () => ({
+vi.mock("@cinatra-ai/llm", async () => ({
+  // cinatra#6800: the REAL text delivery and the REAL reads of a chosen revision
+  // (they drop on budget and throw on an unreadable pin). Only their leaf reads
+  // are doubled: the catalog row and the revision store.
+  ...(await vi.importActual<typeof import("../../../../../packages/llm/src/tools/skills")>(
+    "../../../../../packages/llm/src/tools/skills",
+  )),
   runResolvedSkillAwareDeterministicLlmTask: runResolvedSkillAwareDeterministicLlmTaskMock,
   resolveProviderAdapter: resolveProviderAdapterMock,
   resolveConfiguredLlmRuntime: resolveConfiguredLlmRuntimeMock,
   getLlmMcpCredentials: getLlmMcpCredentialsMock,
   createLocalSkillShellTool: skillReads.mount,
-  // cinatra#6800: the REAL text delivery and the REAL pinned-revision read (they
-  // drop on budget and throw on an unreadable pin). Only their leaf reads are
-  // doubled: the catalog row and the revision store.
-  deliverInjectedSkillsInline: async (input: unknown) =>
-    (await vi.importActual<typeof import("../../../../../packages/llm/src/tools/skills")>(
-      "../../../../../packages/llm/src/tools/skills",
-    )).deliverInjectedSkillsInline(input as never),
-  readPinnedSkillBody: skillReads.pinnedBody,
   // Real predicate shape: only base gpt-5 / gpt-5-mini lack hosted shell.
   openAiModelSupportsShell: (modelId: string) => modelId !== "gpt-5" && modelId !== "gpt-5-mini",
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {
@@ -235,6 +233,12 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   readSkillLifecycleStates: (ids: string[]) => ({ ok: true, states: new Map(ids.map((id) => [id, "active"])) }),
   readSkillActiveRevisionFromDatabase: () => ({ activeRevisionId: "rev-head" }),
   readSkillRevisionContentForRollback: skillReads.revision,
+}));
+
+// cinatra#6966: the store read the route hands to every delivery of a chosen skill.
+vi.mock("@/lib/skill-bundle-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/skill-bundle-store")>()),
+  readRevisionBundleFromDatabase: skillReads.files,
 }));
 
 vi.mock("@/lib/agents-store", () => ({
@@ -1563,11 +1567,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   ];
 
   let fetchSpy: ReturnType<typeof vi.spyOn>;
-  beforeEach(async () => {
-    const { readPinnedSkillBody } = await vi.importActual<
-      typeof import("../../../../../packages/llm/src/tools/skills")
-    >("../../../../../packages/llm/src/tools/skills");
-    skillReads.pinnedBody.mockImplementation(readPinnedSkillBody);
+  beforeEach(() => {
     fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       streamingResponse([64], { "content-type": "audio/mpeg" }),
     );
@@ -1745,8 +1745,78 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   it("text road: the own skill is mounted at the revision the run chose", async () => {
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
     const { mounted, injected } = await textStep();
-    expect(mounted).toMatchObject({ id: OWN, pinnedBody: `SKILL-TEXT(${OWN}@rev-3)` });
+    expect(mounted).toMatchObject({ id: OWN, pinned: { body: `SKILL-TEXT(${OWN}@rev-3)` } });
     expect(injected).toEqual([]);
+  });
+
+  // cinatra#6966: a chosen skill comes with the files of the revision its SKILL.md is of.
+  const GUIDE = "references/guide.md";
+  const CHOSEN_OWN = "@example-org/made-up-skill:own-6966";
+  /** The own skill's folder on disk, already at a later revision than the one the run may choose. */
+  const LATER_SKILL_PATH = path.join(path.dirname(SKILL_FIXTURE_PATH), "later-revision", "SKILL.md");
+  /** The run chose rev-3 of the own skill; the store keeps these files for it. */
+  function chooseOwn(files: Array<{ path: string; bytes: Buffer }> | null) {
+    skillReads.catalog.mockResolvedValue({ skills: [{ id: CHOSEN_OWN, sourcePath: LATER_SKILL_PATH }] });
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN_OWN, skillRevisionId: "rev-3" }]);
+    skillReads.revision.mockReturnValueOnce({ content: `CHOSEN-ROUTER, read \`${GUIDE}\`` });
+    skillReads.files.mockReturnValueOnce(files && { files });
+  }
+  const chosenGuide = () => [{ path: GUIDE, bytes: Buffer.from("FILE-TEXT-CHOSEN") }];
+
+  it.each(ROADS)("$road: the own skill's reference file is the chosen revision's, not the one on disk", async ({ url, call }) => {
+    chooseOwn(chosenGuide());
+    const res = await post(url, { skill_source_path: LATER_SKILL_PATH });
+    expect(res.status).toBe(200);
+    const system = systemOf(call());
+    expect(system).toContain("CHOSEN-ROUTER");
+    expect(system).toContain("FILE-TEXT-CHOSEN");
+    expect(system).not.toContain("FILE-TEXT-LATER");
+    expect(skillReads.files).toHaveBeenCalledWith(CHOSEN_OWN, "rev-3");
+  });
+
+  it.each(ROADS)("$road: a chosen own skill whose stored files are missing stops the step and says so", async ({ url, call }) => {
+    chooseOwn(null);
+    const res = await post(url, { skill_source_path: LATER_SKILL_PATH });
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { detail: string }).detail).toContain("the store keeps no files for it");
+    expect(call()).not.toHaveBeenCalled();
+  });
+
+  it.each(ROADS)("$road: an injected chosen skill's reference file is the chosen revision's", async ({ url, call }) => {
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
+    skillReads.revision.mockReturnValueOnce({ content: `CHOSEN-ROUTER, read \`${GUIDE}\`` });
+    skillReads.files.mockReturnValueOnce({ files: chosenGuide() });
+    expect((await post(url)).status).toBe(200);
+    expect(systemOf(call())).toContain("FILE-TEXT-CHOSEN");
+  });
+
+  // red-first-pin: 'URL the provider reads itself': an own skill that was not chosen keeps the reference file on disk
+  // red-first-pin: 'uploaded file': an own skill that was not chosen keeps the reference file on disk
+  it.each(ROADS)("$road: an own skill that was not chosen keeps the reference file on disk", async ({ url, call }) => {
+    const res = await post(url, { skill_source_path: LATER_SKILL_PATH });
+    expect(res.status).toBe(200);
+    expect(systemOf(call())).toContain("FILE-TEXT-LATER");
+  });
+
+  it("text road: the own skill is mounted with the chosen revision's files, and the model call gets the same read", async () => {
+    skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
+    skillReads.files.mockReturnValueOnce({ files: chosenGuide() });
+    const { mounted } = await textStep();
+    expect(mounted.pinned?.files.get(GUIDE)?.toString("utf8")).toBe("FILE-TEXT-CHOSEN");
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0]![0]).toMatchObject({
+      readSkillRevisionFiles: skillReads.files,
+    });
+  });
+
+  it("text road: a chosen own skill whose stored files are missing stops the step and says so", async () => {
+    skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
+    skillReads.files.mockReturnValueOnce(null);
+    const req = makeReq({ user: "write", agent_id: AGENT, skill_source_path: SKILL_FIXTURE_PATH });
+    req.headers.set("x-cinatra-run-token", "raw-run-token");
+    const res = await POST(req);
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { detail: string }).detail).toContain("the store keeps no files for it");
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
   });
 
   it("text road: an own skill the catalog knows under another id is mounted under that id and not injected again", async () => {

@@ -348,8 +348,8 @@ export function isMcpApprovalUnsupportedError(err: unknown): err is McpApprovalU
 
 /**
  * A skill chosen for a run is pinned to a revision (the run-start choice), and
- * that revision cannot be delivered: the revision store has no readable body for
- * it, or the delivery way holds only another revision of the skill. The step
+ * that revision cannot be delivered: the revision store has no readable body or
+ * files for it, or the delivery way holds only another revision of the skill. The step
  * fails; it never falls back to the skill's current revision.
  */
 export class PinnedSkillRevisionUnreadableError extends Error {
@@ -357,11 +357,12 @@ export class PinnedSkillRevisionUnreadableError extends Error {
   readonly skillId: string;
   readonly revisionId: string;
 
-  constructor(skillId: string, revisionId: string, reason: string) {
+  constructor(skillId: string, revisionId: string, reason: string, options?: { cause?: unknown }) {
     super(
       `The skill "${skillId}" is pinned to revision "${revisionId}" for this run, ` +
         `and that revision cannot be delivered: ${reason}. The step does not fall back ` +
         "to the skill's current revision.",
+      options,
     );
     this.name = "PinnedSkillRevisionUnreadableError";
     this.skillId = skillId;

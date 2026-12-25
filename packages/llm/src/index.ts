@@ -187,6 +187,8 @@ export {
   buildMcpTools,
   resolveSkillSummaries,
   resolveStagedSkillFiles,
+  type PinnedSkillRevision,
+  type SkillRevisionFilesReader,
 } from "./tools/skills";
 
 // SkillDeliveryAdapter centralizes provider-specific skill delivery.
@@ -338,7 +340,7 @@ export {
 // runtime — which assembles its own request rather than going through the
 // deterministic entry points — can short-circuit an inline-mechanism provider
 // through the SAME core expansion the entry points use.
-export { deliverInjectedSkillsInline, readPinnedSkillBody } from "./tools/skills";
+export { deliverInjectedSkillsInline, readPinnedSkillRevision, readSkillReferenceFile } from "./tools/skills";
 export type { InlineSkillDeliveryResult } from "./tools/skills";
 // The typed skill-injection contract (cinatra#2091, epic #2086 S4). Re-exported
 // so an orchestration caller has ONE import site; the canonical home stays
@@ -444,7 +446,12 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveMcpToolsForDeclaredIds,
 } from "./registry";
-import { deliverInjectedSkillsInline, inlineSkillReaderShells, withPinnedSkillRevisions } from "./tools/skills";
+import {
+  deliverInjectedSkillsInline,
+  inlineSkillReaderShells,
+  withPinnedSkillRevisions,
+  type SkillRevisionFilesReader,
+} from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
 import type { SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
@@ -696,6 +703,12 @@ export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecution
    * here.
    */
   injectedSkills: ResolvedInjectedSkillSet;
+  /**
+   * Reads the files core stored with one revision of a skill (cinatra#6966). A
+   * caller whose set can carry a pinned revision passes it: a pinned skill is
+   * delivered with that revision's files, and the step fails without a reader.
+   */
+  readSkillRevisionFiles?: SkillRevisionFilesReader;
   /**
    * Skill-selection policy mode forwarded to the provider's delivery adapter,
    * whose per-provider cap is now a DEFENCE-IN-DEPTH invariant only (the
@@ -1180,6 +1193,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
         budgetBytes: inlineBudgetLeft,
+        readSkillRevisionFiles: input.readSkillRevisionFiles,
       });
       skillContext = inline.systemContext;
       spendInlineBudget(skillContext);
@@ -1205,6 +1219,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
             // Attributable per-skill invocations (OpenAI shell reads) accrue here.
             onSkillRead: (id) => invokedSkillIds.add(id),
           }),
+          input.readSkillRevisionFiles,
         );
         skillTools = result.tools;
         skillContext = result.systemContext;

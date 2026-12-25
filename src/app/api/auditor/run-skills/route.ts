@@ -62,6 +62,7 @@ import {
   type InjectionSkillRef,
 } from "@cinatra-ai/skills/injection";
 import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRevisionBundleFromDatabase } from "@/lib/skill-bundle-store";
 import { listSkillsUsedForRun } from "@/lib/agent-run-skills-used";
 import { buildActorContextFromRun } from "@/lib/authz/build-actor-context-from-run";
 import {
@@ -392,6 +393,7 @@ export async function POST(request: Request): Promise<Response> {
         system,
         user,
         injectedSkills,
+        readSkillRevisionFiles: readRevisionBundleFromDatabase,
         outputSchema: RUN_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
         logLabel: "auditor.run-skills",
         declaredToolboxIds: [],
