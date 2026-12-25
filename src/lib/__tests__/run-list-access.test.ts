@@ -1,11 +1,13 @@
 /**
  * cinatra#6964: a person sets the access of a run on its Permissions screen. A list of runs then
  * gives the run only to the people that access names, whichever way the list is asked for, and
- * moving the run follows the same access. An answer never carries the inputs of a hidden run.
+ * moving the run and the agent-to-agent route's stream of its events follow the same access. An
+ * answer never carries the inputs of a hidden run.
  *
  * Real: the screen's save action, the agent store, the run tools and the access decision. Doubles:
  * the database handle under the agent store, the canonical policy table, the memberships and the
- * signed-in person. All people and agents are made up.
+ * signed-in person; for the stream the caller's token, the agent-to-agent server and the source of
+ * the events. All people and agents are made up.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,7 +28,8 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn } = vi.hoisted(() => ({
+const { tables, signedIn, eventsOf } = vi.hoisted(() => ({
+  eventsOf: vi.fn<(runId: string) => AsyncGenerator<never>>(async function* () {}),
   tables: { agent_runs: [], agent_templates: [], run_co_owners: [] } as Record<string, Record<string, unknown>[]>,
   signedIn: { id: "" },
 }));
@@ -59,6 +62,18 @@ vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   logAuditEvent: vi.fn(async () => undefined),
 }));
+vi.mock("@/lib/a2a-auth", () => ({ verifyA2AAccessToken: async () => ({ ok: true }) }));
+vi.mock("@/lib/a2a-server", () => ({ getA2AMount: async () => ({ handle: async () => (async function* () {})() }) }));
+vi.mock("@/app/api/a2a/actor-context-resolver", () => ({
+  resolveA2AActorContext: async () => ({
+    kind: "ok",
+    actorContext: { principalType: "HumanUser", principalId: signedIn.id, organizationId: PEOPLE[signedIn.id]!.org, teamIds: [], policyVersion: "v2" },
+  }),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  subscribeToAgUiEvents: eventsOf,
+}));
 vi.mock("../../../packages/agents/src/db", async () => {
   const { getTableName } = await import("drizzle-orm");
   const { PgDialect } = await import("drizzle-orm/pg-core");
@@ -81,6 +96,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
 });
 
 import { saveExtensionAccessPolicy } from "../../../packages/extensions/src/permissions-actions";
+import { POST as a2aRoute } from "@/app/api/a2a/route";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
 
 /** What the screen sends: one selection for finding, reading and running, sharing as it was. */
@@ -119,6 +135,18 @@ async function lists(person: string): Promise<Record<string, { listed: boolean; 
   }
   return out;
 }
+/** The runs whose events the agent-to-agent route gives a person who asks for the run's task. */
+async function streamedRuns(person: string): Promise<string[]> {
+  signedIn.id = person;
+  eventsOf.mockClear();
+  const answer = await a2aRoute(new Request("http://localhost/api/a2a", {
+    method: "POST",
+    body: JSON.stringify({ jsonrpc: "2.0", method: "tasks/resubscribe", id: 1, params: { id: "task-1" } }),
+  }));
+  expect(answer.status).toBe(200);
+  await answer.text();
+  return eventsOf.mock.calls.map(([runId]) => runId);
+}
 const everyList = (listed: boolean) => Object.fromEntries(Object.keys(LISTS).map((way) => [
   way, { listed, total: listed ? 1 : 0, input: listed && way !== "of the agents page" },
 ]));
@@ -130,7 +158,7 @@ beforeEach(() => {
   }];
   tables.agent_runs = [{
     id: "run-1", templateId: "tpl-1", orgId: ORG, runBy: "owner", status: "completed", inputParams: JSON.stringify({ note: SECRET }),
-    sourceType: "agent_builder", createdAt: new Date(0), authPolicy: null, projectId: null,
+    sourceType: "agent_builder", a2aTaskId: "task-1", createdAt: new Date(0), authPolicy: null, projectId: null,
   }];
   tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
 });
@@ -165,6 +193,20 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
       // The run is in no project already, so its owner gets the answer that nothing changed.
       expect(await tool("owner", name, input)).toMatchObject({ ok: true, noop: true });
       expect(await tool("co-owner", name, input)).toMatchObject({ ok: true, noop: true });
+    }
+  });
+
+  it("the agent-to-agent route gives the events of a run set to its owner to nobody else", async () => {
+    vi.stubEnv("CINATRA_A2A_HTTP_ENABLED", "true");
+    vi.stubEnv("CINATRA_AGUI_EXTERNAL_ENABLED", "true");
+    try {
+      // The same member gets them while the run follows its agent.
+      expect(await streamedRuns("organization member")).toEqual(["run-1"]);
+      await save(["owner"]);
+      expect(await streamedRuns("organization member")).toEqual([]);
+      for (const person of ["owner", "co-owner"]) expect(await streamedRuns(person)).toEqual(["run-1"]);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });
