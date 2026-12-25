@@ -17,13 +17,17 @@
 // of cinatra#6005) supplies a new page after an action.
 //
 // A card runs one action at a time: while its Check, Connect or Disconnect runs,
-// all three are disabled. While the check runs, the card reads "checking".
+// all three are disabled. While the check runs, the card reads "checking". The
+// run stays with its card until the promise settles, whatever a newly supplied
+// page says meanwhile (see `mayBeCardOf`).
 //
 // An action reads the value of an input from the control itself, so it receives
 // what the person sees. Typed text and the shown tabs carry over to a newly
-// supplied page by field name and tab id; an open confirmation does not.
+// supplied page by field name and tab id; an open confirmation does not. A
+// secret field is not controlled, so what is typed into it never stands in its
+// value attribute.
 
-import { useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshCwIcon, Unplug } from "lucide-react";
 
 import { ConnectionStatusCard } from "./connection-status-card";
@@ -87,9 +91,23 @@ export type SetupPageProps = {
   onRunAction: SetupPageRunAction;
 };
 
-// The actions that run now, by page and action id. It lives in the module, not
-// in a drawn page, so leaving a page and coming back cannot start one twice.
-const running = new Set<string>();
+/** An action of a button, and what the drawn page says about cards. */
+type Press = {
+  actionId: string;
+  /** The actions of each card of the button: the card it reads, and each card that declares its action. */
+  cards: readonly (readonly string[])[];
+  /** The actions of all other cards of the page. */
+  others: readonly string[];
+  /** True when a card of the page has this action as its check. */
+  check: boolean;
+};
+
+/** An action that runs now, with what the page said at the press. */
+type Run = Press & { pageKey: string };
+
+// The actions that run now. They live in the module, not in a drawn page, so
+// leaving a page and coming back cannot start one twice.
+const running = new Set<Run>();
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -97,37 +115,64 @@ function subscribe(listener: () => void): () => void {
   return () => void listeners.delete(listener);
 }
 
-const runKey = (pageKey: string, actionId: string) => JSON.stringify([pageKey, actionId]);
+/** Reads the running actions, and draws anew when what it reads changes. */
+const useRuns = (read: () => boolean) => useSyncExternalStore(subscribe, read, () => false);
 
-const isRunning = (pageKey: string, actionIds: readonly string[]) =>
-  actionIds.some((actionId) => running.has(runKey(pageKey, actionId)));
+const runsOf = (pageKey: string) => [...running].filter((run) => run.pageKey === pageKey);
 
-/** True while one of these actions of this page runs. */
-function useIsRunning(pageKey: string, actionIds: readonly string[]): boolean {
-  const snapshot = () => isRunning(pageKey, actionIds);
-  return useSyncExternalStore(subscribe, snapshot, () => false);
-}
+/** The running action and every action its cards had at the press. */
+const idsOf = (run: Run): readonly string[] => [run.actionId, ...run.cards.flat()];
+
+const meets = (some: readonly string[], others: readonly string[]) => some.some((id) => others.includes(id));
 
 /**
- * Runs an action unless it, or another action of its card, runs already; false
- * then, and nothing was started. Nothing of the answer is kept here.
+ * True when a card with these actions may be a card of the run. A newly supplied
+ * page can drop, rename and move actions, and action ids are all it says about
+ * which card is which. So a run on a card does not look for that card: a card
+ * counts as another one only when it shows that, by holding an action that
+ * another card had at the press and none of the run's.
  */
-async function runOnce(
+function mayBeCardOf(run: Run, card: readonly string[]): boolean {
+  if (meets(card, idsOf(run))) return true;
+  return run.cards.length > 0 && !meets(card, run.others);
+}
+
+/** True while a run holds this button: a run of its action, or a run on one of its cards. */
+const isHeld = (pageKey: string, { actionId, cards }: Press) =>
+  runsOf(pageKey).some((run) => idsOf(run).includes(actionId) || cards.some((card) => mayBeCardOf(run, card)));
+
+/** True while this action itself runs. */
+const isPending = (pageKey: string, actionId: string) => runsOf(pageKey).some((run) => run.actionId === actionId);
+
+/**
+ * True while a card reads "checking": its check action runs; or a check runs
+ * that no card of the drawn page declares any more, and this card may be its.
+ */
+const isChecking = (
   pageKey: string,
-  actionId: string,
-  cardActions: readonly string[],
-  run: () => Promise<unknown>,
-): Promise<boolean> {
-  if (isRunning(pageKey, [actionId, ...cardActions])) return false;
-  const key = runKey(pageKey, actionId);
-  running.add(key);
+  checkActionId: string | undefined,
+  card: readonly string[],
+  isDeclared: (actionId: string) => boolean,
+) =>
+  runsOf(pageKey).some(
+    (run) => run.actionId === checkActionId || (run.check && !isDeclared(run.actionId) && mayBeCardOf(run, card)),
+  );
+
+/**
+ * Runs an action unless a run holds its button; false then, and nothing was
+ * started. Nothing of the answer is kept here.
+ */
+async function runOnce(pageKey: string, press: Press, start: () => Promise<unknown>): Promise<boolean> {
+  if (isHeld(pageKey, press)) return false;
+  const run: Run = { ...press, pageKey };
+  running.add(run);
   listeners.forEach((listener) => listener());
   try {
-    await run();
+    await start();
   } catch {
     // The promise is the caller's own: the caller tells the person.
   } finally {
-    running.delete(key);
+    running.delete(run);
     listeners.forEach((listener) => listener());
   }
   return true;
@@ -137,8 +182,8 @@ type InputNode = SetupPageFieldNode | SetupPageSecretFieldNode;
 
 /**
  * The field nodes, the tab ids of each tabs group, the status card that the role
- * buttons of each `columns` read, and the actions of each card: its check action
- * and the Connect and Disconnect buttons that read it.
+ * buttons of each `columns` read, the actions of each card (its check action and
+ * the Connect and Disconnect buttons that read it), and the press of a button.
  */
 function readPage(page: SetupPageNode) {
   const inputs: InputNode[] = [];
@@ -174,7 +219,18 @@ function readPage(page: SetupPageNode) {
   }
   const actionsOf = (card: SetupPageStatusCardNode | undefined): readonly string[] =>
     (card && actions.get(card)) ?? [];
-  return { inputs, groups, cardFor, actionsOf };
+  /** The press of a button of this action; `read` is the card that a role button or a Check reads. */
+  const press = (actionId: string, read?: SetupPageStatusCardNode): Press => {
+    const all = [...actions.keys()];
+    const own = all.filter((card) => card === read || actionsOf(card).includes(actionId));
+    return {
+      actionId,
+      cards: own.map(actionsOf),
+      others: all.filter((card) => !own.includes(card)).flatMap(actionsOf),
+      check: all.some((card) => card.props.checkActionId === actionId),
+    };
+  };
+  return { inputs, groups, cardFor, actionsOf, press };
 }
 
 /** A value the person typed or chose, and the kind of field it was given to. */
@@ -203,7 +259,10 @@ function stillTaken(typed: ReadonlyMap<string, Typed>, inputs: readonly InputNod
 /** What the drawer keeps about the supplied page. A newly supplied page replaces the record. */
 type Kept = {
   page: SetupPageNode;
-  /** Typed text and choices, by field name. It draws a control; an action does not read an input from it. */
+  /**
+   * Typed text and choices, by field name. It draws a control, and fills a secret
+   * field that is drawn anew; an action does not read an input from it.
+   */
   typed: ReadonlyMap<string, Typed>;
   /** The id of the shown tab of each tabs group, from the first drawing on. */
   shownTabs: readonly string[];
@@ -227,11 +286,12 @@ function keptFor(page: SetupPageNode, { inputs, groups }: ReturnType<typeof read
 type Draw = {
   pageKey: string;
   idPrefix: string;
-  /** What the control of a field is drawn with. */
+  /** The value of a field: what was typed, else what the page gives. */
   valueFor: (node: InputNode) => string;
   setValue: (node: InputNode, value: string) => void;
   /** Runs the action with the field values as the page shows them now; false when it did not start. */
-  run: (actionId: string, cardActions: readonly string[]) => Promise<boolean>;
+  run: (press: Press) => Promise<boolean>;
+  press: ReturnType<typeof readPage>["press"];
   cardFor: ReturnType<typeof readPage>["cardFor"];
   actionsOf: ReturnType<typeof readPage>["actionsOf"];
   shownTabOf: (node: SetupPageTabsNode) => string;
@@ -252,8 +312,10 @@ function StatusCard({
   check: SetupPageRunAction;
 }) {
   const { status, label, checkActionId } = card.props;
-  const checking = useIsRunning(draw.pageKey, checkActionId ? [checkActionId] : []);
-  const busy = useIsRunning(draw.pageKey, draw.actionsOf(card));
+  const checking = useRuns(() =>
+    isChecking(draw.pageKey, checkActionId, draw.actionsOf(card), (actionId) => draw.press(actionId).check),
+  );
+  const held = useRuns(() => checkActionId !== undefined && isHeld(draw.pageKey, draw.press(checkActionId, card)));
   return (
     <ConnectionStatusCard
       status={checking ? "checking" : status}
@@ -264,9 +326,9 @@ function StatusCard({
           <Button
             type="button"
             variant="outline"
-            disabled={busy}
+            disabled={held}
             onClick={() =>
-              void runOnce(draw.pageKey, checkActionId, draw.actionsOf(card), () => check(checkActionId, {}))
+              void runOnce(draw.pageKey, draw.press(checkActionId, card), () => check(checkActionId, {}))
             }
           >
             <RefreshCwIcon />
@@ -281,11 +343,13 @@ function StatusCard({
 /** A button without a role, with its own confirmation when the page asks for one. */
 function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: Draw }) {
   const { actionId, label, confirm, description } = node.props;
-  const pending = useIsRunning(draw.pageKey, [actionId]);
+  const press = draw.press(actionId);
+  const pending = useRuns(() => isPending(draw.pageKey, actionId));
+  const held = useRuns(() => isHeld(draw.pageKey, press));
   const open = draw.isConfirming(node);
   const setOpen = (next: boolean) => draw.setConfirming(node, next);
   const run = async () => {
-    if (await draw.run(actionId, [])) setOpen(false);
+    if (await draw.run(press)) setOpen(false);
   };
   return (
     <Field>
@@ -293,7 +357,7 @@ function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: D
         {confirm ? (
           <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
             <AlertDialogTrigger asChild>
-              <Button type="button" className="self-start" disabled={pending} aria-busy={pending}>
+              <Button type="button" className="self-start" disabled={held} aria-busy={pending}>
                 {label}
               </Button>
             </AlertDialogTrigger>
@@ -305,7 +369,7 @@ function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: D
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
                 <AlertDialogAction
-                  disabled={pending}
+                  disabled={held}
                   aria-busy={pending}
                   onClick={(event) => {
                     // The dialog stays open until the action has answered.
@@ -320,7 +384,7 @@ function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: D
             </AlertDialogContent>
           </AlertDialog>
         ) : (
-          <Button type="button" className="self-start" disabled={pending} aria-busy={pending} onClick={() => void run()}>
+          <Button type="button" className="self-start" disabled={held} aria-busy={pending} onClick={() => void run()}>
             {label}
             {pending ? <LoadingSpinner className="text-primary-foreground" /> : null}
           </Button>
@@ -339,9 +403,10 @@ type RoleButtonProps = {
 
 function ConnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
-  const busy = useIsRunning(draw.pageKey, [actionId, ...draw.actionsOf(card)]);
+  const press = draw.press(actionId, card);
+  const held = useRuns(() => isHeld(draw.pageKey, press));
   return (
-    <Button type="button" disabled={busy} onClick={() => void draw.run(actionId, draw.actionsOf(card))}>
+    <Button type="button" disabled={held} onClick={() => void draw.run(press)}>
       <PlugConnected />
       {label}
     </Button>
@@ -351,18 +416,19 @@ function ConnectButton({ node, draw, card }: RoleButtonProps) {
 /** Disabled unless its status card says connected; it always asks first. */
 function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
-  const pending = useIsRunning(draw.pageKey, [actionId]);
-  const busy = useIsRunning(draw.pageKey, [actionId, ...draw.actionsOf(card)]);
+  const press = draw.press(actionId, card);
+  const pending = useRuns(() => isPending(draw.pageKey, actionId));
+  const held = useRuns(() => isHeld(draw.pageKey, press));
   const connected = card?.props.status === "connected";
   const open = draw.isConfirming(node);
   const setOpen = (next: boolean) => draw.setConfirming(node, next);
   const run = async () => {
-    if (await draw.run(actionId, draw.actionsOf(card))) setOpen(false);
+    if (await draw.run(press)) setOpen(false);
   };
   return (
     <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" disabled={!connected || busy}>
+        <Button type="button" variant="destructive" disabled={!connected || held}>
           <Unplug />
           {label}
         </Button>
@@ -379,7 +445,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={!connected || busy}
+            disabled={!connected || held}
             onClick={(event) => {
               event.preventDefault();
               void run();
@@ -398,17 +464,27 @@ function InputField({ node, draw }: { node: InputNode; draw: Draw }) {
   const { name, label, description } = node.props;
   const id = `${draw.idPrefix}${name}`;
   const value = draw.valueFor(node);
+  // A secret field is not controlled: React writes the value of a controlled
+  // input into its value attribute too. What was typed before the field was
+  // drawn anew is put into the control alone.
+  const [carried] = useState(value);
+  const fill = useCallback(
+    (element: HTMLInputElement | null) => {
+      if (element && !element.value) element.value = carried;
+    },
+    [carried],
+  );
   let control;
   if (node.component === "secret-field") {
     control = (
       <Input
+        ref={fill}
         id={id}
         name={name}
         type="password"
         autoComplete="off"
         placeholder="••••••••"
         required={node.props.required}
-        value={value}
         onChange={(event) => draw.setValue(node, event.target.value)}
       />
     );
@@ -543,7 +619,8 @@ function NodeList({
             );
           case "field":
           case "secret-field":
-            return <InputField key={`input:${node.props.name}`} node={node} draw={draw} />;
+            // Keyed by kind too: a control never passes from one kind of field to another.
+            return <InputField key={`input:${kindOf(node)}:${node.props.name}`} node={node} draw={draw} />;
           case "action-button":
             if (!node.props.role) {
               return <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />;
@@ -576,7 +653,7 @@ function NodeList({
 function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
   const idPrefix = useId();
   const layout = useMemo(() => readPage(page), [page]);
-  const { inputs, cardFor, actionsOf } = layout;
+  const { inputs, cardFor, actionsOf, press } = layout;
   const [kept, setKept] = useState(() => keptFor(page, layout));
   if (kept.page !== page) setKept(keptFor(page, layout, kept));
   // Holds every field of the page, also those of the tabs that are not shown.
@@ -610,10 +687,11 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
     valueFor,
     setValue: (node, value) =>
       keep((current) => ({ typed: new Map(current.typed).set(node.props.name, { kind: kindOf(node), value }) })),
-    run: (actionId, cardActions) =>
-      runOnce(pageKey, actionId, cardActions, () =>
-        onRunAction(actionId, Object.fromEntries(inputs.map((node) => [node.props.name, shown(node)]))),
+    run: (pressed) =>
+      runOnce(pageKey, pressed, () =>
+        onRunAction(pressed.actionId, Object.fromEntries(inputs.map((node) => [node.props.name, shown(node)]))),
       ),
+    press,
     cardFor,
     actionsOf,
     shownTabOf: (node) =>

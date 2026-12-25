@@ -818,3 +818,210 @@ describe("SetupPage ships from subpaths only", () => {
     expect(read("setup-page.tsx")).not.toMatch(/<(input|select|button|textarea|dialog|table)[\s/>]/);
   });
 });
+
+type Ids = { check?: string; connect?: string; disconnect?: string };
+
+/** One connected card in its own columns, with the buttons of the given actions. */
+const cardWith = (at: string, { check, connect, disconnect }: Ids) => {
+  const roleButton = (role: "connect" | "disconnect", actionId: string, label: string) => ({
+    component: "action-button",
+    props: { actionId, label: `${label} ${at}`, role },
+  });
+  return {
+    component: "columns",
+    children: [
+      ...(connect ? [roleButton("connect", connect, "Connect")] : []),
+      ...(disconnect ? [roleButton("disconnect", disconnect, "Disconnect")] : []),
+      { component: "status-card", props: { status: "connected", ...(check ? { checkActionId: check } : {}) } },
+    ],
+  };
+};
+
+/** The labels of the disabled buttons, card by card: Connect, Disconnect, Check. */
+const disabled = () =>
+  screen
+    .getAllByRole("button")
+    .filter((element) => (element as HTMLButtonElement).disabled)
+    .map((element) => element.textContent);
+
+describe("SetupPage keeps a run with its card over a newly supplied page", () => {
+  const x = { check: "probe-x", connect: "save-x" };
+  const y = { check: "probe-y", connect: "save-y", disconnect: "remove-y" };
+  const allX = ["Connect x", "Disconnect x", "Check"];
+  const allY = ["Connect y", "Disconnect y", "Check"];
+  const both = () => pageOf(cardWith("x", x), cardWith("y", y));
+
+  it.each<[string, SetupPageNode[], string[]]>([
+    ["drops the running button", [pageOf(cardWith("x", { check: "probe-x", disconnect: "remove-x" }), cardWith("y", y))], ["Disconnect x", "Check"]],
+    ["renames every action of the card", [pageOf(cardWith("x", { check: "probe-2", connect: "save-2", disconnect: "remove-2" }), cardWith("y", y))], allX],
+    [
+      "drops the running button, then the last action the card had",
+      [
+        pageOf(cardWith("x", { check: "probe-x", disconnect: "remove-x" }), cardWith("y", y)),
+        pageOf(cardWith("x", { disconnect: "remove-x" }), cardWith("y", y)),
+      ],
+      ["Disconnect x"],
+    ],
+    ["moves the running button to the other card", [pageOf(cardWith("x", { check: "probe-x" }), cardWith("y", { ...y, connect: "save-x" }))], ["Check", ...allY]],
+    [
+      "moves the running button out of the columns",
+      [
+        pageOf(
+          { component: "action-button", props: { actionId: "save-x", label: "Connect x", role: "connect" } },
+          cardWith("x", { check: "probe-x" }),
+          cardWith("y", y),
+        ),
+      ],
+      ["Connect x", "Check"],
+    ],
+    ["removes the card", [pageOf(cardWith("y", y))], []],
+    [
+      "adds a card whose actions are all new",
+      [pageOf(cardWith("x", x), cardWith("y", y), cardWith("z", { connect: "save-z" }))],
+      ["Connect x", "Check", "Connect z"],
+    ],
+  ])("when the page %s", async (_what, pages, off) => {
+    const { onRunAction, answer } = held();
+    const next = supply(both(), onRunAction);
+    await click(button("Connect x"));
+    for (const page of pages) next(page);
+    expect(disabled()).toEqual(off);
+    await answer();
+    expect(disabled()).toEqual([]);
+    expect(onRunAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer Disconnect in place of a running Connect", async () => {
+    const { onRunAction, answer } = held();
+    const next = supply(pageOf(cardWith("x", { connect: "save-x" })), onRunAction);
+    await click(button("Connect x"));
+    next(pageOf(cardWith("x", { disconnect: "remove-x" })));
+    await click(button("Disconnect x"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await answer();
+    await click(button("Disconnect x"));
+    expect(dialog()).toBeTruthy();
+  });
+
+  it.each([
+    ["drops", { connect: "save-x" }, ["Connect x"]],
+    ["renames", { check: "probe-2", connect: "save-x" }, ["Connect x", "Check"]],
+  ])("reads checking on the card of a check that the page %s", async (_what, ids, offX) => {
+    const { onRunAction, answer } = held();
+    const next = supply(both(), onRunAction);
+    await click(screen.getAllByRole("button", { name: "Check" })[0]);
+    next(pageOf(cardWith("x", ids), cardWith("y", y)));
+    expect(cardStatuses()).toEqual(["checking", "connected"]);
+    expect(disabled()).toEqual(offX);
+    await answer();
+    expect(cardStatuses()).toEqual(["connected", "connected"]);
+    expect(disabled()).toEqual([]);
+  });
+
+  it("holds the card after the person left and came back to a renamed page", async () => {
+    const { onRunAction, answer } = held();
+    const first = render(<SetupPage page={both()} pageKey="a" onRunAction={onRunAction} />);
+    await click(button("Connect x"));
+    first.unmount();
+    const renamed = pageOf(cardWith("x", { connect: "save-2" }), cardWith("y", y));
+    render(<SetupPage page={renamed} pageKey="a" onRunAction={onRunAction} />);
+    expect(disabled()).toEqual(["Connect x"]);
+    await answer();
+    expect(disabled()).toEqual([]);
+  });
+
+  it("holds no card for a button that belongs to none, also over renamed actions", async () => {
+    const { onRunAction, answer } = held();
+    const sync = { component: "action-button", props: { actionId: "sync", label: "Sync" } };
+    const next = supply(pageOf(cardWith("x", x), sync), onRunAction);
+    await click(button("Sync"));
+    next(pageOf(cardWith("x", { check: "probe-2", connect: "save-2" }), sync));
+    expect(disabled()).toEqual(["Sync"]);
+    await answer();
+  });
+
+  it("makes two cards busy together when they share one action id", async () => {
+    const { onRunAction, answer } = held();
+    const shared = pageOf(cardWith("x", { check: "probe-x", connect: "save" }), cardWith("y", { ...y, connect: "save" }));
+    supply(shared, onRunAction);
+    await click(screen.getAllByRole("button", { name: "Check" })[0]);
+    expect(disabled()).toEqual(["Connect x", "Check", ...allY]);
+    expect(cardStatuses()).toEqual(["checking", "connected"]);
+    await answer();
+  });
+
+  it.each(["Check", "Save again"])("counts a button without a role to the card of its action id: %s runs", async (name) => {
+    const { onRunAction, answer } = held();
+    const again = { component: "action-button", props: { actionId: "save-x", label: "Save again" } };
+    supply(pageOf(cardWith("x", x), again), onRunAction);
+    await click(button(name));
+    expect(disabled()).toEqual(["Connect x", "Check", "Save again"]);
+    await answer();
+    expect(disabled()).toEqual([]);
+  });
+});
+
+describe("SetupPage waits for the answer of an action", () => {
+  it.each(["Reset", "Disconnect"])("keeps the %s confirmation open; Cancel and Escape do nothing", async (name) => {
+    const { onRunAction, answer } = held();
+    render(<SetupPage page={page("connected")} pageKey="a" onRunAction={onRunAction} />);
+    if (name === "Reset") openTab("More");
+    await click(button(name));
+    await click(within(dialog()).getByRole("button", { name }));
+    const cancel = within(dialog()).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    await click(cancel);
+    await act(async () => void fireEvent.keyDown(dialog(), { key: "Escape" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeNull();
+    await answer();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onRunAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("frees the buttons when the callback throws at once", async () => {
+    const onRunAction = vi.fn((): Promise<SetupPageActionResult> => {
+      throw new Error("no handler");
+    });
+    render(<SetupPage page={page("connected")} pageKey="a" onRunAction={onRunAction} />);
+    await click(button("Check"));
+    expect([button("Check").disabled, button("Connect").disabled]).toEqual([false, false]);
+    await click(button("Disconnect"));
+    await click(within(dialog()).getByRole("button", { name: "Disconnect" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await click(button("Check"));
+    expect(onRunAction).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("SetupPage keeps a typed secret out of the value attribute", () => {
+  const secret = { component: "secret-field", props: { name: "k", label: "K" } };
+  const text = { component: "field", props: { kind: "text", name: "k", label: "K" } };
+  const send = { component: "action-button", props: { actionId: "send", label: "Send" } };
+  const status = { component: "status-card", props: { status: "connected" } };
+
+  it("writes it into no attribute, also in a field that a new page draws elsewhere", async () => {
+    const onRunAction = ok();
+    const next = supply(pageOf(secret, send), onRunAction);
+    const clean = () => {
+      expect(input("K").value).toBe("s3cret");
+      expect(input("K").getAttribute("value")).toBeNull();
+      expect(document.body.innerHTML).not.toContain("s3cret");
+    };
+    type("K", "s3cret");
+    clean();
+    next(pageOf(secret, send));
+    clean();
+    // Into columns: the control is drawn anew, and takes the typed text.
+    next(pageOf({ component: "columns", children: [secret, status] }, send));
+    clean();
+    await click(button("Send"));
+    expect(onRunAction).toHaveBeenCalledWith("send", { k: "s3cret" });
+  });
+
+  it("does not put the text of a text field into the secret field of the same name", () => {
+    const next = supply(pageOf(text));
+    type("K", "typed");
+    next(pageOf(secret));
+    expect(input("K").value).toBe("");
+  });
+});
