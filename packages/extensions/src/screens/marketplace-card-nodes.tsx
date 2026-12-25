@@ -158,9 +158,8 @@ export function buildMarketplaceCardNodes({
         // the plain footer-meta row (CompatMeta in marketplace-listing-card.tsx —
         // spec §IV L631 is not a badge).
         <Button
-          size="sm"
           disabled
-          className="cursor-not-allowed disabled:pointer-events-auto disabled:opacity-40"
+          className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))] cursor-not-allowed disabled:pointer-events-auto disabled:opacity-40"
           title="Requires a newer Cinatra version"
         >
           {cta.blockedAction === "update" ? "Update now" : "Install now"}
@@ -187,9 +186,8 @@ export function buildMarketplaceCardNodes({
           // title reachable (the Button primitive ships
           // `disabled:pointer-events-none`, which would swallow the hover).
           <Button
-            size="sm"
             disabled
-            className="cursor-not-allowed disabled:pointer-events-auto disabled:opacity-40"
+            className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))] cursor-not-allowed disabled:pointer-events-auto disabled:opacity-40"
             title="Connect the package registry to install"
           >
             Install now
@@ -218,7 +216,7 @@ export function buildMarketplaceCardNodes({
         )
       ) : cta.state === "update" ? (
         cta.disabled ? (
-          <Button size="sm" disabled title="Connect the package registry to update">
+          <Button disabled title="Connect the package registry to update" className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]">
             Update now
           </Button>
         ) : (
@@ -238,7 +236,7 @@ export function buildMarketplaceCardNodes({
         // reach ("Installed (Workspace: All)" / "Installed (Workspace: Admins
         // only)") — cinatra#2698 change 3. Same pill, same spec state; only the
         // label carries the extra clause, so no new control is introduced.
-        <Button size="sm" variant="secondary" disabled className="disabled:opacity-90">
+        <Button variant="secondary" disabled className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))] disabled:opacity-90">
           {cta.workspaceReach ? workspaceReachLabel(cta.workspaceReach) : "Installed"}
         </Button>
       );

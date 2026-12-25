@@ -71,15 +71,16 @@ describe("MarketplaceListingCard — footer-meta compat verdict is plain text, n
   // text-COLOR class in the same call — `twMerge("font-mono text-badge-xs",
   // "text-foreground")` → `"font-mono text-foreground"`, no size class left.
   // CompatMeta must build its className via plain string concatenation (not
-  // cn()) to keep text-badge-xs; assert its literal presence on every state
+  // cn()) to keep its size class; assert its literal presence on every state
   // so a future refactor back to cn() fails loudly instead of silently
-  // rendering the compat row at the wrong (default) font size.
+  // rendering the compat row at the wrong (default) font size. The meta size
+  // is now the 12px size variable (retro: the 10px badge size).
   it("renders the Compatible state as a plain icon+label row, not a Badge component", () => {
     const html = renderCard({ sdkAbiRange: "^2" });
     expect(html).toContain('data-slot="extension-card-compat"');
     expect(html).toContain('data-compat-state="compatible"');
     expect(html).toContain(">Compatible<");
-    expect(html).toContain("text-badge-xs");
+    expect(html).toContain("[font-size:var(--extension-meta-size,var(--text-xs))]");
     // The shadcn Badge primitive always carries data-slot="badge"; the plain
     // meta row must not.
     expect(html).not.toContain('data-slot="badge"');
@@ -93,7 +94,7 @@ describe("MarketplaceListingCard — footer-meta compat verdict is plain text, n
     expect(html).toContain('data-compat-state="incompatible"');
     expect(html).toContain(">Incompatible<");
     expect(html).toContain("text-destructive");
-    expect(html).toContain("text-badge-xs");
+    expect(html).toContain("[font-size:var(--extension-meta-size,var(--text-xs))]");
     expect(html).not.toContain('data-slot="badge"');
   });
 
@@ -107,7 +108,7 @@ describe("MarketplaceListingCard — footer-meta compat verdict is plain text, n
     // never "Compatibility unknown".
     expect(html).toContain(">Compatibility<");
     expect(html).not.toContain(">Unknown<");
-    expect(html).toContain("text-badge-xs");
+    expect(html).toContain("[font-size:var(--extension-meta-size,var(--text-xs))]");
     expect(html).not.toContain('data-slot="badge"');
   });
 });

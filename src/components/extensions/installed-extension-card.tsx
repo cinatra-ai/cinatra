@@ -123,6 +123,12 @@ export type InstalledExtensionCardProps = {
    */
   actions?: ReactNode;
   /**
+   * Width of the actions panel at md and up: "installed" (default) is the
+   * 176px panel of the Installed page; "agent" is the 208px panel of the
+   * agent card (the extensions drawing, section IV).
+   */
+  actionsPanel?: "installed" | "agent";
+  /**
    * Description clamp — 2 lines everywhere since cinatra#1005: §VI
    * (Installed extensions) caps the card description at two lines, matching
    * the derived §VII "Agent card (All Agents)" (cinatra#1007 / design#25).
@@ -184,9 +190,10 @@ export function UpdateAvailableChip() {
       data-slot="status-indicator"
       data-status="update-available"
       className={cn(
-        // Mirror InstalledStatusIndicator's canonical badge kicker (named
-        // tokens per the ui-design-system gate; no arbitrary text-[]/tracking-[]).
-        "inline-flex items-center gap-1.5 font-mono text-badge-2xs font-bold uppercase",
+        // The same label as InstalledStatusIndicator: mono, uppercase, at
+        // the 12px badge size of the Badge primitive (retro: badge-2xs and
+        // the badge letter-spacing, from the retro pack rule).
+        "inline-flex items-center gap-1.5 font-mono [font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)] font-bold uppercase",
         "text-info",
       )}
       title="A newer compatible version is published — update from More details."
@@ -214,7 +221,7 @@ function NeedsReviewStrip({ connectors }: { connectors: readonly ConfigurationNe
     <div
       data-slot="install-config-needs-callout"
       data-conformance="install-config-needs-callout"
-      className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-warning/42 bg-warning/10 px-4 py-2.5 text-xs text-warning"
+      className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-warning/42 bg-warning/10 px-4 py-[var(--extension-strip-pad-y,9px)] [font-size:var(--extension-strip-size,var(--text-sm))] text-warning"
     >
       <TriangleAlert aria-hidden className="size-3.5 shrink-0" strokeWidth={2.25} />
       <span className="font-medium">Set up connections first:</span>
@@ -259,6 +266,7 @@ export function InstalledExtensionCard({
   updateChip,
   specLineMuted = false,
   actions,
+  actionsPanel = "installed",
   archived = false,
   configurationNeeds,
   className,
@@ -298,7 +306,7 @@ export function InstalledExtensionCard({
         byline={
           <div
             data-slot="installed-extension-byline"
-            className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+            className="flex min-w-0 items-center gap-[var(--extension-byline-gap,5px)] overflow-hidden whitespace-nowrap text-xs [line-height:var(--extension-byline-leading,1.2)] text-current"
           >
             {kindIcon && (
               <span aria-hidden className="inline-flex shrink-0 text-current">
@@ -356,7 +364,7 @@ export function InstalledExtensionCard({
         {description && (
           <p
             className={cn(
-              "text-sm leading-relaxed text-muted-foreground",
+              "text-sm [line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]",
               descriptionLineClamp === 2 ? "line-clamp-2" : "line-clamp-3",
             )}
           >
@@ -399,7 +407,10 @@ export function InstalledExtensionCard({
           className={cn(
             // gap-[9px]: the drawing's exact 9px actions-panel gap (a layout
             // arbitrary, not a color/type one — cinatra#803 convention).
-            "flex flex-col items-center justify-center gap-[9px] border-t border-line p-4 md:w-[176px] md:shrink-0 md:border-l md:border-t-0",
+            "flex flex-col items-center justify-center gap-[9px] border-t border-line px-4 py-[var(--extension-actions-pad-y,14px)] md:shrink-0 md:border-l md:border-t-0",
+            // The installed card draws a 176px panel, the agent card a
+            // 208px panel (the extensions drawing, section IV).
+            actionsPanel === "agent" ? "md:w-[208px]" : "md:w-[176px]",
             greyed && "opacity-70",
           )}
         >
@@ -421,7 +432,7 @@ export function InstalledExtensionCard({
         data-accent={accentColor}
         data-archived={archived ? "" : undefined}
         className={cn(
-          "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm md:flex-row md:items-stretch",
+          "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring bg-surface-strong shadow-sm md:flex-row md:items-stretch",
           className,
         )}
       >
@@ -443,7 +454,7 @@ export function InstalledExtensionCard({
       data-archived={archived ? "" : undefined}
       data-needs-review=""
       className={cn(
-        "flex flex-col overflow-hidden rounded-card border border-line bg-surface-strong shadow-sm",
+        "flex flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring bg-surface-strong shadow-sm",
         className,
       )}
     >

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Button } from "./ui/button";
 import { cn } from "./lib/utils";
+import { ExtensionCardIconImage } from "./extension-card-icon-image";
 import {
   ACCENT_PALETTE,
   type ExtensionAccent,
@@ -111,8 +112,15 @@ export function ExtensionCard({
           // drops the Button base's rounded-lg — same computed radius as
           // rounded-card, but order-independent. Mirrors the app's
           // src/components/extension-card.tsx conversion.
+          // The card draws the Card primitive of the default theme: the card
+          // radius, a 1px ring at foreground 5% in place of the border and
+          // shadow-sm; on hover the same ground and a deeper shadow
+          // (shadow-md), no lift. The retro pack rule (retro.css) sets the
+          // retro values through the --extension-card-* variables: the 1px
+          // border-line, no ring, no shadow, the 1px lift and shadow-strong
+          // on hover.
           "block h-auto p-0 text-sm font-normal whitespace-normal hover:bg-transparent hover:text-inherit",
-          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface-strong text-left transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
+          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border-[length:var(--extension-card-border-width,0px)] border-line bg-surface-strong text-left ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] transition-all hover:-translate-y-[var(--extension-card-hover-lift,0px)] hover:shadow-[var(--extension-card-hover-shadow,var(--shadow-md))] focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
           className,
         )}
       >
@@ -131,7 +139,7 @@ export function ExtensionCard({
       data-slot="extension-card"
       data-accent={accentColor}
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface",
+        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line bg-surface ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))]",
         className,
       )}
     >
@@ -152,9 +160,9 @@ export function ExtensionCard({
           badges={badges}
         />
       )}
-      <div className="flex flex-1 flex-col gap-3 bg-surface p-4">
+      <div className="flex flex-1 flex-col gap-3 bg-surface px-[var(--extension-body-pad-x,14px)] py-[var(--extension-body-pad-y,12px)]">
         {description && (
-          <p className="text-sm leading-relaxed text-muted-foreground">
+          <p className="text-sm [line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]">
             {description}
           </p>
         )}
@@ -245,35 +253,31 @@ export function ExtensionCardListingBanner({
     <div
       data-slot="extension-card-banner"
       className={cn(
-        "relative flex min-h-[96px] items-center gap-3 p-[14px]",
+        "relative flex min-h-[var(--extension-sdk-banner-min-h,88px)] items-center gap-3 p-[14px]",
         className,
       )}
       style={{ background: bg, color: fg }}
     >
       <span
         data-slot="extension-card-icon"
-        className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[11px] bg-surface-strong shadow-sm"
+        className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[var(--extension-tile-radius,var(--radius-xl))] bg-surface-strong shadow-sm"
         style={{ color: mark }}
       >
         {iconUrl ? (
-          // An arbitrary remote marketplace asset host; a sanitized hosted asset
-          // (rasterized, never a raw SVG blob). Not a build-time-known image.
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={iconUrl}
-            alt=""
-            className="h-full w-full object-cover"
-            loading="lazy"
-            decoding="async"
-          />
+          // A logo image that fails to load falls back to the kind emblem,
+          // as in the app file (never a blank tile).
+          <ExtensionCardIconImage key={iconUrl} src={iconUrl} emblem={emblem} />
         ) : (
           emblem
         )}
       </span>
       <div
         data-slot="extension-card-name"
+        // The clamped name keeps its full text as a native title, as in the
+        // app file.
+        title={name}
         className={cn(
-          "line-clamp-3 min-w-0 font-display text-listing-title font-extrabold italic",
+          "line-clamp-[var(--extension-sdk-name-lines,2)] min-w-0 font-display text-listing-title [font-weight:var(--extension-name-weight,var(--font-weight-medium))] [font-style:var(--extension-name-style,normal)]",
           // Reserve room for the top-right badge overlay so a long, line-clamped
           // name never runs underneath the badges. Without badges, the italic
           // overhang safe-area (cinatra#2409) keeps the final right-leaning
@@ -303,7 +307,7 @@ function Indicator({
   spinning?: boolean;
 }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-strong px-2.5 py-0.5 text-badge-2xs font-bold uppercase text-foreground shadow-sm">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-strong px-2.5 py-0.5 [font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)] font-bold uppercase text-foreground shadow-sm">
       {spinning ? (
         <svg
           viewBox="0 0 24 24"

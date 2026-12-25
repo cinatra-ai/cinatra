@@ -141,8 +141,15 @@ export function ExtensionCard({
           // tailwind-merge recognizes the radius group and deterministically
           // drops the Button base's rounded-lg — same computed radius as
           // rounded-card, but order-independent.
+          // The card draws the Card primitive of the default theme: the card
+          // radius, a 1px ring at foreground 5% in place of the border and
+          // shadow-sm; on hover the same ground and a deeper shadow
+          // (shadow-md), no lift. The retro pack rule (retro.css) sets the
+          // retro values through the --extension-card-* variables: the 1px
+          // border-line, no ring, no shadow, the 1px lift and shadow-strong
+          // on hover.
           "block h-auto p-0 text-sm font-normal whitespace-normal hover:bg-transparent hover:text-inherit",
-          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface-strong text-left transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
+          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border-[length:var(--extension-card-border-width,0px)] border-line bg-surface-strong text-left ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] transition-all hover:-translate-y-[var(--extension-card-hover-lift,0px)] hover:shadow-[var(--extension-card-hover-shadow,var(--shadow-md))] focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
           className,
         )}
       >
@@ -161,7 +168,7 @@ export function ExtensionCard({
       data-slot="extension-card"
       data-accent={accentColor}
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface",
+        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line bg-surface ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))]",
         className,
       )}
     >
@@ -183,9 +190,9 @@ export function ExtensionCard({
           badges={badges}
         />
       )}
-      <div className="flex flex-1 flex-col gap-3 bg-surface p-4">
+      <div className="flex flex-1 flex-col gap-3 bg-surface px-[var(--extension-body-pad-x,14px)] py-[var(--extension-body-pad-y,12px)]">
         {description && (
-          <p className="text-sm leading-relaxed text-muted-foreground">
+          <p className="text-sm [line-height:var(--extension-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]">
             {description}
           </p>
         )}
@@ -386,7 +393,7 @@ export function ExtensionCardListingBanner({
       <span
         data-slot="extension-card-icon"
         className={cn(
-          "grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[11px] bg-surface-strong shadow-sm",
+          "grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[var(--extension-tile-radius,var(--radius-xl))] bg-surface-strong shadow-sm",
           // `relative` only when the hover wash exists, so it paints behind the
           // tile — non-interactive callers stay byte-identical (no extra class).
           interactive && "relative",
@@ -435,7 +442,7 @@ export function ExtensionCardListingBanner({
           className={cn(
             // Name clamps at 2 lines (0.5.0 §I: was 3) — the byline now takes
             // the third line's room beneath it.
-            "line-clamp-2 min-w-0 font-display text-listing-title font-extrabold italic",
+            "line-clamp-2 min-w-0 font-display text-listing-title [font-weight:var(--extension-name-weight,var(--font-weight-medium))] [font-style:var(--extension-name-style,normal)]",
             // Reserve room for the top-right badge overlay so a long, line-clamped
             // name never runs underneath the badges. Without badges, the italic
             // overhang safe-area (cinatra#2409) keeps the final right-leaning
@@ -508,7 +515,7 @@ function Indicator({
   spinning,
 }: { label: string; dotColour: string; spinning?: boolean }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-strong px-2.5 py-0.5 text-badge-2xs font-bold uppercase text-foreground shadow-sm">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-strong px-2.5 py-0.5 [font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)] font-bold uppercase text-foreground shadow-sm">
       {spinning ? (
         <svg
           viewBox="0 0 24 24"

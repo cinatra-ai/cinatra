@@ -21,7 +21,7 @@ const ACCENTS: Swatch[] = [
   { token: "--primary", utility: "bg-primary text-primary-foreground", note: "Indigo · running · primary action", label: "Run" },
   { token: "--destructive", utility: "bg-destructive text-destructive-foreground", note: "Red · failed · destructive", label: "Failed" },
   { token: "--success", utility: "bg-success text-success-foreground", note: "Sea-green · approved", label: "Done" },
-  { token: "--warning", utility: "bg-warning text-warning-foreground", note: "Mustard · on hold / needs you", label: "Hold" },
+  { token: "--warning", utility: "bg-warning text-warning-foreground", note: "On hold / needs you", label: "Hold" },
   { token: "--info", utility: "bg-info text-info-foreground", note: "Indigo · scheduled / queued", label: "Queued" },
 ];
 

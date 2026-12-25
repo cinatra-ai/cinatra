@@ -309,7 +309,7 @@ export function ExtensionInstallScopePanel({
         id={labelId}
         ref={headingRef}
         tabIndex={-1}
-        className="flex-none font-mono text-badge-xs font-bold tracking-wider uppercase text-muted-foreground outline-none"
+        className="flex-none [font-family:var(--extension-eyebrow-font,var(--font-sans))] [font-size:var(--extension-eyebrow-size,var(--text-xs))] [font-weight:var(--extension-eyebrow-weight,var(--font-weight-medium))] [text-transform:var(--extension-eyebrow-case,none)] [letter-spacing:var(--extension-eyebrow-tracking,normal)] text-muted-foreground outline-none"
       >
         {ready ? (
           <Label htmlFor={pickerId} className="cursor-default text-inherit">
@@ -321,7 +321,7 @@ export function ExtensionInstallScopePanel({
       </div>
 
       {/* The drawing stacks the body as ONE centred column — eyebrow, then the
-          36px trigger, then the actions, 10px apart — so this region is sized
+          32px trigger, then the actions, 10px apart — so this region is sized
           by its content and the eyebrow above it stays adjacent to the control
           it labels. It used to carry `flex-1 justify-center`, which grew it to
           the whole free height and floated the lone picker to the middle of
@@ -362,6 +362,15 @@ export function ExtensionInstallScopePanel({
               // AUDIENCE rows are offered with their server-decided state.
               installMode
               installWorkspaceScopes={installWorkspaceScopes}
+              // The install side of the card (the extensions drawing,
+              // section I.1): the picker is a filled field without an edge
+              // at rest, 32px (the Select primitive; the page drew 36px).
+              // The fill is the one of the Input and Select primitives
+              // (bg-input/50) in both modes; the dark: ground takes the
+              // outline Button's dark:bg-transparent away, which would
+              // otherwise win in dark mode. The retro pack rule keeps the
+              // outline trigger and its dark ground.
+              triggerClassName="bg-[var(--extension-picker-ground,color-mix(in_oklab,var(--input)_50%,transparent))] dark:bg-[var(--extension-picker-ground-dark,color-mix(in_oklab,var(--input)_50%,transparent))] border-[var(--extension-picker-edge,transparent)]"
             />
           </div>
         )}
@@ -385,12 +394,11 @@ function InstallPanelSubmitButton({ disabled }: { disabled: boolean }) {
   return (
     <Button
       type="submit"
-      size="sm"
       disabled={disabled || pending}
       aria-busy={pending || undefined}
       data-testid="extension-install-panel-submit"
       data-pending={pending ? "" : undefined}
-      className="disabled:opacity-70"
+      className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))] disabled:opacity-70"
     >
       {pending ? "Installing…" : "Install now"}
     </Button>

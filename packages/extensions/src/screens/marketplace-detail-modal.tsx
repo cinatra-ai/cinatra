@@ -234,7 +234,8 @@ export function MarketplaceDetailModal({
           data-slot="installed-more-details"
           aria-haspopup="dialog"
           className={cn(
-            buttonVariants({ variant: linkTrigger.variant, size: "sm" }),
+            buttonVariants({ variant: linkTrigger.variant }),
+            "h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]",
             linkTrigger.variant === "link"
               ? "underline underline-offset-3"
               : "text-muted-foreground",
@@ -253,7 +254,7 @@ export function MarketplaceDetailModal({
             // spec §IV "More details") — always underlined in the action
             // colour, not just on hover. Still a real button (modal trigger),
             // only the visual treatment is a link.
-            <Button size="sm" variant="link" className="underline">
+            <Button variant="link" className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))] underline">
               More details
             </Button>
           )}

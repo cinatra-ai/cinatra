@@ -234,6 +234,7 @@
       "--color-brand-navy",
       "--color-card",
       "--color-card-foreground",
+      "--color-card-ring",
       "--color-chart-1",
       "--color-chart-2",
       "--color-chart-3",

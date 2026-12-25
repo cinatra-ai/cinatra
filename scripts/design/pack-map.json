@@ -2,7 +2,7 @@
   "_doc": "The default pack (the theme name is `neutral`), written in the application's token names. Since cinatra#5902 it takes the values of the design system's pack `shadcn-neutral`: the shadcn neutral base colour, with the pack's values for the keys shadcn does not name, and one action colour (Steel on `primary` and `ring`). No name holds a Cinatra brand colour. The values come from contract.input, a copy of the pack's built theme file; this map holds the form only. Every colour, radius and shadow name of the application gets one entry: 'mapped' takes the input value of the pack key `from`, 'derived' is an alias (or a value) the application keeps, and it must resolve to the input value of its own key where the input holds one. `note` (an array of lines, or one array per mode), `blankLineBefore` and `trailing` carry the comments of the generated region. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). scripts/design/generate-pack-tokens.mjs writes the two neutral blocks of packages/design/src/tokens.css from this map and the input; `--check` fails when the blocks are stale or a value is not the design system's. src/lib/theme/__tests__/neutral-pack-map.test.ts resolves every name in both modes.",
   "contract": {
     "pack": "shadcn-neutral",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "input": "scripts/design/design-tokens/shadcn-neutral.json",
     "notInTheApplication": {
       "highlight, hover, logo-mark, tint-agent-bg, tint-agent-fg, tint-artifact-bg, tint-artifact-fg, tint-connector-bg, tint-connector-fg, tint-skill-bg, tint-skill-fg": "keys of the pack that the application does not declare as tokens today. No pair of the contrast floors names one of them (cinatra#5874)."
@@ -196,18 +196,16 @@
       "rule": "the secondary ground is the muted ground"
     },
     "--secondary-foreground": {
-      "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "alias the application keeps"
+      "kind": "mapped",
+      "from": "secondary-foreground"
     },
     "--muted": {
       "kind": "mapped",
       "from": "muted"
     },
     "--accent-foreground": {
-      "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "alias the application keeps (text on the accent-soft hover ground)"
+      "kind": "mapped",
+      "from": "accent-foreground"
     },
     "--border": {
       "kind": "mapped",
@@ -241,9 +239,8 @@
       "from": "sidebar-accent"
     },
     "--sidebar-accent-foreground": {
-      "kind": "derived",
-      "value": "var(--foreground)",
-      "rule": "ink on the highlight ground"
+      "kind": "mapped",
+      "from": "sidebar-accent-foreground"
     },
     "--toolbar": {
       "kind": "derived",

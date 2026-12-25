@@ -38,10 +38,11 @@ export function InstalledStatusIndicator({
       data-slot="installed-status-indicator"
       data-status={status}
       className={cn(
-        // §VI status label = the canonical badge-2xs kicker style (9.5px mono,
-        // uppercase, the design-system badge letter-spacing) — named tokens per
-        // the ui-design-system gate; no arbitrary text-[]/tracking-[].
-        "inline-flex items-center gap-1.5 font-mono text-badge-2xs font-bold uppercase",
+        // §VI status label: mono, uppercase, at the 12px badge size of the
+        // Badge primitive. The retro pack rule sets the 9.5px badge-2xs size
+        // and the badge letter-spacing (--extension-badge-size,
+        // --extension-badge-tracking).
+        "inline-flex items-center gap-1.5 font-mono [font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)] font-bold uppercase",
         archived ? "text-muted-foreground" : "text-success",
       )}
       title={

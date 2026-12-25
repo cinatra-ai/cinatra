@@ -110,6 +110,7 @@ export function AgentAllCard({
       kindIcon={extensionKindEmblem("agent", "size-3.5")}
       kindLabel="Agent"
       vendor={vendor}
+      actionsPanel="agent"
       description={row.description || undefined}
       // §IV (cinatra#3227): "The description is capped at three lines."
       descriptionLineClamp={3}
@@ -145,7 +146,7 @@ export function AgentAllCard({
                recourse instead of a Run that would fail. No play icon (it would
                still read as "start a run"); the accessible name carries the full
                reason because the short visible label cannot. */
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline" className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]">
               <Link
                 href={row.unavailable.ctaHref!}
                 aria-label={row.unavailable.ctaAriaLabel}
@@ -156,7 +157,7 @@ export function AgentAllCard({
               </Link>
             </Button>
           ) : (
-            <Button asChild size="sm">
+            <Button asChild className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]">
               <Link href={row.runHref}>
                 {/* Solid play icon (fill="currentColor", no outline) — fill-current
                     fills the lucide glyph in place of the settings gear. */}
@@ -183,7 +184,7 @@ export function AgentAllCard({
                 <Link
                   href={row.settingsHref}
                   data-slot="agent-card-settings"
-                  className={cn(buttonVariants({ variant: "link", size: "sm" }), "underline")}
+                  className={cn(buttonVariants({ variant: "link" }), "h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]", "underline")}
                 >
                   Settings
                 </Link>

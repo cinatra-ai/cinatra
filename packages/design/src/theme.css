@@ -112,6 +112,9 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-success: var(--success);
+  /* The edge of the stock Card without a `dark:` utility: the foreground
+     at 5% in light mode, 10% in dark mode (--card-ring-alpha, tokens.css). */
+  --color-card-ring: color-mix(in oklab, var(--foreground) var(--card-ring-alpha), transparent);
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);

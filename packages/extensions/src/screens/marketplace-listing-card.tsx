@@ -100,10 +100,10 @@ function RatingRow({
           />
         ))}
       </span>
-      <span className="font-mono text-badge-xs font-bold text-foreground">
+      <span className="font-mono [font-size:var(--extension-meta-size,var(--text-xs))] font-bold text-foreground">
         {rating.average.toFixed(1)}
       </span>
-      <span className="font-mono text-badge-xs text-muted-foreground">
+      <span className="font-mono [font-size:var(--extension-meta-size,var(--text-xs))] text-muted-foreground">
         ({rating.count})
       </span>
     </span>
@@ -148,7 +148,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
       // and vendor label all inherit the banner's white (or archived-muted)
       // ground colour. `text-xs` is the app's sanctioned byline size
       // (named-token/standard-size gate).
-      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+      className="flex min-w-0 items-center gap-[var(--extension-byline-gap,5px)] overflow-hidden whitespace-nowrap text-xs [line-height:var(--extension-byline-leading,1.2)] text-current"
     >
       <span className="shrink-0 text-current" aria-hidden="true">
         {extensionKindEmblem(card.kindSlug, "size-[13px]")}
@@ -162,7 +162,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
             target="_blank"
             rel="noopener noreferrer"
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current hover:underline"
+            className="[font-weight:var(--extension-vendor-weight,var(--font-weight-medium))] text-current hover:underline"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -170,7 +170,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
         ) : (
           <span
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current"
+            className="[font-weight:var(--extension-vendor-weight,var(--font-weight-medium))] text-current"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -212,12 +212,13 @@ function CompatMeta({ sdkAbiRange }: { sdkAbiRange: string | null | undefined })
       data-compat-state={state}
       // Plain concat, not cn(): the app's plain tailwind-merge `cn` (imported
       // above from @/lib/utils, not the sdk-ui EXTENDED merge) does not know
-      // `text-badge-xs` is a font-SIZE token, not a color — merging it with a
-      // text-color class in the same cn() call silently drops `text-badge-xs`
-      // (verified: `twMerge("font-mono text-badge-xs", "text-foreground")` →
-      // `"font-mono text-foreground"`). Same trap `extension-card.tsx` and
+      // the badge size token is a font-SIZE token, not a color — merging it
+      // with a text-color class in the same cn() call silently drops it
+      // (verified with the 10px badge token: twMerge keeps only
+      // `"font-mono text-foreground"`). The meta size is now a variable
+      // (12px, retro the badge size), kept out of cn() all the same. Same trap `extension-card.tsx` and
       // RatingRow above already route around; codex-caught (cinatra#1003).
-      className={"flex items-center gap-1 whitespace-nowrap font-mono text-badge-xs " + textColor}
+      className={"flex items-center gap-1 whitespace-nowrap font-mono [font-size:var(--extension-meta-size,var(--text-xs))] " + textColor}
     >
       <Icon
         aria-hidden="true"
@@ -309,7 +310,7 @@ export function MarketplaceListingCardInstallFace({
       data-kind={card.kindSlug}
       data-accent={accentColor}
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface-strong",
+        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] bg-surface-strong",
         CARD_BLOCK_SIZE,
         className,
       )}
@@ -400,8 +401,14 @@ export function MarketplaceListingCard({
       data-testid="extension-listing-card"
       data-kind={card.kindSlug}
       data-accent={accentColor}
+      // The Card of the extensions drawing (section I): no border, a 1px
+      // ring at foreground 5% and shadow-sm; the retro pack rule sets the
+      // 1px border-line, no ring and no shadow (--extension-card-*). The
+      // description is the foreground at line height 1.45, the price is at
+      // weight 500 and no meta text is below 12px; retro keeps its muted
+      // 1.5 description, its bold price and its 10px meta text.
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface-strong",
+        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] bg-surface-strong",
         // Shared with the install face — the open/close geometry invariant.
         CARD_BLOCK_SIZE,
         className,
@@ -433,7 +440,7 @@ export function MarketplaceListingCard({
             longer lives here (it moved into the banner). */}
         <div className="min-h-[62px]">
           {card.description && (
-            <p className="line-clamp-3 text-sm leading-normal text-muted-foreground">
+            <p className="line-clamp-3 text-sm [line-height:var(--extension-listing-desc-leading,1.45)] [color:var(--extension-desc-ink,var(--color-foreground))]">
               {card.description}
             </p>
           )}
@@ -442,16 +449,16 @@ export function MarketplaceListingCard({
             keeps its own line; the CTA and "More details" render as a single
             row beneath it (cinatra#2363) — details to the RIGHT of the CTA,
             wrapping only when the pair does not fit the card body width. */}
-        <div className="mt-3 flex flex-col items-center gap-2">
+        <div className="mt-[var(--extension-actions-top,11px)] flex flex-col items-center gap-[var(--extension-actions-gap,9px)]">
           {price && (
             <div
               data-slot="extension-card-price"
-              className="text-center font-display text-base font-bold text-foreground"
+              className="text-center font-display text-base [font-weight:var(--extension-price-weight,var(--font-weight-medium))] text-foreground"
             >
               {price}
             </div>
           )}
-          <div className="flex min-w-0 flex-row flex-wrap items-center justify-center gap-2">
+          <div className="flex min-w-0 flex-row flex-wrap items-center justify-center gap-[var(--extension-cta-gap,10px)]">
             {/* Conformance-contract CTA slot (cinatra#985): `display: contents`
                 so the wrapper adds ZERO layout impact while giving the
                 functional-acceptance suite a stable hook + the resolved
@@ -494,7 +501,7 @@ export function MarketplaceListingCard({
           <div className="grid gap-1">
             {card.rating && <RatingRow rating={card.rating} />}
             {installs && (
-              <span className="whitespace-nowrap font-mono text-badge-xs text-muted-foreground">
+              <span className="whitespace-nowrap font-mono [font-size:var(--extension-meta-size,var(--text-xs))] text-muted-foreground">
                 {installs}
               </span>
             )}
@@ -506,7 +513,7 @@ export function MarketplaceListingCard({
                 L631), not a badge; see CompatMeta above. */}
             <CompatMeta sdkAbiRange={card.sdkAbiRange} />
             {freshness && (
-              <span className="whitespace-nowrap font-mono text-badge-xs text-muted-foreground">
+              <span className="whitespace-nowrap font-mono [font-size:var(--extension-meta-size,var(--text-xs))] text-muted-foreground">
                 {freshness}
               </span>
             )}
