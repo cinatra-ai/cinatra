@@ -181,4 +181,20 @@ describe("cinatra#4517 — /connectors: a declared logo suppresses the host icon
     expect(declared.firstElementChild?.getAttribute("src")).toBe(LOGO);
     expect(declared.querySelector("svg")).toBeNull();
   });
+
+  // The card's side of the shared tile: which size and element it asks for.
+  // red-first-pin: the card keeps the 40px tile on a div
+  it("the card keeps the 40px tile on a div", () => {
+    const { container } = render(
+      <ConnectorsClient
+        cards={[{ slug: "github-connector", name: "GitHub", connected: false, href: "/c/b", logo: LOGO }]}
+        scopeValue={[]}
+        scopes={{ orgs: [], projects: [], canGrantWorkspace: false }}
+        canReachMarketplace
+      />,
+    );
+    const tile = tileOf(container, "github-connector");
+    expect(tile.tagName).toBe("DIV");
+    expect(Array.from(tile.classList)).toEqual(expect.arrayContaining(["h-10", "w-10"]));
+  });
 });

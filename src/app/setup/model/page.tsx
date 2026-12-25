@@ -102,17 +102,16 @@ const PROVIDER_COPY: Record<string, { label: string }> = {
 };
 
 /**
- * The logo the provider's connector declares (`cinatra.logo`, held in the
- * manifest as the sanitised inline data URI the generator wrote), resolved
+ * What the provider's connector declares (`cinatra.logo`, held in the manifest
+ * as the sanitised inline data URI the generator wrote, and its name), resolved
  * through the LIVE `llm-provider-surface` capability registration (provider →
- * package → manifest). Null when the connector is absent, is not in the
- * manifest or declares none — the card then renders without a logo, exactly as
- * it did for a provider with no mapped mark (never a foreign fallback emblem).
+ * package → manifest). Undefined when the connector is absent or is not in the
+ * manifest.
  */
-function providerDeclaredLogo(provider: string): string | null {
+function providerDeclaration(provider: string) {
   const packageName = getLlmProviderSurfacePackageName(provider);
-  if (!packageName) return null;
-  return STATIC_EXTENSION_MANIFEST[packageName]?.logo ?? null;
+  if (!packageName) return undefined;
+  return STATIC_EXTENSION_MANIFEST[packageName];
 }
 
 export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
@@ -263,7 +262,7 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
           // is de-emphasized and refuses selection; Administration is the
           // change path.
           const lockedOut = committedProvider !== null && provider !== committedProvider;
-          const logo = providerDeclaredLogo(provider);
+          const declared = providerDeclaration(provider);
           return (
             <form action={selectSetupProviderAction} key={provider}>
               <Input type="hidden" name="provider" value={provider} />
@@ -284,12 +283,18 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
               >
                 <span className="flex w-full items-center justify-between gap-2">
                   <span className="flex items-center gap-2.5">
-                    {logo ? (
-                      // The /connectors card's logo tile, one shared component
-                      // (cinatra#5714, spec app-connectors §I): white in every
-                      // palette, navy ink, the declared mark contained at 20px.
-                      <ConnectorLogoTile logo={logo} size="step" aria-hidden />
-                    ) : null}
+                    {/* The /connectors card's logo tile, one shared component
+                        (cinatra#5714, spec app-connectors §I): white in every
+                        palette, navy ink, the declared mark contained at 20px.
+                        Without a declared logo it shows the first letter of the
+                        connector's name, or of this card's label when the
+                        manifest holds none (spec app-extensions §I). */}
+                    <ConnectorLogoTile
+                      logo={declared?.logo}
+                      name={declared?.displayName ?? copy.label}
+                      size="step"
+                      aria-hidden
+                    />
                     <span className="text-sm font-semibold text-foreground">{copy.label}</span>
                   </span>
                   {isSelected ? <Check className="size-4 text-primary" aria-hidden /> : null}

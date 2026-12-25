@@ -121,4 +121,39 @@ describe("cinatra#4517 — the shared tile keeps what each place drew", () => {
     expect(tile.firstElementChild?.getAttribute("src")).toBe(LOGO);
     expect(container.querySelector('[data-testid="fallback-mark"]')).toBeNull();
   });
+
+  it("shows the first letter of the name as a capital when there is no logo and no fallback", async () => {
+    const Tile = await load();
+    const { container } = render(
+      <>
+        <Tile as="div" name="plane" />
+        <Tile size="step" logo={null} name="plane" />
+      </>,
+    );
+    const [card, step] = Array.from(container.children) as HTMLElement[];
+    for (const [tile, size] of [
+      [card, "text-[19px]"],
+      [step, "text-[15px]"],
+    ] as const) {
+      expect(tile.textContent).toBe("P");
+      expect(tile.firstElementChild?.className).toBe(`font-display ${size} font-extrabold italic leading-none`);
+    }
+  });
+
+  it("a declared logo or the caller's fallback suppresses the letter", async () => {
+    const Tile = await load();
+    const { container } = render(
+      <>
+        <Tile logo={LOGO} name="plane" />
+        <Tile name="plane">
+          <svg data-testid="fallback-mark" />
+        </Tile>
+      </>,
+    );
+    const [withLogo, withFallback] = Array.from(container.children) as HTMLElement[];
+    expect(withLogo.textContent).toBe("");
+    expect(withLogo.querySelector("img")).not.toBeNull();
+    expect(withFallback.textContent).toBe("");
+    expect(withFallback.querySelector('[data-testid="fallback-mark"]')).not.toBeNull();
+  });
 });

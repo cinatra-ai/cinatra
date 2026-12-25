@@ -8,8 +8,8 @@
  * The step resolves provider → package (the LIVE capability registration) →
  * the manifest's declared logo, and draws it on the logo tile the /connectors
  * card uses (cinatra#5714: white in every palette, navy ink, the mark contained
- * at the 20px glyph size). A provider whose connector declares no logo draws no
- * tile at all, as an unmapped provider did before.
+ * at the 20px glyph size). A provider whose connector declares no logo keeps the
+ * tile and shows the first letter of its name (spec app-extensions §I).
  *
  * renderToStaticMarkup over the server component with every heavy seam stubbed
  * (same mock-shape conventions as ./page-provider-cards.test.tsx). Tailwind is
@@ -37,7 +37,7 @@ vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
 // Fixture packages: the provider's LIVE registration names the package, the
 // manifest holds what that package declared. Both are per-test state.
 const packageByProvider: Record<string, string | null> = {};
-const manifest: Record<string, { logo?: string | null }> = {};
+const manifest: Record<string, { logo?: string | null; displayName?: string }> = {};
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: () => ({}),
@@ -104,6 +104,11 @@ function cardOf(html: string, provider: string): string {
 }
 
 const tileOf = (card: string) => /<span[^>]*data-slot="connector-logo-tile"[^>]*>/.exec(card);
+const classesOf = (card: string) =>
+  (attr(tileOf(card)?.[0] ?? "", "class") ?? "").split(/\s+/);
+// The letter, only when it is all that stands inside the tile.
+const letterOf = (card: string) =>
+  /data-slot="connector-logo-tile"[^>]*><span[^>]*>([^<]*)<\/span><\/span>/.exec(card)?.[1] ?? null;
 const imgOf = (card: string) => /<img[^>]*>/.exec(card);
 const attr = (tag: string, name: string) =>
   new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(tag)?.[1] ?? null;
@@ -143,6 +148,7 @@ describe("SetupAiPage — each provider card draws the logo its connector declar
     expect(tileClasses).toContain("bg-logo-tile");
     expect(tileClasses).toContain("text-brand-navy");
     expect(tileClasses).not.toContain("bg-surface");
+    expect(tileClasses, "the step draws the 32px tile").toContain("size-8");
 
     const img = imgOf(card);
     expect(img, "the tile holds the declared mark as an image").not.toBeNull();
@@ -156,27 +162,29 @@ describe("SetupAiPage — each provider card draws the logo its connector declar
   });
 });
 
-describe("SetupAiPage — a provider without a declared logo draws no tile, whatever its package is called (cinatra#4517)", () => {
+describe("SetupAiPage — a provider without a declared logo shows its first letter on the tile, whatever its package is called (cinatra#4517)", () => {
   // The leaves below are ones the host icon table still keys. Before this
   // change the step looked the package leaf up in that table and borrowed the
   // mark it found; it must read the declaration only.
-  it("a connector that declares no logo draws no tile and no mark", async () => {
+  it("a connector that declares no logo shows the first letter of its name, as a capital, and no mark", async () => {
     packageByProvider.openai = "@fixture/github-connector";
-    manifest["@fixture/github-connector"] = {};
+    manifest["@fixture/github-connector"] = { displayName: "github Fixture" };
 
     const card = cardOf(await renderAiPage(), "openai");
 
-    expect(tileOf(card)).toBeNull();
+    expect(letterOf(card)).toBe("G");
+    expect(classesOf(card)).toContain("size-8");
     expect(imgOf(card)).toBeNull();
     expect(card).not.toContain("<svg");
   });
 
-  it("a connector that is not in the manifest (installed at run time) draws no tile and no mark", async () => {
+  it("a connector that is not in the manifest (installed at run time) shows the first letter of the card's label, and no mark", async () => {
     packageByProvider.anthropic = "@fixture/plane-connector";
 
     const card = cardOf(await renderAiPage(), "anthropic");
 
-    expect(tileOf(card)).toBeNull();
+    expect(letterOf(card)).toBe("A");
+    expect(classesOf(card)).toContain("size-8");
     expect(imgOf(card)).toBeNull();
     expect(card).not.toContain("<svg");
   });
