@@ -328,10 +328,14 @@ export type CanonicalEdgeTarget = {
  * version) manifest, so refreshing every live row is strictly better than
  * leaving any at `[]`. ZERO live rows is the legitimate no-op (a direct agent
  * install that never went through the dispatcher has no canonical row).
+ *
+ * `installedRowId` names the ONE row an update rewrites (cinatra#7108): a sibling
+ * at another version keeps the edges of its own manifest.
  */
 export async function resolveLiveCanonicalEdgeTargets(input: {
   packageName: string;
   organizationId?: string | null;
+  installedRowId?: string;
 }): Promise<CanonicalEdgeTarget[]> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const rows = await readInstalledExtensionsByPackageName(input.packageName);
@@ -339,6 +343,7 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
     .filter(
       (r) =>
         (r.status === "active" || r.status === "locked") &&
+        (input.installedRowId === undefined || r.id === input.installedRowId) &&
         (input.organizationId === undefined ||
           (r.organizationId ?? null) === (input.organizationId ?? null)),
     )

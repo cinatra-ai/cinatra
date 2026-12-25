@@ -616,6 +616,89 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(existsSync(path.join(digestDirs(pkg)[0]!, "register.mjs"))).toBe(true);
   });
 
+  describe("beside a bundled row of the same package", () => {
+    const needs = (packageName: string, requirement: "required" | "optional", range = "^1.0.0") => ({
+      packageName,
+      kind: "artifact" as const,
+      edgeType: "runtime" as const,
+      requirement,
+      versionConstraint: { kind: "semver-range" as const, range },
+    });
+    /** A row of the image, at the platform level. */
+    async function bundledRow(kind: Kind, packageName: string, dependencies: ReturnType<typeof needs>[]) {
+      const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const id = `iext_bundled_${++n}`;
+      await installExtensionManifest(
+        {
+          id,
+          packageName,
+          ownerLevel: "platform",
+          ownerId: null,
+          organizationId: null,
+          kind,
+          source: { type: "bundled", packageName, version: "1.0.0" },
+          requiredInProd: false,
+          dependencies,
+          manifestHash: null,
+        },
+        { actor: { source: "test" }, reason: "bundled" },
+      );
+      return id;
+    }
+    const pinEdgesOf = (fromId: string, toId: string) =>
+      db.query(`UPDATE ${T("extension_dependency_edge")} SET resolved_install_id = $2 WHERE dependent_install_id = $1`, [
+        fromId,
+        toId,
+      ]);
+    async function edgesOfRow(id: string): Promise<string[]> {
+      const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+      return (await readInstalledExtensionById(id))!.dependencies.map((d) => d.packageName);
+    }
+    async function twoRows(kind: Kind) {
+      const pkg = nameOf(kind);
+      await publish(kind, pkg, "1.0.0", { dependencies: [needs("@x7108/needed-by-one", "optional")] });
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      const bundled = await bundledRow(kind, pkg, [needs("@x7108/needed-by-the-image", "optional")]);
+      const installed = (await rowsOf(pkg)).find((r) => r.id !== bundled)!.id;
+      const dependent = await bundledRow("artifact", nameOf("artifact"), [needs(pkg, "required")]);
+      await publish(kind, pkg, "2.0.0", { dependencies: [needs("@x7108/needed-by-two", "optional")] });
+      return { pkg, bundled, installed, dependent };
+    }
+
+    it.each(KINDS)("%s: an update of the workspace installation leaves the bundled row, its dependencies and its dependents alone", async (kind) => {
+      const { pkg, bundled, installed, dependent } = await twoRows(kind);
+      expect((await pinEdgesOf(dependent, bundled)).rowCount).toBe(1);
+      const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
+
+      await update(kind, pkg, "2.0.0", ORG_B);
+
+      const after = await rowsOf(pkg);
+      expect(after.find((r) => r.id === installed)).toMatchObject({ source: { version: "2.0.0" } });
+      expect(after.find((r) => r.id === bundled)).toEqual(before);
+      expect(await edgesOfRow(installed)).toEqual(["@x7108/needed-by-two"]);
+      expect(await edgesOfRow(bundled)).toEqual(["@x7108/needed-by-the-image"]);
+    });
+
+    it.each(KINDS)("%s: a dependent of the workspace installation still blocks its update", async (kind) => {
+      const { pkg, installed, dependent } = await twoRows(kind);
+      expect((await pinEdgesOf(dependent, installed)).rowCount).toBe(1);
+      const before = await everythingOf(pkg);
+      await expect(update(kind, pkg, "2.0.0", ORG_B)).rejects.toThrow(/would break 1 installed dependent/);
+      expect(await everythingOf(pkg)).toEqual(before);
+    });
+
+    it.each(KINDS)("%s: an update that names the bundled row is refused and never writes the workspace installation", async (kind) => {
+      const { pkg, installed, dependent } = await twoRows(kind);
+      await pinEdgesOf(dependent, installed);
+      const before = await everythingOf(pkg);
+      await expect(
+        registry.update(kind, ref(pkg, "2.0.0"), adminOf(ORG_B), { rowSelector: { ownerLevel: "platform" } }),
+      ).rejects.toThrow(/is installed for the whole workspace, and that installation is the one in use/);
+      expect(await everythingOf(pkg)).toEqual(before);
+      expect(await edgesOfRow(installed)).toEqual(["@x7108/needed-by-one"]);
+    });
+  });
+
   it("a workspace installation's dependents are asked, whichever organization the update comes from", async () => {
     const pkg = nameOf("artifact");
     const dependent = nameOf("artifact");

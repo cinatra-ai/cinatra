@@ -134,6 +134,12 @@ export type InstallAgentFromPackageInput = {
    */
   claimantOrgId?: string | null;
   /**
+   * cinatra#7108: the installed row this install rewrites, where the dispatcher
+   * chose one. Its dependents are asked and its dependencies are written; another
+   * row of the package (a bundled one) stays as it is. ABSENT: every live row.
+   */
+  installedRowId?: string;
+  /**
    * cinatra#5567: further work of this install, run while the previous version
    * can still be put back: the new runtime files are in place, the template is
    * untouched. A throw undoes the install and leaves the agent that was there.
@@ -424,6 +430,7 @@ async function _installAgentFromPackageImpl(
           extracted.packageName,
           extracted.packageVersion,
           allRows,
+          input.installedRowId ? { installedRowId: input.installedRowId } : undefined,
         );
       }
     }
@@ -453,6 +460,7 @@ async function _installAgentFromPackageImpl(
     }).edges;
     const dependencyEdgeTargets = await resolveLiveCanonicalEdgeTargets({
       packageName: extracted.packageName,
+      ...(input.installedRowId ? { installedRowId: input.installedRowId } : {}),
     });
 
     // PROJECT-TEMPLATE KIND GATE (cinatra#1032 deliverable 3): a shipped

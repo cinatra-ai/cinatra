@@ -206,8 +206,9 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor);
-    // The anchor of the installed row goes with it (cinatra#7108).
+    // The installed row, its anchor and its id, goes with it (cinatra#7108).
     expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      installedRowId: "iext_seed",
       rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
     });
   });
@@ -221,8 +222,9 @@ describe("ExtensionRegistry", () => {
     const ref = makeRef();
     const actor = makeActor();
     await extensionRegistry.update("agent", ref, actor, { expectedInstalledVersion: "1.0.0" });
-    // The anchor of the installed row goes with it (cinatra#7108).
+    // The installed row, its anchor and its id, goes with it (cinatra#7108).
     expect(handler.update).toHaveBeenCalledWith(ref, actor, {
+      installedRowId: "iext_seed",
       rowOwnership: { ownerLevel: "platform", ownerId: null, organizationId: null },
     });
   });

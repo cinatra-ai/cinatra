@@ -391,6 +391,12 @@ export interface ExtensionTypeHandler {
         ownerId: string | null;
         organizationId: string | null;
       };
+      /**
+       * The id of the installed row this call rewrites (cinatra#7108). What the
+       * kind checks or writes on installed rows, it checks and writes for this row
+       * only: another row of the package (a bundled one) stays as it is.
+       */
+      installedRowId?: string;
     },
   ): Promise<void>;
   update(
@@ -408,6 +414,12 @@ export interface ExtensionTypeHandler {
         ownerId: string | null;
         organizationId: string | null;
       };
+      /**
+       * The id of the installed row this call rewrites (cinatra#7108). What the
+       * kind checks or writes on installed rows, it checks and writes for this row
+       * only: another row of the package (a bundled one) stays as it is.
+       */
+      installedRowId?: string;
     },
   ): Promise<void>;
   uninstall(ref: PackageRef, actor: Actor): Promise<void>;

@@ -509,21 +509,28 @@ export function assertUpdateDoesNotBreakDependents(
     organizationId?: string | null;
     /** cinatra#7108: the ONE installed row this update rewrites, where the caller
      *  resolved it. Another row of the package at the same scope (a bundled one
-     *  beside a workspace installation) stays as it is. */
+     *  beside a workspace installation) stays as it is. Without an
+     *  `organizationId` the scope is this row's own. */
     installedRowId?: string;
   },
 ): void {
   // The TARGET row(s) of this update: at an explicit scope, exactly the live
   // row(s) at that (package, org); with NO scope given (the direct agent
   // writer carries none), conservatively every live row of the package.
+  const target = opts?.installedRowId
+    ? allRows.find((r) => r.id === opts.installedRowId)
+    : undefined;
+  const scope =
+    opts?.organizationId !== undefined
+      ? (opts.organizationId ?? null)
+      : target && (target.organizationId ?? null);
   const scopeIds = new Set(
     allRows
       .filter(
         (r) =>
           r.packageName === packageName &&
           PRESENT_STATUSES.has(r.status) &&
-          (opts?.organizationId === undefined ||
-            (r.organizationId ?? null) === (opts.organizationId ?? null)),
+          (scope === undefined || (r.organizationId ?? null) === scope),
       )
       .map((r) => r.id),
   );

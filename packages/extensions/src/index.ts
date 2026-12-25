@@ -859,10 +859,12 @@ async function readRowsAndAnchorForUpdate(
   anchor: InstallRowOwnership | null;
   rowId: string | null;
   archived: boolean;
+  /** A live workspace installation of the package stands in front of this row. */
+  superseded: boolean;
 }> {
   try {
     const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
+    const { resolveLifecycleScope, lifecycleRowAnchor, findLiveWorkspaceRow } = await import(
       "./lifecycle-target-resolver"
     );
     // ONE read, SHARED with the expected-version CAS below it (which used to
@@ -876,13 +878,15 @@ async function readRowsAndAnchorForUpdate(
       anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null,
       rowId: resolution.ok ? resolution.row.id : null,
       archived: resolution.ok && resolution.row.status === "archived",
+      superseded:
+        resolution.ok && resolution.row.ownerLevel !== "workspace" && findLiveWorkspaceRow(rows) !== null,
     };
   } catch {
     // The canonical read is the dispatcher's own concern one step later
     // (syncCanonicalManifestInstall re-reads and fails loud for the
     // store-pipeline kinds). Degrading to the actor-derived anchor here keeps
     // this helper from turning a store outage into a NEW failure mode.
-    return { rows: null, anchor: null, rowId: null, archived: false };
+    return { rows: null, anchor: null, rowId: null, archived: false, superseded: false };
   }
 }
 
@@ -915,6 +919,8 @@ async function syncCanonicalManifestInstall(
   rowAnchor: InstallRowOwnership,
   op: "install" | "update",
   replaceInstalledRowId?: string,
+  /** cinatra#7108: the row the update chose; the other rows of the scope stay out. */
+  updateRowId?: string | null,
 ): Promise<CanonicalInstallEnsure> {
   // The anchor's org is the scope EVERY row read/write below operates at — the
   // pipeline (`fireExtensionActivate`) resolves the same (package, org) row, so
@@ -1000,6 +1006,7 @@ async function syncCanonicalManifestInstall(
     // `existing.find(live)` would hand the update pipeline whichever row came
     // first.
     const existing = all.filter((r) => {
+      if (updateRowId) return r.id === updateRowId;
       if ((r.organizationId ?? null) !== orgId) return false;
       // An ORGANIZATION scope carries exactly one tier (the org identity index
       // keys on the organization), so the org filter alone IS the identity
@@ -1834,6 +1841,13 @@ class ExtensionRegistryImpl {
       const { ArchivedUpdateTargetError } = await import("./lifecycle-target-resolver");
       throw new ArchivedUpdateTargetError(ref.packageName);
     }
+    // The pipeline below finds its row by (package, organization) and tier, so the
+    // row chosen here must be the one it serves: a row behind a live workspace
+    // installation is not.
+    if (updateTarget?.superseded) {
+      const { SupersededUpdateTargetError } = await import("./lifecycle-target-resolver");
+      throw new SupersededUpdateTargetError(ref.packageName);
+    }
 
     // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
     //    version that VIOLATES any live dependent's install-blocking edge —
@@ -1912,6 +1926,7 @@ class ExtensionRegistryImpl {
       rowAnchor,
       op,
       options?.replaceInstalledRowId,
+      updateTarget?.rowId,
     );
     // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
     // row still names the installed ones.
@@ -2027,11 +2042,19 @@ class ExtensionRegistryImpl {
     try {
       if (op === "update") {
         // cinatra#7108: the handler reads the package and keeps the owner of the
-        // row that is updated.
-        if (updateTarget?.anchor) await handler.update(ref, actor, { rowOwnership: updateTarget.anchor });
-        else await handler.update(ref, actor);
+        // row that is updated, and writes to that row only.
+        if (updateTarget?.anchor) {
+          await handler.update(ref, actor, {
+            rowOwnership: updateTarget.anchor,
+            ...(updateTarget.rowId ? { installedRowId: updateTarget.rowId } : {}),
+          });
+        } else await handler.update(ref, actor);
       } else {
-        await handler.install(ref, actor, options);
+        await handler.install(
+          ref,
+          actor,
+          ensure.replaced ? { ...options, installedRowId: ensure.replaced.id } : options,
+        );
       }
     } catch (err) {
       if (pipelineFinalizedBeforeHandler && ensure.rowId) {

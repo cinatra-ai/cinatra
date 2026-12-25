@@ -480,6 +480,8 @@ export type InstallAgentPackageWithDependenciesInput = {
    * same-scope dedupe-upward still executes, cross-scope refuses.
    */
   actor?: InstallActorRoleBag;
+  /** cinatra#7108: see InstallAgentFromPackageInput; the row of the ROOT. */
+  installedRowId?: string;
   /** cinatra#5567: see InstallAgentFromPackageInput; run for the ROOT only. */
   whileReversible?: () => Promise<void>;
 };
@@ -695,6 +697,7 @@ async function _installAgentPackageWithDependenciesImpl(
           ? { anchorOrgId: input.anchorOrgId }
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
+        ...(isRootNode && input.installedRowId ? { installedRowId: input.installedRowId } : {}),
         ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
         ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple
