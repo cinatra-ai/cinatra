@@ -100,12 +100,36 @@ export function connectorInstancePendingCallSchemaQueries(
       ADD COLUMN IF NOT EXISTS call_kind text`,
     },
     {
+      // cinatra#6468: the record also holds a tool call of an agent run. These
+      // five say which run, which AI step, which visit of that step and which
+      // attempt the call belongs to; the tool, the arguments, the call's id and
+      // the registration's fingerprints stand in the columns above. NULLABLE
+      // with no database CHECK, like call_kind (additive, no migration
+      // artifact): a row of a chat call leaves all five NULL, and the store
+      // writes all five or none. `server_id` of such a row spells out the
+      // organization, the run, its generation, the attempt, the step and the
+      // visit as one text, so the dedup index below collapses the same call only
+      // within one visit of one step.
+      text: `ALTER TABLE "${q}"."connector_instance_pending_call"
+      ADD COLUMN IF NOT EXISTS run_id text,
+      ADD COLUMN IF NOT EXISTS run_step_id text,
+      ADD COLUMN IF NOT EXISTS run_step_call_id text,
+      ADD COLUMN IF NOT EXISTS run_attempt_id text,
+      ADD COLUMN IF NOT EXISTS run_generation integer`,
+    },
+    {
       text: `CREATE INDEX IF NOT EXISTS connector_instance_pending_call_viewer_idx
       ON "${q}"."connector_instance_pending_call" (org_id, user_id, status, created_at DESC)`,
     },
     {
       text: `CREATE INDEX IF NOT EXISTS connector_instance_pending_call_expires_idx
       ON "${q}"."connector_instance_pending_call" (expires_at)`,
+    },
+    {
+      // The held calls of one run (cinatra#6468).
+      text: `CREATE INDEX IF NOT EXISTS connector_instance_pending_call_run_idx
+      ON "${q}"."connector_instance_pending_call" (run_id, status)
+      WHERE run_id IS NOT NULL`,
     },
     {
       text: `CREATE UNIQUE INDEX IF NOT EXISTS connector_instance_pending_call_dedup_idx

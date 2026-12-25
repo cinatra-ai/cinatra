@@ -70,12 +70,10 @@ function fireInput(overrides: Partial<FireInput> = {}): FireInput {
 }
 
 function makeHook(overrides: Partial<ConnectorInstanceDestructiveHookDeps> = {}) {
-  const park = vi.fn<ParkFn>(async () => ({
-    outcome: "parked",
-    id: "cipc_abc123",
-    expiresAt: "2026-07-28T10:15:00.000Z",
-    reused: false,
-  }));
+  const park = vi.fn<ParkFn>(async (input) => {
+    const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
+    return { outcome: "parked", id: "cipc_abc123", expiresAt: "2026-07-28T10:15:00.000Z", reused: false, argsHash, argsBytes };
+  });
   const readPolicy = vi.fn<ReadPolicyFn>(async () => null);
   const audit = vi.fn<AuditFn>(async () => {});
   const hook = buildConnectorInstanceDestructiveHook({
@@ -230,6 +228,24 @@ describe("default matrix (D7) × org override — the FULL 4-surface × 3-policy
 });
 
 describe("park verdict + pending_call_parked audit (§7.3)", () => {
+  it("reads the arguments once: the audit names the hash and size of the stored ones (cinatra#6468)", async () => {
+    let reads = 0;
+    const args = Object.defineProperty({}, "n", { enumerable: true, get: () => ++reads }) as Record<string, unknown>;
+    const stored: unknown[] = [];
+    const query = async <T,>(text: string, values?: readonly unknown[]): Promise<T[]> => {
+      if (text.includes("count(*)")) return [{ n: 0 }] as T[];
+      if (!text.trimStart().startsWith("INSERT")) return [];
+      stored.push(...values!);
+      return [{ id: values![0], expires_at: "2026-07-28T10:15:00.000Z" }] as T[];
+    };
+    const audit = vi.fn<AuditFn>(async () => {});
+    await buildConnectorInstanceDestructiveHook({ storeDeps: { query }, audit }).fire(fireInput({ args }));
+    expect(reads).toBe(1);
+    expect(stored[5]).toBe('{"n":1}');
+    expect(audit.mock.calls.map(([event]) => event.metadata)).toEqual([
+      expect.objectContaining({ argsHash: stored[6], argsBytes: stored[7] })]);
+  });
+
   it("returns park with id/expiresAt/§2.1-message and audits ids/hashes — never raw args or endpointUrl", async () => {
     const { hook, park, audit } = makeHook();
     const input = fireInput();
@@ -300,6 +316,8 @@ describe("park verdict + pending_call_parked audit (§7.3)", () => {
         id: "cipc_existing",
         expiresAt: "2026-07-28T10:09:00.000Z",
         reused: true,
+        argsHash: "h",
+        argsBytes: 1,
       })),
     });
     const verdict = await hook.fire(fireInput());
@@ -432,7 +450,7 @@ describe("park verdict + ROW via the REAL store (injected query fn — §10 acce
     const v = insert!.values as unknown[];
     expect(v[1]).toBe("wordpress"); // connector_key
     expect(v[4]).toBe("core/delete-post"); // tool_name
-    expect(v[5]).toBe(JSON.stringify({ id: 7, force: true })); // full args jsonb
+    expect(JSON.parse(v[5] as string)).toEqual({ id: 7, force: true }); // full args jsonb
     expect(v[12]).toBe("chat"); // surface
     expect(audit).toHaveBeenCalledTimes(1); // pending_call_parked
   });
