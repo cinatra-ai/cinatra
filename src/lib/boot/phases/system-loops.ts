@@ -70,8 +70,8 @@ export function systemLoopPhases(): BootPhase[] {
         // a week like any other cycle.
         let listStored = true;
         try {
-          const { hasStoredPriceListRows } = await import("@cinatra-ai/metric-cost-api");
-          listStored = await hasStoredPriceListRows();
+          const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
+          listStored = hasStoredPriceList();
         } catch (err) {
           console.warn("[metric-cost-api] could not read the stored price list; keeping the weekly schedule:", err);
         }
