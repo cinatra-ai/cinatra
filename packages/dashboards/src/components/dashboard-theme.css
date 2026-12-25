@@ -1,198 +1,14 @@
 /**
- * Dashboards Platform CSS theme.
+ * Dashboards Platform CSS theme: the host-owned chrome of an editable dashboard
+ * (toolbar fallback, filter bar, portlet frame, drag and resize affordances,
+ * modals).
  *
- * drizzle-cube/client ships ~124 `--dc-*` CSS variables in its bundled
- * `drizzle-cube/client/styles.css`. ~60 of those are color/surface/family
- * variables; most sizing/animation/font tokens inherit cleanly. This
- * stylesheet OVERRIDES the color/surface set with shadcn-token-backed
- * values, plus a small set of radius/shadow/control overrides, so
- * drizzle-cube components render in the Cinatra palette without replacing
- * the upstream components.
- *
- * Order matters: this file must be imported AFTER `drizzle-cube/client/
- * styles.css` in `dashboards-client-shell.tsx` (alongside this file).
- * Otherwise the DC defaults win.
- *
- * For non-shadcn concepts (--dc-dimension-*, --dc-measure-*,
- * --dc-time-dimension-*, --dc-filter-*) we derive readable aliases with
- * `color-mix()` against the closest shadcn semantic token. Field-picker
- * pills use 18% bg / 45% border / full-color text (audited
- * for contrast). Animation/font tokens keep DC defaults.
- *
- * `--dc-primary-rgb` is the one variable that cannot use `var(--…)` (DC
- * uses it inside `rgba(var(--dc-primary-rgb), <alpha>)`), so it is written
- * as the RGB triple of `--primary` once per pack and mode, under the same
- * selector list as the pack block that declares `--primary` (see the
- * section at the end of the token map). A test pins each triple to the
- * pack's value.
+ * The mapping of drizzle-cube's `--dc-*` variables onto the application tokens,
+ * and the chart rules, live in ONE place that the read-only composition carries
+ * too: `packages/sdk-dashboard/src/components/dashboard-tokens.css`
+ * (cinatra#3092). Order matters: `drizzle-cube/client/styles.css`, then
+ * `dashboard-tokens.css`, then this file (`dashboards-client-shell.tsx`).
  */
-
-/* The token block must out-rank drizzle-cube's own dark block, which it
-   declares under `[data-theme=dark], .dark, html.dark` for 63 tokens; the
-   root form `html.dark` has specificity 0,1,1, the other two 0,1,0. Import
-   order alone cannot win: a plain `:root` (0,1,0) loses to `html.dark` on a
-   dark root whatever the order, and the dashboard
-   then paints drizzle-cube's slate (`#1e293b` cards) instead of the
-   application's dark tokens (cinatra#4641). So the block is declared once
-   for both modes under selectors that win in every dark case:
-     - `:root.dark` and `:root[data-mode="dark"]` (0,2,0) beat `html.dark`
-       on the root (the application sets `data-mode` on the root, see
-       cinatra#4727; the class form is the review island's);
-     - `.dark` and `[data-mode="dark"]` tie drizzle-cube's `.dark` (0,1,0)
-       on an inner dark island and win by order, since this file is
-       imported after `drizzle-cube/client/styles.css`.
-   The `var(--...)` chain itself is mode-neutral: every shadcn token it reads
-   inverts in the pack's dark block. The test
-   `dashboard-theme-dark-precedence.test.ts` pins the selector list and that
-   every token of the installed drizzle-cube dark block is redeclared here. */
-:root,
-:root.dark,
-:root[data-mode="dark"],
-.light,
-.dark,
-[data-mode="light"],
-[data-mode="dark"] {
-  /* Surface family */
-  --dc-surface: var(--card);
-  --dc-surface-secondary: var(--surface);
-  --dc-surface-tertiary: var(--surface-muted);
-  --dc-surface-hover: color-mix(in srgb, var(--surface-muted) 60%, var(--card));
-
-  /* Text family */
-  --dc-text: var(--foreground);
-  --dc-text-secondary: color-mix(in srgb, var(--foreground) 80%, var(--muted-foreground));
-  --dc-text-muted: var(--muted-foreground);
-  --dc-text-disabled: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
-
-  /* Border family */
-  --dc-border: var(--border);
-  --dc-border-secondary: var(--input);
-  --dc-border-hover: color-mix(in srgb, var(--border) 70%, var(--foreground));
-
-  /* Primary family */
-  --dc-primary: var(--primary);
-  --dc-primary-hover: color-mix(in srgb, var(--primary) 85%, var(--foreground));
-  --dc-primary-content: var(--primary-foreground);
-  --dc-primary-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
-  /* `--dc-primary-rgb` is declared per pack and mode below, not here: the
-     root selectors of this block (0,2,0) would beat the pack rules' class
-     forms (`.cinatra`, `.dark`). */
-
-  /* Accent family */
-  --dc-accent: var(--primary);
-  --dc-accent-hover: color-mix(in srgb, var(--primary) 85%, var(--foreground));
-  --dc-accent-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
-  --dc-accent-border: color-mix(in srgb, var(--primary) 40%, var(--border));
-  --dc-accent-text: var(--primary-foreground);
-
-  /* Status semantics (shadcn already ships these) */
-  --dc-success: var(--success);
-  --dc-success-bg: color-mix(in srgb, var(--success) 15%, var(--card));
-  --dc-success-border: color-mix(in srgb, var(--success) 40%, var(--border));
-  --dc-warning: var(--warning);
-  --dc-warning-bg: color-mix(in srgb, var(--warning) 15%, var(--card));
-  --dc-warning-border: color-mix(in srgb, var(--warning) 40%, var(--border));
-  --dc-error: var(--destructive);
-  --dc-error-bg: color-mix(in srgb, var(--destructive) 15%, var(--card));
-  --dc-error-border: color-mix(in srgb, var(--destructive) 40%, var(--border));
-  --dc-info: var(--info);
-  --dc-info-bg: color-mix(in srgb, var(--info) 15%, var(--card));
-  --dc-info-border: color-mix(in srgb, var(--info) 40%, var(--border));
-  --dc-danger: var(--destructive);
-  --dc-danger-hover: color-mix(in srgb, var(--destructive) 85%, var(--foreground));
-  --dc-danger-bg: color-mix(in srgb, var(--destructive) 15%, var(--card));
-  --dc-danger-border: color-mix(in srgb, var(--destructive) 40%, var(--border));
-
-  /* Field-picker pills (drizzle-cube concept, derived from shadcn) */
-  --dc-dimension-bg: color-mix(in srgb, var(--success) 18%, var(--card));
-  --dc-dimension-text: var(--success);
-  --dc-dimension-border: color-mix(in srgb, var(--success) 45%, var(--border));
-  --dc-time-dimension-bg: color-mix(in srgb, var(--info) 18%, var(--card));
-  --dc-time-dimension-text: var(--info);
-  --dc-time-dimension-border: color-mix(in srgb, var(--info) 45%, var(--border));
-  --dc-measure-bg: color-mix(in srgb, var(--warning) 18%, var(--card));
-  --dc-measure-text: var(--warning);
-  --dc-measure-border: color-mix(in srgb, var(--warning) 45%, var(--border));
-  --dc-filter-bg: color-mix(in srgb, var(--primary) 18%, var(--card));
-  --dc-filter-text: var(--primary);
-  --dc-filter-border: color-mix(in srgb, var(--primary) 45%, var(--border));
-
-  /* Cards + overlays */
-  --dc-card-bg: var(--card);
-  --dc-card-bg-hover: color-mix(in srgb, var(--card) 90%, var(--foreground));
-  --dc-card-border: var(--border);
-  --dc-card-border-hover: color-mix(in srgb, var(--border) 70%, var(--foreground));
-  --dc-overlay: color-mix(in srgb, var(--foreground) 75%, transparent);
-  --dc-overlay-light: color-mix(in srgb, var(--foreground) 50%, transparent);
-
-  /* Muted */
-  --dc-muted: var(--muted-foreground);
-  /* The library paints this token as a pale ground and writes `--dc-muted`
-     on it, so it reads the muted ground, not the muted ink (cinatra#5911). */
-  --dc-muted-bg: var(--muted);
-  --dc-muted-border: var(--border);
-
-  /* AI gradient — features.enableAI is false in v1, but DC may still
-     read these. Kept readable on warm Cinatra background; never branded. */
-  --dc-ai-gradient-start: color-mix(in srgb, var(--primary) 8%, var(--card));
-  --dc-ai-gradient-end: color-mix(in srgb, var(--primary) 8%, var(--card));
-
-  /* Chrome scale: keep DC structure, but make its cards and controls sit
-     closer to the local shadcn/ui radius and shadow language. */
-  --dc-radius-sm: var(--radius-md, 0.375rem);
-  --dc-radius-md: var(--radius-lg, 0.5rem);
-  --dc-radius-lg: var(--radius-xl, 0.75rem);
-  --dc-shadow-sm: var(--shadow-soft);
-  --dc-shadow: var(--shadow-soft);
-  --dc-shadow-md: var(--shadow-strong);
-  --dc-shadow-lg: var(--shadow-strong);
-  --dc-shadow-xl: var(--shadow-strong);
-  --dc-shadow-2xl: var(--shadow-strong);
-}
-
-/* `--dc-primary-rgb` is the one value drizzle-cube needs as an RGB triple
-   (inside `rgba(var(--dc-primary-rgb), <alpha>)`), so it cannot read a
-   token. It is the triple of `--primary`, written once per pack and mode
-   under the SAME selector list as the block in packages/design/src/tokens.css
-   that declares `--primary` for that pack and mode. Equal selector lists
-   give equal specificity and the same relative rule order, so the cascade
-   picks the same pack block for the triple as for `--primary` on every
-   element: the root (pack on
-   `data-theme`, mode on `data-mode`, cinatra#4727/#4728), a mode island
-   inside the root, and the `.cinatra` / `.dark` class forms the retro
-   blocks keep for the review island. It is not declared in the token block
-   above: that block's root selectors (0,2,0) would beat the pack rules'
-   class forms. `dashboard-theme-dark-precedence.test.ts` pins each triple
-   to the pack value and each selector list to the pack block
-   (cinatra#4641). */
-
-/* retro, light: `--primary` #364e81 */
-:root[data-theme="retro"]:not([data-mode="dark"]),
-[data-theme="retro"] [data-mode="light"],
-.cinatra {
-  --dc-primary-rgb: 54, 78, 129;
-}
-
-/* retro, dark: `--primary` oklch(0.929 0.013 255.508) */
-:root[data-theme="retro"][data-mode="dark"],
-[data-theme="retro"] [data-mode="dark"],
-.dark {
-  --dc-primary-rgb: 226, 232, 240;
-}
-
-/* neutral, light: `--primary` #44657f, the action colour */
-:root[data-theme="neutral"]:not([data-mode="dark"]),
-:root:not([data-theme="retro"]):not([data-mode="dark"]),
-:root:not([data-theme="retro"]) [data-mode="light"] {
-  --dc-primary-rgb: 68, 101, 127;
-}
-
-/* neutral, dark: `--primary` #8fb0cc, the action colour */
-:root[data-theme="neutral"][data-mode="dark"],
-:root:not([data-theme="retro"])[data-mode="dark"],
-:root:not([data-theme="retro"]) [data-mode="dark"] {
-  --dc-primary-rgb: 143, 176, 204;
-}
 
 /* Dashboard toolbar
  *
@@ -293,18 +109,26 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
   border-top-color: color-mix(in srgb, var(--line-strong) 20%, transparent) !important;
 }
 
-.dashboard-grid-container [data-portlet-id] {
+/* The portlet frame, header and header buttons of the dashboards' own pages.
+ *
+ * NOTHING IN THIS FILE REACHES A READ-ONLY COMPOSITION (cinatra#3092). A
+ * dashboard drawn as a view is also drawn where this file is not loaded, so all
+ * it needs is in `dashboard-tokens.css`, with the clip of a portlet and the
+ * scrolling error cards both surfaces share. But drizzle-cube's provider puts
+ * `.dashboard-grid-container` around both, and this file stays loaded once a
+ * dashboards page has been open: hence the `:not()`.
+ * `read-only-dashboard-view.test.tsx` pins that no rule here matches in there. */
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) {
   border-radius: var(--radius-xl, 0.75rem) !important;
-  overflow: hidden;
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle {
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
   background: var(--card);
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle button {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -314,7 +138,7 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
   border-radius: var(--radius-md, 0.375rem);
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle button svg {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle button svg {
   width: 1rem;
   height: 1rem;
 }
@@ -339,11 +163,11 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
  * react-grid-layout adds to that OUTER `.react-grid-item` wrapper while a drag
  * is in progress (the drag-handle's own `:active` covers the moment between
  * mousedown and the drag actually starting). */
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle {
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle {
   cursor: grab;
 }
 
-.dashboard-grid-container [data-portlet-id] > .portlet-drag-handle:active,
+.dashboard-grid-container [data-portlet-id]:not([data-cinatra-read-only-composition] *) > .portlet-drag-handle:active,
 .dashboard-grid-container
   .react-grid-item.react-draggable-dragging
   > [data-portlet-id]
@@ -370,16 +194,16 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
  * actual right edge) — so `transform: none` must ride along with the
  * geometry change, or the "grab anywhere along the edge" target is worse
  * than the stock dot, not better. */
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-w,
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-e {
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-w,
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-e {
   top: 0;
   height: 100%;
   margin-top: 0;
   transform: none;
 }
 
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-n,
-.dashboard-grid-container .react-grid-item > .react-resizable-handle.react-resizable-handle-s {
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-n,
+.dashboard-grid-container .react-grid-item:not([data-cinatra-read-only-composition] *) > .react-resizable-handle.react-resizable-handle-s {
   left: 0;
   width: 100%;
   margin-left: 0;
@@ -416,30 +240,6 @@ body:has([data-cinatra-dashboard-shell][data-cinatra-page-anchor="teams"]
 .dashboard-grid-container .react-grid-item.react-grid-placeholder {
   background: color-mix(in srgb, var(--line-strong) 40%, var(--surface-muted));
   border-radius: var(--radius-xl, 0.75rem);
-}
-
-/* Query-error card containment (cinatra#1512).
- *
- * The portlet-level `overflow: hidden` above is the rounded-corner clip and
- * stays. But drizzle-cube's query-error card (AnalyticsPortlet's error
- * branch: a `dc:p-4 dc:border dc:rounded-sm` div with inline `height: 100%`,
- * rendered as the direct child of the `dc:flex-1 dc:min-h-0` chart body)
- * stacks its debug `<details>` expandables BELOW that fixed height, so
- * expanding them pushed content past the portlet boundary into the clip.
- * Give the card LOCAL overflow instead: it scrolls inside the portlet on
- * both axes (the debug `<pre>` blocks keep their own inner scrolling via
- * `dc:overflow-auto dc:max-h-20`; the card-level `auto` is the backstop for
- * long unbroken strings — e.g. a member list in an error message — so
- * nothing is ever clipped, per the #1512 acceptance). The selector is benign
- * if it ever matches a non-error child: overflow only engages when content
- * exceeds the box. Pinned against the installed bundle by
- * portlet-error-card-contract.test.ts. */
-.dashboard-grid-container
-  [data-portlet-id]
-  .dc\:flex-1.dc\:min-h-0
-  > .dc\:p-4.dc\:border.dc\:rounded-sm {
-  max-height: 100%;
-  overflow: auto;
 }
 
 body[data-cinatra-dashboard-modal-open="true"]
@@ -484,30 +284,4 @@ body[data-cinatra-dashboard-modal-open="true"]
     width: min(1400px, calc(100% - 2rem));
     height: min(90vh, calc(100% - 2rem));
   }
-}
-
-/* The rotated x-axis labels of a bar chart clear its legend (cinatra#2773).
- *
- * drizzle-cube's bar chart draws every x-axis tick label rotated -45
- * degrees inside an x-axis band of a fixed `height={60}` and puts the
- * legend directly beneath it, so a label longer than ~16 characters
- * descends out of the band and onto the legend row. The chart takes no
- * margin / legend-position / label-height display option, so the host
- * wrapper (`bar-chart-legend-clearance.tsx`) measures the labels it is
- * about to draw and publishes the overrun as
- * `--cinatra-bar-legend-clearance`; this rule spends it.
- *
- * Why a TRANSPARENT TOP BORDER on the legend wrapper: recharts sizes the
- * plot area from that wrapper's MEASURED height, and the wrapper is
- * positioned `bottom: <margin.bottom>` with `height: auto` — so a top
- * border grows the measured box UPWARD, pushing the axis band and its
- * labels up while the legend's own content stays exactly where it was.
- *
- * No `!important` needed: the cube sets `padding-top` inline on this
- * wrapper (`wrapperStyle`) but no border, so this normal declaration has
- * nothing to beat. The variable defaults to `0px`, so every bar chart
- * outside the wrapper — and every wrapped one whose labels fit — renders
- * with the vendored layout unchanged. */
-[data-cinatra-bar-legend-clearance] .recharts-legend-wrapper {
-  border-top: var(--cinatra-bar-legend-clearance, 0px) solid transparent;
 }
