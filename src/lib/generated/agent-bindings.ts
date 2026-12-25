@@ -29,8 +29,6 @@ export type GeneratedFieldRendererBinding = {
 export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRendererBinding> = [
   { id: "@cinatra-ai/context-selection-agent:context-selector", kind: "context-selector", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/context-selection-agent" },
   { id: "@cinatra-ai/email-recipient-selection-agent:output", kind: "campaign-recipients-review", priority: 80, a2uiTranslator: "recipients-output", declaredBy: "@cinatra-ai/email-recipient-selection-agent" },
-  { id: "@cinatra-ai/list-curator-agent:final-list-review", kind: "final-list-review", priority: 90, declaredBy: "@cinatra-ai/list-curator-agent" },
-  { id: "@cinatra-ai/list-curator-agent:scrape-schema-review", kind: "scrape-schema-review", priority: 90, declaredBy: "@cinatra-ai/list-curator-agent" },
 ];
 
 // Extension ROLE bindings: role name -> the single claimant package

@@ -108,8 +108,6 @@
     { "alias": "@cinatra-ai/linkedin-connector/setup-page", "file": "src/setup-page.tsx" },
     { "alias": "@cinatra-ai/linkedin-oauth-connector", "file": "src/index.ts" },
     { "alias": "@cinatra-ai/linkedin-oauth-connector/setup-page", "file": "src/setup-page.tsx" },
-    { "alias": "@cinatra-ai/list-curator-agent/src/list-curator-final-list-renderer", "file": "src/list-curator-final-list-renderer.tsx" },
-    { "alias": "@cinatra-ai/list-curator-agent/src/list-curator-scrape-schema-renderer", "file": "src/list-curator-scrape-schema-renderer.tsx" },
     { "alias": "@cinatra-ai/mcp-client-connector", "file": "src/index.ts" },
     { "alias": "@cinatra-ai/mcp-client-connector/setup-page", "file": "src/setup-page.tsx" },
     { "alias": "@cinatra-ai/mcp-server-connector", "file": "src/index.ts" },
