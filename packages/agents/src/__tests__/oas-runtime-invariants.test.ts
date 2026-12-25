@@ -25,7 +25,7 @@ import { describe, it, expect, vi } from "vitest";
 
 import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
 import type { ReviewFinding } from "../validate-agent-json";
-import { collectPublishingSteps, compileOasAgentJson } from "../oas-compiler";
+import { compileOasAgentJson } from "../oas-compiler";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
@@ -33,6 +33,7 @@ import {
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+import { FLOW_REL, forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
 // The compile of a flow with an optional step asks the running host whether a
 // connector registered the step's tool as a read. No connector is registered in
@@ -1831,8 +1832,11 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
 //
 // What it reads: every pack of both extension locks and
 // `cinatra.devExtensions` at its pinned commit (git objects, not the working
-// tree), and of each pack `cinatra/oas.json` and, where a step is declared,
-// `package.json`.
+// tree): the `cinatra/oas.json` and `package.json` of every pinned agent.
+//
+// EVERY flow is compiled, one without a publishing step too: the compiler
+// refuses, for example, publish rows left behind on a node that lost its mark.
+// A refusal of either side fails, with the pack's name and the refusal.
 //
 // The loader's side is the loader's own code, not a copy of its rule: python3
 // imports docker/wayflow/agent_loader.py and runs the two passes of a mount
@@ -1841,48 +1845,57 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
 // replaced by empty modules; neither pass uses it. That the real runtime mounts
 // the result is the WayFlow mount guard's proof, not this one's.
 //
-// A pinned pack that is not checked out at its pinned commit fails. The one smaller tree accepted is
-// exactly the declared bootable set (`cinatra.extensions`), on which the
-// required-only job runs this file; there the flows present are compared.
+// Which packs are on disk is the shared reader's judgement
+// (`forEachPinnedAgentFlow`): it refuses a missing pack of the required lock and
+// a folder that lacks its pinned commit, and names each pack pinned only for
+// development whose folder is absent. Here such packs may be absent only all
+// together: that is the tree the required-only job runs this file on. There the
+// flows present are compared.
+//
+// Not read: an agent without a flow (scripts/ci-validate-agents.mjs, in the same
+// workflow, accepts one only with a valid assistant declaration).
 // ---------------------------------------------------------------------------
 describe("publish gates of the pinned flows: compiler and runtime loader agree (cinatra#4853)", () => {
-  type PinnedFlow = { name: string; dir: string; flow: Record<string, unknown>; manifest: () => string };
+  type PinnedFlow = { name: string; dir: string; flow: Record<string, unknown>; manifest: string };
   type GateReading = { gates: string[] } | { error: string };
-  const FLOW_REL = "cinatra/oas.json";
   const GATE_PREFIX = "cinatra_publish_gate__";
 
   function readPinnedFlows(): { flows: PinnedFlow[]; fullTree: boolean } {
+    const flowOf = new Map<string, Record<string, unknown>>();
+    const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: unknown) => {
+      flowOf.set(name, flow as Record<string, unknown>);
+    }) as { notRead: string[] };
+
     const pins = pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>;
-    const present: Array<{ name: string; sha: string; dir: string; rel: string }> = [];
-    const unreadable: string[] = [];
-    for (const { name, sha } of pins) {
-      try {
-        present.push({ name, sha, ...packCheckout(REPO_ROOT, name, sha) });
-      } catch (e) {
-        unreadable.push((e as Error).message);
+    if (notRead.length > 0) {
+      const lock = JSON.parse(readFileSync(join(REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8")) as {
+        packages: Array<{ packageName: string }>;
+      };
+      const required = new Set(lock.packages.map((p) => p.packageName));
+      const onDisk = pins.map((p) => p.name).filter((name) => !required.has(name) && !notRead.includes(name));
+      if (onDisk.length > 0) {
+        throw new Error(
+          `the tree is neither the full pinned set nor the required set alone; not checked out: ${notRead.join(", ")}; ` +
+            `checked out although not required: ${onDisk.join(", ")}; run \`node scripts/ci/sync-dev-extensions.mjs --pinned\``,
+        );
       }
     }
-    if (unreadable.length > 0) {
-      const root = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { cinatra: { extensions: string[] } };
-      const bootable = root.cinatra.extensions.map((e) => (e.lastIndexOf("@") > 0 ? e.slice(0, e.lastIndexOf("@")) : e));
-      const names = present.map((p) => p.name);
-      if (names.sort().join() !== bootable.sort().join()) {
-        throw new Error(`run \`node scripts/ci/sync-dev-extensions.mjs --pinned\`:\n${unreadable.join("\n")}`);
-      }
-    }
+
     const flows: PinnedFlow[] = [];
-    for (const { name, sha, dir, rel } of present) {
+    for (const { name, sha } of pins) {
+      if (notRead.includes(name)) continue;
+      const { dir, rel } = packCheckout(REPO_ROOT, name, sha);
       const entries = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
-      const entry = entries.get(FLOW_REL);
-      if (!entry) continue; // no flow: not an agent, or an assistant declared by its config.json
-      flows.push({
-        name,
-        dir,
-        flow: readPinnedJson(dir, sha, entry, `${rel}/${FLOW_REL}`) as Record<string, unknown>,
-        manifest: () => JSON.stringify(readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`)),
-      });
+      const flow = flowOf.get(name);
+      if (!flow) {
+        // The loader mounts a flow whatever the kind of its pack, so one outside an agent may not go unread.
+        if (entries.has(FLOW_REL)) throw new Error(`${name} ships ${FLOW_REL} but is not of kind "agent"`);
+        continue;
+      }
+      const manifest = JSON.stringify(readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`));
+      flows.push({ name, dir, flow, manifest });
     }
-    return { flows, fullTree: unreadable.length === 0 };
+    return { flows, fullTree: notRead.length === 0 };
   }
 
   const LOADER_PROGRAM = `
@@ -1933,26 +1946,20 @@ json.dump(readings, out)
     const compiler: Record<string, GateReading> = {};
     let publishing = 0;
     for (const { name, dir, flow, manifest } of flows) {
-      const declared = collectPublishingSteps(flow);
-      if (!declared.ok) throw new Error(`${name}: ${declared.error}`);
-      let steps = declared.steps;
-      if (steps.length > 0) {
-        publishing += 1;
-        // The list a run works with is the compiled one.
-        const compiled = await compileOasAgentJson({
-          packageName: name,
-          oasSourcePath: join(dir, FLOW_REL),
-          oasSource: Buffer.from(JSON.stringify(flow)),
-          packageManifest: manifest(),
-          registryPath: join(tmpdir(), "cinatra-4853-no-shared-components.json"),
-        });
-        if (!compiled.ok) throw new Error(`${name}: ${compiled.error}`);
-        steps = compiled.value.publishingSteps;
-      }
+      const compiled = await compileOasAgentJson({
+        packageName: name,
+        oasSourcePath: join(dir, FLOW_REL),
+        oasSource: Buffer.from(JSON.stringify(flow)),
+        packageManifest: manifest,
+        registryPath: join(tmpdir(), "cinatra-4853-no-shared-components.json"),
+      });
+      if (!compiled.ok) throw new Error(`${name}: ${compiled.error}`);
+      const steps = compiled.value.publishingSteps;
+      if (steps.length > 0) publishing += 1;
       compiler[name] = { gates: steps.map((step) => `${GATE_PREFIX}${step}`) };
     }
     expect(gatesOfTheLoader(flows)).toEqual(compiler);
-    // Only the bootable set may hold no publishing step.
+    // Only the required set alone may hold no publishing step.
     if (fullTree) expect(publishing, "no pinned flow declares a publishing step").toBeGreaterThan(0);
   }, 120_000);
 });
