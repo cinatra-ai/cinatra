@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 // next request on it can end in ECONNRESET. The setup must therefore wait first
 // and send its requests afterwards. It must not hide a server that is really gone.
 //
-// red-first-expect: read ECONNRESET
+// red-first-expect: apiRequestContext.post: read ECONNRES
 
 type SetupBody = (fixtures: { request: unknown; baseURL: string }) => Promise<void>;
 const world = vi.hoisted(() => ({
