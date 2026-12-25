@@ -101,6 +101,7 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // either. An unbound slot (boot hasn't run in this bundle — near-impossible)
 // now fails through the existing execution error road before any mint or new
 // decision-path interrupt (cinatra#3944, App163); see the branch below.
+type ReviewAnswerOrder = ReadonlyArray<{ artifactId: string; representationRevisionId: string; waived: boolean }>;
 type ArtifactReviewGateSeam = {
   // cinatra#2929: the one review core, reached the same way the gate store is —
   // through the boot-bound slot, so this file gains no import edge for it.
@@ -117,6 +118,8 @@ type ArtifactReviewGateSeam = {
         /** The set to PIN — validated, deduped, and policy-filtered. */
         targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>;
         reason: string;
+        /** cinatra#6846: what the step's answer states, in its order, when a person's setting waives some of its reviews. */
+        answerOrder?: ReviewAnswerOrder;
       }
     | { review: false; why: string; /** cinatra#6532, cinatra#6436: a person's setting takes it away for every target. */ waived?: boolean }
   >;
@@ -131,7 +134,9 @@ type ArtifactReviewGateSeam = {
     | { ok: true }
     | { ok: false; code: "invalid-targets" | "pin-conflict"; message: string }
   >;
-  emitFamily?: ArtifactReviewGateSeam["emit"];
+  emitFamily?(
+    input: Parameters<ArtifactReviewGateSeam["emit"]>[0] & { answerOrder?: ReviewAnswerOrder },
+  ): ReturnType<ArtifactReviewGateSeam["emit"]>;
   readGate(
     runId: string,
     reviewTaskId: string,
@@ -581,9 +586,8 @@ import { GATE_DRAWING_HINT, readDrawingHint, type GateDrawingHint } from "@cinat
 
 /**
  * A step pause's schema with the step's drawing hint under GATE_DRAWING_HINT
- * (cinatra#5951): the hint, or null when the step has none. The key is always
- * written, so a step pause without it is known to be one written before it
- * existed. Only the host writes the key, and only for a step during the run.
+ * (cinatra#5951): the hint, or null when the step has none. Only the host
+ * writes the key, and only for a step during the run.
  */
 function withStepDrawingHint(
   schema: Record<string, unknown>,
@@ -610,7 +614,7 @@ import {
 // cinatra#5649: the form of a gate as catalogue fields, decided beside the
 // generic schema form's own reading of the gate.
 import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507 and invoker-deps-lazy.ts).
@@ -3027,6 +3031,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         if (coreDecision.review && coreDecision.targets) {
           pinnedTargets = coreDecision.targets;
         }
+        // cinatra#6846: a waived artifact opens no gate; the step's gates record what the answer states, in the step's order.
+        const answerOrder = coreDecision.review ? coreDecision.answerOrder : undefined;
         // Read the complete existing gate inventory BEFORE any mint. Failure is
         // an existing execution error, not proof that no review remains. Reuse
         // this reading for leg election; do not mint and only then discover that
@@ -3106,7 +3112,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           // A later refusal leaves no newly-visible actionable partial family.
           // Older bundles without this binding fail before any singleton mint.
           if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
+          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, answerOrder, ...sendFenceArg });
           if (!emitResult.ok) {
             // An old combined review may commit after the preflight. The atomic
             // attempt inserted nothing; only the same complete original pins
@@ -3128,7 +3134,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           if (legs.length === 1) pinnedTargets = legs[0].targets;
           if (legs.length === 1 && !original) {
             if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, ...sendFenceArg });
+            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, answerOrder, ...sendFenceArg });
           } else emitResult = coreDecision.review
             ? await gateSeam.emit({
                 runId,
@@ -3449,10 +3455,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // disable or shadow. A gate that genuinely declares one of those names as a
     // render input now reaches its renderer, which is the correct behaviour for
     // an extension-owned key the host has no opinion about.
-    const RESERVED_ENRICHED_KEYS = new Set(["output", "stepNumber"]);
     const stripReserved = (o: Record<string, unknown>): Record<string, unknown> =>
       Object.fromEntries(
-        Object.entries(o).filter(([k]) => !RESERVED_ENRICHED_KEYS.has(k)),
+        Object.entries(o).filter(([k]) => !HOST_TRANSPORT_KEYS.includes(k)),
       );
     const gateInputValues = stripReserved(interruptPayload);
     const spreadSafe =
@@ -3488,9 +3493,18 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // it handed over, in the order the values below lay them), never from the
     // run's inputs, and handed on in the schema under GATE_DRAWING_HINT, which
     // only the host writes: a schema source that already holds the key loses it.
-    const stepMessageHint = Object.prototype.hasOwnProperty.call(spreadSafe, "presentation")
-      ? spreadSafe.presentation
-      : gateInputValues.presentation;
+    // cinatra#5971 — AND ONLY FROM ITS DECLARED PLACE: the input the step names
+    // in `drawingHintFrom`. No key of the message is a hint by its name, so a
+    // step whose input is named like the hint is drawn as an ordinary question.
+    const stepDrawingHintFrom = readPausedStepDrawingHintFrom(pauseTemplate?.approvalPolicy?.steps, wayflowStepNumber);
+    const stepMessageHint =
+      stepDrawingHintFrom === null
+        ? undefined
+        : Object.prototype.hasOwnProperty.call(spreadSafe, stepDrawingHintFrom)
+          ? spreadSafe[stepDrawingHintFrom]
+          : Object.prototype.hasOwnProperty.call(gateInputValues, stepDrawingHintFrom)
+            ? gateInputValues[stepDrawingHintFrom]
+            : undefined;
     const stepDrawingHint = readDrawingHint(stepMessageHint);
     const gateSchemaBase = withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT]);
     const enrichedValues: Record<string, unknown> = {
