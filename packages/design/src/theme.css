@@ -130,6 +130,11 @@
      sits on (app-connectors §I), white in both palettes; `--surface-strong`
      goes dark in the dark palette and this one does not. */
   --color-logo-tile: var(--logo-tile);
+  /* text-logo-tile-foreground: the ink of the first letter on the white logo
+     tile (app-extensions §I.2). It does not change with the mode, as the tile
+     does not: the muted ink of the light mode in the default pack, the brand
+     navy in the retro pack. */
+  --color-logo-tile-foreground: var(--logo-tile-foreground);
   /* Mustard INK utility: text-mustard-ink / bg-mustard-ink / border-mustard-ink.
      The drawing names this colour by itself and it has no counterpart among the
      status tokens — `--warning` is the TINT it is read on, never the reading. */

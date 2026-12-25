@@ -97,17 +97,17 @@ export function ExtensionCardIconImage({
 }
 
 /**
- * Resolve + render the marketplace extension card's icon (cinatra#1325), in the
- * explicit order `/connectors` shares:
+ * Resolve + render the marketplace extension card's icon (cinatra#1325), in this
+ * order:
  *
  *   manifest.logo → client icon map → catalog icon_url → vendor logo → first letter
  *
  * The pure `resolveCardIconChain` (client-safe model) owns the ORDER; this
  * client component owns the two NODE tiers, which cannot live in the model:
- *   - the client-icon-map brand mark — resolved HERE from the shared
- *     `connectorBrandIcon` leaf (the SAME map `/connectors` reads), gated to
- *     `kind === "connector"` so a non-connector package that happens to share a
- *     slug basename can never borrow a brand mark (codex round-0);
+ *   - the client-icon-map brand mark — resolved HERE from the
+ *     `connectorBrandIcon` leaf, gated to `kind === "connector"` so a
+ *     non-connector package that happens to share a slug basename can never
+ *     borrow a brand mark (codex round-0);
  *   - the first letter of the extension's name (cinatra#4517, design
  *     `specs/app-extensions.html` §I.2), for every kind. It takes the place of the
  *     model's `kind-emblem`; a name without a letter keeps the `kindEmblem` of the
@@ -115,8 +115,7 @@ export function ExtensionCardIconImage({
  *
  * A connector with a mapped brand mark drops the catalog/vendor `<img>` tiers
  * (the brand node always renders and sits above them in the order), so the card
- * resolves the identical connector identity `/connectors` does — never the
- * letter.
+ * then draws that mark and never the letter.
  */
 export function MarketplaceCardIcon({
   card,

@@ -15,12 +15,12 @@ import { TailscaleLogo } from "@/components/tailscale-logo";
 // ---------------------------------------------------------------------------
 // Host connector brand-icon map — the SINGLE source of truth (cinatra#1325).
 //
-// Extracted out of `connectors-client.tsx` into this leaf, React-only module so
-// BOTH the `/connectors` grid AND the marketplace extension card resolve a
-// connector's brand mark from the SAME map — the root cause of #1325 was the
-// two surfaces reading DIFFERENT sources. The marketplace card and the setup model step consume
-// `connectorBrandIcon` (brand mark, else null). `/connectors` draws the declared
-// logo or the first letter of the name and reads no table (cinatra#4517). No React state / hooks here, so it is a plain shared leaf.
+// Extracted out of `connectors-client.tsx` into this leaf, React-only module
+// (cinatra#1325). Its one reader today is the marketplace extension card, which
+// takes `connectorBrandIcon` (brand mark, else null). `/connectors` and the
+// setup model step draw the logo a connector declares, else the first letter of
+// its name, and read no table (cinatra#4517). No React state / hooks here, so it
+// is a plain shared leaf.
 //
 // Keyed by the connector slug = the scoped npm name minus its scope
 // (`@cinatra-ai/youtube-connector` → `youtube-connector`), matching the

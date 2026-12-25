@@ -9,10 +9,12 @@ import { ExtensionNameLetter } from "./extension-name-letter";
  * ONE element drawn by every surface that shows a declared logo: the
  * /connectors card and the AI provider step of setup. The tile is white in
  * every palette (`bg-logo-tile`), so a logo declared in a fixed black stays
- * visible in dark mode, and it carries the navy ink (`text-brand-navy`) so a
- * `currentColor` mark stays legible on the white. The declared mark is drawn
- * contained at the 20px glyph size and is decoration beside the connector's
- * name (`alt=""`, `aria-hidden`).
+ * visible in dark mode. The declared mark is a picture: it is drawn as the
+ * connector gives it (the tile's text colour does not reach into an `<img>`),
+ * contained at the 20px glyph size, and is decoration beside the connector's
+ * name (`alt=""`, `aria-hidden`). The letter of a tile without a logo has its
+ * own ink (`text-logo-tile-foreground`); the tile's navy ink (`text-brand-navy`)
+ * is that of a mark a caller passes as `children`.
  *
  * The component takes the logo and nothing that names a connector. A caller
  * that has no declared logo may pass its own fallback mark as `children`.

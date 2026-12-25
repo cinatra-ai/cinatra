@@ -89,6 +89,9 @@ describe("the default pack: shadcn neutral, one action colour, no brand colour",
       // The ink on the white logo tile and the tile itself do not change with the mode.
       expect(b["--brand-navy"]).toBe("oklch(0.145 0 0)");
       expect(b["--logo-tile"]).toBe("oklch(1 0 0)");
+      // cinatra#4517: the letter on that tile is the muted ink of the light mode.
+      expect(b["--logo-tile-foreground"]).toBe(BLOCKS.light["--muted-foreground"]);
+      expect(b["--logo-tile-foreground"]).toBe("oklch(0.556 0 0)");
     }
   });
 });

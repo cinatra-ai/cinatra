@@ -136,7 +136,7 @@ describe("cinatra#4517 — the shared tile keeps what each place drew", () => {
       [step, "text-sm"],
     ] as const) {
       expect(tile.textContent).toBe("P");
-      expect(tile.firstElementChild?.className).toBe(`font-sans ${size} leading-none font-semibold`);
+      expect(tile.firstElementChild?.className).toBe(`font-sans ${size} text-logo-tile-foreground leading-none font-semibold`);
       // app-extensions §I.2: the avatar type on every tile; the retro theme restyles this slot.
       expect(tile.firstElementChild?.getAttribute("data-slot")).toBe("extension-card-letter");
     }

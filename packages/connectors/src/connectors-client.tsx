@@ -508,8 +508,7 @@ export function ConnectorsClient({
                 ) : (
                   // Spec §I: each connector's real brand logo sits "on a white
                   // tile". `bg-logo-tile` stays white in both palettes, so a logo
-                  // declared in a fixed black stays visible in dark mode, and the
-                  // navy ink keeps a `currentColor` mark legible on that white.
+                  // declared in a fixed black stays visible in dark mode.
                   <ConnectorLogoTile as="div" logo={connector.logo} name={connector.name}>
                     {/* Only for a name without a letter: the tile draws the letter itself. */}
                     {firstLetterOf(connector.name) ? null : <PlugConnectorKind className="h-5 w-5" aria-hidden="true" />}
