@@ -65,6 +65,7 @@ import { deriveRunHitlContext, type HitlContext } from "./hitl-context";
 // their cards is the wave that draws them.
 import { launchAgentRun } from "./lifecycle-coordinator";
 import { agentStartRefusalSentence } from "./auth-policy";
+import type { AgentStartPermit } from "./agent-start-access";
 
 // ---------------------------------------------------------------------------
 // Nango-to-external-A2A credential adapter.
@@ -211,11 +212,14 @@ export async function sendAgentBuilderMessage(input: {
   // -------------------------------------------------------------------------
   const template = await readAgentTemplateByPackageName(packageName);
   // The access setting of the agent, before anything is sent (cinatra#7093): the
-  // external branch opens the remote task before it creates the local run.
+  // external branch opens the remote task before it creates the local run. It is
+  // the one decision of this start: the launch takes the permit and does not ask
+  // again, so a task that was opened always has its run here.
+  let startPermit: AgentStartPermit | undefined;
   if (template) {
     try {
       const { assertAgentStartAllowed } = await import("./agent-start-access");
-      await assertAgentStartAllowed({ templateId: template.id, template, orgId, userId: session.user.id });
+      startPermit = await assertAgentStartAllowed({ templateId: template.id, template, orgId, userId: session.user.id });
     } catch (err) {
       const refusal = agentStartRefusalSentence(err);
       if (refusal) return { ok: false, error: refusal };
@@ -246,6 +250,21 @@ export async function sendAgentBuilderMessage(input: {
         error:
           err instanceof Error ? err.message : "nango credentials fetch failed",
       };
+    }
+
+    // The two other questions the run's creation asks, answered before anything
+    // is sent: the standing of the person, and the install scope of the agent.
+    const authority = await verifySessionAuthority(session.user.id, orgId);
+    if (!authority) {
+      return { ok: false, error: "no run-creation authority for this organization" };
+    }
+    try {
+      const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
+      await assertAgentRunScopeAuthorized({ stage: "create", templateId: template.id, orgId, runBy: session.user.id });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal };
+      throw err;
     }
 
     // Use streamTask only — avoids double-task creation.
@@ -288,10 +307,10 @@ export async function sendAgentBuilderMessage(input: {
     // subscribe by runId. The SSE proxy publishes on runId, not taskId.
     const runId = randomUUID();
     try {
-      const authority = await verifySessionAuthority(session.user.id, orgId);
       await launchAgentRun({
         producer: "external_agent_message",
         frame: null,
+        startPermit,
         authority,
         dispatch: {
           kind: "caller_dispatches",
@@ -448,6 +467,7 @@ export async function sendAgentBuilderMessage(input: {
           const launched = await launchAgentRun({
             producer: "agent_builder_in_process",
             frame: null,
+            startPermit,
             authority,
             dispatch: {
               kind: "caller_dispatches",

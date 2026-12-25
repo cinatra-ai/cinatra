@@ -207,7 +207,16 @@ export async function dispatchRunStartForPrincipal(
   if (!run.parentRunId && !run.startedByRunId) {
     try {
       const { assertAgentStartAllowed } = await import("./agent-start-access");
-      await assertAgentStartAllowed({ templateId: template.id, template, orgId: run.orgId, userId });
+      await assertAgentStartAllowed({
+        templateId: template.id,
+        template,
+        orgId: run.orgId,
+        userId,
+        // A conversation outside the app never carries the administrator's role.
+        ...(principal.via === "widget-credential"
+          ? { caller: { actorType: "human", source: "route", userId, platformRole: "member" } }
+          : {}),
+      });
     } catch (err) {
       const refusal = agentStartRefusalSentence(err);
       if (refusal) return { ok: false, error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };

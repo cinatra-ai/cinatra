@@ -63,6 +63,7 @@ import {
   type CreateAgentRunInput,
 } from "./store";
 import type { GuardedRunCompanionWrite } from "./org-write-run-seam";
+import type { AgentStartPermit } from "./agent-start-access";
 import { maybeHoldRunForRecommendation } from "./recommendation-hold";
 import type { AgentRunStatus, PauseEndMark } from "./run-status";
 
@@ -621,6 +622,14 @@ export type LaunchInput = {
   producer: string;
   /** The VERIFIED actor envelope, or null for a headless producer. */
   frame: unknown;
+  /**
+   * The caller's own envelope for the access decision, when the road launches
+   * without it as `frame` (a frame also decides presence): what limits the
+   * caller limits the start.
+   */
+  caller?: unknown;
+  /** The answer this start already got, from a road that acts outside before it launches. */
+  startPermit?: AgentStartPermit;
   create: LaunchCreation;
   dispatch: LaunchDispatch;
   /** An interactive producer's own presence claim, derived from a live session. */
@@ -738,14 +747,15 @@ async function runTheLaunch(
   const asked = RUN_PRODUCERS.find((p) => p.key === input.producer)?.startAccess ?? "asked";
   const childOfRunningAgent = create.kind === "full" && (create.input.parentOboCeiling?.length ?? 0) > 0;
   if (asked === "asked" && !childOfRunningAgent) {
-    const { assertAgentStartAllowed } = await import("./agent-start-access");
-    await assertAgentStartAllowed({
-      templateId: create.input.templateId,
-      orgId,
-      userId: runBy,
-      scopeActor: create.input.scopeActor ?? null,
-      frame: input.frame,
-    });
+    const { assertAgentStartAllowed, spendAgentStartPermit } = await import("./agent-start-access");
+    const start = { templateId: create.input.templateId, orgId, userId: runBy ?? null };
+    if (!spendAgentStartPermit(input.startPermit, start)) {
+      await assertAgentStartAllowed({
+        ...start,
+        scopeActor: create.input.scopeActor ?? null,
+        caller: input.caller ?? input.frame,
+      });
+    }
   }
 
   const run =

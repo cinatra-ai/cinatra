@@ -122,6 +122,11 @@ vi.mock("@/lib/nango-system", () => ({
 }));
 
 
+// The install scope of the agent is asked before a message leaves; its rule has its own tests.
+vi.mock("../agent-run-serde", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertAgentRunScopeAuthorized: async () => undefined,
+}));
 vi.mock("../store", async () => ({
   readAgentTemplateByPackageName: async () => storeState.template,
   findSavedConnectionForAgentUrl: () => storeState.savedConn,

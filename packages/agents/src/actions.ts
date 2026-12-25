@@ -37,7 +37,7 @@ import type { ResourceForAccessCheck } from "@/lib/authz/enforce-resource-access
 // alongside so the reject-path probe carries a CONCRETE policy — a null policy
 // makes `enforceRunAccess` skip the policy gate entirely, and the kernel's
 // `member` role grants run.resume/run.approveHitl to every same-org member.
-import { enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
+import { agentStartRefusalSentence, enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
 // Install-target authorization gates — SHARED with the extension marketplace
 // install action (packages/extensions/src/actions.ts). Moved verbatim to
 // ./install-target-authz so the two paths enforce one rule grid.
@@ -1167,6 +1167,10 @@ export async function runFromRegistry(
     },
     authority,
     dispatch: { kind: "enqueue", options: { jobId: runId } },
+  }).catch((err: unknown) => {
+    // The person reads the refusal's own sentence, not the diagnostic.
+    const refusal = agentStartRefusalSentence(err);
+    throw refusal ? new Error(refusal, { cause: err }) : err;
   });
 
   redirect("/agents");
@@ -1479,6 +1483,7 @@ export async function createAgentRunForLaunchFrame(input: {
   const answer = await launchAgentRun({
     producer: "chat_or_widget_dispatch",
     frame: later ? null : input.frame,
+    caller: input.frame,
     ...(later
       ? {
           authority: await resolveRunCreationAuthority(input.create.orgId, {

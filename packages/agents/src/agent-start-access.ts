@@ -14,6 +14,10 @@ import "server-only";
 //   - the `agent_run` tool asks early, for its own order of answers
 //     (`decideAgentStart`), and the launch asks again.
 //
+// ONE START, ONE DECISION. A road that does something outside before it launches
+// (a message to another system) asks first and hands the permit it got to the
+// launch, which then does not ask again: what was sent keeps its record here.
+//
 // It stands BESIDE the install-scope gate (`assertAgentRunScopeAuthorized`), not
 // in its place: a start needs both.
 //
@@ -28,7 +32,13 @@ import "server-only";
 import { AuthzError, logAuditEvent, POLICY_VERSION, type ActorContext } from "@/lib/authz";
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { AgentTemplateScopeError, enforceRunAccess, policyAllows, type AgentAuthPolicy } from "./auth-policy";
+import {
+  AgentTemplateScopeError,
+  enforceRunAccess,
+  OPERATION_PERMISSION,
+  policyAllows,
+  type AgentAuthPolicy,
+} from "./auth-policy";
 import { readAgentTemplateById, type AgentTemplateRecord } from "./store";
 
 type StartTemplate = Pick<
@@ -86,6 +96,11 @@ async function reachThroughProject(templateId: string, grants: Grants): Promise<
   }
 }
 
+/** Does the credential itself carry this permission? One without scopes is not limited by them. */
+function credentialCarries(caller: { tokenScopes?: string[] }, permission: string): boolean {
+  return caller.tokenScopes === undefined || caller.tokenScopes.includes(permission);
+}
+
 /**
  * Decide a start for one caller. `roles` is the standing of the caller's OWN
  * user, read from the store (`resolveStartProbeRoleHints`), never a cookie.
@@ -120,7 +135,8 @@ export async function decideAgentStart(input: {
     return { allowed: true, viaProject: null };
   } catch (err) {
     if (!(err instanceof AuthzError)) throw err;
-    if (actor.platformRole !== "platform_admin") {
+    // A project answers who a person is, never what a credential may do.
+    if (credentialCarries(actor, OPERATION_PERMISSION.execute) && actor.platformRole !== "platform_admin") {
       // The grants the envelope carries; else the person's own from the store,
       // but never for a caller whose token or whose run bounds what it may do.
       const carried = (actor as { projectGrants?: Grants }).projectGrants ?? [];
@@ -142,24 +158,50 @@ export type AgentStartRequest = {
   userId?: string | null;
   /** The verified actor of the start, when the road carries one. */
   scopeActor?: ActorContext | null;
-  /** The verified envelope of a tool call, when the road carries one. */
-  frame?: unknown;
+  /** The verified envelope the start came with, when the road carries one. */
+  caller?: unknown;
 };
+
+/** The answer to ONE start that may go on. Only this module issues it, and it is spent once. */
+export type AgentStartPermit = {
+  readonly templateId: string;
+  readonly orgId: string;
+  readonly userId: string | null;
+};
+const unspent = new WeakSet<AgentStartPermit>();
+
+/** Is this the unspent answer to exactly this start? Asking spends it. */
+export function spendAgentStartPermit(permit: AgentStartPermit | null | undefined, start: AgentStartPermit): boolean {
+  return (
+    permit != null &&
+    unspent.delete(permit) &&
+    permit.templateId === start.templateId &&
+    permit.orgId === start.orgId &&
+    permit.userId === start.userId
+  );
+}
 
 /**
  * Refuse a start that the agent's stored access setting does not allow. Every
  * party the start names has to pass, as in the install-scope gate. Throws the
  * refusal every start road already translates for its reader
- * (`agentStartRefusalSentence`).
+ * (`agentStartRefusalSentence`); else answers with the permit of this start.
  */
-export async function assertAgentStartAllowed(request: AgentStartRequest): Promise<void> {
+export async function assertAgentStartAllowed(request: AgentStartRequest): Promise<AgentStartPermit> {
+  await askTheSetting(request);
+  const permit = { templateId: request.templateId, orgId: request.orgId, userId: request.userId ?? null };
+  unspent.add(permit);
+  return permit;
+}
+
+async function askTheSetting(request: AgentStartRequest): Promise<void> {
   const template = request.template ?? (await readAgentTemplateById(request.templateId));
   // No agent: the creation's own gate answers. No stored setting: see the header.
   if (!template?.agentAuthPolicy) return;
   const policy = template.agentAuthPolicy;
   const { orgId, scopeActor } = request;
-  const envelope = request.frame as PrimitiveActorContext | null | undefined;
-  const frame = typeof envelope?.actorType === "string" ? envelope : null;
+  const envelope = request.caller as PrimitiveActorContext | null | undefined;
+  const caller = typeof envelope?.actorType === "string" ? envelope : null;
 
   const { resolveStartProbeRoleHints } = await import("./frame-role-hints");
   const ask = async (actor: PrimitiveActorContext): Promise<boolean> =>
@@ -169,17 +211,38 @@ export async function assertAgentStartAllowed(request: AgentStartRequest): Promi
   if (request.userId) people.add(request.userId);
   if (scopeActor?.principalType === "HumanUser") people.add(scopeActor.principalId);
   for (const userId of people) {
-    const admin =
-      (frame?.userId === userId && frame.platformRole === "platform_admin") || (await isPlatformAdminUser(userId));
-    const platformRole = admin ? "platform_admin" : "member";
-    if (!(await ask({ actorType: "human", source: "ui", userId, platformRole }))) await refuse(request, userId, "human");
+    // The person is read live; the limits are those of the credential the start
+    // came with. A role it states is the most it may use, and a credential with
+    // limits reaches only the projects it carries.
+    const own = scopeActor?.principalType === "HumanUser" && scopeActor.principalId === userId ? scopeActor : null;
+    const sent = caller?.userId === userId ? caller : null;
+    const platformRole =
+      sent?.platformRole ?? own?.platformRole ?? ((await isPlatformAdminUser(userId)) ? "platform_admin" : "member");
+    const tokenScopes = sent?.tokenScopes ?? own?.tokenScopes;
+    const oboCeiling = sent?.oboCeiling ?? own?.oboCeiling;
+    const projectGrants =
+      tokenScopes || oboCeiling
+        ? ((sent as { projectGrants?: Grants } | null)?.projectGrants ?? own?.projectGrants)
+        : undefined;
+    const person = {
+      actorType: "human",
+      source: "ui",
+      userId,
+      platformRole,
+      ...(tokenScopes ? { tokenScopes } : {}),
+      ...(oboCeiling ? { oboCeiling } : {}),
+      ...(projectGrants ? { projectGrants } : {}),
+    } as PrimitiveActorContext;
+    if (!(await ask(person))) await refuse(request, userId, "human");
   }
 
   if (scopeActor && scopeActor.principalType !== "HumanUser") {
     // Another system has no memberships to read: its organization, teams and
-    // projects are the ones stated by the transport that authenticated it.
+    // projects are the ones stated by the transport that authenticated it. Its
+    // credential has to carry the right to run agents.
     const allowed =
       scopeActor.organizationId === orgId &&
+      credentialCarries(scopeActor, "agent.execute") &&
       (settingNames(policy, scopeActor) ||
         (await reachThroughProject(template.id, scopeActor.projectGrants ?? [])) !== null);
     if (!allowed) await refuse(request, scopeActor.principalId, "system");
@@ -197,7 +260,7 @@ export async function assertAgentStartAllowed(request: AgentStartRequest): Promi
     authSource: "worker",
     policyVersion: POLICY_VERSION,
   };
-  if (!(frame ? await ask(frame) : settingNames(policy, nobody))) {
+  if (!(caller ? await ask(caller) : settingNames(policy, nobody))) {
     await refuse(request, nobody.principalId, "system");
   }
 }

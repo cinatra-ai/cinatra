@@ -29,7 +29,7 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, jobs, events, finishes, sent, reach } = vi.hoisted(() => {
+const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile } = vi.hoisted(() => {
   // The canonical store opens its own connection; the driver under it is a double.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   return {
@@ -39,6 +39,8 @@ const { tables, signedIn, jobs, events, finishes, sent, reach } = vi.hoisted(() 
     finishes: { now: false },
     sent: [] as string[],
     reach: { projects: [] as string[] },
+    // What happens while a message is on its way.
+    meanwhile: { run: () => undefined as void },
     events: [] as { runId: string; event: Record<string, unknown> }[],
   };
 });
@@ -156,13 +158,17 @@ vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
   createExternalA2AClient: async () => ({
     streamTask: async function* (text: string) {
       sent.push(text);
+      meanwhile.run();
       yield { kind: "status-update", id: "task-elsewhere", status: { state: "completed" } };
     },
   }),
-  createInProcessA2AClient: async () => ({
+  // The executor here creates the run through the contract it is given, as the real one does.
+  createInProcessA2AClient: async (config: { createRunWithAuthority: (input: unknown) => Promise<unknown>; enqueueJob: (name: string, data: unknown) => Promise<void> }) => ({
     sendMessage: async () => {
-      sent.push("in process");
-      tables.agent_runs!.push({ id: "run-here", a2aTaskId: "task-here", templateId: AGENT_ID, orgId: ORG, status: "queued", inputParams: "{}", createdAt: new Date(0) });
+      meanwhile.run();
+      await config.createRunWithAuthority({ id: "run-here", templateId: AGENT_ID, orgId: PEOPLE[signedIn.id]!.org, runBy: signedIn.id, inputParams: {} });
+      tables.agent_runs!.find((one) => one.id === "run-here")!.a2aTaskId = "task-here";
+      await config.enqueueJob("run", { runId: "run-here" });
       return { id: "task-here" };
     },
   }),
@@ -217,6 +223,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
 import { AGENT_TEMPLATE_SCOPE_START_REFUSAL } from "../../../packages/agents/src/auth-policy";
+import { assertAgentStartAllowed } from "../../../packages/agents/src/agent-start-access";
 import { sendAgentBuilderMessage } from "../../../packages/agents/src/a2a-actions";
 import { runFromRegistry } from "../../../packages/agents/src/actions";
 import { launchAgentRun, RUN_PRODUCERS } from "../../../packages/agents/src/lifecycle-coordinator";
@@ -239,36 +246,44 @@ const context = (id: string) => ({
 });
 
 /** What a road answers: null for a start, else the sentence the person reads. */
-type Road = { start: (person: string) => Promise<string | null>; refusal?: string };
+type Road = { start: (person: string) => Promise<string | null>; refusal?: string; leaves?: Left };
+/** What one start left behind: the runs it made, the jobs it queued, the messages it sent. */
+type Left = { runs: number; jobs: number; sent: number };
+const NOTHING: Left = { runs: 0, jobs: 0, sent: 0 };
+const QUEUED: Left = { runs: 1, jobs: 1, sent: 0 };
 const sentence = (answer: unknown): string | null => {
   const { ok, error } = answer as { ok?: boolean; error?: string };
   return ok === false || (ok === undefined && error) ? String(error) : null;
 };
 const ROADS: Record<string, Road> = {
   "the Run button on a run that exists": {
+    // The run was there before: this start queues it.
+    leaves: { runs: 0, jobs: 1, sent: 0 },
     start: async (person) => {
       runs().push({ id: "run-waiting", templateId: AGENT_ID, orgId: ORG, runBy: person, status: "pending_input", inputParams: "{}", authPolicy: null, createdAt: new Date(0) });
       const answer = sentence(await triggerAgentRun({ runId: "run-waiting", templateSlug: AGENT_ID }));
       // The run a person already has stays as it was when the start is refused.
-      if (answer) expect(runs().splice(0)).toMatchObject([{ id: "run-waiting", status: "pending_input" }]);
+      expect(runs()).toMatchObject([{ id: "run-waiting", status: answer ? "pending_input" : "queued" }]);
+      runs().length = 0;
       return answer;
     },
   },
   "the page of a new run": { start: async () => sentence(await createAndTriggerRun({ templateSlug: AGENT_ID })) },
-  "a run that waits for the Run button": { start: async () => sentence(await createPendingRunForZeroInputTemplate({ templateSlug: AGENT_ID })) },
+  "a run that waits for the Run button": { leaves: { runs: 1, jobs: 0, sent: 0 }, start: async () => sentence(await createPendingRunForZeroInputTemplate({ templateSlug: AGENT_ID })) },
   "the preview of an agent in development": { start: async () => sentence(await startDevChildPreviewRun(AGENT_ID)) },
   "the registry": {
     start: async () => {
       try {
         await runFromRegistry("entry", {});
       } catch (err) {
-        if ((err as Error).message === "moved to /agents") return null;
-        return (err as { code?: string }).code === "AGENT_TEMPLATE_SCOPE_DENIED" ? REFUSED : String(err);
+        const { message } = err as Error;
+        return message === "moved to /agents" ? null : message;
       }
-      return null;
+      return "the page did not move on";
     },
   },
   "a message to an agent on another system": {
+    leaves: { runs: 1, jobs: 0, sent: 1 },
     start: async () => {
       Object.assign(agent(), { sourceType: "external", agentUrl: "https://agent.invalid" });
       return sentence(await sendAgentBuilderMessage({ packageName: PACKAGE, inputParams: {} }));
@@ -293,18 +308,18 @@ const ROADS: Record<string, Road> = {
   },
 };
 
-/** One start, from a clean table: the answer, and whether anything was left behind. */
-async function start(road: string, person: string): Promise<{ answer: string | null; left: boolean }> {
+/** One start, from a clean table: the answer, and what THIS start left behind. */
+async function start(road: string, person: string): Promise<{ answer: string | null; left: Left }> {
   signedIn.id = person;
   runs().length = 0;
   jobs.length = 0;
   sent.length = 0;
   const answer = await ROADS[road]!.start(person);
-  return { answer, left: runs().length + jobs.length + sent.length > 0 };
+  return { answer, left: { runs: runs().length, jobs: jobs.length, sent: sent.length } };
 }
 
 /** The launch itself, for one way of starting an agent. */
-async function launch(producer: string, person: string | null, more: Record<string, unknown> = {}): Promise<string> {
+async function launch(producer: string, person: string | null, more: Record<string, unknown> = {}, asked: Record<string, unknown> = {}): Promise<string> {
   runs().length = 0;
   signedIn.id = person ?? "owner";
   try {
@@ -312,6 +327,7 @@ async function launch(producer: string, person: string | null, more: Record<stri
       producer, frame: null, authority: await resolveRunCreationAuthority(ORG, { userId: "owner" }),
       dispatch: { kind: "caller_dispatches", why: "the test looks at the creation" },
       create: { kind: "full", input: { id: "run-launched", templateId: AGENT_ID, orgId: ORG, inputParams: {}, ...(person ? { runBy: person } : {}), ...more } },
+      ...asked,
     } as never);
   } catch (err) {
     expect(runs()).toEqual([]);
@@ -324,6 +340,7 @@ async function launch(producer: string, person: string | null, more: Record<stri
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   finishes.now = false;
+  meanwhile.run = () => undefined;
   reach.projects = [];
   tables.agent_templates = [{
     id: AGENT_ID, name: "Agent", packageName: PACKAGE, packageVersion: "1.0.0", type: "leaf", status: "published", orgId: ORG,
@@ -338,15 +355,15 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
   // red-first-pin: the agent_run tool
   it.each(Object.keys(ROADS))("%s", async (road) => {
     // An agent with no access set starts as before.
-    expect(await start(road, "organization member")).toEqual({ answer: null, left: true });
+    expect(await start(road, "organization member")).toEqual({ answer: null, left: ROADS[road]!.leaves ?? QUEUED });
 
     const answer = ROADS[road]!.refusal ?? REFUSED;
     agent().agentAuthPolicy = policy([`team:${TEAM}`]);
-    expect(await start(road, "organization member")).toEqual({ answer, left: false });
+    expect(await start(road, "organization member")).toEqual({ answer, left: NOTHING });
     // An administrator of the organization is not in the team either.
-    expect(await start(road, "organization admin")).toEqual({ answer, left: false });
+    expect(await start(road, "organization admin")).toEqual({ answer, left: NOTHING });
     for (const person of ["teammate", "owner"]) {
-      expect({ person, ...(await start(road, person)) }).toEqual({ person, answer: null, left: true });
+      expect({ person, ...(await start(road, person)) }).toEqual({ person, answer: null, left: ROADS[road]!.leaves ?? QUEUED });
     }
   });
 
@@ -359,6 +376,35 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
     // A run that another run started belongs to the start of that run.
     runs()[0]!.parentRunId = "run-parent";
     expect(await triggerAgentRun({ runId, templateSlug: AGENT_ID })).toMatchObject({ ok: true });
+  });
+});
+
+describe("a message to an agent is one start, decided before it is sent", () => {
+  it.each(["a message to an agent on another system", "a message to an agent here"])("%s", async (road) => {
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    // The access changes while the message is on its way: the start keeps the answer it got, and its run.
+    meanwhile.run = () => void (agent().agentAuthPolicy = policy(["owner"]));
+    expect(await start(road, "teammate")).toEqual({ answer: null, left: ROADS[road]!.leaves ?? QUEUED });
+    // The next one is asked anew.
+    expect(await start(road, "teammate")).toEqual({ answer: REFUSED, left: NOTHING });
+  });
+
+  it("an agent installed for a team is asked for that before a message leaves", async () => {
+    Object.assign(agent(), { ownerLevel: "team", ownerId: TEAM });
+    const road = "a message to an agent on another system";
+    expect(await start(road, "organization member")).toEqual({ answer: REFUSED, left: NOTHING });
+    expect(await start(road, "teammate")).toMatchObject({ answer: null });
+  });
+
+  it("the answer to a start counts once, and for that start only", async () => {
+    agent().agentAuthPolicy = policy(["workspace"]);
+    const permit = () => assertAgentStartAllowed({ templateId: AGENT_ID, orgId: ORG, userId: "teammate" });
+    const [first, second] = [await permit(), await permit()];
+    agent().agentAuthPolicy = policy(["owner"]);
+    expect(await launch("external_agent_message", "teammate", {}, { startPermit: first })).toBe("started");
+    expect(await launch("external_agent_message", "teammate", {}, { startPermit: first })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("external_agent_message", "organization member", {}, { startPermit: second })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("external_agent_message", "teammate", {}, { startPermit: { ...first } })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
   });
 });
 
@@ -401,5 +447,46 @@ describe("the launch every run is created by", () => {
     expect(await launch("external_a2a_invocation", null, system(OTHER_ORG))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
     agent().agentAuthPolicy = policy([`team:${TEAM}`]);
     expect(await launch("external_a2a_invocation", null, system(ORG))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+  });
+
+  it("a start keeps to what its credential may do", async () => {
+    reach.projects = [PROJECT];
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    const by = (person: string, tokenScopes: string[]) => ({ scopeActor: { ...context(person), projectGrants: projectsOf(person), tokenScopes } });
+    for (const person of ["teammate", "owner", "project member"]) {
+      expect(await launch("external_a2a_invocation", person, by(person, ["run.read"]))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+      expect(await launch("external_a2a_invocation", person, by(person, ["run.read", "run.resume"]))).toBe("started");
+    }
+    // The envelope a road hands on beside its launch counts the same.
+    const caller = { ...human("project member"), projectGrants: projectsOf("project member"), tokenScopes: ["run.read"] };
+    expect(await launch("chat_or_widget_dispatch", "project member", {}, { caller })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("chat_or_widget_dispatch", "project member", {}, { caller: { ...caller, tokenScopes: ["run.resume"] } })).toBe("started");
+
+    agent().agentAuthPolicy = policy(["workspace"]);
+    const system = (tokenScopes: string[]) => ({ scopeActor: { principalType: "ServiceAccount", principalId: "system", organizationId: ORG, authSource: "a2a", policyVersion: "v2", tokenScopes } });
+    expect(await launch("external_a2a_invocation", null, system(["run.read"]))).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+    expect(await launch("external_a2a_invocation", null, system(["agent.execute"]))).toBe("started");
+  });
+
+  it("an administrator who starts under a member's role is asked as a member", async () => {
+    agent().agentAuthPolicy = policy(["owner"]);
+    const caller = human("platform administrator");
+    expect(await launch("widget_content_edit", "platform administrator")).toBe("started");
+    expect(await launch("widget_content_edit", "platform administrator", {}, { caller })).toBe("AGENT_TEMPLATE_SCOPE_DENIED");
+  });
+
+  it("the agent_run tool: a project does not add to what the credential may do", async () => {
+    signedIn.id = "project member";
+    runs().length = 0;
+    reach.projects = [PROJECT];
+    agent().agentAuthPolicy = policy(["owner"]);
+    const call = (tokenScopes: string[]) => createAgentBuilderPrimitiveHandlers()["agent_run"]!({
+      input: { templateId: AGENT_ID, inputParams: "{}" }, mode: "agentic",
+      actor: { ...human("project member"), projectGrants: projectsOf("project member"), tokenScopes },
+    } as never);
+    expect(await call(["run.read"])).toMatchObject({ error: expect.stringContaining("Run access denied") });
+    expect(runs()).toEqual([]);
+    expect(await call(["run.resume"])).toMatchObject({ status: "queued" });
+    expect(runs()).toHaveLength(1);
   });
 });
