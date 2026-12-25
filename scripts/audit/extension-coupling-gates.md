@@ -1127,7 +1127,11 @@ Both floors only shrink, with the mechanics of the sibling gates:
 - the base guards (`APPLICATION_BORDER_BASE`, `CONNECTOR_ARTIFACT_ROAD_BASE`)
   fail closed on a flag-like or unresolvable reference and refuse a committed
   floor that grew against the base (no constraint when the base holds no
-  floor);
+  floor); when the base moved after the change branched off and the change does
+  not touch the floor file, the floor is compared with the merge base, so the
+  base's own shrink is not reported as this change's growth ("A base that
+  moved" below, `floorComparisonBase` in `lib/floor-base-guard.mjs`; the
+  host display floor gate follows the same rule, its step kinds included);
 - growth is refused by the plain run, by `--write-baseline` and by the base
   guard: a new key (also at count 0) or a raised count fails, and no growth is
   admitted for any reason;
@@ -2556,6 +2560,17 @@ The rules the helper holds for every gate:
   elsewhere; the change's run cannot see that, the base's run after the merge
   does. Required checks do not require a branch up to date with the base, so
   this limit holds for every check.
+- **One base read, three answers**: `workspace-dep-cycles` (array `cycles`),
+  `artifact-ui-boundary-gate` (array `entries`), `artifact-review-floor-gate`
+  (array `floorTypes`), `exdev-rename-gate` and `skill-canonicality-gate`
+  (array `findings`), `workspace-phantom-deps`, `host-peer-value-import-ban`
+  and the produced-artifact classes of `extension-produces-deps-gate` (an
+  object, whose sections each gate reads) compare with the merge base by the
+  same rule (`floorComparisonBase`) and read the base copy with
+  `readBaseFloor`. It answers absent (git lists the commit's tree and the file
+  is not in it: no constraint), the floor's value, or a problem that fails the
+  gate: unreadable, over 64 MiB (`BASE_FLOOR_MAX_BYTES`, also the limit of the
+  byte comparison), zero bytes, not JSON, or JSON of another shape.
 - **A route-graph ceiling rises with its record** (cinatra#3848): a raise
   passes in the pull request that carries an `absorbs` record matching it
   exactly (`from` the base's ceiling, `to` the committed one), and the gate

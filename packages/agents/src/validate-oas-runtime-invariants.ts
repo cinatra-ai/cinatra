@@ -47,7 +47,8 @@
  *                     the same gate inlined as a subflow of an orchestrator)
  *                     cannot drift apart unnoticed.
  *                     It also refuses a review step whose targets the run
- *                     cannot supply (cinatra#4150, scanReviewStepTargets).
+ *                     cannot supply (cinatra#4150, scanReviewStepTargets); that
+ *                     rule is also refused at install.
  *   OAS-RUNTIME-014 — a HIDDEN Flow input the run can never carry
  *                     (cinatra#3003). Two notions of "must be supplied" meet
  *                     at dispatch: the RUNTIME demands every input without a
@@ -2559,8 +2560,11 @@ export function scanOasForVisibleInputContractFindings(
  * compile checks the document's structure only, so a flow the run could not
  * read (OAS-RUNTIME-016) or that setup could not start
  * (visible_input_setup_omission), or that the flow service would refuse to load
- * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A rule that must refuse an install joins
- * this list; every other rule stays with the review and the lint.
+ * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A
+ * review step the compiler would not make one, or whose targets the run cannot
+ * supply (scanReviewStepTargets, cinatra#4150), would install and lose its
+ * review without a message. A rule that must refuse an install joins this list;
+ * every other rule stays with the review and the lint.
  */
 export function scanOasForInstallFindings(
   parsed: Record<string, unknown>,
@@ -2568,6 +2572,7 @@ export function scanOasForInstallFindings(
 ): ReviewFinding[] {
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
+    ...scanReviewStepTargets(parsed),
     ...scanModelStepsOutsideRunSteps(parsed),
     ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
     ...scanAuthoredCatchConstructs(parsed),
