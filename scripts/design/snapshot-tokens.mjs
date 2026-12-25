@@ -3,7 +3,9 @@
 // application exports: the `:root` declarations and the four pack blocks
 // (retro as `.cinatra` / `.dark`, neutral light and dark) of
 // packages/design/src/tokens.css and the `@theme inline` mapping of
-// packages/design/src/theme.css, the one token source since cinatra#4726
+// packages/design/src/theme.css, the one token source since cinatra#4726, with
+// the status tint of each mode (tokens.css) and the values of the retro pack
+// rule (packages/design/src/retro.css)
 // (src/app/globals.css imports both and declares no token of its own; the
 // check-token-source gate holds that). Used to detect token drift and to gate
 // dark-mode regressions.
@@ -20,6 +22,7 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SOURCES = [
   "packages/design/src/tokens.css",
   "packages/design/src/theme.css",
+  "packages/design/src/retro.css",
 ];
 const BASELINE = join(
   ROOT,
@@ -45,15 +48,22 @@ const css = (
 // The neutral pack's two blocks (cinatra#4728) are keyed by the selector each
 // block lists first; the retro blocks keep `.cinatra` and `.dark` in their
 // selector lists, so their keys are unchanged.
+// The status tint blocks and the retro pack rule hold values that no pack
+// block carries: `packValues` (src/lib/theme/theme-pack-values.ts) reads them.
 const SCOPES = [
   ":root",
   ".cinatra",
   ".dark",
   ':root[data-theme="neutral"]:not([data-mode="dark"])',
   ':root[data-theme="neutral"][data-mode="dark"]',
+  ":where(:root)",
+  ":where(.dark)",
+  '[data-theme="retro"]',
   "@theme inline",
 ];
 
+// The rules of a `@layer` block count as top-level rules: the retro pack rule
+// sits in `@layer base`.
 function topLevelRules(css) {
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [];
@@ -68,10 +78,10 @@ function topLevelRules(css) {
     } else if (c === "}") {
       depth -= 1;
       if (depth === 0) {
-        rules.push({
-          selector: stripped.slice(selectorStart, bodyStart - 1).trim().replace(/\s+/g, " "),
-          body: stripped.slice(bodyStart, i),
-        });
+        const selector = stripped.slice(selectorStart, bodyStart - 1).trim().replace(/\s+/g, " ");
+        const body = stripped.slice(bodyStart, i);
+        if (selector.startsWith("@layer")) rules.push(...topLevelRules(body));
+        else rules.push({ selector, body });
         selectorStart = i + 1;
       }
     } else if (c === ";" && depth === 0) {

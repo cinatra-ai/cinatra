@@ -40,7 +40,7 @@ export type PreviewResponse = {
   inputs?: BrandInputs;
 };
 
-/** The tokens the preview strip reads; every one is set on the panel so the pack's other mode cannot leak in. */
+/** The tokens the preview strip reads; every one is set or unset on the panel, so neither the page's mode nor its pack can leak in. */
 export const PREVIEW_TOKENS: readonly string[] = [
   "--background",
   "--foreground",
@@ -77,6 +77,11 @@ export const PREVIEW_TOKENS: readonly string[] = [
   "--destructive-foreground",
   "--info",
   "--info-foreground",
+  "--status-tint-alpha",
+  "--status-chip-success",
+  "--status-chip-success-ink",
+  "--status-chip-destructive",
+  "--status-chip-destructive-ink",
   "--cinatra-red",
   "--radius",
   "--r-card",
@@ -88,13 +93,14 @@ export const PREVIEW_TOKENS: readonly string[] = [
 /**
  * The custom properties a panel sets to render `set` in `mode`: the pack's
  * value for the mode with the diff on top, aliases followed to the literal.
+ * A token that the pack does not set is `initial`: the panel would inherit the
+ * page's value without it, and the page can run the other pack.
  */
 export function previewVariables(set: OperatorThemeSet, mode: Mode): Record<string, string> {
   const values = { ...packValues(set.pack, mode), ...set.overrides.shared, ...set.overrides[mode] };
   const out: Record<string, string> = {};
   for (const token of PREVIEW_TOKENS) {
-    const value = resolveTokenValue(values, token);
-    if (value !== null) out[token] = value;
+    out[token] = resolveTokenValue(values, token) ?? "initial";
   }
   return out;
 }
