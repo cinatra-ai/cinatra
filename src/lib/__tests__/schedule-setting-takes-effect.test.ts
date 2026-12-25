@@ -1,0 +1,593 @@
+/**
+ * THE SCHEDULE AND THE TRIGGER A PERSON SETS START THE AGENT'S RUNS, WHATEVER
+ * THE AGENT DECLARES (cinatra#6457, the schedule stage).
+ *
+ * THE RULE. A setting a person makes on core's lifecycle screens reaches the
+ * agent's runs for every agent; a declaration of the agent's own that cancels
+ * it is a defect. lifecycle-settings-take-effect.test.ts holds the rule for
+ * skills, contexts and reviews; this file holds it for the schedule step.
+ *
+ * WHAT IT READS (the stated scope).
+ *   - The three answers of the schedule step ("When should this run?"): right
+ *     after setup, once at a time in a time zone, and recurring. Each is given
+ *     as the schedule card gives it (`armRunScheduleForActor`,
+ *     packages/agents/src/trigger-service.ts, which hands it to
+ *     `setRunTriggerForActor`, the function the run page's form and the MCP
+ *     tools call too).
+ *   - Every pinned agent with a flow: `cinatra/oas.json` and `package.json` at
+ *     the commit its lock pins, through the shared reading of the pinned packs
+ *     (scripts/audit/lib/assert-extensions-cloned.mjs). The real compiler
+ *     (`compileOasAgentJson`) gives what core stores of the declaration and
+ *     reads on this road: the held steps (`riskClass`), the
+ *     trigger mode (`metadata.cinatra.runtime`), the setup inputs (`required`,
+ *     `hidden`, defaults), the approval steps and the lifecycle block.
+ *   - The road from the answer to the start, with core's real code: the setup
+ *     hand-over in the run executor (a run whose setup is done waits at the
+ *     schedule step), the arm, the queue registration (`scheduleTrigger`), the
+ *     release job (`runAgentRunTriggerReleaseJob`), the launch and release of
+ *     the coordinator, the enqueue, the trigger gate, and the executor
+ *     (`runAgentBuilderExecutionJob`) up to its `queued -> running` move, which
+ *     is the start of the run.
+ *   The setting holds when nothing starts before the person's time, exactly
+ *   one run starts at each of its times, and that run carries the inputs, the
+ *   person, the organization and the project of the run that was scheduled.
+ *
+ * STATED LIMITS.
+ *   - The stores, the queue, Redis and the trigger claim are doubles in memory.
+ *     The run store double moves a status only along the real table of legal
+ *     moves and only from the status the run is in; the queue double delivers a
+ *     job once, at its time, and drops a second job of an id it has seen. The
+ *     times of a recurring schedule are worked out by the cron parser core
+ *     uses, from the pattern and time zone core registered.
+ *   - Every required connection counts as configured, every declared sub-agent
+ *     as installed, and no project management tool holds the schedule: a
+ *     missing connection stops a start by its own rule, for every start alike.
+ *   - The question about skills at run start is not asked here (its hold is a
+ *     double); it is a setting of its own.
+ *   - A connector's tool that a flow names in a step that may be left out counts
+ *     as declared a read, as the pack's own registration declares it.
+ *   - The person answers when the run is at its schedule step. A schedule set
+ *     while the setup form is still open, a later change of a schedule, and a
+ *     start time a tool call gives are next stages.
+ *   - What the flow runtime does after the start is not read.
+ *   - An agent pack without a flow has no compiled declaration and is not read.
+ *
+ * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
+ * its fleet cases fail by design.
+ */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+type RunRow = {
+  id: string;
+  templateId: string;
+  status: string;
+  inputParams: Record<string, unknown>;
+  runBy: string | null;
+  orgId: string;
+  projectId: string | null;
+  error?: string | null;
+  [key: string]: unknown;
+};
+type Job = { id: string; name: string; data: Record<string, unknown>; dueAt: number };
+type Scheduler = { id: string; pattern: string; tz: string; name: string; data: Record<string, unknown>; from: number };
+type Start = { at: string; runId: string; templateId: string; inputParams: unknown; runBy: string | null; orgId: string; projectId: string | null };
+
+const state = vi.hoisted(() => ({
+  runs: new Map<string, unknown>(),
+  templates: new Map<string, unknown>(),
+  triggers: new Map<string, unknown>(),
+  redis: new Set<string>(),
+  jobs: [] as unknown[],
+  seenJobIds: new Set<string>(),
+  schedulers: new Map<string, unknown>(),
+  starts: [] as unknown[],
+  copies: 0,
+}));
+const runs = state.runs as Map<string, RunRow>;
+const jobs = state.jobs as Job[];
+const schedulers = state.schedulers as Map<string, Scheduler>;
+const starts = state.starts as Start[];
+/** Thrown by the store double at the start of a run: what the executor sends to the flow runtime is not read. */
+const STARTED = "the run started (test stop)";
+
+vi.mock("server-only", () => ({}));
+
+// --- the run store ----------------------------------------------------------
+vi.mock("../../../packages/agents/src/store", async () => {
+  const { RunTransitionError, __LEGAL_TRANSITIONS__ } = await import("../../../packages/agents/src/run-status");
+  const rows = state.runs as Map<string, RunRow>;
+  return {
+    RunTransitionError,
+    readAgentRunById: async (id: string) => {
+      const row = rows.get(id);
+      return row ? structuredClone(row) : null;
+    },
+    transitionRunStatus: async (runId: string, from: string, to: string, extra?: { error?: string }) => {
+      const refuse = (code: string) => new RunTransitionError({ code, runId, from, to } as never);
+      if (!__LEGAL_TRANSITIONS__.has(`${from}->${to}`)) throw refuse("illegal_transition");
+      const row = rows.get(runId);
+      if (!row || row.status !== from) throw refuse("stale_from_status");
+      row.status = to;
+      if (extra?.error !== undefined) row.error = extra.error;
+      if (to === "running") {
+        const { id, templateId, inputParams, runBy, orgId, projectId } = structuredClone(row);
+        state.starts.push({ at: new Date().toISOString(), runId: id, templateId, inputParams, runBy, orgId, projectId });
+        throw new Error("the run started (test stop)");
+      }
+    },
+    createAgentRunPendingInput: async (input: Partial<RunRow>) => {
+      const row = { ...structuredClone(input), id: `copy-${++state.copies}`, status: "pending_input" } as RunRow;
+      rows.set(row.id, row);
+      return structuredClone(row);
+    },
+    createAgentRun: async () => {
+      throw new Error("no schedule creates a run on this road");
+    },
+    recordRunLifecycleMoment: async () => undefined,
+    readAgentTemplateById: async (id: string) => structuredClone(state.templates.get(id) ?? null),
+    readAgentTemplateByPackageName: async () => null,
+    // Every declared sub-agent counts as installed.
+    readAgentTemplates: async () => ({ items: [{ packageVersion: null }] }),
+    readAgentTemplateVersionById: async () => null,
+    readAgentTemplateVersionBySemver: async () => null,
+    assertAgentRunDispatchAuthorized: async () => undefined,
+    readRunPauseSteps: async () => null,
+    findSavedConnectionForAgentUrl: () => null,
+    updateAgentRunInputParams: async () => undefined,
+    writeDurableHitlGateArtifact: async () => undefined,
+  };
+});
+vi.mock("../../../packages/agents/src/trigger-store", () => {
+  type Row = Record<string, unknown>;
+  const rows = state.triggers as Map<string, Row>;
+  const stamp = (runId: string, patch: Row) => {
+    const row = rows.get(runId);
+    if (row) Object.assign(row, patch, { updatedAt: new Date() });
+  };
+  return {
+    readRunTriggerByRunId: async (runId: string) => {
+      const row = rows.get(runId);
+      return row ? { ...row } : null;
+    },
+    // The real upsert: a write that names no release stamp leaves it as it is.
+    createOrUpdateRunTrigger: async (input: Row) => {
+      const before = rows.get(input.runId as string);
+      const now = new Date();
+      rows.set(input.runId as string, {
+        releasedAt: null,
+        lastFiredAt: null,
+        stoppedAt: null,
+        createdAt: now,
+        ...before,
+        runId: input.runId,
+        triggerType: input.triggerType,
+        scheduledAt: input.scheduledAt ?? null,
+        cronExpression: input.cronExpression ?? null,
+        timezone: input.timezone ?? "UTC",
+        enabled: input.enabled ?? true,
+        jobSchedulerId: input.jobSchedulerId ?? null,
+        ...(input.releasedAt !== undefined ? { releasedAt: input.releasedAt } : {}),
+        updatedAt: now,
+      });
+    },
+    deleteRunTriggerByRunId: async (runId: string) => void rows.delete(runId),
+    markTriggerReleasedInDb: async (runId: string) => stamp(runId, { releasedAt: new Date() }),
+    markTriggerFiredInDb: async (runId: string) => stamp(runId, { lastFiredAt: new Date() }),
+    stopRunTriggerInDb: async (runId: string) => stamp(runId, { stoppedAt: new Date(), enabled: false }),
+  };
+});
+vi.mock("../../../packages/agents/src/trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../../../packages/agents/src/trigger-claim")>()),
+  withTriggerClaim: async (runId: string, body: (live: unknown) => Promise<unknown>) => {
+    const { readRunTriggerByRunId } = await import("../../../packages/agents/src/trigger-store");
+    return body(await readRunTriggerByRunId(runId));
+  },
+}));
+vi.mock("../../../packages/agents/src/pm-link-store", () => ({ deletePmLinkByRunId: async () => undefined }));
+
+// --- the queue and Redis ----------------------------------------------------
+vi.mock("@/lib/background-jobs", () => ({
+  BACKGROUND_JOB_NAMES: { AGENT_RUN_TRIGGER_RELEASE: "release", AGENT_BUILDER_EXECUTION: "execute" },
+  enqueueBackgroundJob: async (name: string, data: Record<string, unknown>, options: { jobId?: string; delay?: number } = {}) => {
+    const id = options.jobId ?? `job-${state.seenJobIds.size}`;
+    // The queue keeps the id of a finished job and drops a second job of it.
+    if (!state.seenJobIds.has(id)) {
+      state.seenJobIds.add(id);
+      state.jobs.push({ id, name, data, dueAt: Date.now() + (options.delay ?? 0) });
+    }
+    return id;
+  },
+  ensureBackgroundJobRuntime: async () => ({
+    queue: {
+      upsertJobScheduler: async (
+        id: string,
+        repeat: { pattern: string; tz: string },
+        template: { name: string; data: Record<string, unknown> },
+      ) => void state.schedulers.set(id, { id, ...repeat, name: template.name, data: template.data, from: Date.now() }),
+      removeJobScheduler: async (id: string) => void state.schedulers.delete(id),
+      getJob: async () => null,
+    },
+  }),
+  getRedisConnection: async () => ({
+    exists: async (key: string) => (state.redis.has(key) ? 1 : 0),
+    set: async (key: string) => void state.redis.add(key),
+    del: async (key: string) => void state.redis.delete(key),
+  }),
+}));
+
+// --- what the road asks besides ---------------------------------------------
+vi.mock("@/lib/pm-integration-providers", () => ({
+  readRunTriggerPmState: async () => ({ kind: "no-provider" }),
+  syncRunTriggerPmTask: async () => undefined,
+  deleteRunTriggerPmTask: async () => undefined,
+}));
+// A connector declares at its registration that a step may call its read without a model; none is registered here.
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read" }));
+vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
+vi.mock("../../../packages/agents/src/recommendation-hold", () => ({
+  maybeHoldRunForRecommendation: async () => ({ held: false, reason: "not asked here" }),
+}));
+vi.mock("@/lib/org-write/authority", async (orig) => ({
+  ...(await orig<typeof import("@/lib/org-write/authority")>()),
+  verifySessionAuthority: async () => ({}),
+}));
+vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({
+  mintAgentRunExecutionAuthority: () => ({}),
+  mintTriggerReleaseAuthority: () => ({}),
+}));
+vi.mock("@/lib/org-write/run-creation-authority", () => ({ resolveRunCreationAuthority: async () => ({}) }));
+vi.mock("@/lib/org-write/dispatch-freeze", () => ({
+  readOrgArchivedAtForDispatch: async () => false,
+  OrganizationArchivedDispatchError: class extends Error {},
+}));
+vi.mock("../../../packages/agents/src/agent-run-serde", async (orig) => ({
+  ...(await orig<typeof import("../../../packages/agents/src/agent-run-serde")>()),
+  assertAgentRunScopeAuthorized: async () => undefined,
+  assertAgentRunDispatchAuthorized: async () => undefined,
+}));
+vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: async () => [] }));
+vi.mock("@/lib/agent-run-skills-used", () => ({ snapshotSkillsAtRunStart: async () => undefined }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({
+  clearRunSelectedSkillRevisionsBeforeStart: () => 0,
+  replaceRunSelectedSkillRevisionsBeforeStart: () => true,
+  readRunSelectedSkillRevisions: () => [],
+}));
+vi.mock("../../../packages/agents/src/recommendation-interception", async (orig) => ({
+  ...(await orig<typeof import("../../../packages/agents/src/recommendation-interception")>()),
+  autoApplyHeadlessRecommendation: async () => undefined,
+}));
+vi.mock("../../../packages/agents/src/skill-autosave", () => ({ runSkillAutosaveOnRunCompletion: async () => undefined }));
+vi.mock("../../../packages/agents/src/wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../../../packages/agents/src/wayflow-url")>()),
+  resolveWayflowUrl: () => "http://made-up.example.invalid",
+}));
+vi.mock("@cinatra-ai/a2a", () => ({
+  createExternalA2AClient: async () => {
+    throw new Error("nothing is sent in this test");
+  },
+  getOrAddWayflowRendererGateIndex: async () => 0,
+  rememberWayflowGateTask: async () => undefined,
+  rememberLatestWayflowGateTask: async () => undefined,
+  rememberWayflowGateNodeClaim: async () => undefined,
+  rememberAnsweredGateSubmission: async () => undefined,
+  resolveRunIdByWayflowTaskId: async () => null,
+  resolveLatestWayflowGateTaskId: async () => null,
+}));
+
+import { armRunScheduleForActor, type SavedScheduleSelection } from "../../../packages/agents/src/trigger-service";
+import { runAgentRunTriggerReleaseJob } from "../../../packages/agents/src/trigger-release-job";
+import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../../../packages/agents/src/execution";
+import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
+import { compileOasAgentJson, type CompiledAgentOas } from "../../../packages/agents/src/oas-compiler";
+import { readManifestLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
+
+const REPO_ROOT = path.resolve(__dirname, "../../..");
+/** The cron parser of the agents package, which core checks a recurring schedule with. */
+const { CronExpressionParser } = createRequire(path.join(REPO_ROOT, "packages/agents/package.json"))("cron-parser") as {
+  CronExpressionParser: { parse(pattern: string, options: { tz: string; currentDate: Date }): { next(): { getTime(): number } } };
+};
+const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
+const FLOW_REL = "cinatra/oas.json";
+const PERSON = "user-1";
+const RUN = "run-1";
+const TEMPLATE = "template-1";
+
+/** The moment the person answers the schedule step. */
+const NOW = "2027-01-12T08:00:00.000Z";
+/** The person's answers, and the times each one names (Berlin is UTC+2 from 28 March 2027, UTC+1 before). */
+const ANSWERS: Array<{ label: string; schedule: SavedScheduleSelection; times: string[] }> = [
+  { label: "right after setup", schedule: { kind: "immediate" }, times: [NOW] },
+  {
+    label: "once",
+    schedule: { kind: "scheduled", runAt: "2027-03-30T09:15", timezone: "Europe/Berlin" },
+    times: ["2027-03-30T07:15:00.000Z"],
+  },
+  {
+    label: "recurring",
+    schedule: {
+      kind: "recurring",
+      timezone: "Europe/Berlin",
+      selection: {
+        frequency: "weekly", interval: 1, weekdays: [1, 4], dayOfMonth: 1, monthlyMode: "date", nthWeek: 1,
+        monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 6, minute: 45,
+      },
+    },
+    // Thursday 14, Monday 18 and Thursday 21 January.
+    times: ["2027-01-14T05:45:00.000Z", "2027-01-18T05:45:00.000Z", "2027-01-21T05:45:00.000Z"],
+  },
+];
+
+/** The place the executor reads an installed agent's flow from (its check that every input can arrive). */
+let dataRoot = "";
+beforeAll(() => {
+  dataRoot = mkdtempSync(path.join(tmpdir(), "schedule-setting-"));
+  vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", dataRoot);
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(dataRoot, { recursive: true, force: true });
+});
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(NOW) });
+  // The road logs each step of each run.
+  for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+type Manifest = { name?: string; cinatra?: Record<string, unknown> };
+/** Compiles the agent and puts its flow where an installed agent's flow is. */
+async function compile(name: string, flow: unknown, manifest: Manifest): Promise<CompiledAgentOas> {
+  const compiled = await compileOasAgentJson({
+    packageName: name,
+    oasSource: Buffer.from(JSON.stringify(flow)),
+    oasSourcePath: path.join(REPO_ROOT, "made-up-place", FLOW_REL),
+    packageManifest: JSON.stringify(manifest),
+  });
+  if (!compiled.ok) throw new Error(`${name} does not compile: ${compiled.error}`);
+  const installed = path.join(resolveAgentRuntimeMountDir(), name.replace(/^@/, ""), FLOW_REL);
+  mkdirSync(path.dirname(installed), { recursive: true });
+  writeFileSync(installed, JSON.stringify(flow));
+  return compiled.value;
+}
+
+/** What core stores of the declaration (`syncCompiledTemplateToDb`, install-from-package.ts). */
+function templateOf(manifest: Manifest, compiled: CompiledAgentOas) {
+  return {
+    id: TEMPLATE,
+    orgId: "org-1",
+    name: manifest.name,
+    status: "published",
+    sourceType: "agent_builder",
+    packageName: manifest.name,
+    packageVersion: null,
+    compiledPlan: [],
+    taskSpec: compiled.prompt ?? null,
+    type: compiled.type,
+    inputSchema: compiled.inputSchema,
+    approvalPolicy: compiled.approvalPolicy,
+    agentDependencies: compiled.agentDependencies,
+    triggerMode: compiled.triggerMode,
+    gatedSteps: compiled.gatedSteps,
+    lifecycleConfig: serializeLifecycleConfig(readManifestLifecycle(manifest as never)),
+  };
+}
+
+/** The person's answers to the setup form: a value for every input the form asks for. */
+function answeredSetup(compiled: CompiledAgentOas): Record<string, unknown> {
+  const schema = (compiled.inputSchema ?? {}) as { required?: string[]; properties?: Record<string, { type?: string; "x-hidden"?: boolean }> };
+  const valueOf = (type: string | undefined) =>
+    type === "object" ? { answer: "a" } : type === "array" ? ["a"] : type === "boolean" ? true : type === "number" || type === "integer" ? 1 : "an answer";
+  const asked = (schema.required ?? []).filter((field) => schema.properties?.[field]?.["x-hidden"] !== true);
+  return Object.fromEntries(asked.map((field) => [field, valueOf(schema.properties?.[field]?.type)]));
+}
+
+/** Delivers every job that is due now, in order, as the worker does. */
+async function deliverDueJobs(): Promise<void> {
+  for (;;) {
+    const i = jobs.findIndex((j) => j.dueAt <= Date.now());
+    if (i < 0) return;
+    const [job] = jobs.splice(i, 1) as [Job];
+    try {
+      if (job.name === "release") await runAgentRunTriggerReleaseJob(job.data as never, job.id);
+      else await runAgentBuilderExecutionJob(job.data as never, job.id);
+    } catch (err) {
+      // A run that is held for its trigger goes back to the queue with a delay.
+      if (err instanceof TriggerGateClosedError) jobs.push({ ...job, dueAt: Date.now() + 60_000 });
+      else if (!(err instanceof Error && err.message === STARTED)) throw err;
+    }
+  }
+}
+
+/** Lets the time run to `until`, delivering each job and each time of a registered recurring schedule when it comes. */
+async function runClockTo(until: number): Promise<void> {
+  for (;;) {
+    await deliverDueJobs();
+    const next = [
+      ...jobs.map((j) => ({ at: j.dueAt, scheduler: undefined as Scheduler | undefined })),
+      ...[...schedulers.values()].map((s) => ({
+        at: CronExpressionParser.parse(s.pattern, { tz: s.tz, currentDate: new Date(s.from) }).next().getTime(),
+        scheduler: s,
+      })),
+    ].sort((a, b) => a.at - b.at)[0];
+    if (!next || next.at > until) break;
+    vi.setSystemTime(next.at);
+    if (next.scheduler) {
+      next.scheduler.from = next.at;
+      jobs.push({ id: `${next.scheduler.id}:${next.at}`, name: next.scheduler.name, data: next.scheduler.data, dueAt: next.at });
+    }
+  }
+  vi.setSystemTime(until);
+}
+
+/** Each answer of the schedule step that does not start the agent's runs as the person set it. */
+async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifest: Manifest): Promise<string[]> {
+  const findings: string[] = [];
+  for (const { label, schedule, times } of ANSWERS) {
+    const finding = (text: string) => findings.push(`${who}: ${label}: ${text}`);
+    vi.setSystemTime(new Date(NOW));
+    for (const store of [state.runs, state.templates, state.triggers, state.redis, state.seenJobIds, state.schedulers]) store.clear();
+    jobs.length = 0;
+    starts.length = 0;
+    const inputParams = answeredSetup(compiled);
+    state.templates.set(TEMPLATE, templateOf(manifest, compiled));
+    runs.set(RUN, {
+      id: RUN, templateId: TEMPLATE, status: "queued", inputParams, runBy: PERSON, orgId: "org-1", projectId: "project-1",
+      versionId: null, packageVersion: null, sourceType: "agent_builder", parentRunId: null, humanPresent: true, createdAt: new Date(),
+    });
+    // The person sends the last setup answer: the run waits at its schedule step and has not started.
+    jobs.push({ id: "resume-1", name: "execute", data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
+    await deliverDueJobs();
+    const waiting = runs.get(RUN)!;
+    if (waiting.status !== "pending_trigger") {
+      finding(`after setup the run is ${waiting.status}, not at its schedule step${waiting.error ? ` (${waiting.error})` : ""}`);
+      continue;
+    }
+    const armed = await armRunScheduleForActor({ userId: PERSON, source: "ui" }, { runId: RUN, schedule });
+    if (!armed.ok) {
+      finding(`the answer is refused (${armed.error})`);
+      continue;
+    }
+    // To one second before each time, then to the time itself, then an hour past the last one.
+    const at = times.map((t) => Date.parse(t));
+    for (const [i, time] of at.entries()) {
+      await runClockTo(Math.max(time - 1000, Date.now()));
+      await runClockTo(time);
+      if (starts.length !== i + 1) break;
+    }
+    await runClockTo(at.at(-1)! + 3_600_000);
+    const started = starts.map((s) => s.at);
+    if (JSON.stringify(started) !== JSON.stringify(times)) {
+      const failed = [...runs.values()].find((r) => r.error);
+      finding(`set for ${times.join(", ")}, started ${started.join(", ") || "never"}${failed ? ` (${failed.error})` : ""}`);
+      continue;
+    }
+    for (const s of starts) {
+      const { templateId, runBy, orgId, projectId } = s;
+      const carried = JSON.stringify({ inputs: s.inputParams, templateId, runBy, orgId, projectId });
+      const expected = JSON.stringify({ inputs: inputParams, templateId: TEMPLATE, runBy: PERSON, orgId: "org-1", projectId: "project-1" });
+      if (carried !== expected) finding(`the run started at ${s.at} carries ${carried}, not ${expected}`);
+    }
+    // A recurring schedule starts a run of its own each time and stays as the person set it.
+    if (schedule.kind === "recurring" && new Set(starts.map((s) => s.runId)).size !== times.length) finding("two of its times started one run");
+  }
+  return findings;
+}
+
+// --- made-up agents ---------------------------------------------------------
+const MADE_UP = "@example/made-up-agent";
+type Declares = { flow?: Record<string, unknown>; start?: Record<string, unknown>; inputs?: unknown[]; steps?: Array<Record<string, unknown>>; parts?: Record<string, unknown> };
+const flowOf = ({ flow = {}, start = {}, inputs = [], steps = [], parts = {} }: Declares) => {
+  const chain = ["start", ...steps.map((s) => String(s.id)), "end"];
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: "made-up-flow",
+    name: "Made-up flow",
+    metadata: { madeUpFlow: true, cinatra: { type: "leaf", ...flow } },
+    inputs,
+    outputs: [],
+    start_node: { $component_ref: "start" },
+    nodes: chain.map((n) => ({ $component_ref: n })),
+    control_flow_connections: chain.slice(1).map((to, i) => ({
+      component_type: "ControlFlowEdge", name: `e${i}`, from_node: { $component_ref: chain[i] }, to_node: { $component_ref: to },
+    })),
+    data_flow_connections: [],
+    $referenced_components: {
+      start: { component_type: "StartNode", id: "start", name: "Start", inputs, metadata: { cinatra: start } },
+      end: { component_type: "EndNode", id: "end", name: "End", outputs: [] },
+      ...Object.fromEntries(steps.map((s) => [String(s.id), s])),
+      ...parts,
+    },
+  };
+};
+const gateStep = (cinatra: Record<string, unknown>) => ({
+  component_type: "InputMessageNode", id: "gate", name: "gate", metadata: { cinatra }, outputs: [{ title: "answer", type: "string" }],
+});
+/** An agent step of the flow's own that says what it does by its `riskClass`. */
+const agentStep = (riskClass: string) => ({
+  component_type: "AgentNode", id: "act", name: "act", metadata: { cinatra: { riskClass } }, agent: { $component_ref: "actor" },
+});
+const actor = { actor: { component_type: "Agent", id: "actor", name: "actor", system_prompt: "Do the work.", inputs: [], outputs: [] } };
+const MANIFEST: Manifest = { name: MADE_UP, cinatra: { kind: "agent" } };
+
+describe("made-up agents: the schedule a person sets starts the runs, whatever the agent declares", () => {
+  // red-first-pin: the runs start at the person's times under every declaration core reads on this road
+  it("the runs start at the person's times under every declaration core reads on this road", async () => {
+    // What the agent declares, what the compiler makes of it, and the shape that proves core read it.
+    const cases: Array<[string, Declares, (c: CompiledAgentOas) => unknown, unknown]> = [
+      ["nothing", {}, (c) => [c.triggerMode, c.gatedSteps], ["full", []]],
+      ["a step held until the trigger fires", { steps: [agentStep("made_up_records_send")], parts: actor }, (c) => c.gatedSteps.length, 1],
+      ["a runtime core does not know", { flow: { runtime: "made-up-runtime" } }, (c) => c.triggerMode, "start-only"],
+      [
+        "setup inputs, one of them hidden with a default",
+        {
+          inputs: [{ title: "topic", type: "string" }, { title: "options", type: "object" }, { title: "tone", type: "string", default: "plain" }],
+          start: { required: ["topic", "options"], hidden: ["tone"] },
+        },
+        (c) => (c.inputSchema as { required?: string[] }).required,
+        ["topic", "options"],
+      ],
+      ["an approval step", { steps: [gateStep({ requiresApproval: true })] }, (c) => c.approvalPolicy.steps.some((s) => s.requiresApproval), true],
+    ];
+    const findings: string[] = [];
+    for (const [what, declares, reading, expected] of cases) {
+      const compiled = await compile(MADE_UP, flowOf(declares), MANIFEST);
+      expect(reading(compiled), what).toEqual(expected);
+      findings.push(...(await scheduleFindings(`an agent that declares ${what}`, compiled, MANIFEST)));
+    }
+    expect(findings).toEqual([]);
+  });
+
+  // red-first-pin: the check reports an agent whose declaration keeps every scheduled run from starting
+  it("the check reports an agent whose declaration keeps every scheduled run from starting", async () => {
+    const hidden = { inputs: [{ title: "secret", type: "string" }], start: { hidden: ["secret"] } };
+    const compiled = await compile(MADE_UP, flowOf(hidden), MANIFEST);
+    const findings = await scheduleFindings(MADE_UP, compiled, MANIFEST);
+    expect(findings).toHaveLength(ANSWERS.length);
+    for (const [i, { label }] of ANSWERS.entries()) expect(findings[i]).toContain(`${MADE_UP}: ${label}: after setup the run is failed`);
+  });
+});
+
+describe("every pinned agent: the schedule a person sets starts its runs", () => {
+  // red-first-pin: starts at the person's times, with the inputs of the scheduled run
+  it("starts at the person's times, with the inputs of the scheduled run", async () => {
+    const required = new Set<string>(
+      (JSON.parse(readFileSync(path.join(REPO_ROOT, REQUIRED_LOCK), "utf8")).packages ?? []).map((p: { packageName: string }) => p.packageName),
+    );
+    const findings: string[] = [];
+    const notRead: string[] = [];
+    let agents = 0;
+    let held = 0;
+    for (const { name, sha } of pinnedPacks(REPO_ROOT) as Array<{ name: string; sha: string }>) {
+      let pack: { dir: string; rel: string };
+      try {
+        pack = packCheckout(REPO_ROOT, name, sha);
+      } catch (err) {
+        // A pack pinned for development only may be absent (the required-only tree); any other refusal stands.
+        if (required.has(name) || !String((err as Error).message).includes("is not checked out at")) throw err;
+        notRead.push(name);
+        continue;
+      }
+      const entries = new Map((packFiles(pack.dir, sha, pack.rel) as Array<{ rel: string; mode: string }>).map((e) => [e.rel, e]));
+      const manifest = readPinnedJson(pack.dir, sha, entries.get("package.json"), `${pack.rel}/package.json`) as Manifest;
+      if (manifest.cinatra?.kind !== "agent" || !entries.has(FLOW_REL)) continue;
+      const compiled = await compile(name, readPinnedJson(pack.dir, sha, entries.get(FLOW_REL), `${pack.rel}/${FLOW_REL}`), manifest);
+      agents += 1;
+      if (compiled.gatedSteps.length > 0) held += 1;
+      findings.push(...(await scheduleFindings(name, compiled, manifest)));
+    }
+    process.stdout.write(`[schedule-setting] ${agents} pinned agents (${held} with a held step), ${ANSWERS.length} answers each; ${notRead.length} packs not checked out\n`);
+    // Refuse to pass vacuously: with every pinned pack read, there are agents.
+    if (notRead.length === 0) expect(agents).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  }, 600_000);
+});
