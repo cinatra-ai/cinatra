@@ -57,6 +57,8 @@ type Tables = {
 };
 let tables: Tables;
 const failing = { handOver: false, sharedTable: false };
+/** The person the run or the template belongs to, when the change is written. */
+let ownerNow: string | null = null;
 
 type Query = { text: string; values: unknown[] };
 const { runQueries } = vi.hoisted(() => ({
@@ -79,15 +81,21 @@ runQueries.now = (input) => {
         : [...new Set([...held, ...stored])];
       return { rows: [] };
     }
-    if (text.includes("pg_advisory_xact_lock")) return { rows: [] };
+    if (text.includes("pg_advisory_xact_lock") || text.startsWith("SET LOCAL")) return { rows: [] };
     if (/UPDATE "cinatra"\."agent_(runs|templates)"/.test(text)) {
       if (handOver !== "works") throw new Error(INTERNAL); // the write fails, or finds no row
       inForce = JSON.parse(values[1] as string);
       return { rows: [{ written: 1 }] };
     }
-    if (text.includes("cinatra.not_a_co_owner_any_more")) {
-      if (!(tables.coOwners[key] ?? []).includes(values[2] as string)) throw new Error("no co-owner any more");
+    if (text.includes("cinatra.may_not_change_the_access_any_more")) {
+      const editors = [ownerNow, ...(tables.coOwners[key] ?? [])];
+      if (!editors.includes(values[2] as string)) throw new Error("may not change the access any more");
       return { rows: [{ still: 1 }] };
+    }
+    if (text.includes("cinatra.nobody_would_keep_the_run")) {
+      const others = (tables.coOwners[key] ?? []).filter((u) => u !== values[2]);
+      if (!ownerNow && others.length === 0) throw new Error("nobody would keep the run");
+      return { rows: [{ kept: 1 }] };
     }
     if (text.includes(`"extension_co_owners"`)) {
       if (failing.sharedTable && !text.startsWith("SELECT")) throw new Error(INTERNAL);
@@ -192,6 +200,7 @@ const FAILURE = { ok: false, error: "not_in_force" };
 
 beforeEach(() => {
   session.userId = OWNER;
+  ownerNow = OWNER;
   failing.handOver = false;
   failing.sharedTable = false;
   handOver = "works";
@@ -364,26 +373,56 @@ describe("the co-owners of an agent template", () => {
   });
 });
 
-// Red when the removal does not look again, behind the lock, whether the person
-// who makes it is still a co-owner, or when it asks that of the owner too.
-describe.each(["agent_run", "agent_template"])("removing a co-owner of a %s", (kind) => {
+// Red when a change of co-owners does not look again, behind the lock, whether
+// the person who makes it still may: the check before it has let them in.
+describe.each(["agent_run", "agent_template"])("changing the co-owners of a %s", (kind) => {
   const OTHER = "user-other";
   const key = `${kind}:${ID}`;
 
-  it("fails for a co-owner who is removed between the check and the change", async () => {
-    tables.coOwners[key] = [FRIEND, OTHER];
-    session.userId = FRIEND;
+  /** Make the change while `first` comes in between its check and its write. */
+  async function overtaken(first: () => void, change: () => Promise<unknown>) {
     const run = runQueries.now;
     runQueries.now = (input) => {
-      if (input.transaction) tables.coOwners[key] = [OTHER]; // the other one was first
+      if (input.transaction) first();
       return run(input);
     };
     try {
-      expect(await removeExtensionCoOwner(kind, ID, OTHER)).toEqual(FAILURE);
+      return await change();
     } finally {
       runQueries.now = run;
     }
+  }
+
+  it("a removal fails for a co-owner who is removed first", async () => {
+    tables.coOwners[key] = [FRIEND, OTHER];
+    session.userId = FRIEND;
+    const answer = await overtaken(
+      () => (tables.coOwners[key] = [OTHER]),
+      () => removeExtensionCoOwner(kind, ID, OTHER),
+    );
+    expect(answer).toEqual(FAILURE);
     expect(tables.coOwners[key]).toEqual([OTHER]);
+  });
+
+  it("a removal fails for an owner who is taken off first", async () => {
+    tables.coOwners[key] = [FRIEND];
+    const answer = await overtaken(
+      () => (ownerNow = null),
+      () => removeExtensionCoOwner(kind, ID, FRIEND),
+    );
+    expect(answer).toEqual(FAILURE);
+    expect(tables.coOwners[key]).toEqual([FRIEND]);
+  });
+
+  it("a co-owner who is removed first cannot add themselves again", async () => {
+    tables.coOwners[key] = [FRIEND];
+    session.userId = FRIEND;
+    const answer = await overtaken(
+      () => (tables.coOwners[key] = []),
+      () => addExtensionCoOwner(kind, ID, FRIEND),
+    );
+    expect(answer).toEqual(FAILURE);
+    expect(tables.coOwners[key]).toEqual([]);
   });
 
   it("works for the owner, who is no co-owner", async () => {

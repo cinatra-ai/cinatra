@@ -79,7 +79,7 @@ afterAll(async () => {
 });
 
 /** A run in the database; without a call the id names no run yet. */
-async function createRun(id: string): Promise<string> {
+async function createRun(id: string, runBy?: string): Promise<string> {
   const { createAgentRun, createAgentTemplate } = await import("../store");
   const templateId = `t_${randomUUID()}`;
   await createAgentTemplate({
@@ -92,6 +92,7 @@ async function createRun(id: string): Promise<string> {
     orgId: ORG,
   });
   await createAgentRun({ id, templateId, inputParams: {}, orgId: ORG }, { orgId: ORG, can: () => true });
+  if (runBy) await db.query(`UPDATE ${table("agent_runs")} SET run_by = $2 WHERE id = $1`, [id, runBy]);
   return id;
 }
 const newRunId = () => `r_${randomUUID()}`;
@@ -228,7 +229,7 @@ describe.skipIf(!hasDb)("co-owner change with its hand-over, on a real database 
   // Red when the lock goes away or covers more than one resource: the two
   // changes would not wait, or the other run's change would wait with them.
   it("two changes to one run wait for each other and both count; another run does not wait", async () => {
-    const runId = await createRun(newRunId());
+    const runId = await createRun(newRunId(), GRANTER); // the removal may come first
     const otherRunId = await createRun(newRunId());
     await add(runId, ANNA);
 
@@ -255,7 +256,8 @@ describe.skipIf(!hasDb)("co-owner change with its hand-over, on a real database 
   it("many overlapping changes to one run all end and leave both tables the same", async () => {
     const [, ...people] = USERS;
     for (let round = 0; round < 20; round++) {
-      const runId = await createRun(newRunId());
+      // With an owner, so both removals may come before the first addition.
+      const runId = await createRun(newRunId(), GRANTER);
       const [first, second, ...added] = people;
       await add(runId, first);
       await add(runId, second);
@@ -381,7 +383,7 @@ describe.skipIf(!hasDb)("access policy with its hand-over, on a real database (c
 
 describe.skipIf(!hasDb)("two co-owners who remove each other, on a real database (cinatra#6973)", () => {
   // Red when the removal does not look behind the lock whether the person who
-  // makes it is still a co-owner: both would count and nobody would be left.
+  // makes it still may: both would count and nobody would be left.
   it.each([
     ["agent_run", RUN_TABLE],
     ["agent_template", undefined],
@@ -403,9 +405,85 @@ describe.skipIf(!hasDb)("two co-owners who remove each other, on a real database
     const ended = await Promise.allSettled(removals);
     const refused = ended.filter((r) => r.status === "rejected");
     expect(refused).toHaveLength(1);
-    expect(String(refused[0].reason)).toContain("cinatra.not_a_co_owner_any_more");
+    expect(String(refused[0].reason)).toContain("cinatra.may_not_change_the_access_any_more");
     const left = (await store.readExtensionCoOwners(kind, id)).map((c) => c.userId);
     expect(left).toEqual([ended[0].status === "fulfilled" ? ANNA : BEN]);
     if (kind === "agent_run") expect(await stored(id)).toEqual({ shared: left, own: left });
   });
+});
+
+describe.skipIf(!hasDb)("a run's owner and its only co-owner, on a real database (cinatra#6973)", () => {
+  type Change = () => Promise<unknown>;
+  const store = () => import("@cinatra-ai/extensions/permissions-store");
+  const runs = () => import("../store");
+  const ownerOf = async (runId: string) =>
+    (await db.query(`SELECT run_by FROM ${table("agent_runs")} WHERE id = $1`, [runId])).rows[0].run_by;
+
+  /** ANNA's run with BEN as its co-owner; both changes wait, then run in this order. */
+  async function together(changes: (runId: string) => Change[]) {
+    const runId = await createRun(newRunId(), ANNA);
+    await add(runId, BEN);
+    const release = await holdLock(lockKey(runId));
+    const answers: Promise<unknown>[] = [];
+    try {
+      for (const change of changes(runId)) {
+        answers.push((await send(async () => void (await change()))).answer);
+        await vi.waitFor(async () => expect(await sessionsOnLock(runId, false)).toBe(answers.length), 4_000);
+      }
+    } finally {
+      await release();
+    }
+    await Promise.allSettled(answers);
+    const { shared, own } = await stored(runId);
+    expect(own).toEqual(shared);
+    return { owner: await ownerOf(runId), coOwners: shared };
+  }
+  const removesBen = (id: string): Change => async () =>
+    (await store()).removeExtensionCoOwner("agent_run", id, BEN, RUN_TABLE, ANNA);
+  const benLeaves = (id: string): Change => async () =>
+    (await store()).removeExtensionCoOwner("agent_run", id, BEN, RUN_TABLE, BEN);
+  const removesAnna = (id: string): Change => async () => (await runs()).clearRunOwner(id, BEN);
+  const annaLeaves = (id: string): Change => async () => (await runs()).clearRunOwner(id, ANNA);
+
+  // Red when either side does not look again behind the lock, or when taking the
+  // owner off takes no lock: both would count and nobody would be left.
+  it("who remove each other: the first removal counts, the second does not", async () => {
+    expect(await together((id) => [removesBen(id), removesAnna(id)])).toEqual({ owner: ANNA, coOwners: [] });
+    expect(await together((id) => [removesAnna(id), removesBen(id)])).toEqual({ owner: null, coOwners: [BEN] });
+  }, 30_000);
+
+  // Red when a run can lose its last person because both leave it at once.
+  it("who both leave: the second stays", async () => {
+    expect(await together((id) => [benLeaves(id), annaLeaves(id)])).toEqual({ owner: ANNA, coOwners: [] });
+    expect(await together((id) => [annaLeaves(id), benLeaves(id)])).toEqual({ owner: null, coOwners: [BEN] });
+  }, 30_000);
+
+  it("taking the owner off names why it did not happen", async () => {
+    const { clearRunOwner } = await runs();
+    const runId = await createRun(newRunId(), ANNA);
+    expect(await clearRunOwner(runId, ANNA)).toBe("last_owner");
+    await add(runId, BEN);
+    expect(await clearRunOwner(runId, CARA)).toBe("forbidden");
+    expect(await ownerOf(runId)).toBe(ANNA);
+    expect(await clearRunOwner(runId, BEN)).toBe("cleared");
+    expect(await ownerOf(runId)).toBeNull();
+    expect(await clearRunOwner(newRunId(), ANNA)).toBe("not_found");
+  });
+
+  // Red when a change waits for the lock until the bridge gives up after 30 s,
+  // with the whole process standing still.
+  it("a change that does not get the lock fails after a few seconds and stores nothing", async () => {
+    const runId = await createRun(newRunId(), ANNA);
+    const release = await holdLock(lockKey(runId));
+    const started = Date.now();
+    let failure: unknown = null;
+    try {
+      await add(runId, BEN).catch((error) => (failure = error));
+    } finally {
+      await release();
+    }
+    expect(String(failure)).toContain("lock timeout");
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(await stored(runId)).toEqual({ shared: [], own: [] });
+  }, 40_000);
 });

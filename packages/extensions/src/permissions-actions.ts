@@ -122,20 +122,12 @@ async function canEditExtension(
 }
 
 /**
- * Of a person canEditExtension lets in, for a kind without an owner context: do
- * they have no other standing than as a co-owner? Only that one can be taken
- * away by another co-owner while their own change is on its way.
+ * The person whose right to change the access is looked at again behind the lock.
+ * canEditExtension has let them in before it, but another change can take their
+ * standing away meanwhile. Nobody can take it from a platform admin.
  */
-async function isEditorOnlyAsCoOwner(
-  kind: ExtensionKind,
-  resourceId: string,
-  actor: ActorContext,
-): Promise<boolean> {
-  if (actor.platformRole === "platform_admin") return false;
-  const uid = humanUid(actor);
-  if (uid == null || (await readExtensionInstalledBy(kind, resourceId)) === uid) return false;
-  const extras = (await (await getExtensionKindHooks(kind)).extraEditors?.(resourceId)) ?? [];
-  return !extras.includes(uid);
+function standsBehindTheLock(actor: ActorContext, userId: string): string | undefined {
+  return actor.platformRole === "platform_admin" ? undefined : userId;
 }
 
 function assertKind(kind: string): kind is ExtensionKind {
@@ -791,7 +783,14 @@ export async function addExtensionCoOwner(
   // them again.
   if (hooks.savePolicy) {
     try {
-      await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId, hooks.ownCoOwnerTable);
+      await addExtensionCoOwnerStore(
+        kind,
+        resourceId,
+        targetUserId,
+        userId,
+        hooks.ownCoOwnerTable,
+        standsBehindTheLock(actor, userId),
+      );
     } catch (err) {
       return notInForce("addExtensionCoOwner", kind, resourceId, err);
     }
@@ -840,8 +839,13 @@ export async function removeExtensionCoOwner(
   // otherwise lose the right to try again while still being let in.
   if (hooks.savePolicy) {
     try {
-      const asCoOwner = (await isEditorOnlyAsCoOwner(kind, resourceId, actor)) ? userId : undefined;
-      await removeExtensionCoOwnerStore(kind, resourceId, targetUserId, hooks.ownCoOwnerTable, asCoOwner);
+      await removeExtensionCoOwnerStore(
+        kind,
+        resourceId,
+        targetUserId,
+        hooks.ownCoOwnerTable,
+        standsBehindTheLock(actor, userId),
+      );
     } catch (err) {
       return notInForce("removeExtensionCoOwner", kind, resourceId, err);
     }

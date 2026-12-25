@@ -2319,9 +2319,7 @@ import { readRunCoOwners } from "./run-co-owners-store";
 export {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
-  addRunCoOwner,
-  removeRunCoOwner,
-  clearRunRunBy,
+  clearRunOwner,
   type RunCoOwnerRecord,
 } from "./run-co-owners-store";
 

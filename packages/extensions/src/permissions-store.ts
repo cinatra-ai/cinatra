@@ -186,14 +186,36 @@ export async function readExtensionInstalledBy(
 // Writes
 // ---------------------------------------------------------------------------
 
-type Query = { text: string; values: unknown[] };
+export type Query = { text: string; values: unknown[] };
 
-/** Changes of access to one resource wait for each other until they commit. */
-function resourceAccessLock(resourceKind: ExtensionKind, resourceId: string): Query {
-  return {
-    text: `SELECT pg_advisory_xact_lock(hashtext($1))`,
-    values: [`cinatra-extension-access:${resourceKind}:${resourceId}`],
-  };
+/**
+ * Run changes of who may use or change one resource as ONE transaction. They
+ * wait for each other until they commit, so a statement here sees what the
+ * change before it left behind.
+ *
+ * The wait is short: this bridge parks the whole process, so a row that an open
+ * transaction of the same process holds could never come free while it waits.
+ * After it the change fails, and nothing of it is stored. Answers the rows of
+ * each statement of the change.
+ */
+export function changeAccess(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  change: readonly Query[],
+): Array<Record<string, unknown>[]> {
+  const results = runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      { text: `SET LOCAL lock_timeout = '5s'`, values: [] },
+      {
+        text: `SELECT pg_advisory_xact_lock(hashtext($1))`,
+        values: [`cinatra-extension-access:${resourceKind}:${resourceId}`],
+      },
+      ...change,
+    ],
+    transaction: true,
+  });
+  return results.slice(2).map((result) => result.rows);
 }
 
 /**
@@ -239,7 +261,6 @@ export async function writeExtensionAccessPolicy(
   ownColumn?: KindPolicyColumn,
   alreadyStored = false,
 ): Promise<void> {
-  const connectionString = getPostgresConnectionString();
   const schemaQ = postgresSchema.replaceAll('"', '""');
   // ON CONFLICT DO UPDATE so save-flow is upsert. installed_by_user_id is
   // preserved on conflict if the caller didn't pass one — only updated when
@@ -255,25 +276,25 @@ export async function writeExtensionAccessPolicy(
                  updated_at = now()`,
     values: [resourceKind, resourceId, JSON.stringify(policy), installedByUserId ?? null],
   };
-  const queries = ownColumn
-    ? [
-        resourceAccessLock(resourceKind, resourceId),
-        alreadyStored ? storedPolicyIsStill(resourceKind, resourceId, policy) : store,
-        {
-          // Raises an error when no row was changed, in the same way as above.
-          text: `WITH written AS (
-                   UPDATE "${schemaQ}"."${ownColumn.table}"
-                   SET "${ownColumn.column}" = $2${ownColumn.table === "agent_templates" ? ", updated_at = now()" : ""}
-                   WHERE id = $1 RETURNING id
-                 )
-                 SELECT CASE WHEN count(*) = 1 THEN 1
-                   ELSE current_setting('cinatra.access_resource_is_gone')::int END AS written
-                 FROM written`,
-          values: [resourceId, JSON.stringify(policy)],
-        },
-      ]
-    : [store];
-  runPostgresQueriesSync({ connectionString, queries, transaction: queries.length > 1 });
+  if (!ownColumn) {
+    runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), queries: [store] });
+    return;
+  }
+  changeAccess(resourceKind, resourceId, [
+    alreadyStored ? storedPolicyIsStill(resourceKind, resourceId, policy) : store,
+    {
+      // Raises an error when no row was changed, in the same way as above.
+      text: `WITH written AS (
+               UPDATE "${schemaQ}"."${ownColumn.table}"
+               SET "${ownColumn.column}" = $2${ownColumn.table === "agent_templates" ? ", updated_at = now()" : ""}
+               WHERE id = $1 RETURNING id
+             )
+             SELECT CASE WHEN count(*) = 1 THEN 1
+               ELSE current_setting('cinatra.access_resource_is_gone')::int END AS written
+             FROM written`,
+      values: [resourceId, JSON.stringify(policy)],
+    },
+  ]);
 }
 
 /**
@@ -324,10 +345,9 @@ export async function writeExtensionInstallAccessAtomic(args: {
   coOwners: Array<{ userId: string; grantedBy: string }>;
 }): Promise<void> {
   const { resourceKind, resourceId, policy, installedByUserId, coOwners } = args;
-  const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const schemaQ = schema.replaceAll('"', '""');
-  const queries: { text: string; values?: unknown[] }[] = [
+  const queries: Query[] = [
     {
       text: `INSERT INTO "${schemaQ}"."extension_access_policy"
                (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
@@ -349,7 +369,7 @@ export async function writeExtensionInstallAccessAtomic(args: {
       values: [resourceKind, resourceId, co.userId, co.grantedBy],
     });
   }
-  runPostgresQueriesSync({ connectionString, queries, transaction: true });
+  changeAccess(resourceKind, resourceId, queries);
 }
 
 export async function setExtensionInstalledBy(
@@ -357,7 +377,6 @@ export async function setExtensionInstalledBy(
   resourceId: string,
   installedByUserId: string | null,
 ): Promise<void> {
-  const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   // If no policy row exists yet, seed one with a permissive default so the
   // install_by pointer has somewhere to land. The default is "owner"
@@ -370,20 +389,17 @@ export async function setExtensionInstalledBy(
     runExecuteVisibility: ["owner"],
     allowRunSharing: true,
   });
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
-                 (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
-               VALUES ($1, $2, $3::jsonb, $4, now())
-               ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                 SET installed_by_user_id = EXCLUDED.installed_by_user_id,
-                     updated_at = now()`,
-        values: [resourceKind, resourceId, defaultPolicy, installedByUserId],
-      },
-    ],
-  });
+  changeAccess(resourceKind, resourceId, [
+    {
+      text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
+               (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
+             VALUES ($1, $2, $3::jsonb, $4, now())
+             ON CONFLICT (resource_kind, resource_id) DO UPDATE
+               SET installed_by_user_id = EXCLUDED.installed_by_user_id,
+                   updated_at = now()`,
+      values: [resourceKind, resourceId, defaultPolicy, installedByUserId],
+    },
+  ]);
 }
 
 /** The kind's own co-owner table, which that kind's readers decide access from. */
@@ -428,8 +444,8 @@ function coOwnerHandOver(
  * Run a co-owner change. With `ownTable` the change and its hand-over to the
  * kind's own table are ONE transaction, so a failed hand-over leaves neither
  * table changed and the same change can simply be made again. A change of more
- * than one statement takes the lock; without it one transaction's INSERT could
- * bring back a row another one is removing.
+ * than one statement takes the lock (changeAccess); without it one transaction's
+ * INSERT could bring back a row another one is removing.
  */
 function writeCoOwners(
   resourceKind: ExtensionKind,
@@ -440,20 +456,64 @@ function writeCoOwners(
   const queries = ownTable
     ? [...change, ...coOwnerHandOver(resourceKind, resourceId, ownTable)]
     : [...change];
-  if (queries.length > 1) queries.unshift(resourceAccessLock(resourceKind, resourceId));
-  runPostgresQueriesSync({
-    connectionString: getPostgresConnectionString(),
-    queries,
-    transaction: queries.length > 1,
-  });
+  if (queries.length > 1) changeAccess(resourceKind, resourceId, queries);
+  else runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), queries });
 }
 
+/** Where a kind keeps the person it belongs to, apart from its co-owners. */
+const OWNER_COLUMN: Partial<Record<ExtensionKind, { table: string; column: string }>> = {
+  agent_run: { table: "agent_runs", column: "run_by" },
+  agent_template: { table: "agent_templates", column: "creator_id" },
+};
+
+/**
+ * Behind the lock: may `userId` still change who has access, as the installer, a
+ * co-owner or the person the resource belongs to? If not, an error. The check
+ * before the lock cannot see a change that is on its way: two people who remove
+ * each other at the same moment both pass it, and only the first may count.
+ */
+function mayStillChangeAccess(resourceKind: ExtensionKind, resourceId: string, userId: string): Query {
+  const schemaQ = postgresSchema.replaceAll('"', '""');
+  const owner = OWNER_COLUMN[resourceKind];
+  return {
+    // Reading a setting that does not exist is what raises the error.
+    text: `SELECT CASE WHEN EXISTS (
+               SELECT 1 FROM "${schemaQ}"."extension_co_owners"
+               WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3
+             ) OR EXISTS (
+               SELECT 1 FROM "${schemaQ}"."extension_access_policy"
+               WHERE resource_kind = $1 AND resource_id = $2 AND installed_by_user_id = $3
+             )${owner ? ` OR EXISTS (
+               SELECT 1 FROM "${schemaQ}"."${owner.table}" WHERE id = $2 AND "${owner.column}" = $3
+             )` : ""} THEN 1
+             ELSE current_setting('cinatra.may_not_change_the_access_any_more')::int END AS still`,
+    values: [resourceKind, resourceId, userId],
+  };
+}
+
+/** Behind the lock: an error if a run would be left without an owner or co-owner. */
+function someoneKeepsTheRun(runId: string, leavingUserId: string): Query {
+  const schemaQ = postgresSchema.replaceAll('"', '""');
+  return {
+    text: `SELECT CASE WHEN EXISTS (
+               SELECT 1 FROM "${schemaQ}"."extension_co_owners"
+               WHERE resource_kind = $1 AND resource_id = $2 AND user_id <> $3
+             ) OR EXISTS (
+               SELECT 1 FROM "${schemaQ}"."agent_runs" WHERE id = $2 AND run_by IS NOT NULL
+             ) THEN 1
+             ELSE current_setting('cinatra.nobody_would_keep_the_run')::int END AS kept`,
+    values: ["agent_run", runId, leavingUserId],
+  };
+}
+
+/** `by`: the person who makes the change, unless a platform admin does (mayStillChangeAccess). */
 export async function addExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
   grantedBy: string,
   ownTable?: KindCoOwnerTable,
+  by?: string,
 ): Promise<void> {
   const add: Query = {
     text: `INSERT INTO "${postgresSchema.replaceAll('"', '""')}"."extension_co_owners"
@@ -462,36 +522,23 @@ export async function addExtensionCoOwner(
            ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
     values: [resourceKind, resourceId, userId, grantedBy],
   };
-  writeCoOwners(resourceKind, resourceId, [add], ownTable);
+  const change = by ? [mayStillChangeAccess(resourceKind, resourceId, by), add] : [add];
+  writeCoOwners(resourceKind, resourceId, change, ownTable);
 }
 
-/**
- * `whileCoOwner` names a person who may make this change only as a co-owner. It
- * is looked at again behind the lock, and a person who is none any more raises an
- * error: two co-owners who remove each other at the same moment both pass the
- * check before it, and then only the first removal counts.
- */
+/** `by`: as for addExtensionCoOwner. The last person of a run cannot be removed. */
 export async function removeExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
   ownTable?: KindCoOwnerTable,
-  whileCoOwner?: string,
+  by?: string,
 ): Promise<void> {
-  const schemaQ = postgresSchema.replaceAll('"', '""');
   const change: Query[] = [];
-  if (whileCoOwner) {
-    change.push({
-      // Reading a setting that does not exist is what raises the error.
-      text: `SELECT CASE WHEN count(*) = 1 THEN 1
-               ELSE current_setting('cinatra.not_a_co_owner_any_more')::int END AS still
-             FROM "${schemaQ}"."extension_co_owners"
-             WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
-      values: [resourceKind, resourceId, whileCoOwner],
-    });
-  }
+  if (by) change.push(mayStillChangeAccess(resourceKind, resourceId, by));
+  if (resourceKind === "agent_run") change.push(someoneKeepsTheRun(resourceId, userId));
   change.push({
-    text: `DELETE FROM "${schemaQ}"."extension_co_owners"
+    text: `DELETE FROM "${postgresSchema.replaceAll('"', '""')}"."extension_co_owners"
            WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
     values: [resourceKind, resourceId, userId],
   });
