@@ -37,10 +37,17 @@ import { afterEach, describe, expect, it } from "vitest";
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 
 // The value a build gets: Next's own loader reads next.config.ts in a child
-// process and adds the framework's defaults to it.
+// process and adds the framework's defaults to it. The child gets this
+// environment and nothing of the test runner's, so it stands for the production
+// build in CI; the last entry keeps Next from adding a developer's .env files.
 function resolvedBuildCache(fsCache) {
-  const env = { ...process.env, SUPABASE_DB_URL: "postgresql://build:build@localhost:5432/build" };
-  delete env.CINATRA_TURBOPACK_BUILD_FS_CACHE;
+  const env = {
+    NODE_ENV: "production",
+    CI: "true",
+    TURBOPACK: "auto",
+    SUPABASE_DB_URL: "postgresql://build:build@localhost:5432/build",
+    __NEXT_PROCESSED_ENV: "true",
+  };
   if (fsCache !== undefined) env.CINATRA_TURBOPACK_BUILD_FS_CACHE = fsCache;
   const program = [
     'const { PHASE_PRODUCTION_BUILD } = require("next/constants");',
@@ -157,7 +164,8 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
     }
   });
 
-  it("resolves the framework's build cache to on for exactly \"1\", and to off otherwise", () => {
+  it("turns the framework's build cache on in next.config.ts for exactly \"1\"", () => {
+    // red-first-pin: the earlier framework kept this cache off by default, so the resolved values were already the same
     expect(resolvedBuildCache(undefined)).toBe(false);
     expect(resolvedBuildCache("1")).toBe(true);
     expect(resolvedBuildCache("0")).toBe(false);

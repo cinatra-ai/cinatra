@@ -215,6 +215,8 @@ const nextConfig: NextConfig = {
   // Docker image only needs the modules actually traced from the app
   // (vs. the full node_modules tree). https://nextjs.org/docs/app/api-reference/config/next-config-js/output
   output: "standalone",
+  // `next dev` would otherwise add a block of its own to AGENTS.md in the work tree.
+  agentRules: false,
   // Skip `next build`'s redundant in-build TypeScript check IN CI ONLY. Types are
   // gated by the separate REQUIRED "Typecheck and unit tests" job, which runs
   // `next typegen` before `tsgo --noEmit` so generated route types
