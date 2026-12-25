@@ -5,6 +5,7 @@
  * decisions are pinned separately in `__tests__/batch-v2-routing.test.ts`.
  */
 import { describe, it, expect } from "vitest";
+import * as batchV2 from "./batch-v2";
 import {
   assertValidBatchV2Requests,
   countOutcomes,
@@ -130,6 +131,17 @@ describe("countOutcomes", () => {
         { customId: "d", status: "expired" },
       ]),
     ).toEqual({ total: 4, processing: 0, succeeded: 1, errored: 1, canceled: 1, expired: 1 });
+  });
+});
+
+describe("the module", () => {
+  it("holds the neutral checks only: how a provider writes a batch is its connector's part", () => {
+    expect(Object.keys(batchV2).sort()).toEqual([
+      "BATCH_V2_CUSTOM_ID_MAX_LENGTH",
+      "assertValidBatchV2Requests",
+      "countOutcomes",
+      "sanitizeBatchV2Requests",
+    ]);
   });
 });
 

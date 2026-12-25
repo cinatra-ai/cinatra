@@ -146,6 +146,17 @@ describe("batch outcomes reach the usage ledger", () => {
     expect(rows()[1]?.idempotencyKey).toBe("batch:openai:batch_1:row-2");
   });
 
+  it("reads no result and records nothing for an adapter that declares no neutral surface", async () => {
+    h.adaptersByProvider.openai = { provider: "openai", defaultModel: "m", ...h.v1 };
+
+    await expect(
+      orchestrateDownloadBatchOutcomesV2({ provider: "openai", batchId: "batch_1" }),
+    ).rejects.toMatchObject({ code: "batch_not_supported" });
+
+    for (const method of Object.values(h.v1)) expect(method).not.toHaveBeenCalled();
+    expect(rows()).toEqual([]);
+  });
+
   it("falls back to the adapter's default model when the row names none", async () => {
     h.v2.download.mockResolvedValue([
       { customId: "row-1", status: "succeeded", text: "a", model: null, usage: USAGE },
