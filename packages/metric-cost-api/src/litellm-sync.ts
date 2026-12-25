@@ -96,7 +96,9 @@ async function syncFromProvider(
     return { inserted: 0, updated: 0, skipped, errors: 0 };
   }
   const { inserted, updated } = await upsertModelPricingRows(rows, { keepStoredPrices: true });
-  console.log(`[litellm-sync] Stored ${rows.length} rows of the installed price list provider (dropped ${skipped})`);
+  console.log(
+    `[litellm-sync] Stored ${inserted + updated} of ${rows.length} rows of the installed price list provider (dropped ${skipped})`,
+  );
   return { inserted, updated, skipped, errors: 0 };
 }
 
@@ -112,7 +114,8 @@ export async function runLiteLlmSync(): Promise<LiteLlmSyncResult> {
     throw new Error("Price list providers are installed, but none can be used or none is chosen; stored prices are unchanged.");
   }
   const result = provider === "not-installed" ? await syncFromOwnDownload() : await syncFromProvider(provider);
-  // A failed read throws and an empty one stores no row: neither is recorded.
+  // Recorded only for rows the database reports as written: a failed read
+  // throws, and an empty or wholly refused list writes none.
   if (result.inserted + result.updated > 0) recordStoredPriceList();
   return result;
 }
@@ -208,7 +211,7 @@ async function syncFromOwnDownload(): Promise<LiteLlmSyncResult> {
   const result = await upsertModelPricingRows(rows);
 
   console.log(
-    `[litellm-sync] Synced ${rows.length} models (skipped ${skipped}):`,
+    `[litellm-sync] Synced ${result.inserted + result.updated} of ${rows.length} models (skipped ${skipped}):`,
     result,
   );
 
