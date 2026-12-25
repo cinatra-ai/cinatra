@@ -43,7 +43,6 @@ const DECLARED_SETUP = "@example-org/intake-agent:intake";
 const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
 const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
 beforeEach(() => {
-  // red-first-expect: noteFieldRendererBindingKinds) is not a function
   noteFieldRendererBindingKinds([
     { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
     { id: OTHER_KIND_SUFFIX, kind: "cta" },
@@ -391,20 +390,20 @@ describe("liftRendererApprovalNote", () => {
     });
   });
 
-  it("a declared setup form lifts the three sender fields (undefined keys dropped by JSON)", () => {
-    const lift = liftRendererApprovalNote(
-      DECLARED_SETUP,
-      { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" },
-      NOW,
-    );
-    expect(lift).not.toBeNull();
-    expect(JSON.parse(lift!.approvalNote)).toEqual({
-      offeringCompanyWebsite: "https://x.io",
-      callToAction: "Book",
-      senderName: "Ada",
+  it("a declared setup form lifts an empty note: core names no field of it (cinatra#5700)", () => {
+    // The bytes a form that holds none of the three once-named fields always sent.
+    const none = JSON.stringify({
+      offeringCompanyWebsite: undefined,
+      callToAction: undefined,
+      senderName: undefined,
     });
-    const sparse = liftRendererApprovalNote(DECLARED_SETUP, {}, NOW);
-    expect(JSON.parse(sparse!.approvalNote)).toEqual({});
+    expect(none).toBe("{}");
+    expect(liftRendererApprovalNote(DECLARED_SETUP, {}, NOW)).toEqual({ approvalNote: none });
+    expect(liftRendererApprovalNote(DECLARED_SETUP, { accountScope: "all" }, NOW)).toEqual({ approvalNote: none });
+    // A form with fields of the three once-named names gets the same.
+    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
+    // red-first-expect: to deeply equal { approvalNote: '{}' }
+    expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toEqual({ approvalNote: "{}" });
     // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
     expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
     expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
