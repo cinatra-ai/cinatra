@@ -494,16 +494,17 @@ describe("a review waived on the lifecycle screen passes a declared review step 
   });
 
   // red-first-expect: AssertionError
-  it("waived for some artifacts only: the others are reviewed, and their reviews are told which were waived and where (cinatra#6846)", async () => {
+  it("waived for some artifacts only: the others are reviewed, and their reviews are told what the answer states (cinatra#6846)", async () => {
     const notes = ["note-1", "note-2", "note-3"].map((id) => ({ artifactId: id, representationRevisionId: `${id}-rev-1` }));
     boundOf.set("note-2", "forbidden");
+    const order = notes.map((note) => ({ ...note, waived: note === notes[1] }));
     await runToTheReviewStep({ notes });
 
     expect(sendTaskSpy).not.toHaveBeenCalled();
     expect(parked()).toHaveLength(1);
-    expect(emitSpy.mock.calls.map(([input]) => [input.reviewTaskId, input.targets, input.waivedTargets])).toEqual([
-      ["wayflow-task-review", [notes[0]], [{ ...notes[1], place: 1 }]],
-      ["wayflow-task-review#2", [notes[2]], [{ ...notes[1], place: 1 }]],
+    expect(emitSpy.mock.calls.map(([input]) => [input.reviewTaskId, input.targets, input.answerOrder])).toEqual([
+      ["wayflow-task-review", [notes[0]], order],
+      ["wayflow-task-review#2", [notes[2]], order],
     ]);
   });
 
@@ -565,15 +566,15 @@ describe("the review core tells the person's waiver from every other decline (ci
   });
 
   // red-first-expect: AssertionError
-  it("a set waived in part names the waived artifact, with its place in the step's order (cinatra#6846)", () => {
-    expect(decide(["forbidden", "silent"])).toMatchObject({ review: true, targets: [TWO[1]], waivedTargets: [{ ...TWO[0], place: 0 }] });
-    expect(decide(["silent", "forbidden"])).toMatchObject({ review: true, targets: [TWO[0]], waivedTargets: [{ ...TWO[1], place: 1 }] });
+  it("a set waived in part states the waived artifact in the step's order (cinatra#6846)", () => {
+    expect(decide(["forbidden", "silent"])).toMatchObject({ review: true, targets: [TWO[1]], answerOrder: [{ ...TWO[0], waived: true }, { ...TWO[1], waived: false }] });
+    expect(decide(["silent", "forbidden"])).toMatchObject({ review: true, targets: [TWO[0]], answerOrder: [{ ...TWO[0], waived: false }, { ...TWO[1], waived: true }] });
   });
 
   it("an artifact dropped by the agent's own declared skip is not named as waived, and a set reviewed whole names none (cinatra#6846)", () => {
     for (const decision of [decide(["required", "silent"], ["review"]), decide(["silent", "silent"])]) {
       expect(decision.review).toBe(true);
-      expect(decision).not.toHaveProperty("waivedTargets");
+      expect(decision).not.toHaveProperty("answerOrder");
     }
   });
 

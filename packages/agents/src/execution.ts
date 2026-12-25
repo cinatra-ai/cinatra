@@ -101,7 +101,7 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // either. An unbound slot (boot hasn't run in this bundle — near-impossible)
 // now fails through the existing execution error road before any mint or new
 // decision-path interrupt (cinatra#3944, App163); see the branch below.
-type WaivedReviewTargets = ReadonlyArray<{ artifactId: string; representationRevisionId: string; place: number }>;
+type ReviewAnswerOrder = ReadonlyArray<{ artifactId: string; representationRevisionId: string; waived: boolean }>;
 type ArtifactReviewGateSeam = {
   // cinatra#2929: the one review core, reached the same way the gate store is —
   // through the boot-bound slot, so this file gains no import edge for it.
@@ -118,8 +118,8 @@ type ArtifactReviewGateSeam = {
         /** The set to PIN — validated, deduped, and policy-filtered. */
         targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>;
         reason: string;
-        /** cinatra#6846: the artifacts whose review a person's setting waives while others keep theirs. */
-        waivedTargets?: WaivedReviewTargets;
+        /** cinatra#6846: what the step's answer states, in its order, when a person's setting waives some of its reviews. */
+        answerOrder?: ReviewAnswerOrder;
       }
     | { review: false; why: string; /** cinatra#6532, cinatra#6436: a person's setting takes it away for every target. */ waived?: boolean }
   >;
@@ -135,7 +135,7 @@ type ArtifactReviewGateSeam = {
     | { ok: false; code: "invalid-targets" | "pin-conflict"; message: string }
   >;
   emitFamily?(
-    input: Parameters<ArtifactReviewGateSeam["emit"]>[0] & { waivedTargets?: WaivedReviewTargets },
+    input: Parameters<ArtifactReviewGateSeam["emit"]>[0] & { answerOrder?: ReviewAnswerOrder },
   ): ReturnType<ArtifactReviewGateSeam["emit"]>;
   readGate(
     runId: string,
@@ -3032,8 +3032,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         if (coreDecision.review && coreDecision.targets) {
           pinnedTargets = coreDecision.targets;
         }
-        // cinatra#6846: a waived artifact opens no gate; the step's gates record it, so the answer can state it.
-        const waivedTargets = coreDecision.review ? coreDecision.waivedTargets : undefined;
+        // cinatra#6846: a waived artifact opens no gate; the step's gates record what the answer states, in the step's order.
+        const answerOrder = coreDecision.review ? coreDecision.answerOrder : undefined;
         // Read the complete existing gate inventory BEFORE any mint. Failure is
         // an existing execution error, not proof that no review remains. Reuse
         // this reading for leg election; do not mint and only then discover that
@@ -3113,7 +3113,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           // A later refusal leaves no newly-visible actionable partial family.
           // Older bundles without this binding fail before any singleton mint.
           if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, waivedTargets, ...sendFenceArg });
+          emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, answerOrder, ...sendFenceArg });
           if (!emitResult.ok) {
             // An old combined review may commit after the preflight. The atomic
             // attempt inserted nothing; only the same complete original pins
@@ -3135,7 +3135,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           if (legs.length === 1) pinnedTargets = legs[0].targets;
           if (legs.length === 1 && !original) {
             if (!gateSeam.emitFamily) throw new TypeError("declared review atomic family seam unavailable");
-            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, waivedTargets, ...sendFenceArg });
+            emitResult = await gateSeam.emitFamily({ runId, orgId: run.orgId, reviewTaskId, targets: pinnedTargets, runGeneration, answerOrder, ...sendFenceArg });
           } else emitResult = coreDecision.review
             ? await gateSeam.emit({
                 runId,

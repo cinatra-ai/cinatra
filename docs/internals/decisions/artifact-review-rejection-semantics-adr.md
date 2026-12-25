@@ -118,4 +118,5 @@ is an idempotent no-op that re-drives nothing.
   those of the one decision whose answer is sent. A flow that hands on only the
   approved work reads `review.artifacts`. An artifact whose review a person's
   setting waives opens no review. When the step reviews others, their gates record
-  it as they open, and the answer states it as `waived` at its place.
+  the whole order of the answer as they open, and the answer states it as `waived`
+  at its place.

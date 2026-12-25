@@ -37,7 +37,7 @@
 import {
   normalizeReviewTargets,
   type ArtifactReviewTarget,
-  type WaivedReviewTarget,
+  type ReviewAnswerEntry,
 } from "@/lib/artifacts/artifact-review-target";
 
 import {
@@ -339,12 +339,13 @@ export type DeclaredReviewDecision =
       readonly targets: readonly ArtifactReviewTarget[];
       readonly reason: string;
       /**
-       * The named artifacts whose review a person's setting takes away while the
-       * others keep theirs (cinatra#6846), by the same rule as `waived` below.
-       * Absent when there is none. A target dropped for another reason (an agent's
-       * own declared skip) is not one.
+       * What the answer of the step states, in the order the step named it: `targets`
+       * and the artifacts whose review a person's setting takes away while the others
+       * keep theirs (cinatra#6846), by the same rule as `waived` below. Absent when no
+       * review is taken away. A target dropped for another reason (an agent's own
+       * declared skip) is not in it.
        */
-      readonly waivedTargets?: readonly WaivedReviewTarget[];
+      readonly answerOrder?: readonly ReviewAnswerEntry[];
     }
   /**
    * No review. The caller falls open to its ordinary human gate — the run is a
@@ -403,10 +404,10 @@ export function decideDeclaredReview(input: {
     };
   }
   const firing: ArtifactReviewTarget[] = [];
-  const waivedTargets: WaivedReviewTarget[] = [];
+  const answerOrder: ReviewAnswerEntry[] = [];
   let firedReason: string | null = null;
-  binding.targets.forEach((target, place) => {
-    const decision = input.perTarget[place];
+  binding.targets.forEach((target, index) => {
+    const decision = input.perTarget[index];
     // NO ANSWER IS NOT A REFUSAL. A caller that resolved fewer answers than
     // targets has failed to decide, not decided against — and dropping a target
     // for a resolver fault would quietly narrow what a person reviews. The
@@ -414,9 +415,10 @@ export function decideDeclaredReview(input: {
     // as an unfiltered target rather than an invisible omission.
     if (decision === undefined || decision.fired) {
       firing.push(target);
+      answerOrder.push({ ...target, waived: false });
       if (decision?.fired && firedReason === null) firedReason = decision.reason;
     } else if (isWaived(decision)) {
-      waivedTargets.push({ ...target, place });
+      answerOrder.push({ ...target, waived: true });
     }
   });
   if (firing.length === 0) {
@@ -437,6 +439,6 @@ export function decideDeclaredReview(input: {
     review: true,
     targets: firing,
     reason: firedReason ?? "the policy opens a review for this work",
-    ...(waivedTargets.length > 0 ? { waivedTargets } : {}),
+    ...(answerOrder.some((entry) => entry.waived) ? { answerOrder } : {}),
   };
 }

@@ -46,7 +46,7 @@ describe("a declared review step under a person's waiver (cinatra#6436)", () => 
   it("names the artifact a waiver covers beside the one it asks about (cinatra#6846)", async () => {
     takeWaiver.mockImplementation(async (question) => (question.artifactId === B.artifactId ? { waiverId: "waiver-1" } : null));
     expect(await decideDeclaredReviewForGate({ ...REQUEST, targets: [A, B] })).toMatchObject({
-      review: true, targets: [A], waivedTargets: [{ ...B, place: 1 }],
+      review: true, targets: [A], answerOrder: [{ ...A, waived: false }, { ...B, waived: true }],
     });
   });
 

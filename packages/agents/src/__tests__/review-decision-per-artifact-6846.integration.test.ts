@@ -120,28 +120,28 @@ type Pin = { artifactId: string; representationRevisionId: string };
 type Paused = { runId: string; contextId: string; first: { task: string; pin: Pin }; second: { task: string; pin: Pin } };
 
 // What takes the review of a mail away: a rule of the organization for its type, or a
-// person's waiver of its type for their own runs.
-type Setting = "reviewed" | "organization" | "person";
-const TYPE_OF: Record<Setting, string> = { reviewed: "document", organization: "made-up-forbidden", person: "made-up-waived" };
+// person's waiver of its type for their own runs, or the agent's own skip where no rule says otherwise.
+type Setting = "reviewed" | "organization" | "person" | "skipped";
+const TYPE_OF: Record<Setting, string> = { reviewed: "document", organization: "made-up-forbidden", person: "made-up-waived", skipped: "made-up-skipped" };
 
 /** The step's artifacts put through the real review decision, and its reviews opened as it says. */
 async function openReviews(runId: string, step: string, templateId: string, targets: Pin[]) {
   const decision = await declared.decideDeclaredReviewForGate({ orgId: ORG, templateId, packageVersion: null, waivableRunId: runId, targets });
   if (!decision.review) throw new Error(`no review: ${decision.why}`);
   // As the run executor hands them on.
-  const { targets: pinned, waivedTargets } = decision;
-  await gateStore.emitDeclaredReviewGateFamily({ runId, orgId: ORG, reviewTaskId: step, targets: pinned, waivedTargets });
+  const { targets: pinned, answerOrder } = decision;
+  await gateStore.emitDeclaredReviewGateFamily({ runId, orgId: ORG, reviewTaskId: step, targets: pinned, answerOrder });
 }
 
 /** A made-up agent's run, paused at a review step that names two mails, and `waivedAt` more at the places it says. */
-async function pausedOnTwo(repairCapable: boolean, waivedAt: Record<number, Exclude<Setting, "reviewed">> = {}): Promise<Paused & { named: Pin[] }> {
+async function pausedOnTwo(repairCapable: boolean, waivedAt: Record<number, Exclude<Setting, "reviewed">> = {}, lifecycle: object = {}): Promise<Paused & { named: Pin[] }> {
   const id = randomUUID();
   const [runId, templateId, taskId, contextId] = [`run-${id}`, `tmpl-${id}`, `task-${id}`, `ctx-${id}`];
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
        (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, lifecycle_config)
      VALUES ($1,$2,'organization',$2,'seed','seed','[]','{}','{}',$3,$4)`,
-    [templateId, ORG, `@made-up/${templateId}`, JSON.stringify({ repairCapable })],
+    [templateId, ORG, `@made-up/${templateId}`, JSON.stringify({ repairCapable, ...lifecycle })],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs"
@@ -326,6 +326,24 @@ describe.skipIf(!HAS_DB)("cinatra#6846 — the flow receives the decision on eac
       { ...p.first.pin, decision: "approved", comment: null },
       { ...again.pin, decision: "approved", comment: null },
       { ...p.named[3], decision: "waived", comment: null },
+    ]);
+  });
+
+  it("the agent skips the first mail's review, the organization waives the second and requires the others: the answer starts with the waived one", async () => {
+    await forbidReview();
+    await policy.upsertLifecyclePolicyRule({
+      orgId: ORG, checkpoint: "review", artifactType: TYPE_OF.reviewed, destinationClass: "none", originKind: "agent_produced", bound: "required",
+    });
+    const p = await pausedOnTwo(false, { 0: "skipped", 1: "organization" }, { requestedSkips: ["review"] });
+    await pool(`DELETE FROM "${q(TEST_SCHEMA)}"."lifecycle_policy_rules"`);
+    await continueWith(p.runId, p.first.task, p.first.pin);
+    expect(await typeOnSecond(p, "Do not send this one")).toMatchObject({ status: "escalated" });
+    await sweep();
+
+    await expectAnswer(p, [
+      { ...p.named[1], decision: "waived", comment: null },
+      { ...p.first.pin, decision: "approved", comment: null },
+      { ...p.second.pin, decision: "not_approved", comment: "Do not send this one" },
     ]);
   });
 
