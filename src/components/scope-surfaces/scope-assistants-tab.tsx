@@ -81,10 +81,10 @@ function ScopeAssistantCard({ row }: { row: ScopeAssistantCardRow }) {
             </span>
           ) : (
             row.remoteInstances.map((instance) => (
-              <span key={instance.instanceId} className="inline-flex flex-wrap items-center justify-center gap-2">
+              <span key={instance.instanceId} className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-center gap-2">
                 {/* The site's own name, as the directory names it — a pair
                     without it cannot be told from the next site's pair. */}
-                <span className="text-sm text-foreground">{instance.name}</span>
+                <span className="min-w-0 text-center text-sm text-foreground wrap-anywhere">{instance.name}</span>
                 <Button asChild size="sm">
                   <Link href={instance.localChatHref} data-slot="scope-assistant-chat">
                     <MessagesSquare data-icon="inline-start" aria-hidden="true" />

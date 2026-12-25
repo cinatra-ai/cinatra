@@ -1,0 +1,132 @@
+// cinatra#7120 — the action column of the agent card and of the assistant row,
+// as a browser draws it.
+//
+// The classes a card carries say nothing about what fits: a site name without a
+// space kept its full width inside a wrapping row and ran out of the 208px
+// column, where the card cuts it. So the real cards are rendered, styled with the
+// product stylesheet and measured. There is no page double for layout: without
+// E2E_STEPS_UNIT_BROWSER=1 the cases are skipped.
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+import { createElement, Fragment } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/marketplace-detail-actions", () => ({
+  getAgentMarketplaceDetailAction: async () => ({ status: "error", message: "stub" }),
+}));
+
+const inBrowser = process.env.E2E_STEPS_UNIT_BROWSER === "1";
+const SITE_NAME = "MarketingSiteNorthAmericaProductionAndStagingMirrorInstance1";
+// The width the app gives the list: the viewport less the sidebar (from md) and the page gutters.
+const VIEWPORTS = [
+  { width: 1440, sidebar: 256 },
+  { width: 1024, sidebar: 256 },
+  { width: 768, sidebar: 256 },
+  { width: 360, sidebar: 0 },
+];
+
+/** The product stylesheet, compiled as the application build compiles it. */
+async function productCss() {
+  const require = createRequire(resolve("package.json"));
+  const tailwind = require("@tailwindcss/postcss");
+  const postcss = createRequire(require.resolve("@tailwindcss/postcss"))("postcss");
+  const from = resolve("src/app/globals.css");
+  return (await postcss([tailwind()]).process(readFileSync(from, "utf8"), { from })).css;
+}
+
+async function cards() {
+  const { ScopeAssistantsTab } = await import("@/components/scope-surfaces/scope-assistants-tab");
+  const { AgentAllCard } = await import("@/components/extensions/agent-all-card");
+  const assistant = createElement(ScopeAssistantsTab, {
+    rows: [
+      {
+        key: "s",
+        packageName: "@acme/site-assistant",
+        vendor: "acme",
+        slug: "site-assistant",
+        displayName: "Site Assistant",
+        description: "Answers on the connected sites.",
+        remoteCapable: true,
+        chatHref: "/chat",
+        settingsHref: "/teams/t/assistants/acme/site-assistant/settings",
+        version: null,
+        status: "active",
+        remoteInstances: [
+          { instanceId: "site-1", name: SITE_NAME, localChatHref: "/chat?site=1", remoteHref: "https://site.example/wp-admin" },
+        ],
+      },
+    ],
+  });
+  const agent = createElement(AgentAllCard, {
+    row: {
+      key: "a",
+      name: "Draft Writer",
+      description: "Writes drafts.",
+      host: "local",
+      runHref: "/agents/acme/draft-writer/new",
+      packageName: "@acme/draft-writer",
+      detailHref: "/configuration/marketplace/acme/draft-writer",
+      settingsHref: "/workspace/agents/acme/draft-writer/settings",
+    },
+  });
+  return renderToStaticMarkup(createElement(Fragment, null, assistant, agent));
+}
+
+describe.skipIf(!inBrowser)(`the card action column, drawn [${inBrowser ? "browser" : "skipped: set E2E_STEPS_UNIT_BROWSER=1"}]`, () => {
+  let browser;
+  let html;
+  beforeAll(async () => {
+    const { chromium } = await import("@playwright/test");
+    const [css, body] = [await productCss(), await cards()];
+    html = (sidebar) =>
+      `<!doctype html><html data-theme="neutral"><head><meta name="viewport" content="width=device-width"><style>${css}</style></head>` +
+      `<body><main style="margin-left:${sidebar}px;padding:16px;display:grid;gap:16px">${body}</main></body></html>`;
+    browser = await chromium.launch();
+  }, 180_000);
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it.each(VIEWPORTS)("keeps a 60-character site name, both buttons and both links inside the column and its padding at $width", async ({ width, sidebar }) => {
+    expect(SITE_NAME).toHaveLength(60);
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    await page.setContent(html(sidebar));
+    const drawn = await page.evaluate((siteName) => {
+      const box = (el) => el.getBoundingClientRect();
+      return [...document.querySelectorAll('[data-slot="installed-extension-card"]')].map((card) => {
+        const settings = card.querySelector('[data-slot$="-settings"]');
+        const column = settings.parentElement.parentElement;
+        const pad = parseFloat(getComputedStyle(column).paddingLeft);
+        const inner = { left: box(column).left + pad, right: box(column).right - pad };
+        const name = [...column.querySelectorAll("span")].find((s) => s.textContent === siteName);
+        const controls = [...column.querySelectorAll("a, button")];
+        return {
+          cut: box(column).right - box(card).right,
+          parts: [...(name ? [name] : []), ...controls].map((el) => ({
+            text: el.textContent.trim(),
+            width: box(el).width,
+            left: box(el).left - inner.left,
+            right: inner.right - box(el).right,
+          })),
+        };
+      });
+    }, SITE_NAME);
+    await page.close();
+
+    expect(drawn.map((card) => card.parts.map((part) => part.text))).toEqual([
+      [SITE_NAME, "Chat locally", "Remote chat", "Settings", "More details"],
+      ["Run", "Settings", "More details"],
+    ]);
+    for (const card of drawn) {
+      expect(card.cut, "the column runs past the card").toBeLessThanOrEqual(0.5);
+      for (const part of card.parts) {
+        expect(part.width, `${part.text} is not drawn`).toBeGreaterThan(0);
+        expect(part.left, `${part.text} runs out of the column on the left`).toBeGreaterThanOrEqual(-0.5);
+        expect(part.right, `${part.text} runs out of the column on the right`).toBeGreaterThanOrEqual(-0.5);
+      }
+    }
+  });
+});
