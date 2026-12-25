@@ -9,7 +9,8 @@
  *
  * WHAT IT READS (the stated scope).
  *   - The three answers of the schedule step ("When should this run?"): right
- *     after setup, once at a time in a time zone, and recurring. Each is given
+ *     after setup, once at a time in a time zone, and recurring, with times on
+ *     both sides of the zone's changes of the clock. Each is given
  *     as the schedule card gives it (`armRunScheduleForActor`,
  *     packages/agents/src/trigger-service.ts, which hands it to
  *     `setRunTriggerForActor`, the function the run page's form and the MCP
@@ -62,6 +63,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -88,6 +90,7 @@ const state = vi.hoisted(() => ({
   jobs: [] as unknown[],
   seenJobIds: new Set<string>(),
   schedulers: new Map<string, unknown>(),
+  events: new Map<string, unknown[]>(),
   starts: [] as unknown[],
   copies: 0,
 }));
@@ -95,9 +98,6 @@ const runs = state.runs as Map<string, RunRow>;
 const jobs = state.jobs as Job[];
 const schedulers = state.schedulers as Map<string, Scheduler>;
 const starts = state.starts as Start[];
-/** Thrown by the store double at the start of a run: what the executor sends to the flow runtime is not read. */
-const STARTED = "the run started (test stop)";
-
 vi.mock("server-only", () => ({}));
 
 // --- the run store ----------------------------------------------------------
@@ -120,6 +120,7 @@ vi.mock("../../../packages/agents/src/store", async () => {
       if (to === "running") {
         const { id, templateId, inputParams, runBy, orgId, projectId } = structuredClone(row);
         state.starts.push({ at: new Date().toISOString(), runId: id, templateId, inputParams, runBy, orgId, projectId });
+        // What the executor sends to the flow runtime is not read: stop it here.
         throw new Error("the run started (test stop)");
       }
     },
@@ -270,6 +271,14 @@ vi.mock("../../../packages/agents/src/wayflow-url", async (orig) => ({
   ...(await orig<typeof import("../../../packages/agents/src/wayflow-url")>()),
   resolveWayflowUrl: () => "http://made-up.example.invalid",
 }));
+// The live channel beside that log: no listener here, and no connection.
+vi.mock("ioredis", () => {
+  class Redis {
+    publish = async () => 0;
+    on = () => this;
+  }
+  return { Redis, default: Redis };
+});
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: async () => {
     throw new Error("nothing is sent in this test");
@@ -281,6 +290,11 @@ vi.mock("@cinatra-ai/a2a", () => ({
   rememberAnsweredGateSubmission: async () => undefined,
   resolveRunIdByWayflowTaskId: async () => null,
   resolveLatestWayflowGateTaskId: async () => null,
+  // The event log of a run, which a run that asks for an answer writes its question to and reads it back from.
+  xaddRunEvent: async (runId: string, event: unknown) => {
+    state.events.set(runId, [event, ...(state.events.get(runId) ?? [])]);
+  },
+  readRecentRunEventsReverse: async (runId: string) => (state.events.get(runId) ?? []).map((event, i) => ({ id: String(i), event })),
 }));
 
 import { armRunScheduleForActor, type SavedScheduleSelection } from "../../../packages/agents/src/trigger-service";
@@ -304,29 +318,59 @@ const RUN = "run-1";
 const TEMPLATE = "template-1";
 
 /** The moment the person answers the schedule step. */
-const NOW = "2027-01-12T08:00:00.000Z";
-/** The person's answers, and the times each one names (Berlin is UTC+2 from 28 March 2027, UTC+1 before). */
+const NOW = "2027-03-01T08:00:00.000Z";
+/** What the form's selection holds besides the fields an answer names. */
+const SELECTION = { interval: 1, dayOfMonth: 1, monthlyMode: "date", nthWeek: 1, monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 6, minute: 45 } as const;
+/**
+ * The person's answers, and the exact instants each one names. Berlin is one hour ahead of UTC until 28 March 2027,
+ * two hours until 31 October and one hour after it. So the times of each kind of answer stand on both sides of a
+ * change of the clock: a fixed offset or UTC in place of the person's zone misses some of them.
+ */
 const ANSWERS: Array<{ label: string; schedule: SavedScheduleSelection; times: string[] }> = [
   { label: "right after setup", schedule: { kind: "immediate" }, times: [NOW] },
   {
-    label: "once",
+    label: "once, in winter time",
+    schedule: { kind: "scheduled", runAt: "2027-03-10T09:15", timezone: "Europe/Berlin" },
+    times: ["2027-03-10T08:15:00.000Z"],
+  },
+  {
+    label: "once, in summer time",
     schedule: { kind: "scheduled", runAt: "2027-03-30T09:15", timezone: "Europe/Berlin" },
     times: ["2027-03-30T07:15:00.000Z"],
   },
   {
-    label: "recurring",
-    schedule: {
-      kind: "recurring",
-      timezone: "Europe/Berlin",
-      selection: {
-        frequency: "weekly", interval: 1, weekdays: [1, 4], dayOfMonth: 1, monthlyMode: "date", nthWeek: 1,
-        monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 6, minute: 45,
-      },
-    },
-    // Thursday 14, Monday 18 and Thursday 21 January.
-    times: ["2027-01-14T05:45:00.000Z", "2027-01-18T05:45:00.000Z", "2027-01-21T05:45:00.000Z"],
+    label: "every month on the 15th, over both changes of the clock",
+    schedule: { kind: "recurring", timezone: "Europe/Berlin", selection: { ...SELECTION, frequency: "monthly", weekdays: [], dayOfMonth: 15 } },
+    times: [
+      "2027-03-15T05:45:00.000Z",
+      "2027-04-15T04:45:00.000Z",
+      "2027-05-15T04:45:00.000Z",
+      "2027-06-15T04:45:00.000Z",
+      "2027-07-15T04:45:00.000Z",
+      "2027-08-15T04:45:00.000Z",
+      "2027-09-15T04:45:00.000Z",
+      "2027-10-15T04:45:00.000Z",
+      "2027-11-15T05:45:00.000Z",
+    ],
+  },
+  {
+    label: "every Monday and Thursday, over the change to summer time",
+    schedule: { kind: "recurring", timezone: "Europe/Berlin", selection: { ...SELECTION, frequency: "weekly", weekdays: [1, 4] } },
+    times: [
+      "2027-03-04T05:45:00.000Z",
+      "2027-03-08T05:45:00.000Z",
+      "2027-03-11T05:45:00.000Z",
+      "2027-03-15T05:45:00.000Z",
+      "2027-03-18T05:45:00.000Z",
+      "2027-03-22T05:45:00.000Z",
+      "2027-03-25T05:45:00.000Z",
+      "2027-03-29T04:45:00.000Z",
+      "2027-04-01T04:45:00.000Z",
+    ],
   },
 ];
+/** Equal as the stores hold data (JSON): the order of an object's keys does not count, the order of a list does. */
+const same = (a: object, b: object) => isDeepStrictEqual(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
 
 /** The place the executor reads an installed agent's flow from (its check that every input can arrive). */
 let dataRoot = "";
@@ -401,6 +445,7 @@ async function deliverDueJobs(): Promise<void> {
     const i = jobs.findIndex((j) => j.dueAt <= Date.now());
     if (i < 0) return;
     const [job] = jobs.splice(i, 1) as [Job];
+    const startedBefore = starts.length;
     try {
       if (job.name === BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE) await runAgentRunTriggerReleaseJob(job.data as never, job.id);
       else if (job.name === BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION) await runAgentBuilderExecutionJob(job.data as never, job.id);
@@ -408,7 +453,8 @@ async function deliverDueJobs(): Promise<void> {
     } catch (err) {
       // A run that is held for its trigger goes back to the queue with a delay.
       if (err instanceof TriggerGateClosedError) jobs.push({ ...job, dueAt: Date.now() + 60_000 });
-      else if (!(err instanceof Error && err.message === STARTED)) throw err;
+      // The store double stops the executor at the start of a run; any other error stands.
+      else if (starts.length === startedBefore) throw err;
     }
   }
 }
@@ -440,7 +486,7 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
   for (const { label, schedule, times } of ANSWERS) {
     const finding = (text: string) => findings.push(`${who}: ${label}: ${text}`);
     vi.setSystemTime(new Date(NOW));
-    for (const store of [state.runs, state.templates, state.triggers, state.redis, state.seenJobIds, state.schedulers]) store.clear();
+    for (const store of [state.runs, state.templates, state.triggers, state.redis, state.seenJobIds, state.schedulers, state.events]) store.clear();
     jobs.length = 0;
     starts.length = 0;
     const inputParams = answeredSetup(compiled);
@@ -462,25 +508,30 @@ async function scheduleFindings(who: string, compiled: CompiledAgentOas, manifes
       finding(`the answer is refused (${armed.error})`);
       continue;
     }
-    // To one second before each time, then to the time itself, then an hour past the last one.
-    const at = times.map((t) => Date.parse(t));
+    // To one second before each time, then to the time itself, until one is missed; then a day past the last one read.
+    const at = times.map((time) => Date.parse(time));
+    let read = 0;
     for (const [i, time] of at.entries()) {
+      read = time;
       await runClockTo(Math.max(time - 1000, Date.now()));
       await runClockTo(time);
       if (starts.length !== i + 1) break;
     }
-    await runClockTo(at.at(-1)! + 3_600_000);
+    await runClockTo(read + 86_400_000);
     const started = starts.map((s) => s.at);
-    if (JSON.stringify(started) !== JSON.stringify(times)) {
-      const failed = [...runs.values()].find((r) => r.error);
-      finding(`set for ${times.join(", ")}, started ${started.join(", ") || "never"}${failed ? ` (${failed.error})` : ""}`);
+    if (!same(started, times)) {
+      const last = [...runs.values()].at(-1)!;
+      finding(
+        `set for ${times.join(", ")}, started ${started.join(", ") || "never"} by ${new Date().toISOString()}; ` +
+          `the last run is ${last.status}${last.error ? ` (${last.error})` : ""}`,
+      );
       continue;
     }
     for (const s of starts) {
       const { templateId, runBy, orgId, projectId } = s;
-      const carried = JSON.stringify({ inputs: s.inputParams, templateId, runBy, orgId, projectId });
-      const expected = JSON.stringify({ inputs: inputParams, templateId: TEMPLATE, runBy: PERSON, orgId: "org-1", projectId: "project-1" });
-      if (carried !== expected) finding(`the run started at ${s.at} carries ${carried}, not ${expected}`);
+      const carried = { inputs: s.inputParams, templateId, runBy, orgId, projectId };
+      const expected = { inputs: inputParams, templateId: TEMPLATE, runBy: PERSON, orgId: "org-1", projectId: "project-1" };
+      if (!same(carried, expected)) finding(`the run started at ${s.at} carries ${JSON.stringify(carried)}, not ${JSON.stringify(expected)}`);
     }
     // A recurring schedule starts a run of its own each time and stays as the person set it.
     if (schedule.kind === "recurring" && new Set(starts.map((s) => s.runId)).size !== times.length) finding("two of its times started one run");
@@ -539,8 +590,8 @@ describe("made-up agents: the schedule a person sets starts the runs, whatever t
           inputs: [{ title: "topic", type: "string" }, { title: "options", type: "object" }, { title: "tone", type: "string", default: "plain" }],
           start: { required: ["topic", "options"], hidden: ["tone"] },
         },
-        (c) => (c.inputSchema as { required?: string[] }).required,
-        ["topic", "options"],
+        (c) => new Set((c.inputSchema as { required?: string[] }).required),
+        new Set(["topic", "options"]),
       ],
       ["an approval step", { steps: [gateStep({ requiresApproval: true })] }, (c) => c.approvalPolicy.steps.some((s) => s.requiresApproval), true],
     ];
@@ -582,6 +633,7 @@ describe("every pinned agent: the schedule a person sets starts its runs", () =>
       try {
         pack = packCheckout(REPO_ROOT, name, sha);
       } catch (err) {
+        // The shared reader tells an absent pack from a broken one by its message alone; any other message stands as a failure.
         if (!String((err as Error).message).includes("is not checked out at")) throw err;
         missing.push(name);
         continue;
@@ -601,7 +653,7 @@ describe("every pinned agent: the schedule a person sets starts its runs", () =>
     // One tree may miss packs: the one pruned to the required extensions (scripts/ci/prune-extensions-to-required.mjs),
     // which misses every pack pinned for development alone. In any other tree a missing pinned pack fails, by name.
     const devOnly = pinned.map((p) => p.name).filter((name) => !required.has(name));
-    const requiredOnly = missing.length > 0 && JSON.stringify(missing) === JSON.stringify(devOnly);
+    const requiredOnly = missing.length > 0 && same([...missing].sort(), [...devOnly].sort());
     process.stdout.write(
       `[schedule-setting] ${count.read} of ${pinned.length} pinned packs read: ${count.agents} agents with a flow (${count.held} with a held step), ` +
         `${count.withoutFlow} agents without one, ${count.notAnAgent} other packs\n` +
