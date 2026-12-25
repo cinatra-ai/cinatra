@@ -7,9 +7,9 @@
  * store, the run tools agent_run and agent_run_resume, the start gates, the creation of the run up
  * to its job, the answer to a question about a missing input up to its job, and the access
  * decision. Doubles: the database (a handle under the agent store that holds the rows and applies
- * the values a statement names, a driver that answers every other query with no row, the canonical
- * policy table and the memberships), the signed-in person, the job queue and the preflight of the
- * agent runtime. All people and agents are made up.
+ * the values a statement names, the canonical policy table that records each write, a driver that
+ * answers every other query with no row, and the memberships), the signed-in person, the job queue
+ * and the preflight of the agent runtime. All people and agents are made up.
  *
  * Limit: the answered question is one about a missing input. A question the agent runtime itself
  * asks goes on through the runtime, which this test does not stand in for.
@@ -32,13 +32,14 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, jobs } = vi.hoisted(() => {
+const { tables, signedIn, jobs, canonicalWrites } = vi.hoisted(() => {
   // The canonical store opens its own connection; the driver under it is a double.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   return {
     tables: { agent_runs: [], agent_templates: [] } as Record<string, Record<string, unknown>[]>,
     signedIn: { id: "" },
-    jobs: [] as { runId: string }[],
+    jobs: [] as { name: unknown; data: unknown }[],
+    canonicalWrites: [] as { kind: string; id: string; policy: unknown }[],
   };
 });
 
@@ -59,7 +60,14 @@ vi.mock("pg", () => {
 });
 vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  runPostgresQueriesSync: (input: { queries: unknown[] }) => input.queries.map(() => ({ rows: [], rowCount: 0 })),
+  // A write of the canonical policy table is recorded; every read finds no row.
+  runPostgresQueriesSync: (input: { queries: { text: string; values?: unknown[] }[] }) =>
+    input.queries.map(({ text, values }) => {
+      if (/^\s*INSERT INTO .*"extension_access_policy"/.test(text)) {
+        canonicalWrites.push({ kind: String(values![0]), id: String(values![1]), policy: JSON.parse(String(values![2])) });
+      }
+      return { rows: [], rowCount: 0 };
+    }),
 }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -95,8 +103,8 @@ vi.mock("../../../packages/agents/src/wayflow-preflight", async (importOriginal)
 }));
 vi.mock("@/lib/background-jobs", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  enqueueBackgroundJob: async (_name: unknown, data: { runId: string }) => {
-    jobs.push({ runId: data.runId });
+  enqueueBackgroundJob: async (name: unknown, data: unknown) => {
+    jobs.push({ name, data });
     return "job-1";
   },
 }));
@@ -141,6 +149,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
   };
   return { db };
 });
+
+import { BACKGROUND_JOB_NAMES } from "@/lib/background-jobs";
 
 import { saveExtensionAccessPolicy } from "../../../packages/extensions/src/permissions-actions";
 import { applyAgentApprovalAccess } from "../../../packages/agents/src/agent-approval-access";
@@ -188,10 +198,27 @@ function setOwnerOnly(templateId: string): void {
   tables.agent_templates!.find((t) => t.id === templateId)!.agentAuthPolicy = JSON.stringify(policy(["owner"]));
 }
 
-/** The access stored on the row of an agent or of a run. */
-function storedAccess(table: "agent_templates" | "agent_runs", id: string): unknown {
-  const row = tables[table]!.find((one) => one.id === id)!;
-  return JSON.parse(String(row[table === "agent_runs" ? "authPolicy" : "agentAuthPolicy"]));
+/**
+ * What one save left behind, each on its own: the write of the canonical policy, and the copy on
+ * the row of the agent or of the run, which is what a start and an answer are checked against.
+ */
+function expectSaved(kind: "agent_template" | "agent_run", id: string, selection: string[]): void {
+  expect(canonicalWrites).toEqual([{ kind, id, policy: policy(selection) }]);
+  const row = tables[kind === "agent_run" ? "agent_runs" : "agent_templates"]!.find((one) => one.id === id)!;
+  expect(JSON.parse(String(row[kind === "agent_run" ? "authPolicy" : "agentAuthPolicy"]))).toEqual(policy(selection));
+}
+
+/** The write an approval makes with the chosen access. */
+async function approve(agentTemplateId: string, target: (typeof CHOICES)[number]["target"]): Promise<void> {
+  canonicalWrites.length = 0;
+  expect(await applyAgentApprovalAccess({ agentTemplateId, target, userId: "owner" })).toBeNull();
+}
+
+/** The save of the Permissions screen of an agent or of a run, by its owner. */
+async function save(kind: "agent_template" | "agent_run", id: string, selection: string[]): Promise<void> {
+  signedIn.id = "owner";
+  canonicalWrites.length = 0;
+  expect(await saveExtensionAccessPolicy(kind, id, policy(selection) as never)).toEqual({ ok: true });
 }
 
 async function tool(name: "agent_run" | "agent_run_resume", input: Row): Promise<Row> {
@@ -218,7 +245,7 @@ async function whoStarts(templateId: string): Promise<string[]> {
       continue;
     }
     expect({ person, created: created.map((run) => [run.templateId, run.runBy]) }).toEqual({ person, created: [[templateId, person]] });
-    expect(jobs).toEqual([{ runId: created[0]!.id }]);
+    expect(jobs).toEqual([{ name: BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION, data: { runId: created[0]!.id } }]);
     who.push(person);
   }
   return who;
@@ -244,7 +271,8 @@ async function whoAnswers(runId: string): Promise<string[]> {
       expect(after).toEqual({ person, status: "pending_approval", inputs: "{}", jobs: [] });
       continue;
     }
-    expect(after).toEqual({ person, status: "queued", inputs: JSON.stringify({ topic: `from ${person}` }), jobs: [{ runId }] });
+    const resumed = { name: BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION, data: { runId, resumedFromSetup: true } };
+    expect(after).toEqual({ person, status: "queued", inputs: JSON.stringify({ topic: `from ${person}` }), jobs: [resumed] });
     who.push(person);
   }
   return who;
@@ -271,8 +299,8 @@ describe("the access a person sets (cinatra#6457)", () => {
         // Before the choice the agent is its creator's alone, so a choice that is lost cannot look like this one.
         expect({ agent: agent.id, target, starts: await whoStarts(agent.id) }).toEqual({ agent: agent.id, target, starts: ["owner"] });
 
-        expect(await applyAgentApprovalAccess({ agentTemplateId: agent.id, target, userId: "owner" })).toBeNull();
-        expect(storedAccess("agent_templates", agent.id)).toEqual(policy(stored));
+        await approve(agent.id, target);
+        expectSaved("agent_template", agent.id, stored);
         expect({ agent: agent.id, target, starts: await whoStarts(agent.id) }).toEqual({ agent: agent.id, target, starts });
       }
     }
@@ -292,10 +320,9 @@ describe("the access a person sets (cinatra#6457)", () => {
         tables.agent_runs!.find((run) => run.id === runOf(agent))!.authPolicy = JSON.stringify(policy(before));
         expect({ agent: agent.id, selection, before, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, selection, before, answers: people });
 
-        signedIn.id = "owner";
-        expect(await saveExtensionAccessPolicy("agent_run", runOf(agent), policy(selection) as never)).toEqual({ ok: true });
-        // Two selections can give the same people, so the stored selection is read as well.
-        expect(storedAccess("agent_runs", runOf(agent))).toEqual(policy(selection));
+        await save("agent_run", runOf(agent), selection);
+        // Two selections can give the same people, so what was saved is read as well.
+        expectSaved("agent_run", runOf(agent), selection);
         expect({ agent: agent.id, selection, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, selection, answers });
       }
     }
@@ -308,17 +335,15 @@ describe("the access a person sets (cinatra#6457)", () => {
         setOwnerOnly(agent.id);
         expect({ agent: agent.id, target, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, target, answers: ["owner"] });
 
-        expect(await applyAgentApprovalAccess({ agentTemplateId: agent.id, target, userId: "owner" })).toBeNull();
-        expect(storedAccess("agent_templates", agent.id)).toEqual(policy(stored));
+        await approve(agent.id, target);
+        expectSaved("agent_template", agent.id, stored);
         // The people who may start the agent are the ones who may answer the owner's run of it.
         expect({ agent: agent.id, target, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, target, answers: starts });
       }
       // Set on the agent's own Permissions screen: an admin of the organization reads the run, answering stays with its owner.
       // The last choice above left the agent open to the whole organization, so a lost save would show.
-      expect(storedAccess("agent_templates", agent.id)).toEqual(policy(["workspace"]));
-      signedIn.id = "owner";
-      expect(await saveExtensionAccessPolicy("agent_template", agent.id, policy(["admin"]) as never)).toEqual({ ok: true });
-      expect(storedAccess("agent_templates", agent.id)).toEqual(policy(["admin"]));
+      await save("agent_template", agent.id, ["admin"]);
+      expectSaved("agent_template", agent.id, ["admin"]);
       expect({ agent: agent.id, answers: await whoAnswers(runOf(agent)) }).toEqual({ agent: agent.id, answers: ["owner"] });
     }
   });
