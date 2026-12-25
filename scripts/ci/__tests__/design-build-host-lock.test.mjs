@@ -12,7 +12,7 @@
 // jobs at once use a handshake (a gate file and the waiting line), never a
 // fixed pause, and the waits of one case share one end. The clean-up ends a
 // process only while its /proc/<pid>/cmdline names a path of the case. The
-// shape cases read the two workflows that run the design suite's Build step.
+// shape cases read the two workflows whose Build step takes the PIXEL runners.
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -689,7 +689,7 @@ function buildStep(file) {
   };
 }
 
-describe("the design Build steps run under the machine's design build lock", () => {
+describe("the PIXEL Build steps run under the machine's design build lock", () => {
   for (const [file, run] of [
     [
       "design-visual-verify.yml",
