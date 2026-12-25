@@ -44,16 +44,20 @@
 // draws this composition on pages outside that shell (`/artifacts/<id>`, the
 // review island), where nothing else loads it. Without it every `dc:` class is
 // inert: the card does not fill its grid cell, and the loading, error and empty
-// readings, sized by those classes, draw as nothing under the title bar. Only
-// the library's file can be loaded here: Cinatra's colour overrides live in
-// `@cinatra-ai/dashboards`, which this package must not import, and the app
-// cannot resolve `drizzle-cube` itself (it is not hoisted to the root).
+// readings, sized by those classes, draw as nothing under the title bar.
+//
+// AND SO DO THE APPLICATION'S TOKENS, after it: without them the library paints
+// its own white (or slate) card, which does not follow the page's mode. It is
+// the one mapping the dashboards shell loads too. The same file leaves out the
+// refresh button of a portlet: this is a view, and it has no control.
 import "drizzle-cube/client/styles.css";
+import "./dashboard-tokens.css";
 
-import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CubeProvider, DashboardGridSurface, DashboardProvider } from "drizzle-cube/client";
 
+import { registerBarChartLegendClearance } from "./bar-chart-legend-clearance-plugin";
 import {
   narrowToSinglePortlet,
   type NarrowableDashboardConfig,
@@ -151,6 +155,33 @@ function withoutPersistingCallbacks<T extends object>(props: T): Omit<T, "onConf
 }
 
 /**
+ * THE GRID IS DRAWN IN THE BROWSER ONLY (cinatra#3092). drizzle-cube takes its
+ * first width from `window.innerWidth`, and 1200 where there is no window
+ * (`useResponsiveDashboard`), so a grid drawn on the server has other item
+ * widths than the first client render and React reports a hydration mismatch.
+ * The server and the first client render therefore both draw no grid, which is
+ * what the dashboard's own home does.
+ *
+ * It also waits for the bar chart that keeps its legend clear of the axis labels
+ * and draws the series in the application's tokens: the library picks a chart
+ * component when a portlet draws and does not look again. The registration
+ * settles in every case, so a failed import still draws the built-in chart.
+ */
+function BrowserGridSurface() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void registerBarChartLegendClearance().then(() => {
+      if (mounted) setReady(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  return ready ? <DashboardGridSurface /> : null;
+}
+
+/**
  * A dashboard's portlet grid, drawn from a configuration, read-only.
  *
  * `editable={false}` is belt to the braces of mounting no editing UI: the
@@ -168,7 +199,7 @@ export function ReadOnlyComposedDashboard({ dataRoad, ...props }: ReadOnlyCompos
         editable={false}
       >
         <div data-cinatra-read-only-composition="dashboard">
-          <DashboardGridSurface />
+          <BrowserGridSurface />
         </div>
       </DashboardProvider>
     </DataRoadProviders>
@@ -209,7 +240,7 @@ export function ReadOnlySinglePortlet({ portletId, dataRoad, ...rest }: ReadOnly
         editable={false}
       >
         <div data-cinatra-read-only-composition="single-portlet">
-          <DashboardGridSurface />
+          <BrowserGridSurface />
         </div>
       </DashboardProvider>
     </DataRoadProviders>

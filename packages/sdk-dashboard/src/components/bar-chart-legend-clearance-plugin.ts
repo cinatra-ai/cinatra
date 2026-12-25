@@ -14,7 +14,7 @@
  * Both imports are dynamic on purpose: `drizzle-cube/client/charts` is the
  * eager chart barrel (every recharts chart component), and the wrapper
  * itself pulls the bar chart in — importing either statically here would
- * drag the whole chart bundle into the dashboards shell's own chunk instead
+ * drag the whole chart bundle into the importing surface's own chunk instead
  * of the lazily-loaded chart chunk it belongs to.
  *
  * The picker's own metadata rides on that config: the resolved built-in
@@ -30,13 +30,11 @@
  * Idempotent, and failure-neutral: if the config cannot be resolved, nothing
  * is registered and the built-in bar chart keeps rendering.
  */
-let registrationStarted = false;
+let registration: Promise<void> | null = null;
 
-export function registerBarChartLegendClearance(): void {
-  if (registrationStarted) return;
-  registrationStarted = true;
-
-  void (async () => {
+/** Settles (never rejects) once the override is registered, or could not be. */
+export function registerBarChartLegendClearance(): Promise<void> {
+  registration ??= (async () => {
     try {
       const [charts, client] = await Promise.all([
         import("drizzle-cube/client/charts"),
@@ -59,9 +57,10 @@ export function registerBarChartLegendClearance(): void {
       // enhancement, never a hard dependency of the dashboard mounting.
     }
   })();
+  return registration;
 }
 
 /** Test seam: allow a fresh registration in a new module graph. */
 export function resetBarChartLegendClearanceRegistration(): void {
-  registrationStarted = false;
+  registration = null;
 }

@@ -954,7 +954,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
   { file: "packages/chat/src/syntax-highlight.ts", tokens: 0, sites: [], loads: { count: 1, modules: "shiki", reading: LIBRARY_LOADS } },
   {
-    file: "packages/dashboards/src/components/bar-chart-legend-clearance-plugin.ts",
+    file: "packages/sdk-dashboard/src/components/bar-chart-legend-clearance-plugin.ts",
     tokens: 0,
     sites: [],
     loads: { count: 2, modules: "drizzle-cube/client(?:/charts)?", reading: "the chart library's two modules loaded together for their chart config and plugin registry, read by name: they draw no checkbox" },

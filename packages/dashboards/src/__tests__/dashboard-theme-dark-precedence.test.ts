@@ -21,7 +21,7 @@ import { parseCssColor } from "../../../../src/lib/color-contrast";
 
 const HERE = __dirname;
 const THEME = readFileSync(
-  join(HERE, "..", "components", "dashboard-theme.css"),
+  join(HERE, "..", "..", "..", "sdk-dashboard", "src", "components", "dashboard-tokens.css"),
   "utf-8",
 );
 const DC_ROOT = realpathSync(join(HERE, "..", "..", "node_modules", "drizzle-cube"));
@@ -75,7 +75,7 @@ function tokensOf(block: string): Set<string> {
 function themeTokenBlock(): { selectors: string[]; tokens: Set<string> } {
   const rules = THEME.matchAll(/([^{}]+)\{([^{}]*--dc-card-bg\s*:[^{}]*)\}/g);
   const found = [...rules];
-  expect(found, "dashboard-theme.css declares --dc-card-bg in exactly one rule").toHaveLength(1);
+  expect(found, "dashboard-tokens.css declares --dc-card-bg in exactly one rule").toHaveLength(1);
   const [, selectorText, body] = found[0];
   const selectors = selectorText
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -95,7 +95,7 @@ function drizzleDarkTokens(): Set<string> {
   return tokensOf(m![1]);
 }
 
-describe("dashboard-theme.css wins over drizzle-cube's dark block (cinatra#4641)", () => {
+describe("dashboard-tokens.css wins over drizzle-cube's dark block (cinatra#4641)", () => {
   it("declares the token block under selectors that out-rank `html.dark` on the root and tie-and-win on an island", () => {
     const { selectors } = themeTokenBlock();
     expect(selectors).toEqual([
@@ -148,7 +148,7 @@ describe("dashboard-theme.css wins over drizzle-cube's dark block (cinatra#4641)
   it("is imported after drizzle-cube's stylesheet, so a same-specificity tie goes to the theme", () => {
     const shell = readFileSync(join(HERE, "..", "components", "dashboards-client-shell.tsx"), "utf-8");
     const dc = shell.indexOf('import "drizzle-cube/client/styles.css"');
-    const theme = shell.indexOf('import "./dashboard-theme.css"');
+    const theme = shell.indexOf('import "@cinatra-ai/sdk-dashboard/components/dashboard-tokens.css"');
     expect(dc).toBeGreaterThan(-1);
     expect(theme).toBeGreaterThan(dc);
   });

@@ -24,6 +24,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./components": "./src/components/index.ts",
+    "./components/bar-chart-legend-clearance-plugin": "./src/components/bar-chart-legend-clearance-plugin.ts",
+    "./components/dashboard-tokens.css": "./src/components/dashboard-tokens.css",
     "./components/narrow-to-single-portlet": "./src/components/narrow-to-single-portlet.ts"
   }
 }

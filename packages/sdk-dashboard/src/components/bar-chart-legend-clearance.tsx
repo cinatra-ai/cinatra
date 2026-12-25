@@ -34,7 +34,7 @@
  * it was. This component measures the labels it is about to render, works
  * out how far they overrun the band, and publishes that number as
  * `--cinatra-bar-legend-clearance` on a wrapper element; one rule in
- * `dashboard-theme.css` spends it as a TRANSPARENT TOP BORDER on the legend
+ * `dashboard-tokens.css` spends it as a TRANSPARENT TOP BORDER on the legend
  * wrapper inside this subtree. A top border grows the measured box upward
  * without moving the legend content and without fighting the inline
  * `padding-top` the cube sets, so no `!important` is needed.
@@ -61,6 +61,10 @@
  * INTO the legend and never looked again. So every correction is read back
  * on the boxes it produced (`MEASURED_PASS_MAX_ROUNDS`), and the document's
  * own font-loading notifier re-arms the pass when a face lands late.
+ *
+ * THE SERIES COLOURS (cinatra#3092). A host that names no palette gets the
+ * application's series tokens instead of the library's fixed blue and green
+ * (`productSeriesPalette`).
  *
  * Registered over the built-in `bar` type in
  * `bar-chart-legend-clearance-plugin.ts`.
@@ -155,10 +159,13 @@ function getMeasureContext(): MeasureContext | null {
   try {
     const context = document.createElement("canvas").getContext("2d");
     if (context) {
-      const family =
+      // The tick text is drawn in the mono face (`dashboard-tokens.css`).
+      const style =
         typeof window !== "undefined" && document.body
-          ? window.getComputedStyle(document.body).fontFamily
-          : "";
+          ? window.getComputedStyle(document.body)
+          : null;
+      const family =
+        style?.getPropertyValue("--font-mono").trim() || style?.fontFamily || "";
       context.font = `${VENDORED_TICK_FONT_SIZE_PX}px ${family || "sans-serif"}`;
       cachedMeasureContext = context as unknown as MeasureContext;
     }
@@ -385,6 +392,37 @@ export function measureLegendClearanceDeficitPx(root: Element): number | null {
   return LABEL_LEGEND_GAP_PX - (bands.legendTopPx - bands.labelBottomPx);
 }
 
+/** The application's series tokens: the primary series in the primary colour. */
+export const PRODUCT_SERIES_COLORS: readonly string[] = [
+  "var(--primary)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+];
+
+/**
+ * The palette of a bar chart whose host names none.
+ *
+ * ONE measure and no series field is one series, and it has one colour: the
+ * library would otherwise paint each of its bars in the next palette colour
+ * while the legend shows only the first.
+ */
+export function productSeriesPalette(
+  chartConfig: ChartProps["chartConfig"],
+): NonNullable<ChartProps["colorPalette"]> {
+  const measures = chartConfig?.yAxis ?? chartConfig?.y ?? [];
+  const oneSeries =
+    (Array.isArray(measures) ? measures.length : 1) <= 1 &&
+    (chartConfig?.series?.length ?? 0) === 0;
+  return {
+    name: "cinatra",
+    label: "Cinatra",
+    colors: oneSeries ? [PRODUCT_SERIES_COLORS[0]] : [...PRODUCT_SERIES_COLORS],
+    gradient: [],
+  };
+}
+
 /** Identity of the band a measurement belongs to. */
 function clearanceKey(labels: readonly string[], basePx: number): string {
   return `${basePx}|${labels.join(" ")}`;
@@ -392,8 +430,8 @@ function clearanceKey(labels: readonly string[], basePx: number): string {
 
 /**
  * The vendored bar chart, with the clearance band published to the CSS rule
- * that spends it. Every prop is forwarded untouched: this component adds a
- * wrapper element and nothing else.
+ * that spends it. Every prop is forwarded untouched, except that a chart whose
+ * host names no palette gets the application's series tokens.
  *
  * The band is the sum of two terms: the analytic reserve computed before
  * the first paint (so the very first frame is already close), and a
@@ -414,6 +452,10 @@ export const BarChartWithLegendClearance = memo(
       [labels, showLegend],
     );
     const key = clearanceKey(labels, basePx);
+    const colorPalette = useMemo(
+      () => props.colorPalette ?? productSeriesPalette(chartConfig),
+      [props.colorPalette, chartConfig],
+    );
 
     const rootRef = useRef<HTMLDivElement | null>(null);
     const [measured, setMeasured] = useState<MeasuredCorrection>({
@@ -507,7 +549,7 @@ export const BarChartWithLegendClearance = memo(
           } as CSSProperties
         }
       >
-        <RechartsBarChart {...props} />
+        <RechartsBarChart {...props} colorPalette={colorPalette} />
       </div>
     );
   },

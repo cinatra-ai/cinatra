@@ -7,7 +7,9 @@
 //   - Mounting the styles here scopes them to dashboard routes only — no
 //     global CSS pollution on routes that never use a dashboard grid.
 // Order matters: DC defaults first, override after, so shadcn-mapped vars win.
+// The token mapping is the one the read-only composition carries (cinatra#3092).
 import "drizzle-cube/client/styles.css";
+import "@cinatra-ai/sdk-dashboard/components/dashboard-tokens.css";
 import "./dashboard-theme.css";
 
 /**
@@ -52,7 +54,7 @@ import {
 import { CubeProvider, chartPluginRegistry } from "drizzle-cube/client";
 
 import { cinatraLinkedTableDefinition } from "./cinatra-linked-table";
-import { registerBarChartLegendClearance } from "./bar-chart-legend-clearance-plugin";
+import { registerBarChartLegendClearance } from "@cinatra-ai/sdk-dashboard/components/bar-chart-legend-clearance-plugin";
 import {
   DashboardPageAnchorProvider,
   type DashboardPageAnchor,
@@ -78,7 +80,7 @@ chartPluginRegistry.register(
 // bundle out of this shell chunk), so this call is the module-side-effect
 // trigger only — every dashboard mount gets the override, and a bar chart
 // whose labels fit keeps the vendored layout untouched.
-registerBarChartLegendClearance();
+void registerBarChartLegendClearance();
 
 const DASHBOARDS_API_URL = "/api/dashboards/cubejs-api/v1";
 

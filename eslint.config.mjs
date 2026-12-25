@@ -657,13 +657,20 @@ const eslintConfig = defineConfig([
   // package an extension may depend on, and it has to mount the grid it is a
   // composition OF.
   //
-  // SINGLE FILE, by name, on the Layer-4b precedent: the rest of sdk-dashboard
+  // The bar chart that composition draws with (cinatra#3092) is the wrapper the
+  // dashboards shell registers too: two more files, by name.
+  //
+  // NAMED FILES ONLY, on the Layer-4b precedent: the rest of sdk-dashboard
   // keeps the ban untouched, so this widening cannot spread by accident — a
   // second promoted composition is a second named line here and a second review.
   // The file mounts the provider and the grid surface and NOTHING that can
   // write; the enabler's own acceptance test asserts that.
   {
-    files: ["packages/sdk-dashboard/src/components/read-only-composition.tsx"],
+    files: [
+      "packages/sdk-dashboard/src/components/read-only-composition.tsx",
+      "packages/sdk-dashboard/src/components/bar-chart-legend-clearance.tsx",
+      "packages/sdk-dashboard/src/components/bar-chart-legend-clearance-plugin.ts",
+    ],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -826,7 +833,11 @@ const eslintConfig = defineConfig([
   // drizzle-cube/client + react-grid-layout re-allowed. Static twin
   // `{js,jsx,ts,tsx}` → non-JSX `{js,ts}`.
   {
-    files: andExt(["packages/dashboards/src/components/**"], JS_TS_NON_JSX_EXT),
+    files: [
+      ...andExt(["packages/dashboards/src/components/**"], JS_TS_NON_JSX_EXT),
+      // Layer 4c's one non-JSX file: the plugin that registers the bar chart.
+      "packages/sdk-dashboard/src/components/bar-chart-legend-clearance-plugin.ts",
+    ],
     rules: {
       "no-restricted-syntax": ["error", ...TYPE_BANS, ...DYNAMIC_BANS_L4],
     },

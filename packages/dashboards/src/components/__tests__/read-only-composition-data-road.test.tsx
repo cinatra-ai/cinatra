@@ -95,8 +95,9 @@ const Dashboard = ReadOnlyComposedDashboard as unknown as (p: Record<string, unk
 const Portlet = ReadOnlySinglePortlet as unknown as (p: Record<string, unknown>) => React.JSX.Element;
 
 describe("given a data road, each promoted view mounts its own query client and cube provider over it", () => {
-  test("(c1) the read-only dashboard", () => {
+  test("(c1) the read-only dashboard", async () => {
     render(<Dashboard config={CONFIG} dataRoad={ROAD} />);
+    await screen.findByTestId("grid-surface");
     expect(rec.cube).toHaveLength(1);
     expect(rec.cube[0]?.apiOptions).toEqual({ apiUrl: ROAD.apiUrl, credentials: "include" });
     expect(rec.gridSawQueryClient).toEqual([true]);
@@ -107,8 +108,9 @@ describe("given a data road, each promoted view mounts its own query client and 
     expect(screen.getByTestId("grid-surface")).toBeTruthy();
   });
 
-  test("(c1) the single portlet", () => {
+  test("(c1) the single portlet", async () => {
     render(<Portlet config={CONFIG} portletId="p2" dataRoad={ROAD} />);
+    await screen.findByTestId("grid-surface");
     expect(rec.cube).toHaveLength(1);
     expect(rec.cube[0]?.apiOptions).toEqual({ apiUrl: ROAD.apiUrl, credentials: "include" });
     expect(rec.gridSawQueryClient).toEqual([true]);
@@ -120,8 +122,9 @@ describe("given a data road, each promoted view mounts its own query client and 
 });
 
 describe("without a road, each view renders exactly what it renders today", () => {
-  test("(c2) the read-only dashboard mounts no provider of its own and the same provider props", () => {
+  test("(c2) the read-only dashboard mounts no provider of its own and the same provider props", async () => {
     render(<Dashboard config={CONFIG} />);
+    await screen.findByTestId("grid-surface");
     expect(rec.cube).toHaveLength(0);
     expect(rec.gridSawQueryClient).toEqual([false]);
     // The same configuration, with drizzle-cube's eager loading set on the
@@ -136,8 +139,9 @@ describe("without a road, each view renders exactly what it renders today", () =
     expect(document.querySelector('[data-cinatra-read-only-composition="dashboard"]')).not.toBeNull();
   });
 
-  test("(c2) the single portlet mounts no provider of its own and the same provider props", () => {
+  test("(c2) the single portlet mounts no provider of its own and the same provider props", async () => {
     render(<Portlet config={CONFIG} portletId="p1" />);
+    await screen.findByTestId("grid-surface");
     expect(rec.cube).toHaveLength(0);
     expect(rec.gridSawQueryClient).toEqual([false]);
     expect(rec.dashboard).toHaveLength(1);
