@@ -49,11 +49,12 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "NANGO_SYSTEM_CAPABILITY",
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
   "SIGN_IN_CLIENT_CAPABILITY",
+  "MODEL_PRICE_LIST_CAPABILITY",
 ] as const;
 
 // A capability-id constant follows one of these naming shapes. Catches any
 // FUTURE host capability-id accidentally re-exported through the public root,
-// not just the 22 known ones above.
+// not just the 23 known ones above.
 const CAPABILITY_KEY_PATTERN =
   /(?:_CAPABILITY|_CAPABILITY_ID)$|^HOST_CONNECTOR_SERVICE_CAPABILITIES$/;
 
@@ -79,7 +80,7 @@ function reachableValueKeys(mod: Record<string, unknown>): string[] {
 }
 
 describe("@cinatra-ai/sdk-extensions public surface fence", () => {
-  it("does not expose any of the 22 fenced host capability-id constants on the root (incl. under any namespace)", () => {
+  it("does not expose any of the 23 fenced host capability-id constants on the root (incl. under any namespace)", () => {
     const keys = new Set(reachableValueKeys(publicRoot as Record<string, unknown>));
     const leaked = FENCED_CAPABILITY_CONSTANTS.filter((name) => keys.has(name));
     expect(leaked).toEqual([]);
@@ -112,7 +113,7 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(publicRoot.HOST_PORT_NAMES).toBeTruthy();
     expect(typeof publicRoot.defineExtension).toBe("function");
     expect(typeof publicRoot.isSdkAbiRangeSatisfied).toBe("function");
-    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.14.0");
+    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.17.0");
   });
 
   it("KEEPS the ABI-evolution policy metadata reachable on the root (HOST_PORT_TIER et al.)", () => {

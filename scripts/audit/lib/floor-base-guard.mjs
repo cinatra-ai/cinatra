@@ -376,6 +376,12 @@ export function mergeBaseWith(repoRoot, ref) {
 }
 
 /**
+ * The largest floor read from a commit, in bytes: the one limit of
+ * `sameBytesAtCommit`, `readFileAtBase` and `readBaseFloor`.
+ */
+export const BASE_FLOOR_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
  * True when the checkout's file at `path` is byte-identical to the file at
  * `commit`; false when either is missing or they differ.
  */
@@ -390,7 +396,7 @@ export function sameBytesAtCommit(repoRoot, commit, path) {
     const atCommit = execFileSync("git", ["show", `${commit}:${path}`], {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: BASE_FLOOR_MAX_BYTES,
     });
     return Buffer.compare(head, atCommit) === 0;
   } catch {
@@ -456,12 +462,56 @@ export function readFileAtBase(repoRoot, ref, path) {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: BASE_FLOOR_MAX_BYTES,
     });
     return { ok: true, text };
   } catch {
     return { ok: false, reason: `${path} is not on the base "${ref}"` };
   }
+}
+
+/** True when `value` has the declared shape: "array", "object" or `{ arrayAt: key }`. */
+function hasShape(value, shape) {
+  if (shape === "array") return Array.isArray(value);
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  if (shape === "object") return isObject;
+  if (typeof shape?.arrayAt !== "string") return false;
+  return isObject && Array.isArray(value[shape.arrayAt]);
+}
+
+/**
+ * The floor file `path` (repo-relative, forward slashes) as the commit `ref`
+ * holds it, for a gate that keeps its own base comparison. The guard decides
+ * what the read means; the answer is exactly one of:
+ *   `{ absent: true }`  git lists the commit's tree and `path` is not in it
+ *   `{ value }`         the file's JSON, of the declared `shape`
+ *   `{ problem }`       every other case; the gate fails on it
+ * `shape` is "array", `{ arrayAt: key }` for an object that holds an array
+ * under `key`, or "object" for an object whose sections the gate reads itself.
+ */
+export function readBaseFloor(repoRoot, ref, path, shape) {
+  const problem = (what) => ({ problem: `the floor ${path} on the base "${ref}" ${what}` });
+  if (ref.startsWith("-")) return problem("is not read: the base is flag-like");
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: BASE_FLOOR_MAX_BYTES });
+  let text;
+  try {
+    if (git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", ref, "--", path]) === "") return { absent: true };
+    text = git(["show", `${ref}:${path}`]);
+  } catch (err) {
+    if (err?.code === "ENOBUFS") return problem(`is larger than ${BASE_FLOOR_MAX_BYTES} bytes`);
+    return problem("cannot be read");
+  }
+  if (text === "") return problem("is empty (zero bytes)");
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return problem("is not JSON");
+  }
+  if (hasShape(value, shape)) return { value };
+  if (shape === "array") return problem("is not an array");
+  return problem(shape === "object" ? "is not an object" : `is not an object with an array "${shape?.arrayAt}"`);
 }
 
 /**
