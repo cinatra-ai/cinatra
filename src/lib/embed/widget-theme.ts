@@ -125,8 +125,13 @@ export const EDGE_ALPHA = 0.05;
  */
 export const MUTED_HOVER_MIX = 0.05;
 
-/** The ground a role is composited over when its token is translucent. */
-type Ground = "page" | "surface" | "header";
+/**
+ * The ground a role is composited over when its token is translucent. `base`
+ * is the colour under the page itself (white in light, black in dark): the
+ * frame role is the background token, so it lies on the base, as the page
+ * does. Laying the background over the page would count it twice.
+ */
+type Ground = "base" | "page" | "surface" | "header";
 
 type Role = {
   readonly property: string;
@@ -158,7 +163,7 @@ export const WIDGET_THEME_ROLES: readonly Role[] = [
   { property: "--cinatra-widget-muted-foreground", token: "--muted-foreground", ground: "surface" },
   { property: "--cinatra-widget-hover", token: "--accent", ground: "surface" },
   { property: "--cinatra-widget-hover-foreground", token: "--accent-foreground", ground: "surface" },
-  { property: "--cinatra-widget-frame", token: "--background", ground: "page" },
+  { property: "--cinatra-widget-frame", token: "--background", ground: "base" },
   { property: "--cinatra-widget-launcher", token: "--card", ground: "page" },
   { property: "--cinatra-widget-launcher-border", token: "--border", ground: "surface", ground2: "page" },
   { property: "--cinatra-widget-logo", token: "--foreground", ground: "surface" },
@@ -242,7 +247,7 @@ export function widgetThemeValues(
   const page = opaque(read("--background") ?? base, base);
   const surface = opaque(read("--card") ?? page, page);
   const header = opaque(read("--muted") ?? surface, surface);
-  const grounds: Record<Ground, Rgba> = { page, surface, header };
+  const grounds: Record<Ground, Rgba> = { base, page, surface, header };
 
   const out: Array<[string, string]> = [];
   for (const role of widgetThemeRolesOf(format)) {

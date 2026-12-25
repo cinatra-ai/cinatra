@@ -302,6 +302,17 @@ describe("the widget theme", () => {
     expect(darkValuesOf(shared)["--cinatra-widget-foreground"]).toBe("#223344");
   });
 
+  it("composites a translucent background over the base colour once: the frame is the page colour", () => {
+    // The frame takes the page ground itself. Laying the background over the page again (the page
+    // is that same background over the base) would count a translucent override twice.
+    const set = emptyOperatorTheme("neutral");
+    const dark = { ...set, overrides: { ...set.overrides, dark: { "--background": "rgba(255,255,255,0.5)" } } };
+    expect(darkValuesOf(dark)["--cinatra-widget-frame"]).toBe("#808080");
+    expect(renderWidgetThemeCss(dark, 2)).toContain("--cinatra-widget-frame:#808080");
+    const light = withLight("neutral", { "--background": "rgba(0,0,0,0.5)" });
+    expect(valuesOf(light)["--cinatra-widget-frame"]).toBe("#808080");
+  });
+
   it("does not take a light override in the dark values", () => {
     expect(darkValuesOf(withLight("neutral", { "--card": "#102030" }))["--cinatra-widget-surface"]).toBe("#171717");
   });

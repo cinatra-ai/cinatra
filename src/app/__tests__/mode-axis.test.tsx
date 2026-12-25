@@ -250,6 +250,11 @@ describe("the embedded conversation follows the browser's colour scheme", () => 
   it("the code highlight of the frame follows the mode when the page pins no theme", () => {
     const client = readFileSync(path.join(ROOT, "src/app/embed/assistant/embed-assistant-client.tsx"), "utf8");
     expect(client).toMatch(/theme=\{props\.theme \?\? \(mode === "dark" \? "github-dark" : "github-light"\)\}/);
+    // The `mode` it reads is the mode of the provider: one declaration, from useMode(), never set
+    // again. A mode fixed to light would fail here, not only the text of the highlight rule.
+    expect(client.match(/\b(?:const|let|var)\s+mode\b/g)).toEqual(["const mode"]);
+    expect(client).toMatch(/const mode = useMode\(\);/);
+    expect(client.match(/(?<![.\w])mode\s*=(?![=>])/g)).toEqual(["mode ="]);
     const page = readFileSync(path.join(ROOT, "src/app/embed/assistant/page.tsx"), "utf8");
     // Outside the render-parity seam the page hands the client no theme.
     expect(page).toMatch(/const theme: ThemeName \| undefined = seamOn\s*\?[^;]*:\s*undefined;/);
