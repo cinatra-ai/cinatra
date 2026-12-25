@@ -12,7 +12,7 @@ import "server-only";
 
 import { eq } from "drizzle-orm";
 
-import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
+import { baseReviewTaskId, pinnedReviewAnswerOrder, reviewTargetKey } from "@/lib/artifacts/artifact-review-target";
 import type { ReviewedArtifact } from "@/lib/artifacts/artifact-review-rejection";
 import { readRegenerateNote } from "@/lib/lifecycle/lifecycle-policy";
 import { db } from "./db";
@@ -61,6 +61,39 @@ async function decidedOn(gate: SettledGate, target: Target): Promise<ReviewedArt
   };
 }
 
+/** The decision on what one leg reviewed: one entry, unless the leg is from before one review per artifact. */
+async function decidedOnLeg(leg: Awaited<ReturnType<typeof listReviewGatesForRun>>[number]): Promise<ReviewedArtifact[]> {
+  const reviewed: ReviewedArtifact[] = [];
+  if (leg.disposition !== "changes_requested") {
+    for (const target of leg.pinnedTargets) reviewed.push(await decidedOn(leg, target));
+    return reviewed;
+  }
+  const last = (await readRepairLineage(leg.id)).at(-1);
+  if (!last) throw new Error(`review gate ${leg.id} was settled as changes requested but has no repair`);
+  for (const target of leg.pinnedTargets) {
+    if (target.artifactId !== last.baseArtifactId) {
+      // A review from before one review per artifact: the request named another of its artifacts.
+      reviewed.push({
+        artifactId: target.artifactId, representationRevisionId: target.representationRevisionId,
+        decision: "not_approved", comment: null,
+      });
+    } else if (last.status === "repaired" && last.successorGateId) {
+      const [successor] = await db.select().from(artifactReviewGates)
+        .where(eq(artifactReviewGates.id, last.successorGateId)).limit(1);
+      if (!successor) throw new Error(`successor review gate ${last.successorGateId} not found`);
+      for (const remade of successor.pinnedTargets as Target[]) reviewed.push(await decidedOn(successor, remade));
+    } else {
+      reviewed.push({
+        artifactId: last.baseArtifactId,
+        representationRevisionId: last.baseRepresentationRevisionId,
+        decision: "not_approved",
+        comment: readRegenerateNote(last.findings),
+      });
+    }
+  }
+  return reviewed;
+}
+
 /**
  * The decision on each artifact of the review step `reviewTaskId` belongs to, in the
  * order the step named them. The caller has read the step as settled: every leg is
@@ -69,6 +102,11 @@ async function decidedOn(gate: SettledGate, target: Target): Promise<ReviewedArt
  * made again, else the revision last reviewed, not approved, with the person's note.
  * Of the request's findings only the note is read (`readRegenerateNote`): a picture's
  * prompt is recorded beside it for the step that makes the picture, not for the flow.
+ *
+ * An artifact whose review was waived while the step reviewed others has no leg. The
+ * step's gates recorded the whole order of the answer when they opened (`answerOrder`),
+ * so that one list is walked: a waived artifact is stated as waived, every other one
+ * as its leg was decided.
  */
 export async function readReviewedArtifacts(input: {
   runId: string; reviewTaskId: string;
@@ -77,35 +115,20 @@ export async function readReviewedArtifacts(input: {
   const legs = (await listReviewGatesForRun(input.runId))
     .filter((gate) => baseReviewTaskId(gate.reviewTaskId) === base)
     .sort((a, b) => legNumber(a.reviewTaskId) - legNumber(b.reviewTaskId));
+  const order = pinnedReviewAnswerOrder(legs[0]?.pinnedTargets);
   const reviewed: ReviewedArtifact[] = [];
-  for (const leg of legs) {
-    if (leg.disposition !== "changes_requested") {
-      for (const target of leg.pinnedTargets) reviewed.push(await decidedOn(leg, target));
+  if (!order) {
+    for (const leg of legs) reviewed.push(...(await decidedOnLeg(leg)));
+    return reviewed;
+  }
+  for (const { waived, ...target } of order) {
+    if (waived) {
+      reviewed.push({ ...target, decision: "waived", comment: null });
       continue;
     }
-    const last = (await readRepairLineage(leg.id)).at(-1);
-    if (!last) throw new Error(`review gate ${leg.id} was settled as changes requested but has no repair`);
-    for (const target of leg.pinnedTargets) {
-      if (target.artifactId !== last.baseArtifactId) {
-        // A review from before one review per artifact: the request named another of its artifacts.
-        reviewed.push({
-          artifactId: target.artifactId, representationRevisionId: target.representationRevisionId,
-          decision: "not_approved", comment: null,
-        });
-      } else if (last.status === "repaired" && last.successorGateId) {
-        const [successor] = await db.select().from(artifactReviewGates)
-          .where(eq(artifactReviewGates.id, last.successorGateId)).limit(1);
-        if (!successor) throw new Error(`successor review gate ${last.successorGateId} not found`);
-        for (const remade of successor.pinnedTargets as Target[]) reviewed.push(await decidedOn(successor, remade));
-      } else {
-        reviewed.push({
-          artifactId: last.baseArtifactId,
-          representationRevisionId: last.baseRepresentationRevisionId,
-          decision: "not_approved",
-          comment: readRegenerateNote(last.findings),
-        });
-      }
-    }
+    const leg = legs.find((candidate) => reviewTargetKey(candidate.pinnedTargets[0]) === reviewTargetKey(target));
+    if (!leg) throw new Error(`review step ${base} has no review of artifact ${target.artifactId}`);
+    reviewed.push(...(await decidedOnLeg(leg)));
   }
   return reviewed;
 }

@@ -1,8 +1,9 @@
-// cinatra#5118: the email-system facade, the CRM list reader and the CRM
-// pointer writer choose by assignment, else the only eligible provider, else
+// cinatra#5118: the CRM list reader and the CRM pointer writer choose by assignment, else the only eligible provider, else
 // none (the chooser of cinatra#5125). Made-up provider names: the choice must
 // work for a provider of ANY name.
 
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -27,10 +28,6 @@ import {
 } from "@/lib/extension-capabilities-registry";
 import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import {
-  resolveEmailSystemFacade,
-  requireEmailSystemFacade,
-} from "@/lib/email-transport-provider";
-import {
   resolveCrmListReader,
   resolveCrmPointerWriter,
 } from "@/lib/crm-integration-providers";
@@ -41,12 +38,6 @@ beforeEach(() => {
 });
 
 const FAMILIES = [
-  {
-    name: "email-system facade",
-    capability: "email-system",
-    make: () => ({ sendEmail: vi.fn() }),
-    resolve: () => resolveEmailSystemFacade(),
-  },
   {
     name: "CRM list reader",
     capability: "crm-list-reader",
@@ -106,10 +97,8 @@ describe.each(FAMILIES)("$name", ({ capability, make, resolve }) => {
   });
 });
 
-describe("email-system facade, require*", () => {
-  it("throws the unavailable error with several providers and no choice", () => {
-    registerCapabilityProvider("email-system", { packageName: "@acme/postbox", impl: { sendEmail: vi.fn() } });
-    registerCapabilityProvider("email-system", { packageName: "@zeta/courier", impl: { sendEmail: vi.fn() } });
-    expect(() => requireEmailSystemFacade()).toThrow(/Email system unavailable/);
+describe("the email-system family (cinatra#4860)", () => {
+  it("has no facade in core any more, so this file covers the CRM ones alone", () => {
+    expect(existsSync(path.resolve(__dirname, "../email-transport-provider.ts"))).toBe(false);
   });
 });
