@@ -96,6 +96,29 @@ const minimalFlow = () => ({
   },
 });
 
+/** The same Flow with every optional key the check reads, each holding a value the compiler's flow schema takes. */
+const fullFlow = () => {
+  const flow = minimalFlow();
+  flow.metadata.cinatra.hitlScreens = ["made-up-screen"];
+  for (const port of [...flow.inputs, ...flow.outputs]) {
+    Object.assign(port, { format: "uri", description: "A made-up port.", cinatra: { artifact: {} } });
+  }
+  const edgeKeys = (id) => ({ id, description: "A made-up edge.", metadata: {} });
+  Object.assign(flow.control_flow_connections[0], edgeKeys("made-up-control-edge"), { from_branch: null });
+  flow.data_flow_connections = [
+    {
+      component_type: "DataFlowEdge",
+      name: "topic_to_end",
+      ...edgeKeys("made-up-data-edge"),
+      source_node: { $component_ref: "start" },
+      source_output: "topic",
+      destination_node: { $component_ref: "end" },
+      destination_input: "topic",
+    },
+  ];
+  return flow;
+};
+
 /** Every key and array position of a document, as a path. */
 function positionsOf(value, path = []) {
   if (value === null || typeof value !== "object") return [];
@@ -104,9 +127,9 @@ function positionsOf(value, path = []) {
 
 const REMOVE = Symbol("remove");
 
-/** A copy of the minimal Flow with one position removed or replaced. */
-function changedFlow(path, replacement) {
-  const doc = minimalFlow();
+/** A copy of a made-up Flow with one position removed or replaced. */
+function changedFlow(path, replacement, flow = minimalFlow) {
+  const doc = flow();
   const parent = path.slice(0, -1).reduce((node, key) => node[key], doc);
   const key = path.at(-1);
   if (replacement !== REMOVE) parent[key] = replacement;
@@ -175,7 +198,46 @@ describe("validateOasDefinition", () => {
       "inputs[0] must be an object with a string title and a string type",
     ]);
   });
+
+  it.each([
+    ["inputs.0.format", 7, "inputs[0].format must be a string when present"],
+    ["inputs.0.description", null, "inputs[0].description must be a string when present"],
+    ["outputs.0.cinatra", "made-up", "outputs[0].cinatra must be an object when present"],
+    ["outputs.0.cinatra.artifact", [], "outputs[0].cinatra.artifact must be an object when present"],
+    ["control_flow_connections.0.id", 7, "control_flow_connections[0].id must be a string when present"],
+    ["control_flow_connections.0.description", null, "control_flow_connections[0].description must be a string when present"],
+    ["control_flow_connections.0.metadata", [], "control_flow_connections[0].metadata must be an object when present"],
+    ["control_flow_connections.0.from_branch", 7, "control_flow_connections[0].from_branch must be a string or null when present"],
+    ["metadata.cinatra.hitlScreens", "made-up-screen", "metadata.cinatra.hitlScreens must be an array of strings when present"],
+    ["metadata.cinatra.hitlScreens", [7], "metadata.cinatra.hitlScreens must be an array of strings when present"],
+    ["data_flow_connections", null, "data_flow_connections must be an array when present"],
+    [
+      "data_flow_connections.0.source_output",
+      7,
+      "data_flow_connections[0] must be a DataFlowEdge with a string name, the references source_node and destination_node and the strings source_output and destination_input",
+    ],
+    ["data_flow_connections.0.metadata", "made-up", "data_flow_connections[0].metadata must be an object when present"],
+  ])("refuses %s holding %j, naming it", (position, value, error) => {
+    expect(validateOasDefinition(changedFlow(position.split("."), value, fullFlow))).toEqual([error]);
+  });
 });
+
+/** Where the check and the compiler's flow schema disagree, over every one-position change of a made-up Flow. */
+function differencesFrom(flow) {
+  const differences = [];
+  for (const path of positionsOf(flow())) {
+    for (const replacement of [REMOVE, null, 7, "other", [], {}, [null]]) {
+      const doc = changedFlow(path, replacement, flow);
+      const compilerRefuses = validateOasFlowStructural(doc).length > 0;
+      const checkRefuses = validateOasDefinition(doc).length > 0;
+      if (compilerRefuses !== checkRefuses) {
+        const change = replacement === REMOVE ? "removed" : JSON.stringify(replacement);
+        differences.push(`${path.join(".")} ${change}: compiler refuses=${compilerRefuses}, check refuses=${checkRefuses}`);
+      }
+    }
+  }
+  return differences;
+}
 
 describe("validateOasDefinition against the compiler", () => {
   it("passes a document the compiler compiles", async () => {
@@ -193,19 +255,13 @@ describe("validateOasDefinition against the compiler", () => {
   // Fails when the compiler's flow schema requires something the check does not read, or the reverse.
   it("refuses exactly what the compiler's flow schema refuses, at every position of that document", () => {
     expect(validateOasFlowStructural(minimalFlow())).toEqual([]);
-    const differences = [];
-    for (const path of positionsOf(minimalFlow())) {
-      for (const replacement of [REMOVE, null, 7, "other", [], {}, [null]]) {
-        const doc = changedFlow(path, replacement);
-        const compilerRefuses = validateOasFlowStructural(doc).length > 0;
-        const checkRefuses = validateOasDefinition(doc).length > 0;
-        if (compilerRefuses !== checkRefuses) {
-          const change = replacement === REMOVE ? "removed" : JSON.stringify(replacement);
-          differences.push(`${path.join(".")} ${change}: compiler refuses=${compilerRefuses}, check refuses=${checkRefuses}`);
-        }
-      }
-    }
-    expect(differences).toEqual([]);
+    expect(differencesFrom(minimalFlow)).toEqual([]);
+  });
+
+  it("refuses exactly what the compiler's flow schema refuses, at every position of a flow with every optional key", () => {
+    expect(validateOasFlowStructural(fullFlow())).toEqual([]);
+    expect(validateOasDefinition(fullFlow())).toEqual([]);
+    expect(differencesFrom(fullFlow)).toEqual([]);
   });
 });
 
