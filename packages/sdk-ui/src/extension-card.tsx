@@ -111,8 +111,15 @@ export function ExtensionCard({
           // drops the Button base's rounded-lg — same computed radius as
           // rounded-card, but order-independent. Mirrors the app's
           // src/components/extension-card.tsx conversion.
+          // The card draws the Card primitive of the default theme: the card
+          // radius, a 1px ring at foreground 5% in place of the border and
+          // shadow-sm; on hover the same ground and a deeper shadow
+          // (shadow-md), no lift. The retro pack rule (retro.css) sets the
+          // retro values through the --extension-card-* variables: the 1px
+          // border-line, no ring, no shadow, the 1px lift and shadow-strong
+          // on hover.
           "block h-auto p-0 text-sm font-normal whitespace-normal hover:bg-transparent hover:text-inherit",
-          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface-strong text-left transition-all hover:-translate-y-px hover:shadow-strong focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
+          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border-[length:var(--extension-card-border-width,0px)] border-line bg-surface-strong text-left ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 shadow-[var(--extension-card-shadow,var(--shadow-sm))] transition-all hover:-translate-y-[var(--extension-card-hover-lift,0px)] hover:shadow-[var(--extension-card-hover-shadow,var(--shadow-md))] focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
           className,
         )}
       >
@@ -131,7 +138,7 @@ export function ExtensionCard({
       data-slot="extension-card"
       data-accent={accentColor}
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border border-line bg-surface",
+        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line bg-surface ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 shadow-[var(--extension-card-shadow,var(--shadow-sm))]",
         className,
       )}
     >
@@ -152,7 +159,7 @@ export function ExtensionCard({
           badges={badges}
         />
       )}
-      <div className="flex flex-1 flex-col gap-3 bg-surface p-4">
+      <div className="flex flex-1 flex-col gap-3 bg-surface px-[var(--extension-body-pad-x,14px)] py-[var(--extension-body-pad-y,12px)]">
         {description && (
           <p className="text-sm leading-relaxed text-muted-foreground">
             {description}
@@ -252,7 +259,7 @@ export function ExtensionCardListingBanner({
     >
       <span
         data-slot="extension-card-icon"
-        className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[11px] bg-surface-strong shadow-sm"
+        className="grid h-[46px] w-[46px] shrink-0 place-items-center overflow-hidden rounded-[var(--extension-tile-radius,var(--radius-xl))] bg-surface-strong shadow-sm"
         style={{ color: mark }}
       >
         {iconUrl ? (
@@ -267,13 +274,28 @@ export function ExtensionCardListingBanner({
             decoding="async"
           />
         ) : (
-          emblem
+          // No logo (the extensions drawing, rule of the card without a
+          // logo): the tile shows the capital first letter of the name in the
+          // avatar type (upright sans, 600, 20px on the 46px tile) and the
+          // colour the glyph takes. The retro pack rule hides the letter and
+          // keeps the kind emblem (--extension-tile-letter: none,
+          // --extension-tile-emblem: contents).
+          <>
+            <span
+              aria-hidden="true"
+              data-slot="extension-card-letter"
+              className="[display:var(--extension-tile-letter,block)] font-sans [font-style:normal] font-semibold text-[20px] leading-none"
+            >
+              {name.trim().charAt(0).toLocaleUpperCase()}
+            </span>
+            <span className="[display:var(--extension-tile-emblem,none)]">{emblem}</span>
+          </>
         )}
       </span>
       <div
         data-slot="extension-card-name"
         className={cn(
-          "line-clamp-3 min-w-0 font-display text-listing-title font-extrabold italic",
+          "line-clamp-3 min-w-0 font-display text-listing-title [font-weight:var(--extension-name-weight,var(--font-weight-medium))] [font-style:var(--extension-name-style,normal)]",
           // Reserve room for the top-right badge overlay so a long, line-clamped
           // name never runs underneath the badges. Without badges, the italic
           // overhang safe-area (cinatra#2409) keeps the final right-leaning

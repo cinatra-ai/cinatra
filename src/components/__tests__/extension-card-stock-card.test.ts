@@ -56,7 +56,8 @@ for (const [which, SRC] of Object.entries(FILES)) {
     });
 
     it("draws the listing name at 500, upright", () => {
-      const name = SRC.match(/data-slot="extension-card-name"[\s\S]*?"(line-clamp-2[^"]*)"/)?.[1] ?? "";
+      // The app clamps 2 lines, the sdk-ui mirror 3; the clamp is not part of this change.
+      const name = SRC.match(/"(line-clamp-[23] min-w-0 font-display[^"]*)"/)?.[1] ?? "";
       expect(name.split(/\s+/)).toEqual(expect.arrayContaining([
         "[font-weight:var(--extension-name-weight,var(--font-weight-medium))]",
         "[font-style:var(--extension-name-style,normal)]",
@@ -83,7 +84,7 @@ describe("the retro pack keeps the retro extension card", () => {
     for (const decl of [
       "--extension-card-border-width: 1px;",
       "--extension-card-ring-width: 0px;",
-      "--extension-card-shadow: 0 0 #0000;",
+      "--extension-card-shadow: 0 0 transparent;",
       "--extension-card-hover-shadow: var(--shadow-strong);",
       "--extension-card-hover-lift: 1px;",
       "--extension-tile-radius: 11px;",

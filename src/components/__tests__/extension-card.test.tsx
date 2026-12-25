@@ -68,11 +68,12 @@ describe("ExtensionCard listing banner (§IV, shell mode, variant=listing)", () 
     expect(html).toContain('data-slot="extension-card-banner"');
     expect(html).toContain("min-h-[88px]");
     expect(html).not.toContain("min-h-[96px]");
-    // Square icon tile (46×46, 11px radius), NOT the round 42px running-agent pill.
+    // Square icon tile (46×46, the 14px radius-xl corner; retro 11px through
+    // --extension-tile-radius), NOT the round 42px running-agent pill.
     expect(html).toContain('data-slot="extension-card-icon"');
     expect(html).toContain("h-[46px]");
     expect(html).toContain("w-[46px]");
-    expect(html).toContain("rounded-[11px]");
+    expect(html).toContain("rounded-[var(--extension-tile-radius,var(--radius-xl))]");
     // Name lives inside the banner (Archivo italic-800, listing-title token =
     // 18px), clamped at 2 lines (0.5.0: was 3; the byline takes the 3rd line).
     expect(html).toContain('data-slot="extension-card-name"');
@@ -105,7 +106,7 @@ describe("ExtensionCard listing banner (§IV, shell mode, variant=listing)", () 
     const bannerAt = html.indexOf('data-slot="extension-card-banner"');
     const nameAt = html.indexOf('data-slot="extension-card-name"');
     const bylineAt = html.indexOf('data-testid="byline-slot"');
-    const bodyAt = html.indexOf("bg-surface p-4");
+    const bodyAt = html.indexOf("bg-surface px-[var(--extension-body-pad-x,14px)]");
     expect(bylineAt).toBeGreaterThan(nameAt);
     expect(bylineAt).toBeGreaterThan(bannerAt);
     // …not in the body block below the banner.

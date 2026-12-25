@@ -61,6 +61,23 @@
      theme gives the stock shadcn scale. */
   [data-theme="retro"] {
     --retro-radius-scale: 1;
+    /* The retro extension card: the 1px border-line, no ring, no shadow,
+       the 1px lift and shadow-strong on hover, the 11px logo tile corner,
+       the italic 800 name, 16px of body padding and the kind emblem in a
+       tile without a logo. The default theme draws the Card primitive and
+       the first letter; each value falls back to it at the call site. */
+    --extension-card-border-width: 1px;
+    --extension-card-ring-width: 0px;
+    --extension-card-shadow: 0 0 transparent;
+    --extension-card-hover-shadow: var(--shadow-strong);
+    --extension-card-hover-lift: 1px;
+    --extension-tile-radius: 11px;
+    --extension-name-weight: var(--font-weight-extrabold);
+    --extension-name-style: italic;
+    --extension-body-pad-x: calc(var(--spacing) * 4);
+    --extension-body-pad-y: calc(var(--spacing) * 4);
+    --extension-tile-letter: none;
+    --extension-tile-emblem: contents;
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
