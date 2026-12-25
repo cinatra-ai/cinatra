@@ -503,6 +503,18 @@ else
   rm -f "$SETUP_DEV_LOG"; trap - EXIT
 fi
 
+# ── Development services of the connectors (cinatra#5374) ────────────────────
+# A connector may name a compose file in `cinatra.devServices`. A demo install
+# starts each of them here: after the clone (the files come with the connectors),
+# the install (the check reads YAML) and `pnpm setup:dev` (it clones the
+# development apps the services mount), and before the first `pnpm dev`, whose
+# dev-setup hooks connect to them. Non-fatal, like the demo profiles above.
+if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then
+  info "Starting the development services the connectors declare..."
+  node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/dev-services.mjs \
+    || warn "Some connector development services were refused or are not healthy (see the [dev-services] lines above) — continuing. Re-run \`node scripts/dev-services.mjs\` once that is fixed."
+fi
+
 # NOTE: setup no longer builds a per-extension shell sandbox image. The
 # `cinatra/skill-shell:latest` runtime an extension used to contribute as
 # `runtime/Dockerfile` was retired together with the shell-tools capability.

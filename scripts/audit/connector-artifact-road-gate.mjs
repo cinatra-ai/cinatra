@@ -48,7 +48,8 @@
 // longer reached is STALE and fails until `--write-baseline` ratchets it down;
 // `--write-baseline` refuses a grown floor; CONNECTOR_ARTIFACT_ROAD_BASE fails
 // closed on a flag-like or unresolvable reference and refuses a committed floor
-// that grew against the base. Every road names `removedBy`, the item that
+// that grew against the base (the merge base when the base moved and the change
+// does not touch the floor file, cinatra#5743). Every road names `removedBy`, the item that
 // removes it; UNASSIGNED or empty fails.
 //
 // THE SDK ROADS LIST: when packages/sdk-extensions/src/artifact-contract.ts
@@ -76,6 +77,7 @@ import {
   listScanFiles,
   isVocabularyId,
 } from "./application-border-gate.mjs";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 import { ClaimedTypeVocabularyError, loadClaimedTypeVocabulary } from "./lib/claimed-type-vocabulary.mjs";
 
 export { diffGrown, diffShrunk, baseRefProblem };
@@ -814,6 +816,27 @@ export function baseRoadGrowth(baseDoc, committedDoc) {
   return diffGrown(roadCounts(baseDoc), roadCounts(committedDoc));
 }
 
+/**
+ * The committed floor against the base reference `baseRef`, which resolves. A
+ * floor file this change does not touch is compared with the merge base when
+ * the base moved (floorComparisonBase, cinatra#5743). Returns `{ ref, grown }`;
+ * a base without a floor (the introducing change) imposes nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
+  }
+  return { ref, grown: baseText ? baseRoadGrowth(JSON.parse(baseText), committed) : [] };
+}
+
 /** The SDK roads list against the declaration: its members under the application's identity must equal the ids declared true. */
 export function sdkRoadsProblems(sdkRoads, capabilities, hostIdentities) {
   if (sdkRoads === null || sdkRoads === undefined) return [];
@@ -905,23 +928,11 @@ function main() {
   }
 
   if (baseRef) {
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
-    }
-    if (baseText) {
-      const grew = baseRoadGrowth(JSON.parse(baseText), committed);
-      if (grew.length) {
-        console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
-        grew.forEach((g) => console.error(`  + ${g}`));
-        process.exit(1);
-      }
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, committed);
+    if (guard.grown.length) {
+      console.error(`${TAG} FAIL — the committed floor GREW vs ${guard.ref} (shrink-only; no regenerate can raise it):`);
+      guard.grown.forEach((g) => console.error(`  + ${g}`));
+      process.exit(1);
     }
   }
 

@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.14.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.17.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -138,6 +138,23 @@ The ABI is semantic-versioned independently of the npm package version (see
   shapes. Declare all five on every tool: core's border check fails a new tool
   without them, and a tool marked `readOnlyHint: true` together with
   `destructiveHint: true` (cinatra#6423).
+- **`2.15.0`** — added the types of the `model-price-list` capability,
+  registered through `ctx.capabilities`: `ModelPriceListProvider`, with the one
+  read `readPriceList()`, and its rows `ModelPriceListRow` (provider, model,
+  input, output and optional cached-input price per million tokens, in US
+  dollars). The host asks the chosen provider, checks every row and stores the
+  prices; a failed or empty answer changes no stored price (cinatra#5066).
+- **`2.16.0`** — added optional `providerPackageName` on the `routing` argument
+  of `HostEmailRoutingService.saveSentEmailObject`: the package of the provider
+  that sent. The host keeps it on the sent-email record, so that a later reply
+  lookup can name that provider when two of them share a connector id
+  (cinatra#5121).
+- **`2.17.0`** — added `HostServiceUsageEvent`, a third event of
+  `ctx.telemetry.emitUsage`, with `source: "service"`: a billed call to an
+  outside service that carries its own cost in US dollars (`null` when it is
+  not known), the unit the service bills for and the quantity. The host stores
+  the cost as given under the package name of the emitting extension; it drops
+  a malformed event and counts it in its log (cinatra#5066).
 
 ### ABI-evolution policy
 
@@ -295,6 +312,54 @@ Key properties, per the contract module:
 - **NOT part of the frozen `register(ctx)` ABI.** The devSetup context is a
   separate, host-owned, dev-only shape; changing it is a dev-DX concern, not an
   SDK ABI break.
+
+## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
+
+A connector MAY declare `cinatra.devServices`: the package-relative path of one
+compose file (recommended `./dev-services/compose.yml`) that starts the demo copy
+of the outside system it talks to (cinatra#5374). The demo setup
+(`make setup-demo`) reads the field from the cloned connectors, checks the file
+and runs `docker compose up -d --wait` on it, so give each service that others
+wait for a `healthcheck`. `devSetup` then connects to the running service.
+
+The path is refused when it is not a string, is absolute, leaves the package or
+does not name a `.yml` or `.yaml` file ([`src/dev-services.ts`](src/dev-services.ts)).
+
+The compose file is checked against a fixed list of permitted keys
+([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)), after YAML merge
+keys are resolved. Any other key refuses the file by name:
+
+- top level: `name`, `services`, `volumes`, `networks`;
+- service: `image`, `build`, `pull_policy`, `container_name`, `command`,
+  `entrypoint`, `environment`, `env_file`, `volumes`, `ports`, `networks`,
+  `extra_hosts`, `depends_on`, `healthcheck`, `restart`, `profiles`;
+- build: `context`, `args`;
+- network: `driver`;
+- volume: none.
+
+Inside a service, `healthcheck` takes `test`, `interval`, `timeout` and
+`retries`, a dependency takes `condition`, a joined network takes `aliases`, and
+an env file takes `path` and `required`. The list has what the connectors' files
+use. It grows only by a reviewed change that also adds the rule for the value.
+
+The values:
+
+- `name:` is the compose project. Neither another connector nor the
+  application's own stack uses it. It and the names of volumes and networks have
+  lower case letters, digits and `-`; a network is not named `host`, `none`,
+  `bridge` or `default`;
+- a port is on the loopback interface: `"127.0.0.1:3999:80"`. The address is
+  written out, the port may be a variable;
+- a mount is `"<source>:/<target>"`, with or without `:ro`. The source is a
+  volume this file declares, or a path in the file's own folder, never the Docker
+  socket;
+- build contexts and env files come from that folder too. All these paths are
+  written without a variable, also not one with a safe default;
+- a service joins only networks this file declares, with the driver `bridge`;
+- `environment` and `args` are mappings that give every name a value.
+
+A refused file is named with its reasons and not started; the setup goes on.
+Development only: no loader, install or production deployment reads the field.
 
 ## `cinatra.envOverrides` — manifest-declared env-first settings/secrets keys
 
