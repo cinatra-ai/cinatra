@@ -126,6 +126,11 @@ vi.mock("../protected-extension", () => ({
     resolveDeclaredProtectionMock(...(a as [string])),
 }));
 
+const countPeopleWhoOnlySignInThrough = vi.fn(async (_pkg: string) => 0);
+vi.mock("@/lib/sign-in-use-host", () => ({
+  countPeopleWhoOnlySignInThrough: (pkg: string) => countPeopleWhoOnlySignInThrough(pkg),
+}));
+
 const INPUT = { packageName: "@cinatra-ai/x", packageVersion: "1.0.0" };
 const WORKSPACE_IDENTITY = {
   organizationId: null,
@@ -154,6 +159,7 @@ beforeEach(() => {
   });
   setAccessMock.mockResolvedValue(undefined);
   resolveDeclaredProtectionMock.mockResolvedValue(false);
+  countPeopleWhoOnlySignInThrough.mockResolvedValue(0);
 });
 
 describe("cinatra#2696 — a Workspace: All install threads the workspace anchor", () => {
@@ -252,6 +258,19 @@ describe("cinatra#2696 — fail-closed rollback of a workspace-anchored install"
     const res = await runAction({ ...INPUT, accessTarget: { level: "workspace", id: "org-1" } });
 
     expect(res).toEqual({ ok: false, category: "unrecoverable", stage: "access-partial" });
+    expect(deleteScopedCanonicalRowMock).not.toHaveBeenCalled();
+  });
+
+  it("a package that somebody signs in through by now stays, and the partial state is reported", async () => {
+    let call = 0;
+    readRowMock.mockImplementation(async () => (++call === 1 ? null : WS_ROW));
+    setAccessMock.mockRejectedValue(new Error("policy write failed"));
+    countPeopleWhoOnlySignInThrough.mockResolvedValue(1);
+
+    const res = await runAction({ ...INPUT, accessTarget: { level: "workspace", id: "org-1" } });
+
+    expect(res).toEqual({ ok: false, category: "unrecoverable", stage: "access-partial" });
+    expect(countPeopleWhoOnlySignInThrough).toHaveBeenCalledWith("@cinatra-ai/x");
     expect(deleteScopedCanonicalRowMock).not.toHaveBeenCalled();
   });
 

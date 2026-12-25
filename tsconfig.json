@@ -36,6 +36,7 @@
       "@cinatra-ai/extensions/static-bundle-anchor": ["./packages/extensions/src/static-bundle-anchor.ts"],
       "@cinatra-ai/extensions/dependency-closure": ["./packages/extensions/src/dependency-closure.ts"],
       "@cinatra-ai/extensions/removal-failure": ["./packages/extensions/src/removal-failure.ts"],
+      "@cinatra-ai/extensions/sign-in-use": ["./packages/extensions/src/sign-in-use.ts"],
       "@cinatra-ai/extensions/manifest-dependencies": ["./packages/extensions/src/manifest-dependencies.ts"],
       "@cinatra-ai/extensions/cross-kind-dep-graph": ["./packages/extensions/src/cross-kind-dep-graph.ts"],
       "@cinatra-ai/extensions/system-extension-inventory": ["./packages/extensions/src/system-extension-inventory.ts"],

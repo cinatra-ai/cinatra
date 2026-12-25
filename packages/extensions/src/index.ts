@@ -2591,6 +2591,9 @@ class ExtensionRegistryImpl {
     // inside handler.uninstall. handler.uninstall acquires the same lock
     // re-entrantly via AsyncLocalStorage — no deadlock.
     return withInstallLock(ref.packageName, async () => {
+      // Again under the lock: what was read before it may have changed, for
+      // example when the other package with the same sign-in method was removed.
+      await assertNoLockedCanonicalRow(ref.packageName, "force_delete");
       const snapshot = await readAgentTemplateByPackageName(ref.packageName);
       const { computeDanglingReferences, writeExtensionLifecycleAuditEntry } =
         await import("./audit-log");

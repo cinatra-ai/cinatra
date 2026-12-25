@@ -3,6 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 const execute = vi.fn();
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute } }));
+const status = new Map<string, "active" | "archived">();
+const readStatus = vi.fn(async () => status);
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readEffectiveStatusByPackageNames: readStatus,
+}));
 
 import {
   __resetCapabilityRegistry,
@@ -17,12 +22,17 @@ function supply(packageName: string, signInId: string, readClient: () => Promise
 }
 
 async function count(packageName = CONNECTOR) {
-  const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+  const loaded = await import("@/lib/sign-in-use-host").catch((error: unknown) => String(error));
+  expect(loaded, "the reader loads").toBeTypeOf("object");
+  const { countPeopleWhoOnlySignInThrough } = loaded as typeof import("@/lib/sign-in-use-host");
   return countPeopleWhoOnlySignInThrough(packageName);
 }
 
 beforeEach(() => {
   __resetCapabilityRegistry();
+  status.clear();
+  status.set(CONNECTOR, "active").set("@acme/second", "active");
+  readStatus.mockResolvedValue(status);
   execute.mockReset();
   execute.mockResolvedValue({ rows: [{ people: 3 }] });
 });
@@ -69,6 +79,24 @@ describe("people who can sign in only through a package", () => {
     supply(CONNECTOR, "acme", async () => CLIENT);
     supply("@acme/second", "acme", readClient);
     expect(await count()).toBe(3);
+  });
+
+  it.each(["archived", "not installed"] as const)(
+    "counts when the other package is still registered here but is %s",
+    async (stored) => {
+      if (stored === "archived") status.set("@acme/second", "archived");
+      else status.delete("@acme/second");
+      supply(CONNECTOR, "acme", async () => CLIENT);
+      supply("@acme/second", "acme", async () => CLIENT);
+      expect(await count()).toBe(3);
+    },
+  );
+
+  it("rejects when the stored status cannot be read", async () => {
+    supply(CONNECTOR, "acme", async () => CLIENT);
+    supply("@acme/second", "acme", async () => CLIENT);
+    readStatus.mockRejectedValue(new Error("db down"));
+    await expect(count()).rejects.toThrow("db down");
   });
 
   it("does not take another method for the same one", async () => {

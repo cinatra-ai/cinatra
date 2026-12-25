@@ -185,11 +185,12 @@ async function buildInstallRollbackActor(
  * provably the one this call created. A pre-existing live row is never reached:
  * the caller returns `access-partial` before getting here.
  *
- * The two refusals the package-scoped uninstall would have applied are applied
+ * The refusals the package-scoped uninstall would have applied are applied
  * FIRST, so this path is not a way around them: a SYSTEM extension
  * (`assertCanRemoveExtension`) and a package whose own declaration marks it
  * PROTECTED (`resolveDeclaredProtection`, fail-closed on an unreadable
- * declaration) are refused, and the caller reports the partial state honestly.
+ * declaration) are refused, and the caller reports the partial state honestly. So
+ * is a package that somebody needs to sign in.
  *
  * TOTAL by contract — never throws; a failure is returned in the same shape
  * `uninstallExtensionPackage` returns so both rollback paths read identically.
@@ -224,7 +225,13 @@ async function rollbackFreshInstallAtWorkspaceAnchor(
     // No row at the anchor — nothing was created (or it is already gone).
     if (!row) return { success: true };
     const { deleteScopedCanonicalRow } = await import("./lifecycle-primitive");
-    await deleteScopedCanonicalRow(row.id);
+    const { withInstallLock } = await import("@cinatra-ai/agents");
+    const { assertNobodyOnlySignsInThroughInstallation } = await import("./sign-in-use");
+    await withInstallLock(identity.packageName, async () => {
+      // The install gave its lock back: somebody may have signed in through it since.
+      await assertNobodyOnlySignsInThroughInstallation(row, "uninstall");
+      await deleteScopedCanonicalRow(row.id);
+    });
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : String(err) };

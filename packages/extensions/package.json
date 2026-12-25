@@ -19,6 +19,7 @@
     "./static-bundle-anchor": "./src/static-bundle-anchor.ts",
     "./dependency-closure": "./src/dependency-closure.ts",
     "./removal-failure": "./src/removal-failure.ts",
+    "./sign-in-use": "./src/sign-in-use.ts",
     "./manifest-dependencies": "./src/manifest-dependencies.ts",
     "./cross-kind-dep-graph": "./src/cross-kind-dep-graph.ts",
     "./system-extension-inventory": "./src/system-extension-inventory.ts",

@@ -202,9 +202,16 @@ export async function undoSuppliedInstall(input: {
         const { transitionExtensionLifecycle } = await import(
           "@cinatra-ai/extensions/lifecycle-primitive"
         );
-        await transitionExtensionLifecycle(row.id, "archive", {
-          actor: transitionActor,
-          reason: "undo of a supplied install whose removal failed",
+        const { assertNobodyOnlySignsInThroughInstallation } = await import(
+          "@cinatra-ai/extensions/sign-in-use"
+        );
+        const { withInstallLock } = await import("./materialize-agent-package");
+        await withInstallLock(packageName, async () => {
+          await assertNobodyOnlySignsInThroughInstallation(row, "archive");
+          await transitionExtensionLifecycle(row.id, "archive", {
+            actor: transitionActor,
+            reason: "undo of a supplied install whose removal failed",
+          });
         });
       }
       return "archived";

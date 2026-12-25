@@ -160,6 +160,9 @@ vi.mock("../extension-handler-rollback", async (original) => {
 const reload = vi.hoisted(() => vi.fn(async () => ({ ok: true, report: { failed: [] } })));
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: reload }));
 
+const signIn = vi.hoisted(() => ({ countPeopleWhoOnlySignInThrough: vi.fn(async () => 0) }));
+vi.mock("@/lib/sign-in-use-host", () => signIn);
+
 const access = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn() }));
 vi.mock("@cinatra-ai/extensions/install-access-contract", () => access);
 
@@ -210,6 +213,7 @@ const install = (accessTarget: typeof ORGANIZATION | typeof WORKSPACE) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signIn.countPeopleWhoOnlySignInThrough.mockResolvedValue(0);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   db.rows = [];
@@ -349,6 +353,31 @@ describe("an undo that fails", () => {
 
     expect(result).toMatchObject({ ok: false, stage: "access-partial" });
     expect(!result.ok && result.error).toContain("may still be installed with its default access");
+  });
+});
+
+describe("an undo of a package that somebody signs in through by now", () => {
+  it.each([
+    ["organization", ORGANIZATION],
+    ["workspace", WORKSPACE],
+  ])("%s install: the package stays in use, and the person is told so", async (_name, target) => {
+    signIn.countPeopleWhoOnlySignInThrough.mockResolvedValue(1);
+
+    const result = await install(target);
+
+    expect(result).toMatchObject({ ok: false, stage: "access-partial" });
+    expect(!result.ok && result.error).toContain("may still be installed with its default access");
+    expect(db.rows).toEqual([expect.objectContaining({ id: "iext-new", status: "active" })]);
+    expect(db.template).not.toBeNull();
+  });
+
+  it("is taken back while another organization's installation keeps the package in use", async () => {
+    signIn.countPeopleWhoOnlySignInThrough.mockResolvedValue(1);
+    db.rows = [row("iext-other", "org-2")];
+
+    await install(ORGANIZATION);
+
+    expect(db.rows).toEqual([expect.objectContaining({ id: "iext-other", status: "active" })]);
   });
 });
 

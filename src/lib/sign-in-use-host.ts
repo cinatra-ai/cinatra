@@ -7,6 +7,7 @@ import "server-only";
 // no password, depends on the package. This is the host's reader behind
 // `@cinatra-ai/extensions/sign-in-use`; it names no package and no method.
 
+import { sql } from "drizzle-orm";
 import type { SignInClientProvider } from "@cinatra-ai/sdk-extensions";
 import { SIGN_IN_CLIENT_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
@@ -32,10 +33,21 @@ async function suppliesClient(supplier: Supplier): Promise<boolean | null> {
   }
 }
 
+async function anySupplies(suppliers: Supplier[]): Promise<boolean> {
+  if (suppliers.length === 0) return false;
+  const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
+  const status = await readEffectiveStatusByPackageNames(suppliers.map((supplier) => supplier.packageName));
+  const active = suppliers.filter((supplier) => status.get(supplier.packageName) === "active");
+  return (await Promise.all(active.map(suppliesClient))).includes(true);
+}
+
 /**
  * The sign-in methods that only this package offers now. A client that cannot be
- * read counts as offered: the package may be what these people need. The same
- * method of another package takes over only when its client can be read.
+ * read counts as offered: the package may be what these people need.
+ *
+ * The same method of another package takes over only when its client can be read
+ * and its stored status is active. This process may still have a package
+ * registered that another process has archived.
  */
 async function methodsOnlyThisPackageOffers(packageName: string): Promise<string[]> {
   const suppliers = listSuppliers();
@@ -45,8 +57,7 @@ async function methodsOnlyThisPackageOffers(packageName: string): Promise<string
     const others = suppliers.filter(
       (supplier) => supplier.packageName !== packageName && supplier.signInId === own.signInId,
     );
-    const answers = await Promise.all(others.map(suppliesClient));
-    if (!answers.includes(true)) methods.push(own.signInId);
+    if (!(await anySupplies(others))) methods.push(own.signInId);
   }
   return methods;
 }
@@ -56,10 +67,7 @@ export async function countPeopleWhoOnlySignInThrough(packageName: string): Prom
   const methods = await methodsOnlyThisPackageOffers(packageName);
   if (methods.length === 0) return 0;
 
-  const [{ betterAuthDb }, { sql }] = await Promise.all([
-    import("@/lib/better-auth-db"),
-    import("drizzle-orm"),
-  ]);
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
   // Better Auth keeps a password in a row of its own, with the provider "credential".
   const result = await betterAuthDb.execute<{ people: number }>(sql`
     SELECT count(DISTINCT a."userId")::int AS people
