@@ -239,7 +239,6 @@ export { compileWorkflow } from "./compiler";
 export {
   approveReviewTask,
   rejectReviewTask,
-  publishToRegistry,
   forkRegistryEntry,
   runFromRegistry,
   updateBindingPermission,
