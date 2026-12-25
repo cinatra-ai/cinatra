@@ -186,38 +186,94 @@ export async function readExtensionInstalledBy(
 // Writes
 // ---------------------------------------------------------------------------
 
+type Query = { text: string; values: unknown[] };
+
+/** Changes of access to one resource wait for each other until they commit. */
+function resourceAccessLock(resourceKind: ExtensionKind, resourceId: string): Query {
+  return {
+    text: `SELECT pg_advisory_xact_lock(hashtext($1))`,
+    values: [`cinatra-extension-access:${resourceKind}:${resourceId}`],
+  };
+}
+
+/**
+ * What an installation sends instead of storing its policy a second time: an
+ * error, and with it no change at all, once the stored policy is another one. A
+ * person has changed the access since the installation stored it, and their
+ * choice stays.
+ */
+function storedPolicyIsStill(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  policy: AgentAuthPolicy,
+): Query {
+  return {
+    // Reading a setting that does not exist is what raises the error.
+    text: `SELECT CASE WHEN count(*) = 1 THEN 1
+             ELSE current_setting('cinatra.the_access_was_changed_since')::int END AS unchanged
+           FROM "${postgresSchema.replaceAll('"', '""')}"."extension_access_policy"
+           WHERE resource_kind = $1 AND resource_id = $2 AND policy = $3::jsonb`,
+    values: [resourceKind, resourceId, JSON.stringify(policy)],
+  };
+}
+
+/** The column of the kind's own table that its readers decide access from. */
+export type KindPolicyColumn =
+  | { table: "agent_runs"; column: "auth_policy" }
+  | { table: "agent_templates"; column: "agent_auth_policy" };
+
+/**
+ * Store a policy. With `ownColumn` it is written to the kind's own column in the
+ * same transaction, so the stored policy and the one in force cannot differ
+ * after a failed save. A resource that is gone by then changes no row there;
+ * that raises an error too, and nothing is stored for it.
+ *
+ * `alreadyStored`: the policy is only handed over to that column, and only while
+ * it is still the stored one (see storedPolicyIsStill).
+ */
 export async function writeExtensionAccessPolicy(
   resourceKind: ExtensionKind,
   resourceId: string,
   policy: AgentAuthPolicy,
   installedByUserId?: string | null,
+  ownColumn?: KindPolicyColumn,
+  alreadyStored = false,
 ): Promise<void> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
+  const schemaQ = postgresSchema.replaceAll('"', '""');
   // ON CONFLICT DO UPDATE so save-flow is upsert. installed_by_user_id is
   // preserved on conflict if the caller didn't pass one — only updated when
   // the caller explicitly sets it (e.g. during initial install). The
   // COALESCE pattern is the canonical way to "set only if provided".
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
-                 (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
-               VALUES ($1, $2, $3::jsonb, $4, now())
-               ON CONFLICT (resource_kind, resource_id) DO UPDATE
-                 SET policy = EXCLUDED.policy,
-                     installed_by_user_id = COALESCE(EXCLUDED.installed_by_user_id, "${schema.replaceAll('"', '""')}"."extension_access_policy".installed_by_user_id),
-                     updated_at = now()`,
-        values: [
-          resourceKind,
-          resourceId,
-          JSON.stringify(policy),
-          installedByUserId ?? null,
-        ],
-      },
-    ],
-  });
+  const store: Query = {
+    text: `INSERT INTO "${schemaQ}"."extension_access_policy"
+             (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
+           VALUES ($1, $2, $3::jsonb, $4, now())
+           ON CONFLICT (resource_kind, resource_id) DO UPDATE
+             SET policy = EXCLUDED.policy,
+                 installed_by_user_id = COALESCE(EXCLUDED.installed_by_user_id, "${schemaQ}"."extension_access_policy".installed_by_user_id),
+                 updated_at = now()`,
+    values: [resourceKind, resourceId, JSON.stringify(policy), installedByUserId ?? null],
+  };
+  const queries = ownColumn
+    ? [
+        resourceAccessLock(resourceKind, resourceId),
+        alreadyStored ? storedPolicyIsStill(resourceKind, resourceId, policy) : store,
+        {
+          // Raises an error when no row was changed, in the same way as above.
+          text: `WITH written AS (
+                   UPDATE "${schemaQ}"."${ownColumn.table}"
+                   SET "${ownColumn.column}" = $2${ownColumn.table === "agent_templates" ? ", updated_at = now()" : ""}
+                   WHERE id = $1 RETURNING id
+                 )
+                 SELECT CASE WHEN count(*) = 1 THEN 1
+                   ELSE current_setting('cinatra.access_resource_is_gone')::int END AS written
+                 FROM written`,
+          values: [resourceId, JSON.stringify(policy)],
+        },
+      ]
+    : [store];
+  runPostgresQueriesSync({ connectionString, queries, transaction: queries.length > 1 });
 }
 
 /**
@@ -330,45 +386,128 @@ export async function setExtensionInstalledBy(
   });
 }
 
+/** The kind's own co-owner table, which that kind's readers decide access from. */
+export type KindCoOwnerTable = {
+  legacyTable: "run_co_owners" | "skill_co_owners" | "skill_package_co_owners";
+  legacyIdColumn: "run_id" | "skill_id" | "package_id";
+};
+
+/** The statements that make the kind's own table equal to the shared one. */
+function coOwnerHandOver(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  { legacyTable, legacyIdColumn }: KindCoOwnerTable,
+): Query[] {
+  const schemaQ = postgresSchema.replaceAll('"', '""');
+  return [
+    // Delete legacy rows whose user is no longer in canonical.
+    {
+      text: `DELETE FROM "${schemaQ}"."${legacyTable}"
+             WHERE "${legacyIdColumn}" = $2
+               AND user_id NOT IN (
+                 SELECT user_id FROM "${schemaQ}"."extension_co_owners"
+                 WHERE resource_kind = $1 AND resource_id = $2
+               )`,
+      values: [resourceKind, resourceId],
+    },
+    // Insert anything in canonical that's missing from legacy. Idempotent
+    // via the legacy table's composite PK + ON CONFLICT DO NOTHING.
+    {
+      text: `INSERT INTO "${schemaQ}"."${legacyTable}"
+               ("${legacyIdColumn}", user_id, granted_by)
+             SELECT resource_id, user_id, granted_by
+             FROM "${schemaQ}"."extension_co_owners"
+             WHERE resource_kind = $1 AND resource_id = $2
+             ON CONFLICT ("${legacyIdColumn}", user_id) DO NOTHING`,
+      values: [resourceKind, resourceId],
+    },
+  ];
+}
+
+/**
+ * Run a co-owner change. With `ownTable` the change and its hand-over to the
+ * kind's own table are ONE transaction, so a failed hand-over leaves neither
+ * table changed and the same change can simply be made again. A change of more
+ * than one statement takes the lock; without it one transaction's INSERT could
+ * bring back a row another one is removing.
+ */
+function writeCoOwners(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  change: readonly Query[],
+  ownTable: KindCoOwnerTable | undefined,
+): void {
+  const queries = ownTable
+    ? [...change, ...coOwnerHandOver(resourceKind, resourceId, ownTable)]
+    : [...change];
+  if (queries.length > 1) queries.unshift(resourceAccessLock(resourceKind, resourceId));
+  runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries,
+    transaction: queries.length > 1,
+  });
+}
+
 export async function addExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
   grantedBy: string,
+  ownTable?: KindCoOwnerTable,
 ): Promise<void> {
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_co_owners"
-                 (resource_kind, resource_id, user_id, granted_by)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
-        values: [resourceKind, resourceId, userId, grantedBy],
-      },
-    ],
-  });
+  const add: Query = {
+    text: `INSERT INTO "${postgresSchema.replaceAll('"', '""')}"."extension_co_owners"
+             (resource_kind, resource_id, user_id, granted_by)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,
+    values: [resourceKind, resourceId, userId, grantedBy],
+  };
+  writeCoOwners(resourceKind, resourceId, [add], ownTable);
 }
 
+/**
+ * `whileCoOwner` names a person who may make this change only as a co-owner. It
+ * is looked at again behind the lock, and a person who is none any more raises an
+ * error: two co-owners who remove each other at the same moment both pass the
+ * check before it, and then only the first removal counts.
+ */
 export async function removeExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
+  ownTable?: KindCoOwnerTable,
+  whileCoOwner?: string,
 ): Promise<void> {
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"
-               WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
-        values: [resourceKind, resourceId, userId],
-      },
-    ],
+  const schemaQ = postgresSchema.replaceAll('"', '""');
+  const change: Query[] = [];
+  if (whileCoOwner) {
+    change.push({
+      // Reading a setting that does not exist is what raises the error.
+      text: `SELECT CASE WHEN count(*) = 1 THEN 1
+               ELSE current_setting('cinatra.not_a_co_owner_any_more')::int END AS still
+             FROM "${schemaQ}"."extension_co_owners"
+             WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
+      values: [resourceKind, resourceId, whileCoOwner],
+    });
+  }
+  change.push({
+    text: `DELETE FROM "${schemaQ}"."extension_co_owners"
+           WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
+    values: [resourceKind, resourceId, userId],
   });
+  writeCoOwners(resourceKind, resourceId, change, ownTable);
+}
+
+/**
+ * Hand the stored co-owners over to the kind's own table without changing them,
+ * for an installation, which stores them in its own transaction.
+ */
+export async function handOverStoredCoOwners(
+  resourceKind: ExtensionKind,
+  resourceId: string,
+  ownTable: KindCoOwnerTable,
+): Promise<void> {
+  writeCoOwners(resourceKind, resourceId, [], ownTable);
 }
 
 /**
@@ -392,41 +531,12 @@ export async function removeExtensionCoOwner(
  *
  * Remove this helper when readers migrate off the legacy tables.
  */
-export async function syncLegacyCoOwnersFromCanonical(args: {
-  resourceKind: ExtensionKind;
-  resourceId: string;
-  legacyTable: "run_co_owners" | "skill_co_owners" | "skill_package_co_owners";
-  legacyIdColumn: "run_id" | "skill_id" | "package_id";
-}): Promise<void> {
-  const { resourceKind, resourceId, legacyTable, legacyIdColumn } = args;
-  const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  const schemaQ = schema.replaceAll('"', '""');
+export async function syncLegacyCoOwnersFromCanonical(
+  args: { resourceKind: ExtensionKind; resourceId: string } & KindCoOwnerTable,
+): Promise<void> {
   runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      // Delete legacy rows whose user is no longer in canonical.
-      {
-        text: `DELETE FROM "${schemaQ}"."${legacyTable}"
-               WHERE "${legacyIdColumn}" = $2
-                 AND user_id NOT IN (
-                   SELECT user_id FROM "${schemaQ}"."extension_co_owners"
-                   WHERE resource_kind = $1 AND resource_id = $2
-                 )`,
-        values: [resourceKind, resourceId],
-      },
-      // Insert anything in canonical that's missing from legacy. Idempotent
-      // via the legacy table's composite PK + ON CONFLICT DO NOTHING.
-      {
-        text: `INSERT INTO "${schemaQ}"."${legacyTable}"
-                 ("${legacyIdColumn}", user_id, granted_by)
-               SELECT resource_id, user_id, granted_by
-               FROM "${schemaQ}"."extension_co_owners"
-               WHERE resource_kind = $1 AND resource_id = $2
-               ON CONFLICT ("${legacyIdColumn}", user_id) DO NOTHING`,
-        values: [resourceKind, resourceId],
-      },
-    ],
+    connectionString: getPostgresConnectionString(),
+    queries: coOwnerHandOver(args.resourceKind, args.resourceId, args),
   });
 }
 

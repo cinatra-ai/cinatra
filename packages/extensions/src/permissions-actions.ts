@@ -121,6 +121,23 @@ async function canEditExtension(
   return false;
 }
 
+/**
+ * Of a person canEditExtension lets in, for a kind without an owner context: do
+ * they have no other standing than as a co-owner? Only that one can be taken
+ * away by another co-owner while their own change is on its way.
+ */
+async function isEditorOnlyAsCoOwner(
+  kind: ExtensionKind,
+  resourceId: string,
+  actor: ActorContext,
+): Promise<boolean> {
+  if (actor.platformRole === "platform_admin") return false;
+  const uid = humanUid(actor);
+  if (uid == null || (await readExtensionInstalledBy(kind, resourceId)) === uid) return false;
+  const extras = (await (await getExtensionKindHooks(kind)).extraEditors?.(resourceId)) ?? [];
+  return !extras.includes(uid);
+}
+
 function assertKind(kind: string): kind is ExtensionKind {
   if (!isExtensionKind(kind)) return false;
   return true;
@@ -134,6 +151,26 @@ function assertKind(kind: string): kind is ExtensionKind {
  */
 function editDeniedError(kind: ExtensionKind): string {
   return kind === "skill" ? "not_found" : "forbidden";
+}
+
+/**
+ * The answer when a change could not be written, so the access is as it was. The
+ * cause goes to the server log only; the screen shows its "Try again" message.
+ */
+function notInForce(
+  action: string,
+  kind: ExtensionKind,
+  resourceId: string,
+  err: unknown,
+): ExtensionPermissionsResult {
+  console.error(
+    "[extensions/permissions-actions] %s: the change is not in force for kind=%s id=%s:",
+    action,
+    kind,
+    resourceId,
+    err instanceof Error ? err.message : err,
+  );
+  return { ok: false, error: "not_in_force" };
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +476,19 @@ export async function saveExtensionAccessPolicy(
   });
   if (writeVeto) return { ok: false, error: writeVeto };
 
+  // Runs and agent templates: the stored policy and the column their readers
+  // decide access from are written in one transaction. A failure leaves the old
+  // access stored AND in force, so saving again is simply the same save.
+  if (hooks.savePolicy) {
+    try {
+      await hooks.savePolicy(resourceId, validatedPolicy);
+    } catch (err) {
+      return notInForce("saveExtensionAccessPolicy", kind, resourceId, err);
+    }
+    revalidateForKind(kind);
+    return { ok: true };
+  }
+
   if (reanchor?.ok) {
     // ONE transaction under the package lifecycle lock: anchor + policy +
     // supersession + dependency-edge re-resolution. No activation hook, no
@@ -722,15 +772,31 @@ export async function addExtensionCoOwner(
   // A fuller per-user containment check would need membership lookups for
   // arbitrary user ids.
   if (kind === "agent_run") {
-    const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+    const { readAgentRunById, readAgentTemplateById } = await import("@cinatra-ai/agents/store");
     const run = await readAgentRunById(resourceId);
     if (run?.templateId) {
-      const parentPolicy = await readExtensionAccessPolicy("agent_template", run.templateId);
-      const parentList = parentPolicy?.runListVisibility ?? (["owner"] as const);
+      // The policy in force, as in assertAgentRunPolicyContainedByTemplate: an
+      // install whose hand-over failed can still have stored a wider one.
+      const template = await readAgentTemplateById(run.templateId);
+      const parentList = template?.agentAuthPolicy?.runListVisibility ?? (["owner"] as const);
       if (isExactlyOwner(parentList)) {
         return { ok: false, error: "scope_exceeds_parent" };
       }
     }
+  }
+
+  // Runs and agent templates: the grant and its hand-over to the kind's own table
+  // land together or not at all. A grant stored alone would drop the person from
+  // the candidate search while the screen does not list them, so nobody could add
+  // them again.
+  if (hooks.savePolicy) {
+    try {
+      await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId, hooks.ownCoOwnerTable);
+    } catch (err) {
+      return notInForce("addExtensionCoOwner", kind, resourceId, err);
+    }
+    revalidateForKind(kind);
+    return { ok: true };
   }
 
   await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
@@ -768,6 +834,19 @@ export async function removeExtensionCoOwner(
 
   if (!(await canEditExtension(kind, resourceId, actor))) {
     return { ok: false, error: editDeniedError(kind) };
+  }
+
+  // Together or not at all, as above: a co-owner who removes themselves would
+  // otherwise lose the right to try again while still being let in.
+  if (hooks.savePolicy) {
+    try {
+      const asCoOwner = (await isEditorOnlyAsCoOwner(kind, resourceId, actor)) ? userId : undefined;
+      await removeExtensionCoOwnerStore(kind, resourceId, targetUserId, hooks.ownCoOwnerTable, asCoOwner);
+    } catch (err) {
+      return notInForce("removeExtensionCoOwner", kind, resourceId, err);
+    }
+    revalidateForKind(kind);
+    return { ok: true };
   }
 
   await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);

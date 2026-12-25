@@ -35,9 +35,16 @@ const { tables, signedIn } = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+// The save writes the canonical policy and the run's own column in one transaction (cinatra#6973).
 vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  runPostgresQueriesSync: (input: { queries: unknown[] }) => input.queries.map(() => ({ rows: [], rowCount: 0 })),
+  runPostgresQueriesSync: (input: { queries: { text: string; values?: unknown[] }[] }) =>
+    input.queries.map(({ text, values = [] }) => {
+      if (/UPDATE "[^"]+"\."agent_runs"\s+SET "auth_policy" = \$2\s+WHERE id = \$1/.test(text)) {
+        for (const run of tables.agent_runs) if (run.id === values[0]) run.authPolicy = values[1];
+      }
+      return { rows: [], rowCount: 0 };
+    }),
 }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<object>()),

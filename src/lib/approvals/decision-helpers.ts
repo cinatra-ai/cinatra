@@ -267,7 +267,7 @@ export async function decideAgentCreationRequest(
   // cinatra#1327 — persist the chosen access scope through the SAME install path
   // the marketplace uses: setExtensionInstallAccess(kind "agent_template")
   // writes the canonical extension_access_policy AND (via the agent_template
-  // hook's afterPolicyWrite) mirrors to agent_templates.agent_auth_policy — the
+  // hook's savePolicy) mirrors to agent_templates.agent_auth_policy — the
   // column run enforcement actually reads. The check above and this write are
   // the agents package's one implementation, which an administrator's
   // proposal outside the chat uses too (cinatra#6315). Ordering is publish-then-scope (the template row must exist first); until

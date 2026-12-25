@@ -15,7 +15,7 @@ import "server-only";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 
 import type { ExtensionKind } from "./permissions-kind-hooks";
-import { writeExtensionInstallAccessAtomic } from "./permissions-store";
+import { handOverStoredCoOwners, writeExtensionInstallAccessAtomic } from "./permissions-store";
 import {
   connectorAccessDeclarationTier,
   isResolvedConnectorAccessDeclaration,
@@ -205,7 +205,7 @@ export type ExtensionInstallAccessInput = {
  * depth). The canonical writes (access policy + installer pointer + seed
  * co-owners) run in ONE transaction via writeExtensionInstallAccessAtomic, so a
  * mid-write failure leaves NO partially-configured access. Legacy projection
- * hooks (afterPolicyWrite / afterInstallerSet / afterCoOwnerAdd) run AFTER the
+ * hooks (savePolicy or afterPolicyWrite, afterInstallerSet, co-owners) run AFTER the
  * atomic canonical write and are best-effort (logged, never thrown) — they are
  * compatibility mirrors, not part of the authoritative unit, and are no-ops for
  * the connector/artifact/workflow kinds.
@@ -250,6 +250,21 @@ export async function setExtensionInstallAccess(
       `[install-access-contract] ${which} hook failed for ${input.kind}:${input.resourceId}:`,
       err instanceof Error ? err.message : String(err),
     );
+  if (hooks.savePolicy) {
+    try {
+      // Stored above already; a change of access made since then stays.
+      await hooks.savePolicy(input.resourceId, policy, true);
+    } catch (err) {
+      warn("savePolicy", err);
+    }
+  }
+  if (coOwners.length > 0 && hooks.ownCoOwnerTable) {
+    try {
+      await handOverStoredCoOwners(input.kind, input.resourceId, hooks.ownCoOwnerTable);
+    } catch (err) {
+      warn("co-owner hand-over", err);
+    }
+  }
   if (hooks.afterPolicyWrite) {
     try {
       await hooks.afterPolicyWrite(input.resourceId, policy);
