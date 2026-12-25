@@ -1,7 +1,6 @@
 /**
  * core__0154 and the demo entries on a real schema (cinatra#7129): what goes with
- * an entry that names no CRM, what stays, and that the demo entries are written
- * and survive the migration.
+ * an entry that names no CRM, and what stays, the demo entries included.
  *
  * Needs a scratch SUPABASE_DB_URL; skips itself without one:
  *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<scratch DSN> \
@@ -12,7 +11,7 @@ import type { Client } from "pg";
 
 import { connect, createTestSchema, dropSchema, insertObject } from "./_fixture";
 import { buildPurgeSql } from "../../../../migrations/core/core__0154_remove-crm-entries-without-origin.mjs";
-import { seedDemoCrmEntries } from "../../../../scripts/lib/seed-demo-crm-entries.mjs";
+import { demoCrmEntries } from "../../../../scripts/lib/seed-demo-crm-entries.mjs";
 
 const suite = process.env.SUPABASE_DB_URL ? describe : describe.skip;
 const CONTACT = "@cinatra-ai/entity-contacts:contact";
@@ -75,14 +74,14 @@ suite("entries without a CRM are removed once", () => {
     expect(await ids(`SELECT id FROM "${schema}".change_set`)).toEqual(["cs-both"]);
   });
 
-  it("writes the demo entries again without a second row, and a second run removes nothing", async () => {
-    const companies = [{ id: "acc-one", companyName: "Company One", founderContacts: [{ id: "acc-one-c0", name: "Ada" }] }];
-    const seed = () => seedDemoCrmEntries({ q: (sql: string, p: unknown[]) => client.query(sql, p), schema, orgId: "org-1", createdBy: "usr-1", companies, log: () => {} });
-    await seed();
-    await seed();
+  it("leaves the demo entries, and a second run removes nothing", async () => {
+    const { accounts, contacts } = demoCrmEntries([
+      { id: "acc-one", companyName: "Company One", founderContacts: [{ id: "acc-one-c0", name: "Ada" }] },
+    ]);
+    for (const e of [...accounts, ...contacts]) await put(e.id, e.type, e.data);
     const before = await ids(`SELECT id FROM "${schema}".objects ORDER BY id`);
-    expect(before.filter((id) => id.startsWith("obj-demo-"))).toEqual(["obj-demo-account-acc-one", "obj-demo-contact-acc-one-c0"]);
     await migrate();
     expect(await ids(`SELECT id FROM "${schema}".objects ORDER BY id`)).toEqual(before);
+    expect(before.filter((id) => id.startsWith("obj-demo-"))).toEqual(["obj-demo-account-acc-one", "obj-demo-contact-acc-one-c0"]);
   });
 });

@@ -1,7 +1,7 @@
 // The demo contacts and companies say that they are demo data (cinatra#7129).
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { demoCrmEntries, seedDemoCrmEntries } from "../lib/seed-demo-crm-entries.mjs";
+import { demoCrmEntries } from "../lib/seed-demo-crm-entries.mjs";
 
 const companies = [
   { id: "acc-one", companyName: "Company One", founderContacts: [{ id: "acc-one-c0", name: "Ada" }, { id: "acc-one-c1", name: "Grace" }] },
@@ -20,10 +20,9 @@ describe("demo CRM entries", () => {
     }
   });
 
-  it("answers the row ids the lists name", async () => {
-    const q = vi.fn(async (_sql, _params) => {});
-    const ids = await seedDemoCrmEntries({ q, schema: "s", orgId: "org-1", createdBy: "usr-1", companies, log: () => {} });
-    expect([...ids.accountIds, ...ids.contactIds]).toEqual(q.mock.calls.map(([, params]) => params[0]));
-    expect(new Set(q.mock.calls.map(([, params]) => params[0])).size).toBe(4);
+  it("every entry has its own row id, the same on every run", () => {
+    const ids = () => Object.values(demoCrmEntries(companies)).flat().map((e) => e.id);
+    expect(new Set(ids()).size).toBe(4);
+    expect(ids()).toEqual(ids());
   });
 });

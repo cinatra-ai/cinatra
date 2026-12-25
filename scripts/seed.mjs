@@ -5,12 +5,9 @@
  * and content are fictional. Domains use the RFC 2606 reserved `.example` TLD
  * to avoid collision with real-world systems.
  *
- * CRM seeding note (Twenty migration): the account/contact/list rows this
- * script writes land in the legacy `cinatra.objects` substrate. After the
- * Twenty cutover (the operator wipe-and-reseed), CRM records live in Twenty
- * and cinatra holds only pointer rows — so a post-cutover `pnpm seed` can no
- * longer rely on these object pointer rows for CRM fixtures. CRM-native
- * reseeding is owned by the cutover path (`crm_*` facade), not this script.
+ * CRM seeding note: the contact and company entries this script writes into
+ * `cinatra.objects` belong to no CRM. They say that they are demo data
+ * (scripts/lib/seed-demo-crm-entries.mjs), and the demo lists name only them.
  *
  * Org structure (4 organizations):
  *   ACME Group              — parent holding company
@@ -57,7 +54,7 @@ import pg from "pg";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedV64CanonicalDemo } from "./lib/seed-v64-canonical-demo.mjs";
-import { DEMO_CRM_ENTRY_SOURCE, seedDemoCrmEntries } from "./lib/seed-demo-crm-entries.mjs";
+import { DEMO_CRM_ENTRY_SOURCE, demoCrmEntries } from "./lib/seed-demo-crm-entries.mjs";
 
 const { Pool } = pg;
 
@@ -1040,13 +1037,32 @@ async function seedCrmData(orgMap, adminUserId) {
 
   console.log(`  created ${startups.length} accounts with contacts`);
 
-  return seedDemoCrmEntries({
-    q,
-    schema: "cinatra",
-    orgId: orgMap["acme-group"] ?? "org-acme-group",
-    createdBy: adminUserId,
-    companies: startups,
-  });
+  const { accounts, contacts } = demoCrmEntries(startups);
+  const orgId = orgMap["acme-group"] ?? "org-acme-group";
+  for (const entry of [...accounts, ...contacts]) {
+    await writeSeedObject({
+      ...entry,
+      source: DEMO_CRM_ENTRY_SOURCE,
+      owner: { level: "organization", id: orgId, orgId },
+      createdBy: adminUserId,
+    });
+  }
+  console.log(`  wrote ${accounts.length} companies and ${contacts.length} contacts as demo entries`);
+  return { accountIds: accounts.map((e) => e.id), contactIds: contacts.map((e) => e.id) };
+}
+
+/** One row of the `objects` substrate. Idempotent on the id. */
+async function writeSeedObject({ id, type, data, source, owner, createdBy }) {
+  await q(
+    `INSERT INTO cinatra.objects
+       (id, type, data, source, owner_level, owner_id, org_id, created_by, created_at, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, NOW(), NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       data = EXCLUDED.data,
+       source = EXCLUDED.source,
+       updated_at = NOW()`,
+    [id, type, JSON.stringify(data), source, owner.level, owner.id, owner.orgId, createdBy],
+  );
 }
 // Campaign types
 // ---------------------------------------------------------------------------
@@ -1369,16 +1385,14 @@ async function seedLists(orgMap, adminUserId, { contactIds, accountIds }) {
       memberType: l.memberType,
       membership: { kind: "static", memberRefs: l.members },
     };
-    await q(
-      `INSERT INTO cinatra.objects
-         (id, type, data, source, owner_level, owner_id, org_id, created_by, created_at, updated_at)
-       VALUES ($1, '@cinatra-ai/lists:list', $2::jsonb, 'seed-v65-lists', $3, $4, $5, $6, NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         data = EXCLUDED.data,
-         source = EXCLUDED.source,
-         updated_at = NOW()`,
-      [l.id, JSON.stringify(data), l.owner.level, l.owner.id, l.owner.orgId, adminUserId],
-    );
+    await writeSeedObject({
+      id: l.id,
+      type: "@cinatra-ai/lists:list",
+      data,
+      source: "seed-v65-lists",
+      owner: l.owner,
+      createdBy: adminUserId,
+    });
     inserted += 1;
   }
   console.log(`  seeded ${inserted} lists (${contactIds.length} contacts + ${accountIds.length} accounts available as members)`);

@@ -27,19 +27,3 @@ export function demoCrmEntries(companies) {
     ),
   };
 }
-
-/** Writes the entries of one organisation and answers their row ids. Idempotent on the id. */
-export async function seedDemoCrmEntries({ q, schema, orgId, createdBy, companies, log = console.log }) {
-  const { accounts, contacts } = demoCrmEntries(companies);
-  for (const e of [...accounts, ...contacts]) {
-    await q(
-      `INSERT INTO "${schema}"."objects"
-         (id, type, data, source, owner_level, owner_id, org_id, created_by, created_at, updated_at)
-       VALUES ($1, $2, $3::jsonb, $4, 'organization', $5, $5, $6, NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, source = EXCLUDED.source, updated_at = NOW()`,
-      [e.id, e.type, JSON.stringify(e.data), DEMO_CRM_ENTRY_SOURCE, orgId, createdBy],
-    );
-  }
-  log(`  wrote ${accounts.length} companies and ${contacts.length} contacts as demo entries`);
-  return { accountIds: accounts.map((e) => e.id), contactIds: contacts.map((e) => e.id) };
-}
