@@ -2586,9 +2586,13 @@ The rules the helper holds for every gate:
   elsewhere; the change's run cannot see that, the base's run after the merge
   does. Required checks do not require a branch up to date with the base, so
   this limit holds for every check.
-- **One base read, three answers**: `workspace-dep-cycles` (array `cycles`)
-  and `artifact-ui-boundary-gate` (array `entries`) compare with the merge base
-  by the same rule (`floorComparisonBase`) and read the base copy with
+- **One base read, three answers**: `workspace-dep-cycles` (array `cycles`),
+  `artifact-ui-boundary-gate` (array `entries`), `artifact-review-floor-gate`
+  (array `floorTypes`), `exdev-rename-gate` and `skill-canonicality-gate`
+  (array `findings`), `workspace-phantom-deps`, `host-peer-value-import-ban`
+  and the produced-artifact classes of `extension-produces-deps-gate` (an
+  object, whose sections each gate reads) compare with the merge base by the
+  same rule (`floorComparisonBase`) and read the base copy with
   `readBaseFloor`. It answers absent (git lists the commit's tree and the file
   is not in it: no constraint), the floor's value, or a problem that fails the
   gate: unreadable, over 64 MiB (`BASE_FLOOR_MAX_BYTES`, also the limit of the
