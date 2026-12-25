@@ -1390,13 +1390,6 @@ export async function readCampaignRecords(): Promise<Campaign[]> {
     .filter((entry): entry is Campaign => entry !== null && entry !== undefined);
 }
 
-export async function getCampaignFromDatabase(campaignId: string): Promise<Campaign | null> {
-  const rows = readJsonRows("campaigns");
-  const row = rows.find((r) => r.id === campaignId);
-  if (!row) return null;
-  return safeParseJson<Campaign | null>(row.payload, null);
-}
-
 export function upsertCampaignInDatabase(campaign: Campaign): void {
   ensurePostgresSchema();
   runPostgresQueriesSync({
