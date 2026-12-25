@@ -451,6 +451,10 @@ export type InstallAgentPackageWithDependenciesInput = {
   /** cinatra#793: store-payload resolution scope for the ROOT node (see
    *  InstallAgentFromPackageInput.anchorOrgId). */
   anchorOrgId?: string | null;
+  /** cinatra#7108: the organization that holds the agent an app-wide update
+   *  rewrites. Planning and every member's name claim use it where neither
+   *  `orgId` nor `anchorOrgId` names one. */
+  claimantOrgId?: string;
   /** cinatra#793: require the ROOT node's finalized store payload (the
    *  dispatcher path); transitive dependency nodes always keep the registry
    *  extract (they never routed through the dispatcher pipeline). */
@@ -476,6 +480,8 @@ export type InstallAgentPackageWithDependenciesInput = {
    * same-scope dedupe-upward still executes, cross-scope refuses.
    */
   actor?: InstallActorRoleBag;
+  /** cinatra#7108: see InstallAgentFromPackageInput; the row of the ROOT. */
+  installedRowId?: string;
   /** cinatra#5567: see InstallAgentFromPackageInput; run for the ROOT only. */
   whileReversible?: () => Promise<void>;
 };
@@ -541,7 +547,7 @@ async function _installAgentPackageWithDependenciesImpl(
   // PLATFORM scope and never see its own org rows). Deliberately decoupled
   // from the TEMPLATE-ROW stamping below, which keeps forwarding the caller's
   // literal `orgId`/owner tier so org/owner columns behave exactly as before.
-  const scopeOrgId = input.orgId ?? input.anchorOrgId ?? null;
+  const scopeOrgId = input.orgId ?? input.anchorOrgId ?? input.claimantOrgId ?? null;
   const rowOwnership = agentRowOwnershipFromInstallInput({
     ...(scopeOrgId !== null ? { orgId: scopeOrgId } : {}),
     ...(input.ownerLevel !== undefined ? { ownerLevel: input.ownerLevel } : {}),
@@ -611,6 +617,7 @@ async function _installAgentPackageWithDependenciesImpl(
     // dependencies every instance actually has in common are boot-seeded and
     // org-less, and an org-less row is unclaimed — those keep installing.
     const memberClaim = deriveAgentTemplateIdentityClaim({
+      claimantOrgId: scopeOrgId,
       orgId: input.orgId ?? null,
       anchorOrgId: input.anchorOrgId ?? null,
     });
@@ -690,6 +697,7 @@ async function _installAgentPackageWithDependenciesImpl(
           ? { anchorOrgId: input.anchorOrgId }
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
+        ...(isRootNode && input.installedRowId ? { installedRowId: input.installedRowId } : {}),
         ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
         ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple

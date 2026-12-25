@@ -655,3 +655,26 @@ describe("orderPackagesByDependencyFirst (#180 item 8 — activation order)", ()
     warn.mockRestore();
   });
 });
+
+describe("assertUpdateDoesNotBreakDependents: the one row that is updated (cinatra#7108)", () => {
+  const bundled = { ...vext("b", "1.0.0"), id: "b-bundled", organizationId: null };
+  const workspace = { ...vext("b", "1.0.0"), id: "b-workspace", organizationId: null };
+  const dependent = (resolvedInstallId: string | null) => ({
+    ...vext("a", "1.0.0"),
+    dependencyEdges: [{ ...reqRange("b", "^1.0.0"), resolvedInstallId, resolutionReason: null }],
+    organizationId: null,
+  });
+  const check = (resolvedInstallId: string | null, installedRowId?: string) => () =>
+    assertUpdateDoesNotBreakDependents("b", "2.0.0", [bundled, workspace, dependent(resolvedInstallId)], {
+      organizationId: null,
+      ...(installedRowId ? { installedRowId } : {}),
+    });
+
+  it("a dependent of the bundled row does not block an update of the workspace row", () => {
+    expect(check("b-bundled", "b-workspace")).not.toThrow();
+  });
+  it("a dependent of the updated row blocks it, and so does one that names no row", () => {
+    expect(check("b-workspace", "b-workspace")).toThrow(/would break 1 installed dependent/);
+    expect(check(null, "b-workspace")).toThrow(/would break 1 installed dependent/);
+  });
+});

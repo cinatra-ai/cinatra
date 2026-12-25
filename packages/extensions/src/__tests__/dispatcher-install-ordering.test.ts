@@ -390,6 +390,15 @@ describe("dispatcher host-install ordering + rollback", () => {
 
   it("UPDATE GATE (#180 item 6): a breaking-range update is REFUSED pre-mutation, NAMING the dependents (no row ensure, no handler, no pipeline)", async () => {
     extensionRegistry.register(makeHandler("connector"));
+    rows = [
+      {
+        id: "iext_lib",
+        packageName: "@v/lib",
+        status: "active",
+        organizationId: "org-1",
+        source: { type: "verdaccio", integrity: "sha512-l" },
+      },
+    ];
     // A live dependent declares lib@^1.0.0; updating lib to 2.0.0 must refuse.
     listInstalledExtensions.mockResolvedValue([
       {
@@ -427,15 +436,6 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // The SAME update at a SATISFYING version proceeds (gate passes).
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
-    rows = [
-      {
-        id: "iext_lib",
-        packageName: "@v/lib",
-        status: "active",
-        organizationId: "org-1",
-        source: { type: "verdaccio", integrity: "sha512-l" },
-      },
-    ];
     await extensionRegistry.update("connector", { ...makeRef("@v/lib"), version: "1.9.0" }, orgActor);
     expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0");
   });

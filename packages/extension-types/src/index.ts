@@ -393,7 +393,29 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  update(ref: PackageRef, actor: Actor): Promise<void>;
+  update(
+    ref: PackageRef,
+    actor: Actor,
+    options?: {
+      /**
+       * The anchor of the installed row this update rewrites (cinatra#7108). The
+       * finalized package is stored for THAT scope, and the kind's own row keeps
+       * its owner; the actor's organization says neither. The dispatcher
+       * always passes it: an update whose row does not resolve never gets here.
+       */
+      rowOwnership?: {
+        ownerLevel: string;
+        ownerId: string | null;
+        organizationId: string | null;
+      };
+      /**
+       * The id of the installed row this call rewrites (cinatra#7108). What the
+       * kind checks or writes on installed rows, it checks and writes for this row
+       * only: another row of the package (a bundled one) stays as it is.
+       */
+      installedRowId?: string;
+    },
+  ): Promise<void>;
   uninstall(ref: PackageRef, actor: Actor): Promise<void>;
   archive(ref: PackageRef, actor: Actor): Promise<void>;
   restore(ref: PackageRef, actor: Actor): Promise<void>;

@@ -180,6 +180,28 @@ async function restoreRegisteredSkills(
   }
 }
 
+type AgentOwnerLevel = NonNullable<
+  Parameters<typeof installAgentPackageWithDependencies>[0]["ownerLevel"]
+>;
+
+/**
+ * The owner columns an install writes. An update writes none (cinatra#7108): the
+ * agent that is there, `kept`, keeps its owner. For an app-wide row, which names
+ * no organization, the package name is then claimed for the organization that
+ * holds the agent, never for the one of the actor.
+ */
+function ownerToWrite(
+  native: { ownerLevel?: AgentOwnerLevel; ownerId?: string },
+  anchorOrgId: string | null,
+  kept: { orgId: string | null } | null,
+): { ownerLevel?: AgentOwnerLevel; ownerId?: string; claimantOrgId?: string } {
+  if (kept) return anchorOrgId === null && kept.orgId ? { claimantOrgId: kept.orgId } : {};
+  return {
+    ...(native.ownerLevel ? { ownerLevel: native.ownerLevel } : {}),
+    ...(native.ownerId ? { ownerId: native.ownerId } : {}),
+  };
+}
+
 /**
  * Install the full dep tree, then register skills for the root package.
  * Over an installed agent a failure leaves that agent as it was (cinatra#5567).
@@ -190,7 +212,7 @@ async function restoreRegisteredSkills(
  * PluginDependencyCycleError from installAgentPackageWithDependencies
  * propagates without any rollback — no template was created.
  */
-async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
+async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null, opts?: { keepOwner?: boolean; installedRowId?: string }): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
   // cinatra#793: the store-payload anchor scope — the SAME org the dispatcher
   // ensured the canonical row at (null = platform scope).
   //
@@ -321,6 +343,8 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   // still put the previous version back, so a failure leaves that agent.
   const registeredBefore = await readAgentTemplateByPackageName(ref.packageName);
   const skillsBefore = registeredBefore ? await readRegisteredSkills(ref.packageName) : [];
+  const owner = ownerToWrite(nativeOwnership, anchorOrgId, opts?.keepOwner === true ? registeredBefore : null);
+  const installedRow = opts?.installedRowId ? { installedRowId: opts.installedRowId } : {};
   let skillsTouched = false;
   const overInstalled = registeredBefore
     ? {
@@ -341,8 +365,8 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
             // cinatra#793: the dispatcher pipeline ran first — REQUIRE its
             // finalized store payload (no registry-extract fallback).
             anchorOrgId,
-            ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
-            ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
+            ...owner,
+            ...installedRow,
             requireStorePayload: true,
             ...(suppliedProvenance ? { suppliedClaimContext: {
               rootAnchor: resolveInstallRowAnchor(actor.orgId ?? null, rowOwnership ?? null),
@@ -370,8 +394,8 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
           // cinatra#793: the ROOT node is dispatcher-routed → require its
           // finalized store payload; transitive deps keep the registry extract.
           anchorOrgId,
-          ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
-          ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
+          ...owner,
+          ...installedRow,
           requireStorePayloadForRoot: true,
           ...overInstalled,
         },
@@ -506,11 +530,18 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       return result as unknown as void;
     },
 
-    async update(ref: PackageRef, actor: Actor) {
+    async update(
+      ref: PackageRef,
+      actor: Actor,
+      options?: { rowOwnership?: InstallRowOwnership; installedRowId?: string },
+    ) {
       // installAgentPackageWithDependencies performs a true upsert — existing
       // template rows are updated in-place (preserving run history and trigger
       // config). Skill registration re-upserts with new-version content.
-      const result = await installAndRegisterSkills(ref, actor);
+      const result = await installAndRegisterSkills(ref, actor, undefined, options?.rowOwnership ?? null, {
+        keepOwner: true,
+        installedRowId: options?.installedRowId,
+      });
       // Re-evaluate the agent against current skills.
       try {
         await enqueueInlineForAgent(ref.packageName);

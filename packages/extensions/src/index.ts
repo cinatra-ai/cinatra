@@ -831,49 +831,53 @@ function suppliedRowSource(ref: PackageRef): InstalledExtension["source"] | null
 }
 
 // ---------------------------------------------------------------------------
-// The UPDATE path's anchor (cinatra#2694 / S4 #2698, change 2).
+// The UPDATE path's target (cinatra#2694 / S4 #2698, change 2; cinatra#7108).
 //
-// An update never creates an install identity — it rewrites an EXISTING row's
-// version in place. So its anchor is the EXISTING row's own tuple, resolved
-// through the SAME addressing rule (and the SAME operator row selector) every
-// other lifecycle op uses. Deriving it from the actor instead — what the
-// dispatcher did before this slice — silently RE-ANCHORS: a "Workspace: All"
-// install updated from an org-scoped platform-admin session would fork into an
-// org-anchored row carrying the new version, while the app-wide row stayed
-// behind at the old one.
+// An update never creates an installation: it rewrites the ONE installed row the
+// addressing rule of every other lifecycle op (and the same operator row
+// selector) finds for the actor. That row's id and its own anchor go through the
+// check of the dependents, the version check, the row writes, the kind's handler
+// and the files.
 //
-// Deliberately TOTAL (never throws) and NOT standing-gated:
-//   - a read failure or an unresolvable target yields `null`, and the caller
-//     falls back to the actor-derived anchor — byte-identically to the
-//     pre-#2698 behaviour, so an update of a package the actor has no row for
-//     still installs into the actor's scope exactly as it always did;
-//   - destructive standing lives on archive/uninstall/restore (which DO gate),
-//     and adding a new refusal to the update path is not this slice's business.
+// A row that does not resolve, or a read that fails, REFUSES here, before the
+// first write. There is no fall-back to the actor's organization: it forked an
+// app-wide installation into a copy of one organization. Refused as well:
+//   - an archived row, because activating runs steps an update does not run;
+//   - a row that a live workspace installation stands in front of: the files, the
+//     install record and the running module are kept per (package, organization)
+//     and belong to the workspace installation there.
+//
+// NOT standing-gated: destructive standing lives on archive/uninstall/restore.
 // ---------------------------------------------------------------------------
-async function readRowsAndAnchorForUpdate(
+async function resolveUpdateTarget(
   packageName: string,
   actor: Actor,
   selector?: LifecycleRowSelector | null,
-): Promise<{ rows: InstalledExtension[] | null; anchor: InstallRowOwnership | null }> {
-  try {
-    const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
-      "./lifecycle-target-resolver"
-    );
-    // ONE read, SHARED with the expected-version CAS below it (which used to
-    // make its own) — so the auto-update path's read count is unchanged, and a
-    // manual update pays one extra canonical read on a path that is already
-    // holding the per-package install lock and about to read again.
-    const rows = await readInstalledExtensionsByPackageName(packageName);
-    const resolution = resolveLifecycleScope(rows, actor, selector);
-    return { rows, anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null };
-  } catch {
-    // The canonical read is the dispatcher's own concern one step later
-    // (syncCanonicalManifestInstall re-reads and fails loud for the
-    // store-pipeline kinds). Degrading to the actor-derived anchor here keeps
-    // this helper from turning a store outage into a NEW failure mode.
-    return { rows: null, anchor: null };
+): Promise<{ rows: InstalledExtension[]; row: InstalledExtension; anchor: InstallRowOwnership }> {
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const {
+    resolveLifecycleScope,
+    lifecycleRowAnchor,
+    findLiveWorkspaceRow,
+    AmbiguousLifecycleTargetError,
+    NoAddressableRowError,
+    ArchivedUpdateTargetError,
+    SupersededUpdateTargetError,
+  } = await import("./lifecycle-target-resolver");
+  // ONE read, SHARED with the expected-version CAS below it.
+  const rows = await readInstalledExtensionsByPackageName(packageName);
+  const found = resolveLifecycleScope(rows, actor, selector);
+  if (!found.ok) {
+    // `packageName`, not the resolver's: it names none where no row exists.
+    if (found.code === "no_addressable_row") throw new NoAddressableRowError(packageName, found.scope);
+    throw new AmbiguousLifecycleTargetError(packageName, found.scope, found.count, found.reason);
   }
+  const row = found.row;
+  if (row.status === "archived") throw new ArchivedUpdateTargetError(packageName);
+  if (row.ownerLevel !== "workspace" && findLiveWorkspaceRow(rows) !== null) {
+    throw new SupersededUpdateTargetError(packageName);
+  }
+  return { rows, row, anchor: lifecycleRowAnchor(row) };
 }
 
 // Ensure EXACTLY ONE canonical row (at the install's RESOLVED ROW ANCHOR) before
@@ -905,6 +909,8 @@ async function syncCanonicalManifestInstall(
   rowAnchor: InstallRowOwnership,
   op: "install" | "update",
   replaceInstalledRowId?: string,
+  /** cinatra#7108: the row an update chose; the other rows of the scope stay out. */
+  updateRowId?: string,
 ): Promise<CanonicalInstallEnsure> {
   // The anchor's org is the scope EVERY row read/write below operates at — the
   // pipeline (`fireExtensionActivate`) resolves the same (package, org) row, so
@@ -990,6 +996,7 @@ async function syncCanonicalManifestInstall(
     // `existing.find(live)` would hand the update pipeline whichever row came
     // first.
     const existing = all.filter((r) => {
+      if (updateRowId !== undefined) return r.id === updateRowId;
       if ((r.organizationId ?? null) !== orgId) return false;
       // An ORGANIZATION scope carries exactly one tier (the org identity index
       // keys on the organization), so the org filter alone IS the identity
@@ -1008,6 +1015,18 @@ async function syncCanonicalManifestInstall(
         throw new Error("the installation to be replaced is no longer there");
       }
       return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
+    }
+    if (op === "update") {
+      // An UPDATE of the live row MUST re-run the pipeline to materialize the NEW
+      // version (new digest), record its new provenance against the SAME row,
+      // finalize, and hot-activate (GC'ing the superseded digest).
+      // ownsRollback:false — a failed update must NEVER delete the
+      // previously-working install; the hot-update path leaves the old digest
+      // intact on a non-finalizing new digest. A row that was removed or archived
+      // since it was chosen is never created or brought back (cinatra#7108).
+      const live = existing.find((r) => r.status === "active" || r.status === "locked");
+      if (!live) throw new Error(`the installation of ${packageName} to be updated is no longer there`);
+      return { needsPipeline: true, rowId: live.id, ownsRollback: false };
     }
     if (existing.length > 0) {
       // Re-activate any archived rows (locked rows are left as-is; transition
@@ -1075,16 +1094,7 @@ async function syncCanonicalManifestInstall(
       if (reactivatedArchivedRow) {
         return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: false };
       }
-      // An UPDATE of a healthy (finalized, real-provenance) live row MUST re-run
-      // the pipeline to materialize the NEW version (new digest), record its new
-      // provenance against the SAME row, finalize, and hot-activate (GC'ing the
-      // superseded digest). ownsRollback:false — a failed update must NEVER delete
-      // the previously-working install; the hot-update path leaves the old digest
-      // intact on a non-finalizing new digest.
       const live = existing.find((r) => r.status === "active" || r.status === "locked");
-      if (op === "update" && live) {
-        return { needsPipeline: true, rowId: live.id, ownsRollback: false };
-      }
       // INSTALL of an already-finalized live row.
       //
       // Finding 1: a fresh connector install can FINALIZE (the row is real +
@@ -1726,22 +1736,6 @@ class ExtensionRegistryImpl {
       if (!pin.ok) throw new Error(pin.reason);
     }
 
-    // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
-    //    version that VIOLATES any live dependent's install-blocking edge —
-    //    refused HERE, before the row-ensure/handler/pipeline mutations, so
-    //    the refusal is fully inert on EVERY kind's path. Pure read over the
-    //    canonical snapshot; the error NAMES the dependents + constraints.
-    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
-      // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
-      // version; a versionless ref has nothing to evaluate.)
-      const { listInstalledExtensions } = await import("./canonical-store");
-      const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
-      const allRows = await listInstalledExtensions({});
-      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
-        organizationId: actor.orgId ?? null,
-      });
-    }
-
     // 0.7 EXPECTED-VERSION CAS (compare-and-set precondition). When the caller
     //    supplies `options.expectedInstalledVersion`, the update applies ONLY if
     //    the live installed version at the actor's scope still equals it RIGHT
@@ -1767,31 +1761,43 @@ class ExtensionRegistryImpl {
     //    install-access target resolved one — for the two workspace targets an
     //    org-NULL workspace anchor.
     //
-    //    cinatra#2698 (S4, change 2): an UPDATE is a RECREATE against an
-    //    EXISTING row, so it takes that row's OWN anchor. Deriving the anchor
-    //    from the actor was the defect: updating a workspace-anchored install
-    //    from an org-scoped platform-admin session would have written the new
-    //    version against an ORG-anchored row, silently forking the app-wide
-    //    install into one organization's copy and leaving the workspace row
-    //    stranded at the old version. `readRowsAndAnchorForUpdate` is
-    //    NON-THROWING and NON-STANDING-GATED on purpose: it only ever REPLACES
-    //    the anchor when a row this actor may address actually resolves. An
-    //    update of a package with no addressable row keeps the actor-derived
-    //    anchor — exactly today's behaviour (the update installs into the
-    //    actor's scope), and the standing gates on the destructive ops are
-    //    untouched.
+    //    cinatra#2698 (S4, change 2) + cinatra#7108: an UPDATE rewrites an
+    //    EXISTING row, so it takes that row's OWN anchor and carries its id to
+    //    every check and write below. No row, more than one, or a row an update
+    //    may not rewrite is refused here, before the first write.
     //
     //    `rowOrgId` is therefore the ROW's org, which is the scope every row
     //    read/write below must use; `actor.orgId` stays the ACTOR's scope and
     //    keeps driving the actor-scoped gates above.
     const updateTarget =
       op === "update"
-        ? await readRowsAndAnchorForUpdate(ref.packageName, actor, options?.rowSelector)
+        ? await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
         : null;
     const rowAnchor =
       updateTarget?.anchor ??
       resolveInstallRowAnchor(actor.orgId ?? null, options?.rowOwnership);
     const rowOrgId = rowAnchor.organizationId ?? null;
+
+    // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
+    //    version that VIOLATES any live dependent's install-blocking edge —
+    //    refused HERE, before the row-ensure/handler/pipeline mutations, so
+    //    the refusal is fully inert on EVERY kind's path. Pure read over the
+    //    canonical snapshot; the error NAMES the dependents + constraints. Read
+    //    at the ROW's organization (cinatra#7108): the actor's names another row,
+    //    or none, for an app-wide installation.
+    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
+      // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
+      // version; a versionless ref has nothing to evaluate.)
+      const { listInstalledExtensions } = await import("./canonical-store");
+      const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
+      const allRows = await listInstalledExtensions({});
+      const installedRowId = updateTarget?.row.id ?? options?.replaceInstalledRowId;
+      assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, allRows, {
+        organizationId: rowOrgId,
+        ...(installedRowId ? { installedRowId } : {}),
+      });
+    }
+
     // The anchor TIER handed to the host activate hook. Forwarded ONLY where it
     // can change WHICH row the host resolves — the org-NULL WORKSPACE anchor,
     // the one scope where two rows (a product-installed workspace row and a
@@ -1816,14 +1822,9 @@ class ExtensionRegistryImpl {
     // 0.7 EXPECTED-VERSION CAS — see the block comment above; it reads the live
     //    version AT THE ROW'S OWN ANCHOR (cinatra#2698), which for every
     //    org-anchored install is the actor's org exactly as before.
-    if (op === "update" && options?.expectedInstalledVersion !== undefined) {
-      let rows = updateTarget?.rows ?? null;
-      if (rows === null) {
-        const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-        rows = await readInstalledExtensionsByPackageName(ref.packageName);
-      }
+    if (updateTarget && options?.expectedInstalledVersion !== undefined) {
       const liveVersion = resolveLiveInstalledVersionForCas(
-        rows,
+        updateTarget.rows,
         rowOrgId,
         rowAnchor.ownerLevel,
       );
@@ -1849,6 +1850,7 @@ class ExtensionRegistryImpl {
       rowAnchor,
       op,
       options?.replaceInstalledRowId,
+      updateTarget?.row.id,
     );
     // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
     // row still names the installed ones.
@@ -1963,8 +1965,13 @@ class ExtensionRegistryImpl {
     //    - otherwise roll back a placeholder row THIS attempt owns, so a failed
     //      handler never leaves a live-but-non-anchorable row.
     try {
-      if (op === "update") {
-        await handler.update(ref, actor);
+      if (updateTarget) {
+        // cinatra#7108: the handler reads the package and keeps the owner of the
+        // row that is updated, and writes to that row only.
+        await handler.update(ref, actor, {
+          rowOwnership: updateTarget.anchor,
+          installedRowId: updateTarget.row.id,
+        });
       } else {
         await handler.install(ref, actor, options);
       }

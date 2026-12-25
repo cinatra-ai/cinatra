@@ -505,23 +505,37 @@ export function assertUpdateDoesNotBreakDependents(
   packageName: string,
   newVersion: string,
   allRows: InstalledExtension[],
-  opts?: { organizationId?: string | null },
+  opts?: {
+    organizationId?: string | null;
+    /** cinatra#7108: the ONE installed row this update rewrites, where the caller
+     *  resolved it. Another row of the package at the same scope (a bundled one
+     *  beside a workspace installation) stays as it is. Without an
+     *  `organizationId` the scope is this row's own. */
+    installedRowId?: string;
+  },
 ): void {
   // The TARGET row(s) of this update: at an explicit scope, exactly the live
   // row(s) at that (package, org); with NO scope given (the direct agent
   // writer carries none), conservatively every live row of the package.
-  const targetIds = new Set(
+  const target = opts?.installedRowId
+    ? allRows.find((r) => r.id === opts.installedRowId)
+    : undefined;
+  const scope =
+    opts?.organizationId !== undefined
+      ? (opts.organizationId ?? null)
+      : target && (target.organizationId ?? null);
+  const scopeIds = new Set(
     allRows
       .filter(
         (r) =>
           r.packageName === packageName &&
           PRESENT_STATUSES.has(r.status) &&
-          (opts?.organizationId === undefined ||
-            (r.organizationId ?? null) === (opts.organizationId ?? null)),
+          (scope === undefined || (r.organizationId ?? null) === scope),
       )
       .map((r) => r.id),
   );
-  if (targetIds.size === 0) return; // nothing live is being updated → nothing can break
+  const targetIds = opts?.installedRowId ? new Set([opts.installedRowId]) : scopeIds;
+  if (scopeIds.size === 0) return; // nothing live is being updated → nothing can break
 
   const violations: { dependent: string; constraint: string }[] = [];
   for (const row of allRows) {
@@ -540,7 +554,10 @@ export function assertUpdateDoesNotBreakDependents(
         dep.resolvedInstallId != null
           ? allRows.find((r) => r.id === dep.resolvedInstallId)
           : makeScopedManifestLookup(allRows, row.organizationId)(packageName);
-      if (!resolved || !targetIds.has(resolved.id)) continue;
+      // An edge with no persisted resolution names a scope, not a row, so it counts
+      // for any row there; a pinned edge counts for its own row only.
+      const bound = dep.resolvedInstallId != null ? targetIds : scopeIds;
+      if (!resolved || !bound.has(resolved.id)) continue;
       const violated = edgeVersionViolation(dep, newVersion);
       if (violated !== null) violations.push({ dependent: row.packageName, constraint: violated });
     }
