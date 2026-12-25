@@ -132,11 +132,27 @@ export type ExtensionObjectsPortInput = {
   saveActor?: PrimitiveActorContext;
 };
 
-/** Is `id` one whole text value of the inputs, at any depth? A key, or a part of a text, names nothing. */
-function namesId(value: unknown, id: string): boolean {
-  if (typeof value === "string") return value === id;
-  if (typeof value !== "object" || value === null) return false;
-  return Object.values(value).some((entry) => namesId(entry, id));
+/** How many values of a run's inputs are looked at for a name. Inputs with more name nothing. */
+export const MAX_NAMING_VALUES = 100_000;
+
+/**
+ * Is `id` one whole text value of the inputs, at any depth? A key, or a part of a text, names nothing.
+ * A loop and not a recursion: stored inputs can be nested deeper than the call stack.
+ */
+function namesId(inputs: unknown, id: string): boolean {
+  const open: unknown[] = [inputs];
+  let seen = 1;
+  while (open.length > 0) {
+    const value = open.pop();
+    if (value === id) return true;
+    if (typeof value !== "object" || value === null) continue;
+    for (const entry of Object.values(value)) {
+      seen += 1;
+      if (seen > MAX_NAMING_VALUES) return false;
+      open.push(entry);
+    }
+  }
+  return false;
 }
 
 async function defaultReadObject(
@@ -386,12 +402,17 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     return input.actor;
   }
 
-  /** Is `runId` the bound run, or an ancestor of it in the run's organisation? */
-  async function inLineage(runId: string | null): Promise<boolean> {
-    if (!runId) return false;
-    if (runId === run.id) return true;
+  /** Is `row` of the bound run, of an ancestor of it, or a record of its starter that its inputs name? */
+  async function readable(row: ExtensionObjectsPortRow): Promise<boolean> {
+    if (!row.runId) return false;
+    if (row.runId === run.id) return true;
     const bound = await readRun(run.id);
     if (!bound || bound.orgId !== run.orgId) return false;
+    return (await isAncestor(bound, row.runId)) || (await namedByStarter(bound, row));
+  }
+
+  /** Is `runId` an ancestor of the bound run in the run's organisation? */
+  async function isAncestor(bound: ExtensionObjectsPortRun, runId: string): Promise<boolean> {
     const seen = new Set<string>([run.id]);
     let next = bound.parentRunId ?? null;
     for (let hop = 0; hop < MAX_ANCESTOR_HOPS && next; hop++) {
@@ -410,10 +431,8 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
    * inputs name (cinatra#6834)? Only the direct starter counts: not its own starter,
    * not its parents, and no other run it started.
    */
-  async function namedByStarter(row: ExtensionObjectsPortRow): Promise<boolean> {
-    if (!row.runId) return false;
-    const bound = await readRun(run.id);
-    if (!bound || bound.orgId !== run.orgId || bound.startedByRunId !== row.runId) return false;
+  async function namedByStarter(bound: ExtensionObjectsPortRun, row: ExtensionObjectsPortRow): Promise<boolean> {
+    if (!row.runId || bound.startedByRunId !== row.runId) return false;
     if (!namesId(bound.inputParams, row.id)) return false;
     return (await readRun(row.runId))?.orgId === run.orgId;
   }
@@ -441,7 +460,7 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
     }
 
     const row = await readObject(objectId, { orgId: run.orgId }, actor);
-    if (!row || row.orgId !== run.orgId || !((await inLineage(row.runId)) || (await namedByStarter(row)))) {
+    if (!row || row.orgId !== run.orgId || !(await readable(row))) {
       // ONE sentence for a missing object, an object outside the lineage (also one of
       // the starter that the inputs do not name) and an
       // object of another organisation: no answer says whether it exists.

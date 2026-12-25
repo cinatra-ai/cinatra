@@ -19,7 +19,7 @@ import { getActorContext } from "@cinatra-ai/llm/actor-context";
 
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import { EXTENSION_ARTIFACT_CONTENT_MAX_BYTES } from "@/lib/artifacts/extension-artifact-reads";
-import { createExtensionObjectsPort } from "@/lib/extension-objects-port";
+import { createExtensionObjectsPort, MAX_NAMING_VALUES } from "@/lib/extension-objects-port";
 import { EXTENSION_TOOL_RUN_IDENTITY_KEYS } from "@/lib/extension-tool-dispatch";
 import { InvalidActivatedTypePayloadError } from "@/lib/objects/claim-activation-gate";
 
@@ -631,6 +631,30 @@ describe("a run that another run started reads the records of its starter that i
     const h = started(inputs);
     await expect(h.port.read({ objectId: "obj-task" })).resolves.toEqual({ objectId: "obj-task", type: RECORD, data: { key: "obj-task" } });
     expect(h.audit.mock.calls.map(([event]) => event.decision)).toEqual(["allowed"]);
+    expect(h.readRun.mock.calls.filter(([id]) => id === RUN.id)).toHaveLength(1);
+  });
+
+  const nested = (depth: number) => {
+    let inputs: unknown = "obj-task";
+    for (let level = 0; level < depth; level += 1) inputs = [inputs];
+    return inputs;
+  };
+
+  // Fails when the inputs are walked by recursion: the call stack ends before the name.
+  it("reads the record its inputs name deeper than the call stack goes", async () => {
+    await expect(started(nested(50_000)).port.read({ objectId: "obj-task" })).resolves.toMatchObject({ objectId: "obj-task" });
+  });
+
+  // Fails when the walk has no limit, or when it ends in an error of its own and not in the one refusal.
+  it.each([
+    ["nested", () => nested(MAX_NAMING_VALUES)],
+    ["long", () => ["obj-task", ...Array.from({ length: MAX_NAMING_VALUES }, () => 0)]],
+  ])("refuses a name in %s inputs with more values than are looked at, and writes the denial", async (_how, inputs) => {
+    const h = started(inputs());
+    await expect(h.port.read({ objectId: "obj-task" })).rejects.toThrow("obj-task is not an object of this run or of a run it descends from");
+    expect(h.audit.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ decision: "denied", metadata: expect.objectContaining({ reason: "not-in-lineage" }) }),
+    ]);
   });
 
   // Fails when the starter's records are admitted without asking the inputs, or by a part of a text or a key.
