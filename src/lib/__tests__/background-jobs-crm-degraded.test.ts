@@ -89,6 +89,7 @@ describe("TWENTY_POINTER_REPAIR through the crm-pointer-writer capability", () =
     expect(writePointer).toHaveBeenCalledWith(payload);
   });
 
+  // red-first-expect: promise resolved "undefined" instead of rejecting
   it("a payload that names no CRM never reaches the writer (cinatra#7129)", async () => {
     const writePointer = vi.fn(async () => {});
     registerCapabilityProvider("crm-pointer-writer", {

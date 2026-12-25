@@ -127,7 +127,7 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
       type: "account",
       externalId: "x1",
       providerId: "@v/crm-one",
-      workspaceId: null,
+      workspaceId: "ws-1",
       name: "Acme",
       orgId: "o1",
       userId: "u1",
@@ -136,11 +136,28 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
       type: "account",
       externalId: "x1",
       providerId: "@v/crm-one",
-      workspaceId: null,
+      workspaceId: "ws-1",
       name: "Acme",
       orgId: "o1",
       userId: "u1",
     });
+  });
+
+  // red-first-pin: a CRM without workspaces stays named that way
+  it("a CRM without workspaces stays named that way, with null and not without the field", async () => {
+    const writePointer = vi.fn(async (_payload: unknown) => {});
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@v/crm-connector",
+      impl: { writePointer },
+    });
+    await resolveCrmPointerWriter()!.writePointer({
+      type: "contact",
+      externalId: "x2",
+      providerId: "@v/crm-one",
+      workspaceId: null,
+      name: "Ada",
+    });
+    expect(writePointer.mock.calls[0]?.[0]).toHaveProperty("workspaceId", null);
   });
 });
 
