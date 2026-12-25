@@ -15,6 +15,16 @@
 //   EXCLUDES ITSELF, and waits for every selected context to exist and
 //   conclude `success`.
 //
+//   On `pull_request` it does not wait (cinatra#6863): it reads once, and when
+//   an expected context has not finished or is not registered yet, it ends at
+//   once as PENDING, with the sentence that asks for a re-run, and judges
+//   nothing. The wait described below is the queue's (`merge_group`).
+//
+//   There the changed paths are both names of every listed file (cinatra#6863):
+//   `filename`, and `previous_filename` where present. A context that applies
+//   only through an old name is expected only when its workflow has a run at
+//   the head (see entryApplies).
+//
 //   The expected set follows the pull request's BASE branch (#3653). A
 //   workflow whose `pull_request` trigger does not run for that base (its
 //   `branches` filter does not match the base, or its `branches-ignore`
@@ -565,9 +575,28 @@ export function expectedForBase({ inventory, baseRef }) {
   };
 }
 
+/**
+ * Does an expected context apply to this candidate (cinatra#6863)? By a changed
+ * path, as pathsApply decides. Or by the OLD name of a renamed file, when the
+ * context's workflow has a run at the head: a file moved out of a workflow's
+ * paths still changes them. GitHub does not document whether a path filter
+ * reads the old name, so the run is the evidence: with no run, expecting the
+ * context would leave the job pending on a check that never comes.
+ *
+ * @param {object} entry          an inventory entry
+ * @param {object} candidate
+ * @param {Array|null} candidate.changedPaths  as pathsApply takes them
+ * @param {Array} [candidate.previousPaths]    old names of renamed files
+ * @param {Array} [candidate.runs]             the head's workflow runs, as readWorkflowRuns accepted them
+ */
+export function entryApplies(entry, { changedPaths, previousPaths = [], runs = [] }) {
+  if (pathsApply(entry.paths, changedPaths)) return true;
+  return pathsApply(entry.paths, previousPaths) && runs.some((r) => r.path === entry.workflow);
+}
+
 /** The contexts this candidate waits on: its base's expected set, narrowed by path applicability. */
-const applicableTo = ({ inventory, changedPaths, baseRef }) =>
-  expectedForBase({ inventory, baseRef }).expected.filter((e) => pathsApply(e.paths, changedPaths));
+const applicableTo = ({ inventory, baseRef, ...candidate }) =>
+  expectedForBase({ inventory, baseRef }).expected.filter((e) => entryApplies(e, candidate));
 
 /* ------------------------------------------------------------------ *
  * Evaluation
@@ -753,6 +782,8 @@ const CONCLUSION_FAIL_LABEL = {
  *                 plus `runId`, `superseded` and `latestRun` where resolveLatestRuns
  *                 mapped the check run to its workflow run (cinatra#3673)
  * @param {Array|null} args.changedPaths  paths changed by the candidate (null = unknown)
+ * @param {Array} [args.previousPaths]  pull_request arm: old names of renamed files
+ * @param {Array} [args.runs]           the head's workflow runs; an old name counts only for a workflow among them
  * @param {string} args.eventName
  * @param {object} [args.queue]     merge_group arm: authenticated { before, after } snapshots
  * @param {number} [args.waitedMinutes] the wait this run actually spent, named
@@ -762,7 +793,7 @@ const CONCLUSION_FAIL_LABEL = {
  *                 expected (#3653). Null keeps the full set (the queue event).
  * @returns {{ok: boolean, verdict: "PASS"|"PENDING"|"FAIL", failures: string[], pending: string[], reports: string[], waitedOn: string[], base: string|null, expectedSet: {context: string, workflow: string}[], notExpected: string[], readFrom: {context: string, runId: number|null, workflow: string|null}[]}}
  */
-export function evaluateReadiness({ inventory, checks, changedPaths, eventName, queue, waitedMinutes, baseRef = null }) {
+export function evaluateReadiness({ inventory, checks, changedPaths, previousPaths, runs, eventName, queue, waitedMinutes, baseRef = null }) {
   const failures = [];
   const pending = [];
   const reports = [];
@@ -770,7 +801,7 @@ export function evaluateReadiness({ inventory, checks, changedPaths, eventName, 
   const waited = Number.isFinite(waitedMinutes) && waitedMinutes > 0 ? waitedMinutes : inventory.deadlineMinutes;
 
   const derived = expectedForBase({ inventory, baseRef });
-  const applicable = derived.expected.filter((e) => pathsApply(e.paths, changedPaths));
+  const applicable = derived.expected.filter((e) => entryApplies(e, { changedPaths, previousPaths, runs }));
   const skipped = derived.expected.filter((e) => !applicable.includes(e));
   for (const e of skipped) reports.push(`not applicable to this candidate (paths ${JSON.stringify(e.paths)}): ${e.context}`);
 
@@ -927,8 +958,8 @@ export function exitCodeFor(result) {
  * check run of a superseded workflow run never settles a context
  * (cinatra#3673); of the rest, the one the evaluation reads decides.
  */
-export function isSettled({ inventory, checks, changedPaths, baseRef = null }) {
-  const applicable = applicableTo({ inventory, changedPaths, baseRef });
+export function isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef = null }) {
+  const applicable = applicableTo({ inventory, changedPaths, previousPaths, runs, baseRef });
   const byName = new Map();
   for (const c of checks ?? []) {
     if (c?.superseded === true) continue;
@@ -936,6 +967,21 @@ export function isSettled({ inventory, checks, changedPaths, baseRef = null }) {
     byName.set(c.name, seen === undefined ? c : latestRun([seen, c]));
   }
   return applicable.every((e) => byName.get(e.context)?.status === "completed");
+}
+
+/**
+ * An evaluation of a head whose checks have not all finished, turned into a
+ * PENDING one (cinatra#6863): what it would call a failure is named, and not
+ * judged until the job is run again.
+ */
+export function withoutVerdict(result) {
+  return {
+    ...result,
+    ok: false,
+    verdict: "PENDING",
+    failures: [],
+    pending: [...result.pending, ...result.failures.map((f) => `not judged yet: ${f}`)],
+  };
 }
 
 /** Render the human-readable job summary. */
@@ -1035,14 +1081,38 @@ async function listWorkflowRuns(token, repo, sha) {
   return readWorkflowRuns({ total_count: total, workflow_runs: runs }, sha);
 }
 
+/**
+ * Both names of the pull request's listed files: the current ones, and the old
+ * names of renamed ones. As on the queue road (readQueuedFiles), the listed
+ * files are counted against the pull request's own `changed_files`, and a list
+ * that does not match is refused (cinatra#6863). The count is read beside the
+ * listing, not from the event payload, which a re-run of this job repeats as it
+ * was. GitHub's files listing returns at most 3000 files, so a larger pull
+ * request is refused.
+ */
 async function listChangedPaths(token, repo, prNumber) {
-  const out = [];
-  for (let page = 1; page <= 30; page++) {
-    const body = await api(token, `/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
-    for (const f of body) out.push(f.filename);
-    if (body.length < 100) break;
+  const endpoint = `/repos/${repo}/pulls/${prNumber}`;
+  const reported = (await api(token, endpoint)).changed_files;
+  const changedPaths = [];
+  const previousPaths = [];
+  let complete = false;
+  // 31 pages, as on the queue road: 3000 files fill 30, and the 31st ends the listing.
+  for (let page = 1; page <= 31; page++) {
+    const body = await api(token, `${endpoint}/files?per_page=100&page=${page}`);
+    for (const f of body) {
+      changedPaths.push(f.filename);
+      if (f.previous_filename) previousPaths.push(f.previous_filename);
+    }
+    if (body.length < 100) { complete = true; break; }
   }
-  return out;
+  if (!complete || changedPaths.length !== reported) {
+    const pageLimit = complete ? "" : " and reached its page limit";
+    const apiLimit = reported > 3000 ? " (it returns at most 3000)" : "";
+    throw new Error(
+      `merge-readiness: the pull request reports ${reported} changed files and the files listing gave ${changedPaths.length}${pageLimit}${apiLimit} — refusing to judge on a file list that does not match (failing closed)`,
+    );
+  }
+  return { changedPaths, previousPaths };
 }
 
 async function main() {
@@ -1071,16 +1141,21 @@ async function main() {
   const queueArgs = eventName === "merge_group" ? { repo, payload, lookupSha, recordedSha,
     get: endpoint => api(token, endpoint), engine: createQueueEngineReader(repoRoot, token) } : null;
   const before = queueArgs ? await readQueueEvidence(queueArgs) : null;
-  const changedPaths = before ? before.changedPaths : prNumber ? await listChangedPaths(token, repo, prNumber) : null;
+  // The queue's changed paths already hold both names of a renamed file.
+  const { changedPaths, previousPaths = [] } = before ? { changedPaths: before.changedPaths }
+    : prNumber ? await listChangedPaths(token, repo, prNumber) : { changedPaths: null };
 
   const budgetMinutes = waitBudgetMinutes({ inventory, changedPaths, baseRef });
   const startedAt = Date.now();
   const deadline = startedAt + budgetMinutes * 60_000;
   const intervalMs = Number(process.env.MERGE_READINESS_POLL_MS ?? 30_000);
+  // On a pull request the first read is the last one (cinatra#6863).
+  const readOnce = eventName === "pull_request";
   let checks = [];
+  let runs = [];
   for (;;) {
     const listed = await listChecks(token, repo, lookupSha);
-    const expired = Date.now() >= deadline;
+    const expired = readOnce || Date.now() >= deadline;
     // The wait can end only once every applicable context has a completed
     // check run somewhere at the head; from then on each poll also reads the
     // head's workflow runs, after its check runs so that the run of every
@@ -1089,8 +1164,9 @@ async function main() {
     // follows the latest run of each workflow (cinatra#3673).
     const completed = listed.filter((c) => c.status === "completed");
     if (expired || isSettled({ inventory, checks: completed, changedPaths, baseRef })) {
-      checks = resolveLatestRuns(listed, await listWorkflowRuns(token, repo, lookupSha));
-      if (expired || isSettled({ inventory, checks, changedPaths, baseRef })) break;
+      runs = await listWorkflowRuns(token, repo, lookupSha);
+      checks = resolveLatestRuns(listed, runs);
+      if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
@@ -1098,7 +1174,9 @@ async function main() {
   const queue = queueArgs ? { before, after: await readQueueEvidence(queueArgs) } : undefined;
 
   const waitedMinutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
-  const result = evaluateReadiness({ inventory, checks, changedPaths, eventName, queue, waitedMinutes, baseRef });
+  const evaluated = evaluateReadiness({ inventory, checks, changedPaths, previousPaths, runs, eventName, queue, waitedMinutes, baseRef });
+  const unfinished = readOnce && !isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef });
+  const result = unfinished ? withoutVerdict(evaluated) : evaluated;
   const summary = renderSummary({ candidateSha: recordedSha, lookupSha, eventName, result });
   console.log(summary);
   // The log names the run each context was read from (cinatra#3673).
@@ -1110,6 +1188,8 @@ async function main() {
   for (const p of result.pending) console.warn(`::warning::merge-readiness: ${p}`);
   for (const f of result.failures) console.error(`::error::merge-readiness: ${f}`);
   if (result.verdict === "PENDING") {
+    // The merge tool finds this sentence in the last lines of the log and
+    // re-runs the job on it: keep its words, and keep it the last line.
     console.error(
       `::error::merge-readiness: pending after ${waitedMinutes} of ${budgetMinutes} allowed minutes — not a failure of this candidate; re-run this job to continue the wait.`,
     );
