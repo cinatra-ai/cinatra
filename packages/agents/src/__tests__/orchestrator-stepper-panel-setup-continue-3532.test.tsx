@@ -1632,7 +1632,6 @@ describe("OrchestratorStepperPanel — a setup form's approval note names no fie
       Record<string, unknown>,
     ];
     expect(taskId).toBe("wayflow-task-5700");
-    // red-first-expect: to be '{}'
     expect(payload.approvalNote).toBe("{}");
     expect(JSON.parse(payload.userResponse as string)).toEqual(values);
     expect(payload).toMatchObject(values);
