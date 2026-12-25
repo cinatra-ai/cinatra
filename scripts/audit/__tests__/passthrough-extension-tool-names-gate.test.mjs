@@ -419,9 +419,9 @@ describe("what the same file writes into a set or a table after or beside its li
 
   it("RED: what is written into a same-file object before it is put into the table", async () => {
     const code =
+      `const NAMED = "alpha_beta_const";\nconst SPREAD: Record<string, unknown> = {};\nSPREAD.alpha_beta_property = shape;\nSPREAD["alpha_beta_element"] = shape;\nSPREAD[NAMED] = shape;\n` +
       route({ shapers: `  ...SPREAD,\n` }) +
-      `const EXTRA: Record<string, unknown> = {};\nObject.assign(EXTRA, { alpha_beta_assigned: shape });\nObject.assign(TOOL_INPUT_SHAPERS, EXTRA);\n` +
-      `const NAMED = "alpha_beta_const";\nconst SPREAD: Record<string, unknown> = {};\nSPREAD.alpha_beta_property = shape;\nSPREAD["alpha_beta_element"] = shape;\nSPREAD[NAMED] = shape;\n`;
+      `const EXTRA: Record<string, unknown> = {};\nObject.assign(EXTRA, { alpha_beta_assigned: shape });\nObject.assign(TOOL_INPUT_SHAPERS, EXTRA);\n`;
     await expectNames(code, "input shaper table", "assigned", "const", "element", "property");
   });
 
@@ -437,6 +437,39 @@ describe("what the same file writes into a set or a table after or beside its li
       route() +
       `const counts: Record<string, number> = {};\nObject.assign(counts, { alpha_beta_send: 0 });\n` +
       `export function count(tool: string) {\n  counts[tool] = 1;\n  counts[tool] += 1;\n  counts[tool]++;\n  --counts[tool];\n  delete counts[tool];\n}\n`;
+    const r = await check({ code });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.items).toBe(0);
+  });
+
+  it("a write after a set, a Map or a table has copied its source does not count for that copy", async () => {
+    const code =
+      `const LIST = ["objects_save"];\nconst PAIRS: [string, number][] = [];\nconst BASE: Record<string, unknown> = {};\n` +
+      withMembers("...LIST") +
+      `const SECOND = new Set(LIST);\nexport const second = (tool: string) => SECOND.has(tool);\n` +
+      `const KNOWN = new Map(PAIRS.concat([]));\nexport const known = (tool: string) => KNOWN.has(tool);\n` +
+      `const BUILT = Object.assign({}, BASE);\nexport const built = (tool: string) => BUILT[tool];\n` +
+      `LIST.push("alpha_beta_send");\nPAIRS.push(["alpha_beta_pair", 1]);\nBASE.alpha_beta_key = shape;\n`;
+    const r = await check({ code });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.items).toBe(0);
+  });
+
+  it("RED: a write before the copy, an alias, and a copy made inside a function still count", async () => {
+    const code =
+      route() +
+      `const LIST: string[] = [];\nLIST.push("alpha_beta_before");\nconst COPY = new Set(LIST);\nexport const copy = (tool: string) => COPY.has(tool);\n` +
+      `const SOURCE: string[] = [];\nconst ALIAS = SOURCE;\nSOURCE.push("alpha_beta_alias");\nexport const alias = (tool: string) => new Set(ALIAS).size && ALIAS.has(tool);\n` +
+      `const LATE: string[] = [];\nexport function late(tool: string) {\n  const built = new Set(LATE);\n  return built.has(tool);\n}\nLATE.push("alpha_beta_late");\n`;
+    await expectNames(code, "admission set", "alias", "before", "late");
+  });
+
+  it("an update whose result is thrown away is no read, however it is thrown away", async () => {
+    const code =
+      route() +
+      `const counts: Record<string, number> = { alpha_beta_send: 0 };\n` +
+      `export function count(tool: string, on: boolean) {\n  void counts[tool]++;\n  void (counts[tool] += 1);\n  (counts[tool]++);\n` +
+      `  counts[tool]++, on;\n  on && counts[tool]++;\n  on ? counts[tool]-- : ++counts[tool];\n  for (counts[tool] += 1; on; counts[tool]++) break;\n}\n`;
     const r = await check({ code });
     expect(r.ok, text(r)).toBe(true);
     expect(r.counts.items).toBe(0);

@@ -27,6 +27,9 @@
 //   Set, a Map's entry pairs, an object literal's keys, a spread, `concat`, `Object.assign`, and
 //   an identifier of the same file, read the same way (a circle ends it). A name is a string, a
 //   template without expressions or a same-file `const` of one of these.
+//   A copy (`new Set`, `new Map`, a spread, `concat`, an `Object.assign` source) takes what was
+//   written before it: a write further down in the same function, or in the file for a copy made
+//   there, does not reach that copy.
 //   A name is counted once for each place it is written, also when that place reaches two sets.
 //   (3) tool comparison: each string compared (`===`, `!==`, `==`, `!=`) with the tool name, and
 //       each `case` string of a `switch` on it;
@@ -50,6 +53,12 @@
 // PASSTHROUGH_EXTENSION_TOOL_NAMES_BASE, else the pull request's base branch) a new entry or a
 // raised count fails. A base that holds neither this script nor its list is the change that
 // introduces the check.
+//
+// STATED LIMITS of the one reading, forms the passthrough code does not use:
+//   - A has call on a call result, as in allowed.add(name).has(tool), registers no admission set.
+//   - An element assigned under a string index, as in list["0"] = name, is not read into a list.
+//   - Object.assign onto a list, as in Object.assign(list, { 0: name }), is not read into the list.
+//   - A Map built from a Set of entry pairs, as in new Map(new Set([[name, value]])), gives no keys.
 //
 // NOT READ (stated limits): a tool name held in a variable other than `tool` or a `.tool` property;
 // a set or a table declared in another file (the generic lists the route spreads or imports from
@@ -283,101 +292,113 @@ export function namesInFile(file, text) {
   };
   walk(sf, (n) => {
     const call = methodCall(n);
-    if (call && (call.method === "add" || call.method === "set") && call.args[0]) record(chainRoot(n), { member: call.args[0] });
-    if (call && (call.method === "push" || call.method === "unshift")) record(call.receiver, { items: [...call.args] });
+    if (call && (call.method === "add" || call.method === "set") && call.args[0]) record(chainRoot(n), { node: n, member: call.args[0] });
+    if (call && (call.method === "push" || call.method === "unshift")) record(call.receiver, { node: n, items: [...call.args] });
     const args = assignArgs(n);
-    if (args && args[0]) record(args[0], { sources: args.slice(1) });
+    if (args && args[0]) record(args[0], { node: n, sources: args.slice(1), copy: n });
     if (!isAssignment(n)) return;
     const left = unwrap(n.left);
-    if (ts.isIdentifier(left)) record(left, { sources: [n.right] });
-    else if (ts.isPropertyAccessExpression(left)) record(left.expression, { at: left.name, key: left.name.text, value: n.right });
+    if (ts.isIdentifier(left)) record(left, { node: n, sources: [n.right] });
+    else if (ts.isPropertyAccessExpression(left)) record(left.expression, { node: n, at: left.name, key: left.name.text, value: n.right });
     else if (ts.isElementAccessExpression(left)) {
-      record(left.expression, { at: left.argumentExpression, key: memberName(left.argumentExpression), value: n.right });
+      record(left.expression, { node: n, at: left.argumentExpression, key: memberName(left.argumentExpression), value: n.right });
     }
   });
+
+  /** Whether `write` comes after `copy` has taken its values: further down, in the function (or the file) the
+   *  copy stands in. A write outside the function of the copy may run before that function does. */
+  const isAfterCopy = (write, copy) => {
+    let scope = copy.parent;
+    while (scope && !isFunctionScope(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+    return write.pos >= copy.end && write.end <= scope.end;
+  };
 
   // ONE reading for every set, Map and table: all literal names that can reach a declaration in this
   // file - from its initializer and from every write to it, and the same again for each identifier
   // either of them takes from. `kind` is what is held: "values" (a set or a list), "entries" (a Map
-  // or a list of pairs), "keys" (a table). `seen` ends a circle.
-  const namesReaching = (position, decl, kind, seen) => {
+  // or a list of pairs), "keys" (a table). `copy` is the expression that copied the declaration's
+  // values, when one did: a write after it does not reach that copy. `seen` ends a circle.
+  const namesReaching = (position, decl, kind, seen, copy = null) => {
     const step = seen.get(decl) ?? new Set();
-    if (step.has(kind)) return;
-    seen.set(decl, step.add(kind));
+    const mark = `${kind}@${copy ? copy.pos : ""}`;
+    if (step.has(mark)) return;
+    seen.set(decl, step.add(mark));
     const add = (name, node) => addWritten(position, name, node);
 
     /** The items of an array literal or of a `push`. */
-    const items = (list, as) => {
+    const items = (list, as, from) => {
       for (const el of list) {
         if (ts.isOmittedExpression(el)) continue;
-        if (ts.isSpreadElement(el)) take(el.expression, as);
+        if (ts.isSpreadElement(el)) take(el.expression, as, el);
         else if (as === "values") add(memberName(el), el);
-        else if (as === "keys") take(el, as);
+        else if (as === "keys") take(el, as, from);
         else {
           const pair = unwrap(el);
           if (pair && ts.isArrayLiteralExpression(pair) && pair.elements[0]) add(memberName(pair.elements[0]), pair.elements[0]);
         }
       }
     };
-    /** What an expression hands over. */
-    const take = (expr, as) => {
+    /** What an expression hands over; `from` is the copy it is read for, if any. */
+    const take = (expr, as, from = null) => {
       const e = unwrap(expr);
       if (!e) return;
       if (ts.isIdentifier(e)) {
-        for (const d of resolve(e)) namesReaching(position, d, as, seen);
+        for (const d of resolve(e)) namesReaching(position, d, as, seen, from);
         return;
       }
       if (ts.isSpreadElement(e)) {
-        take(e.expression, as);
+        take(e.expression, as, e);
         return;
       }
       if (ts.isArrayLiteralExpression(e)) {
-        items(e.elements, as);
+        items(e.elements, as, from);
         return;
       }
       if (ts.isObjectLiteralExpression(e)) {
         if (as !== "keys") return;
         for (const p of e.properties) {
-          if (ts.isSpreadAssignment(p)) take(p.expression, as);
+          if (ts.isSpreadAssignment(p)) take(p.expression, as, p);
           else if (p.name) add(ts.isComputedPropertyName(p.name) ? memberName(p.name.expression) : propertyKey(p.name), p.name);
         }
         return;
       }
       if (ts.isNewExpression(e) && ts.isIdentifier(e.expression)) {
         const first = e.arguments?.[0];
-        if (first && e.expression.text === "Set") take(first, "values");
-        if (first && e.expression.text === "Map") take(first, "entries");
+        if (first && e.expression.text === "Set") take(first, "values", e);
+        if (first && e.expression.text === "Map") take(first, "entries", e);
         return;
       }
       const all = assignArgs(e);
       if (all) {
-        for (const a of all) take(a, as);
+        // The first argument is the object that is handed back; the others are copied onto it.
+        all.forEach((a, i) => take(a, as, i === 0 ? from : e));
         return;
       }
       const call = methodCall(e);
       if (call && call.method === "concat") {
-        take(call.receiver, as);
+        take(call.receiver, as, e);
         for (const a of call.args) {
           const name = as === "values" ? memberName(a) : null;
           if (name !== null) add(name, a);
-          else take(a, as);
+          else take(a, as, e);
         }
         return;
       }
       if (call && (call.method === "add" || call.method === "set")) {
-        take(call.receiver, as);
+        take(call.receiver, as, from);
         if (call.args[0] && as !== "keys") add(memberName(call.args[0]), call.args[0]);
       }
     };
 
-    if (decl.initializer) take(decl.initializer, kind);
+    if (decl.initializer) take(decl.initializer, kind, copy);
     for (const write of writesOf.get(decl) ?? []) {
-      if (write.sources) for (const source of write.sources) take(source, kind);
-      else if (write.items) items(write.items, kind);
+      if (copy && isAfterCopy(write.node, copy)) continue;
+      if (write.sources) for (const source of write.sources) take(source, kind, write.copy ?? copy);
+      else if (write.items) items(write.items, kind, copy);
       else if (write.member) {
         if (kind !== "keys") add(memberName(write.member), write.member);
       } else if (kind === "keys") add(write.key, write.at);
-      else if (write.key === null) items([write.value], kind);
+      else if (write.key === null) items([write.value], kind, copy);
     }
   };
 
@@ -391,21 +412,47 @@ const isAssignment = (n) =>
   n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
   n.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 
+/** Whether the value of an expression is thrown away: a statement of its own, `void`, a `for` header's
+ *  initializer or incrementor, or a place in a comma, `&&`, `||`, `??` or conditional whose value is. */
+function isThrownAway(expr) {
+  let e = expr;
+  for (let p = e.parent; p; e = p, p = p.parent) {
+    if (ts.isExpressionStatement(p) || ts.isVoidExpression(p)) return true;
+    if (ts.isForStatement(p)) return p.initializer === e || p.incrementor === e;
+    if (unwrap(p) !== p) continue;
+    if (ts.isConditionalExpression(p) && p.condition !== e) continue;
+    if (ts.isBinaryExpression(p)) {
+      const operator = p.operatorToken.kind;
+      if (operator === ts.SyntaxKind.CommaToken) {
+        if (p.left === e) return true;
+        continue;
+      }
+      if (p.right === e && SHORT_CIRCUIT.has(operator)) continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 /** Whether `<table>[<tool name>]` reads the table by that name. A plain assignment to it, a `delete` of it
- *  and an update whose value is not used (`counts[tool] += 1;`, `counts[tool]++;`) only write it. */
+ *  and an update whose result is thrown away (`counts[tool] += 1;`, `void counts[tool]++`) only write it. */
 function isRead(access) {
   let e = access;
   while (e.parent && unwrap(e.parent) === access) e = e.parent;
   const p = e.parent;
   if (ts.isDeleteExpression(p)) return false;
-  if (isAssignment(p) && p.left === e) {
-    return p.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !ts.isExpressionStatement(p.parent);
-  }
+  if (isAssignment(p) && p.left === e) return p.operatorToken.kind !== ts.SyntaxKind.EqualsToken && !isThrownAway(p);
   const updates =
     (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) &&
     (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken);
-  return !(updates && ts.isExpressionStatement(p.parent));
+  return !(updates && isThrownAway(p));
 }
+
+const SHORT_CIRCUIT = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+]);
 
 /** A property name as text: an identifier, a string, or a computed key of a string or a template without expressions. */
 function propertyKey(name) {
