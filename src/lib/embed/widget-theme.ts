@@ -56,7 +56,8 @@
 // ground: the halo of the header close, which sits on the header.
 // `--cinatra-widget-hover-header` is the header ground mixed with 5% of the
 // foreground in oklch (MUTED_HOVER_MIX): the hover of the header close, since
-// the ghost hover ground equals the header ground in the stock packs.
+// the ghost hover ground equals the header ground in neutral light, neutral
+// dark and retro dark, and is 1.03:1 from it in retro light: no hover shows.
 //
 // THE LAUNCHER EDGE. The launcher is the outline Button, which draws its
 // border over the background. From format 2 on, `--cinatra-widget-launcher-
@@ -118,8 +119,9 @@ export const EDGE_ALPHA = 0.05;
  * The share of foreground in the hover of a control on a muted ground: the
  * stock secondary Button hovers to `color-mix(in oklch, var(--secondary),
  * var(--foreground) 5%)`. The header close sits on the muted header, where
- * the ghost hover (the accent token, equal to muted in the stock packs) would
- * not show.
+ * the ghost hover (the accent token) would not show: accent equals muted in
+ * neutral light, neutral dark and retro dark, and is 1.03:1 from it in retro
+ * light.
  */
 export const MUTED_HOVER_MIX = 0.05;
 

@@ -242,7 +242,7 @@ describe("the widget theme", () => {
   });
 
   it("gives the hover of the header close: the header ground mixed with 5% foreground in oklch", () => {
-    // The header ground is the hover ground (muted = accent), so the ghost hover would not show.
+    // The header ground is the hover ground (muted = accent; 1.03:1 in retro light), so the ghost hover would not show.
     // The stock secondary Button hovers its muted ground to color-mix(in oklch, ground, foreground 5%).
     expect(valuesOf(null)["--cinatra-widget-hover-header"]).toBe("#e7e7e7");
     expect(darkValuesOf(null)["--cinatra-widget-hover-header"]).toBe("#2f2f2f");
