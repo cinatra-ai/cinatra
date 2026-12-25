@@ -69,6 +69,11 @@ export async function scheduleTrigger(
     }
     const delay = rawDelay;
     const id = jobSchedulerIdFor(args.runId);
+    // THE NEW TIME COUNTS (cinatra#6834). The queue adds no second job under an id
+    // it still knows, and it can know one that no row names: a save that failed
+    // and could not take its job back. That one goes first; when it cannot go,
+    // this schedule is not set, and its caller hears so.
+    await cancelTriggerSchedule({ jobSchedulerId: id, triggerType: "scheduled" });
     // ATTEMPTS + BACKOFF, MATCHING THE RECURRING SCHEDULER BELOW (cinatra#2981).
     // This delayed job is a one-off schedule's ONLY
     // chance to fire, and BullMQ's default is a single attempt — so any failure
@@ -115,6 +120,17 @@ export async function scheduleTrigger(
   }
 
   throw new Error(`invalid trigger configuration: ${JSON.stringify(args)}`);
+}
+
+/**
+ * Does the queue still hold a job that will fire this one-off schedule? A job
+ * that has run stays known to the queue for a while, so its state is asked and
+ * not only its presence. An error of the queue is the caller's to answer.
+ */
+export async function oneOffTriggerJobIsPending(jobSchedulerId: string): Promise<boolean> {
+  const runtime = await ensureBackgroundJobRuntime();
+  const state = await (await runtime.queue.getJob(jobSchedulerId))?.getState();
+  return state !== undefined && state !== "completed" && state !== "failed" && state !== "unknown";
 }
 
 export type CancelTriggerArgs = {

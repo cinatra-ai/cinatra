@@ -13,11 +13,13 @@ const h = vi.hoisted(() => ({
   readRun: vi.fn(),
   set: vi.fn(),
   ceiling: vi.fn(),
+  pending: vi.fn(),
 }));
 
 vi.mock("../agent-run-serde", () => ({ starterRunCeiling: vi.fn(async () => null), deriveRunOboCeilingJson: h.ceiling }));
 vi.mock("../store", () => ({ readAgentRunById: h.readRun }));
 vi.mock("../trigger-store", () => ({ readRunTriggerByRunId: vi.fn(async () => (h.trigger ? { ...h.trigger } : null)) }));
+vi.mock("../trigger-schedule", () => ({ oneOffTriggerJobIsPending: h.pending }));
 vi.mock("../trigger-service", () => ({ setRunTriggerForActor: h.set }));
 
 const RUN = "run-later";
@@ -51,6 +53,7 @@ beforeEach(() => {
   h.row = row();
   h.trigger = null;
   h.ceiling.mockReset().mockResolvedValue(JSON.stringify([...CEILING].reverse()));
+  h.pending.mockReset().mockResolvedValue(true);
   h.readRun.mockReset().mockImplementation(async () => (h.row ? { ...h.row } : null));
   h.set.mockReset().mockImplementation(async (_actor: unknown, args: { scheduledAt: string }) => {
     h.row = { ...h.row, status: "armed" };
@@ -167,13 +170,30 @@ describe("the run a call created", () => {
       throw new Error("the answer was lost");
     });
     const running = (await answerLaterStart(created, input())) as Answer;
-    expect(running.error).toContain("was already let go (status: running)");
-    expect(running.error).not.toContain("will not start");
+    expect(running.message).toContain("was already let go (status: running)");
+    expect(running.error).toBeUndefined();
     expect(h.row).toMatchObject({ status: "running" });
 
     h.readRun.mockRejectedValue(new Error("down"));
     const unknown = (await answerLaterStart(created, input())) as Answer;
     expect(unknown.error).toBe(`The schedule could not be set. Run ${RUN} could not be read, so its state is not known. Check that run before you start it again.`);
+  });
+
+  it("is set when the row is complete and the queue holds its job, whatever the service answered, and not set when the job is gone", async () => {
+    const { answerLaterStart } = await laterStart();
+    for (const pending of [true, false]) {
+      h.pending.mockResolvedValue(pending);
+      h.set.mockImplementationOnce(async () => {
+        h.row = row({ status: "armed" });
+        h.trigger = trigger();
+        throw new Error("the answer was lost");
+      });
+      const answer = (await answerLaterStart(created, input())) as Answer;
+      if (pending) expect(answer.message).toContain("waits for its start time");
+      else expect(answer.error).toContain("exists without a schedule, so it will not start");
+    }
+    h.pending.mockRejectedValue(new Error("the queue is down"));
+    expect(((await answerLaterStart(created, input())) as Answer).error).toBe(`Run ${RUN} could not be read, so its state is not known. Check that run before you start it again.`);
   });
 
   it("a refusal of the start flow goes through as it is", async () => {
@@ -210,7 +230,7 @@ describe("a call whose key already names a run", () => {
       ["stopped, and its time came", { status: "stopped" }, trigger({ ...over, releasedAt: new Date() }), "is stopped and will not start", PAST],
       ["stopped, never scheduled", { status: "stopped" }, null, "is stopped and will not start; it has no start time", null],
       ["failed", { status: "failed" }, trigger({ releasedAt: new Date() }), "is failed and will not start", AT],
-      ["released, not queued yet", { status: "armed" }, trigger({ releasedAt: new Date() }), "was already let go (status: armed)", AT],
+      ["released, not queued yet", { status: "armed" }, trigger({ releasedAt: new Date() }), `was to start at ${AT} and has not started (status: armed)`, AT],
       ["queued", { status: "queued" }, trigger({ releasedAt: new Date() }), "was already let go (status: queued)", AT],
       ["completed", { status: "completed" }, trigger({ releasedAt: new Date() }), "was already let go (status: completed)", AT],
       ["started without a start time", { status: "running" }, null, "was already let go (status: running); it has no start time", null],
@@ -241,6 +261,15 @@ describe("a call whose key already names a run", () => {
     expect((await repeat({ startAt: "2999-04-01T09:00:00Z", inputParams: {} })).error).toContain("another start time and other inputs");
     expect(h.set).not.toHaveBeenCalled();
     expect(h.trigger).toEqual(trigger());
+  });
+
+  it("compares the inputs as the store keeps them", async () => {
+    const asked = JSON.parse('{"n":-0,"big":1e400,"list":[-0,{"z":1,"y":null}],"__proto__":{"a":1}}');
+    h.row = row({ status: "armed", inputParams: JSON.parse(JSON.stringify(asked)) });
+    h.trigger = trigger();
+    expect((await repeat({ inputParams: asked })).error).toBeUndefined();
+    // A missing key is not the same input as null.
+    expect((await repeat({ inputParams: { ...asked, more: null } })).error).toContain("other inputs");
   });
 
   it("refuses another timeout, and an absent one is another one than ten seconds", async () => {

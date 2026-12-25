@@ -8,8 +8,8 @@
  * session, the runtime probe, the execution queue, and the job queue, which is a
  * clock this file moves: each job is delivered once, when its delay is over.
  *
- * The person's project grant is a real row, and the last write of a schedule can
- * be made to fail once.
+ * The person's project grant is a real row. Each write of a schedule can be made
+ * to fail once, before or after it lands, and the queue can refuse to give a job back.
  *
  * DB-gated: skips when SUPABASE_DB_URL is unset (matches agent-run-start-key).
  */
@@ -21,7 +21,9 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 const h = vi.hoisted(() => ({
   jobs: new Map<string, { runId: string; due: number; delivered?: true }>(),
   executed: [] as string[],
-  loseLastWrite: false,
+  /** The one write that fails next, and whether it landed before its answer was lost. */
+  fail: null as null | { write: "row" | "job" | "arm" | "name"; landed: boolean },
+  jobsStay: false,
   duringPreflight: null as null | (() => Promise<unknown>),
 }));
 
@@ -46,16 +48,32 @@ vi.mock("../wayflow-preflight", async (importOriginal) => ({
     return { code: "OK" };
   }),
 }));
+/** Do one write, or fail it as `h.fail` says. */
+async function write<T>(name: NonNullable<typeof h.fail>["write"], act: () => Promise<T>): Promise<T> {
+  const fails = h.fail?.write === name ? h.fail : null;
+  if (!fails) return act();
+  h.fail = null;
+  if (fails.landed) await act();
+  throw new Error(`the write "${name}" failed`);
+}
+vi.mock("../run-transition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../run-transition")>();
+  return {
+    ...actual,
+    transitionRunStatus: vi.fn((...args: Parameters<typeof actual.transitionRunStatus>) =>
+      args[2] === "armed" ? write("arm", () => actual.transitionRunStatus(...args)) : actual.transitionRunStatus(...args)),
+  };
+});
 vi.mock("../trigger-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../trigger-store")>();
   return {
     ...actual,
+    deleteRunTriggerByRunId: vi.fn(async (runId: string) => {
+      if (h.jobsStay) throw new Error("the row could not be deleted");
+      return actual.deleteRunTriggerByRunId(runId);
+    }),
     createOrUpdateRunTrigger: vi.fn(async (input: Parameters<typeof actual.createOrUpdateRunTrigger>[0]) => {
-      if (h.loseLastWrite && input.jobSchedulerId) {
-        h.loseLastWrite = false;
-        throw new Error("the last write of the schedule failed");
-      }
-      return actual.createOrUpdateRunTrigger(input);
+      return write(input.jobSchedulerId ? "name" : "row", () => actual.createOrUpdateRunTrigger(input));
     }),
   };
 });
@@ -66,11 +84,19 @@ vi.mock("@/lib/background-jobs", async (importOriginal) => {
     getRedisConnection: vi.fn(async () => ({ set: async () => "OK", exists: async () => 0, del: async () => 1 })),
     enqueueBackgroundJob: vi.fn(async (_name: string, data: { runId: string }, options: { jobId: string; delay: number }) => {
       // As the queue does: a job id it still holds is not added a second time.
-      if (!h.jobs.has(options.jobId)) h.jobs.set(options.jobId, { runId: data.runId, due: Date.now() + options.delay });
+      await write("job", async () => {
+        if (!h.jobs.has(options.jobId)) h.jobs.set(options.jobId, { runId: data.runId, due: Date.now() + options.delay });
+      });
     }),
     ensureBackgroundJobRuntime: vi.fn(async () => ({
       queue: {
-        getJob: async (id: string) => (h.jobs.has(id) ? { remove: async () => void h.jobs.delete(id) } : null),
+        getJob: async (id: string) => (h.jobs.has(id) ? {
+          getState: async () => (h.jobs.get(id)?.delivered ? "completed" : "delayed"),
+          remove: async () => {
+            if (h.jobsStay) throw new Error("the queue did not remove the job");
+            h.jobs.delete(id);
+          },
+        } : undefined),
         removeJobScheduler: async () => undefined,
       },
     })),
@@ -146,7 +172,8 @@ async function grantProject(project = PROJECT) {
 beforeEach(async () => {
   h.jobs.clear();
   h.executed.length = 0;
-  h.loseLastWrite = false;
+  h.fail = null;
+  h.jobsStay = false;
   h.duringPreflight = null;
   if (hasDb) await grantProject();
 });
@@ -168,7 +195,7 @@ async function makeTemplate(packageName: string): Promise<string> {
 }
 
 /** The run whose flow step makes the later starts. */
-async function makeStarter(projectId = PROJECT): Promise<string> {
+async function makeStarter(projectId: string | null = PROJECT): Promise<string> {
   const { createAgentRun } = await import("../store");
   const templateId = await makeTemplate(`@example-org/starter-agent-${randomUUID().slice(0, 8)}`);
   const id = `r_${randomUUID()}`;
@@ -182,19 +209,20 @@ async function makeStarter(projectId = PROJECT): Promise<string> {
 type Answer = { runId?: string; status?: string; startAt?: string | null; alreadyStarted?: boolean; error?: string; message?: string };
 
 /** What the starter's own call of `agent_run` gives, with the person's role and grants read live. */
-async function start(starterId: string, input: { packageName: string; startAt: string; inputParams?: object; timeoutSeconds?: number; key?: string }): Promise<Answer> {
+async function start(starterId: string, input: { packageName: string; startAt: string; inputParams?: object; inputText?: string; timeoutSeconds?: number; key?: string; frameProject?: string }): Promise<Answer> {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
   const { buildActorContextFromRun, resolveRunOwnerMembershipOrgRole } = await import("@/lib/authz/build-actor-context-from-run");
   const person = await buildActorContextFromRun({ id: starterId, runBy: PERSON, orgId: ORG });
   const orgRole = await resolveRunOwnerMembershipOrgRole({ orgId: ORG, runBy: PERSON });
-  return mcpRequestContextStorage.run({ runId: starterId, verifiedRunScopeId: starterId } as never, () =>
+  return mcpRequestContextStorage.run({ runId: starterId, verifiedRunScopeId: starterId, ...(input.frameProject ? { projectContext: { projectId: input.frameProject } } : {}) } as never, () =>
     createAgentBuilderPrimitiveHandlers().agent_run({
       primitiveName: "agent_run",
       input: {
         packageName: input.packageName,
         startAt: input.startAt,
         ...(input.inputParams ? { inputParams: JSON.stringify(input.inputParams) } : {}),
+        ...(input.inputText ? { inputParams: input.inputText } : {}),
         ...(input.timeoutSeconds ? { timeoutSeconds: input.timeoutSeconds } : {}),
         ...(input.key ? { idempotencyKey: input.key } : {}),
       },
@@ -303,7 +331,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
   it("a schedule whose last write failed leaves the run without one, says so, and no repeat sets it", async () => {
     const { call, runs } = await scene("lost");
     const at = Date.now() + HOUR;
-    h.loseLastWrite = true;
+    h.fail = { write: "name", landed: false };
     const failed = await call(at);
     const [row] = await runs();
     expect(failed).toMatchObject({
@@ -319,6 +347,88 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     await reach(at + 1_000);
     expect(h.executed).toEqual([]);
     expect(await stop(row.id)).toMatchObject({ status: "stopped" });
+  }, 120_000);
+
+  it("a schedule that failed and whose job could not be taken back starts nothing, also beside a second run", async () => {
+    const { call, runs } = await scene("orphan");
+    const at = Date.now() + HOUR;
+    h.fail = { write: "name", landed: false };
+    h.jobsStay = true;
+    const failed = await call(at);
+    expect(failed.error).toContain("exists without a schedule, so it will not start");
+    // The job is still in the queue, and the run is armed.
+    expect(h.jobs.size).toBe(1);
+    expect((await runOf(failed.runId!)).status).toBe("armed");
+    h.jobsStay = false;
+    const second = await call(at, { key: "again" });
+    expect(second.message).toContain("waits for its start time");
+    await reach(at + 1_000);
+    expect(h.executed).toEqual([second.runId]);
+    expect((await runOf(failed.runId!)).status).toBe("armed");
+    expect(await runs()).toHaveLength(2);
+  }, 120_000);
+
+  it("a person can give such a run a new time, and only that one counts, whatever job the failed schedule left", async () => {
+    const { call } = await scene("new-time");
+    const { setRunTriggerForActor } = await import("../trigger-service");
+    const at = Date.now() + HOUR;
+    const later = at + HOUR;
+    const setTime = (runId: string) =>
+      setRunTriggerForActor({ userId: PERSON, source: "ui" }, { runId, triggerType: "scheduled", scheduledAt: iso(later).slice(0, -1), timezone: "UTC" });
+    // The row names no job; the row is gone; and the old job has already run into its refusal.
+    for (const [key, fail, jobsStay, fired] of [
+      ["unnamed", { write: "name", landed: false }, true, false],
+      ["no-row", { write: "job", landed: true }, false, false],
+      ["fired", { write: "name", landed: false }, true, true],
+    ] as const) {
+      h.jobs.clear();
+      h.executed.length = 0;
+      h.fail = { ...fail };
+      h.jobsStay = jobsStay;
+      const { runId, error } = await call(at, { key });
+      expect(error, key).toContain("could not be set");
+      expect(h.jobs.size, key).toBe(1);
+      if (fired) await reach(at + 1_000);
+      // While the queue does not give the old job back, the new time is refused.
+      h.jobsStay = true;
+      expect(await setTime(runId!), key).toMatchObject({ ok: false });
+      h.jobsStay = false;
+      expect(await setTime(runId!), key).toMatchObject({ ok: true });
+      await reach(later - 1_000);
+      expect(h.executed, key).toEqual([]);
+      await reach(later + 1_000);
+      expect(h.executed, key).toEqual([runId]);
+    }
+  }, 120_000);
+
+  it("each write of the schedule fails, before and after it lands, and no undo works: what the answer says is what happens", async () => {
+    const { call } = await scene("writes");
+    const at = Date.now() + HOUR;
+    const seen: Record<string, string> = {};
+    for (const name of ["row", "job", "arm", "name"] as const) {
+      for (const landed of [false, true]) {
+        for (const undone of [true, false]) {
+          const key = `${name}-${landed ? "landed" : "lost"}-undo-${undone ? "works" : "fails"}`;
+          h.executed.length = 0;
+          h.fail = { write: name, landed };
+          h.jobsStay = !undone;
+          const answer = await call(at, { key });
+          expect(h.fail, key).toBeNull();
+          h.jobsStay = false;
+          const again = await call(at, { key });
+          expect(again.runId, key).toBe(answer.runId);
+          await reach(at + 1_000);
+          const promised = answer.error === undefined;
+          expect(h.executed, key).toEqual(promised ? [answer.runId] : []);
+          // A repeat before the time agrees with the first answer.
+          expect(again.error === undefined, key).toBe(promised);
+          if (!promised) expect(answer.error, key).toBe(`The schedule could not be set. Run ${answer.runId} exists without a schedule, so it will not start; it can be stopped.`);
+          seen[key] = promised ? "starts" : "nothing";
+        }
+      }
+    }
+    // Only a schedule that is complete and still has its job starts the run.
+    expect(Object.keys(seen).filter((key) => seen[key] === "starts")).toEqual(["name-landed-undo-fails"]);
   }, 120_000);
 
   it("a waiting run that was stopped does not start, and a repeat says so before and after its time", async () => {
@@ -344,6 +454,34 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     expect((await runOf(runId!)).inputParams).toEqual({ note: "a", n: 1 });
     await reach(at + 1_000);
     expect(h.executed).toEqual([runId]);
+  }, 120_000);
+
+  it("a starter without a project starts a run without one, whatever project the frame names", async () => {
+    const { packageName, runs } = await scene("no-project");
+    await grantProject(OTHER_PROJECT);
+    const starter = await makeStarter(null);
+    const at = Date.now() + HOUR;
+    const same = { packageName, startAt: iso(at), key: `${starter}:task`, frameProject: OTHER_PROJECT };
+    const { runId } = await start(starter, same);
+    expect((await runOf(runId!)).projectId).toBeNull();
+    expect(await start(starter, same)).toMatchObject({ runId, message: expect.any(String) });
+    // Nor does the frame's project take the place of a starter's own.
+    const owned = await makeStarter();
+    expect((await runOf((await start(owned, { ...same, key: `${owned}:task` })).runId!)).projectId).toBe(PROJECT);
+    expect(await runs()).toEqual([]);
+  }, 120_000);
+
+  it("the same inputs are the same after the store wrote them", async () => {
+    const { starter, packageName, runs } = await scene("stored-form");
+    const at = Date.now() + HOUR;
+    const same = { packageName, startAt: iso(at), key: `${starter}:task`, inputText: '{"n":-0,"big":1e400,"list":[-0]}' };
+    const { runId } = await start(starter, same);
+    expect(await start(starter, same)).toMatchObject({ runId, message: expect.any(String) });
+    // The same instant in another zone is the same start time.
+    const zoned = `${new Date(at + 2 * HOUR).toISOString().slice(0, -1)}+02:00`;
+    expect(await start(starter, { ...same, startAt: zoned })).toMatchObject({ runId, message: expect.any(String) });
+    expect(await start(starter, { ...same, inputText: '{"n":1,"big":null,"list":[0]}' })).toMatchObject({ runId, error: expect.stringContaining("other inputs") });
+    expect(await runs()).toHaveLength(1);
   }, 120_000);
 
   it("the same key from a starter in another project is refused without a word about the first project's run", async () => {
@@ -422,7 +560,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     // The winner runs whole between the loser's key lookup and the loser's own insert, which then meets the unique key.
     let winner: Answer = {};
     h.duringPreflight = async () => {
-      h.loseLastWrite = true;
+      h.fail = { write: "name", landed: false };
       winner = await call(at);
     };
     const loser = await call(at);
@@ -438,7 +576,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
 
     // The same when the runtime refuses this call after its key lookup: it is told the stored state, not a start.
     h.duringPreflight = async () => {
-      h.loseLastWrite = true;
+      h.fail = { write: "name", landed: false };
       winner = await call(at, { key: "task-3" });
       return "refuse";
     };

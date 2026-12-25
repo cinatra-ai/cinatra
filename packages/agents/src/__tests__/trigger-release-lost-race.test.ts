@@ -91,6 +91,8 @@ vi.mock("../trigger-claim", async (importOriginal) => {
   };
 });
 
+const install = vi.hoisted(() => ({ readInstallIntent: vi.fn(async (): Promise<unknown> => null) }));
+vi.mock("../trigger-schedule-proposal-store", () => install);
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => trigger);
 vi.mock("../trigger-gate", () => gate);
@@ -260,5 +262,30 @@ describe("the one-off fire and a lost armed → queued race", () => {
     expect(row?.lifecycleMoment).toBeNull();
     expect(row?.lifecycleCardKind).toBeNull();
     expect(row?.lifecycleCardRef).toBeNull();
+  });
+});
+
+describe("a one-off whose save never named its job (cinatra#6834)", () => {
+  const unnamed = { runId: RUN_ID, triggerType: "scheduled", timezone: "UTC", enabled: true, stoppedAt: null, releasedAt: null, scheduledAt: new Date("2026-09-01T09:00:00.000Z"), cronExpression: null, jobSchedulerId: null };
+
+  it("is not released: its save reported a failure", async () => {
+    trigger.readRunTriggerByRunId.mockResolvedValue(unnamed);
+    // Nor is a later save of a run whose proposal was installed long ago, or one the installer never armed.
+    for (const record of [null, { status: "done", armedAt: new Date() }, { status: "failed", armedAt: null }]) {
+      install.readInstallIntent.mockResolvedValueOnce(record);
+      await fire();
+    }
+    expect(install.readInstallIntent).toHaveBeenCalledTimes(3);
+    expect(gate.markTriggerReleased).not.toHaveBeenCalled();
+    expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
+    expect(row?.status).toBe("armed");
+  });
+
+  it("still fires while the installer of a schedule proposal is on its way", async () => {
+    trigger.readRunTriggerByRunId.mockResolvedValue(unnamed);
+    install.readInstallIntent.mockResolvedValueOnce({ status: "installing", armedAt: new Date() });
+    await fire();
+    expect(row?.status).toBe("queued");
+    expect(enqueue.enqueueAgentRun).toHaveBeenCalledTimes(1);
   });
 });

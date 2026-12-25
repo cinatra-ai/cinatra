@@ -445,6 +445,13 @@ export async function runAgentRunTriggerReleaseJob(
         );
         return false;
       }
+      if (await scheduleWasNeverCompleted(live)) {
+        console.warn(
+          "[trigger-release] the one-off schedule of a run was never completed, so its save reported a failure — not releasing run",
+          data.runId,
+        );
+        return false;
+      }
       await markTriggerReleased(data.runId);
       return true;
     });
@@ -596,6 +603,28 @@ export async function runAgentRunTriggerReleaseJob(
   // should keep the record of what it was waiting at.
   await clearRunLifecycleMoment(data.runId, releaseAuthority);
   console.log(`[trigger-release] enqueued execution for run ${data.runId}`);
+}
+
+/**
+ * A ONE-OFF WHOSE SAVE FAILED STARTS NOTHING (cinatra#6834).
+ *
+ * The LAST write of a save names the job on the row. When that write fails, the
+ * save takes the job back and reports a failure; when taking it back fails too,
+ * the job still arrives here, for a schedule its caller was told does not exist.
+ * The row names no job then, and that is the mark. It is read under the claim,
+ * which the save holds until its last write, so a save in progress is never
+ * mistaken for a failed one.
+ *
+ * The schedule proposal's installer writes the same rows WITHOUT the claim and
+ * arms before it installs, so that a schedule which falls due during the install
+ * still fires. Its own record says that the install is on its way: such a row is
+ * not a failed save. Once that record is `done`, the row had its job's name.
+ */
+async function scheduleWasNeverCompleted(live: TriggerRecord): Promise<boolean> {
+  if (live.triggerType !== "scheduled" || live.jobSchedulerId) return false;
+  const { readInstallIntent } = await import("./trigger-schedule-proposal-store");
+  const install = await readInstallIntent(live.runId);
+  return !install?.armedAt || install.status === "done";
 }
 
 // ---------------------------------------------------------------------------

@@ -980,7 +980,8 @@ async function handleAgentBuilderRun(
     }
     if ("error" in laterProject) return laterProject;
   }
-  const projectIdForRun = laterProject?.projectId ?? mcpRequestContextStorage.getStore()?.projectContext?.projectId ?? null;
+  // A starter's own answer stands, "no project" included: the frame's project is for a start without a starter.
+  const projectIdForRun = (laterStarterRunId ? laterProject?.projectId : mcpRequestContextStorage.getStore()?.projectContext?.projectId) ?? null;
   if (projectIdForRun && actor.platformRole !== "platform_admin") {
     const { requireAccess } = await import("@/lib/authz/require-access");
     const synthActor = {

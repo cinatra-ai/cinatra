@@ -18,6 +18,7 @@ import { z } from "zod";
 import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { deriveRunOboCeilingJson, starterRunCeiling } from "./agent-run-serde";
 import { readAgentRunById } from "./store";
+import { oneOffTriggerJobIsPending } from "./trigger-schedule";
 import { setRunTriggerForActor } from "./trigger-service";
 import { readRunTriggerByRunId } from "./trigger-store";
 
@@ -83,8 +84,8 @@ const NOT_LET_GO: ReadonlySet<string> = new Set(["pending_input", "pending_trigg
 type Run = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
 
 /**
- * waits: armed, its time is ahead and its schedule exists. overdue: the same, but
- * its time is over and nothing let it go yet. unscheduled: nothing is set to
+ * waits: armed, its time is ahead, its schedule is complete and the queue holds
+ * its job. overdue: its time came and it has not started yet. unscheduled: nothing is set to
  * start it. letGo: it was released. ended: stopped or failed.
  */
 type StartState = "waits" | "overdue" | "unscheduled" | "letGo" | "ended";
@@ -134,12 +135,14 @@ async function readStoredStart(runId: string): Promise<StoredStart | null> {
   const answer = (state: StartState, says: string): StoredStart => ({ runId, status, startAt, run, state, says });
 
   if (status === "stopped" || status === "failed") return answer("ended", `Run ${runId} is ${status} and will not start; ${time}.`);
-  if (!NOT_LET_GO.has(status) || trigger?.releasedAt) return answer("letGo", `Run ${runId} was already let go (status: ${status}); ${time}.`);
+  if (!NOT_LET_GO.has(status)) return answer("letGo", `Run ${runId} was already let go (status: ${status}); ${time}.`);
   const scheduled = status === "armed" && trigger?.enabled && !trigger.stoppedAt && trigger.jobSchedulerId;
-  if (!at || !scheduled) {
+  const due = at !== null && (at.getTime() <= Date.now() || Boolean(trigger?.releasedAt));
+  // The row alone is no proof: a save whose last write landed but whose answer was lost took its job back.
+  if (!at || !scheduled || (!due && !(await oneOffTriggerJobIsPending(trigger.jobSchedulerId!)))) {
     return answer("unscheduled", `Run ${runId} has no schedule that will start it (status: ${status}), unless the call that created it is still setting one.`);
   }
-  if (at.getTime() <= Date.now()) return answer("overdue", `Run ${runId} was to start at ${startAt} and has not started (status: ${status}).`);
+  if (due || at.getTime() <= Date.now()) return answer("overdue", `Run ${runId} was to start at ${startAt} and has not started (status: ${status}).`);
   return answer("waits", `Run ${runId} waits for its start time ${startAt} (status: ${status}).`);
 }
 
@@ -149,10 +152,11 @@ type StartAnswer = { readonly runId?: unknown; readonly alreadyStarted?: unknown
  * The answer of a start at a later time, from the answer of the start flow.
  *
  *   - A refusal goes through as it is.
- *   - A run this call created gets its schedule, once. The answer is what is
- *     stored afterwards: the run waits, or its time has come meanwhile. It is
- *     refused when the schedule could not be set or the run ended meanwhile, and
- *     says what exists.
+ *   - A run this call created gets its schedule, once. WHAT IS STORED AFTERWARDS
+ *     DECIDES, not what the service answered: a schedule that is complete and has
+ *     its job is set, also when the answer to its last write was lost. One that is
+ *     not is refused by the release job, so it starts nothing, even when its job
+ *     could not be taken back (./trigger-release-job).
  *   - A run the start key already names is only read (`answerRepeat`).
  */
 export async function answerLaterStart(
@@ -185,12 +189,11 @@ export async function answerLaterStart(
     return { error: `${failure === null ? "" : "The schedule could not be set. "}Run ${runId} could not be read, so its state is not known. Check that run before you start it again.`, runId };
   }
   const { says, state, run: _run, ...facts } = stored;
-  if (failure !== null) {
+  if (state === "unscheduled") {
     // This call has ended its one attempt, so nothing is still setting a schedule here.
-    const exists = state === "unscheduled" ? `Run ${runId} exists without a schedule, so it will not start; it can be stopped.` : says;
-    return { error: `The schedule could not be set. ${exists}`, ...facts };
+    return { error: `The schedule could not be set. Run ${runId} exists without a schedule, so it will not start; it can be stopped.`, ...facts };
   }
-  return state === "unscheduled" || state === "ended" ? { error: says, ...facts } : { ...facts, message: says };
+  return state === "ended" ? { error: says, ...facts } : { ...facts, message: says };
 }
 
 /** The scope limit a run of this call would get, as the run creator derives it. */
@@ -203,6 +206,9 @@ async function askedCeiling(asked: LaterStart): Promise<string> {
 /** A scope limit is a set: its order does not count. */
 const ceilingText = (chain: OboCeilingChain | null) =>
   JSON.stringify((chain ?? []).map(({ tier, id }) => JSON.stringify([tier, id])).sort());
+
+/** Inputs as the store keeps them: written as JSON and read back, which turns -0 into 0 and a number too large into null. */
+const asStored = (inputs: unknown): unknown => JSON.parse(JSON.stringify(inputs));
 
 const KEY_TAKEN = "This key already names a run";
 const UNCHANGED = "Nothing was started or changed.";
@@ -240,7 +246,7 @@ async function answerRepeat(runId: string, at: Date, asked: LaterStart): Promise
     ...(facts.startAt === at.toISOString() ? [] : ["another start time"]),
     ...((run.timeoutSeconds ?? null) === asked.timeoutSeconds ? [] : ["another timeout"]),
     // A run that was let go can have changed its own stored inputs since.
-    ...(state === "letGo" || state === "ended" || isDeepStrictEqual(run.inputParams, asked.inputParams) ? [] : ["other inputs"]),
+    ...(state === "letGo" || state === "ended" || isDeepStrictEqual(run.inputParams, asStored(asked.inputParams)) ? [] : ["other inputs"]),
   ];
   const said = `${KEY_TAKEN}. ${UNCHANGED} ${says}`;
   if (differs.length > 0) return { error: `${said} This call asked for ${differs.join(" and ")}; that was not taken.`, ...repeat };
