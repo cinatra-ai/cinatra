@@ -3,6 +3,7 @@ import {
   clearNangoConnectionRecords,
   deleteNangoConnection,
   getNangoOAuthCallbackUrl,
+  getNangoSystem,
   getPrimarySavedNangoConnection,
 } from "@/lib/nango-system";
 import { clearGoogleOAuthNangoSyncMarker, writeStoredGoogleOAuthSettings } from "./index";
@@ -47,7 +48,22 @@ async function softDeleteConnectionIdentity(
   }
 }
 
+/** The ownership decision of the disconnect road (cinatra#5317), asked before
+ * the first of its writes: a refused disconnect changes nothing. */
+async function requireGoogleOAuthKeyOwner(options?: { scope: "user"; userId: string }): Promise<void> {
+  const gateway = getNangoSystem();
+  const { requireConnectionKeyOwner } = await import("@/lib/connection-identity-seam");
+  await requireConnectionKeyOwner(
+    {
+      connectorKey: "googleOAuth",
+      connectionIds: (gateway?.listSavedNangoConnections("googleOAuth", options) ?? []).map((c) => c.connectionId),
+    },
+    gateway,
+  );
+}
+
 export async function clearGoogleOAuthConnection() {
+  await requireGoogleOAuthKeyOwner();
   writeStoredGoogleOAuthSettings({
     redirectUri: getNangoOAuthCallbackUrl(),
   });
@@ -67,6 +83,7 @@ export async function clearGoogleOAuthConnection() {
 }
 
 export async function clearUserGoogleOAuthConnection(userId: string) {
+  await requireGoogleOAuthKeyOwner({ scope: "user", userId });
   const savedConnection = getPrimarySavedNangoConnection("googleOAuth", {
     scope: "user",
     userId,
