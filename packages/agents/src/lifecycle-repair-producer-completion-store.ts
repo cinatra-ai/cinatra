@@ -71,6 +71,7 @@ import {
   escalateRegenerateRepairOfUndeclaredRun,
   escalateRepairOfEndedRun,
   escalateRepairOfRemovedRequester,
+  REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS,
   repairRunId,
   readDeliveredRepairRequest,
 } from "./lifecycle-repair-dispatch-store";
@@ -247,6 +248,9 @@ interface ClaimedProduction {
   representationRevisionId: string;
 }
 
+/** A run that wrote several artifacts and none of them the reviewed one (cinatra#6861). */
+const SEVERAL_OTHER_ARTIFACTS = "several-other-artifacts" as const;
+
 /** The revisions table, read only for the number of a revision of the reviewed artifact. */
 const representationRef = appSchema.table("representation", { id: text("id").primaryKey() });
 
@@ -261,14 +265,18 @@ const representationRef = appSchema.table("representation", { id: text("id").pri
  * the highest REVISION NUMBER counts, never the one with the latest event: a
  * draft's event can carry the same or a later time than the final write's.
  *
- * A run with no write for the reviewed artifact answers with the LATEST artifact
- * it wrote. NEXT STAGE (cinatra#6861): such a run is not yet left open, also
- * when it wrote several artifacts.
+ * FAILING THAT, THE ONE OTHER ARTIFACT. A producing step that writes through the
+ * create road mints an artifact of its own, so a run that wrote exactly one
+ * artifact, and not the reviewed one, answers with it: with its LATEST write, not
+ * its first, because pinning an intermediate write into the successor gate would
+ * ask a reviewer to decide on a draft the producer had already moved past.
+ * Whether the reviewed artifact accepts its type is the re-file door's question.
  *
- * THE LATEST, not the first. A producing step that wrote more than once has
- * answered with what it ended on; pinning an intermediate write into the
- * successor gate would ask a reviewer to decide on a draft the producer had
- * already moved past.
+ * FAILING THAT, NOTHING. Of several other artifacts none says that it answers the
+ * request, so none is taken (`SEVERAL_OTHER_ARTIFACTS`): the repair is not
+ * repaired, and each of them gets its ordinary review once the repair has ended.
+ * Artifacts are counted, not writes, and also those of a type the reviewed
+ * artifact does not accept.
  *
  * STATED LIMIT: the claim reads what is written when it runs. A stopped or
  * failed run whose execution leg is still active can write the reviewed artifact
@@ -283,12 +291,14 @@ async function claimProduction(
   orgId: string,
   producerRunId: string,
   baseArtifactId: string,
-): Promise<ClaimedProduction | null> {
+): Promise<ClaimedProduction | typeof SEVERAL_OTHER_ARTIFACTS | null> {
   const ofTheReviewed = sql`${artifactProducedOutbox.artifactId} = ${baseArtifactId}`;
   const [row] = await db
     .select({
       artifactId: artifactProducedOutbox.artifactId,
       representationRevisionId: artifactProducedOutbox.representationRevisionId,
+      // Over every write the filter below admits, not only the row returned.
+      severalArtifacts: sql<boolean>`min(${artifactProducedOutbox.artifactId}) OVER () <> max(${artifactProducedOutbox.artifactId}) OVER ()`,
     })
     .from(artifactProducedOutbox)
     .where(
@@ -316,7 +326,9 @@ async function claimProduction(
       desc(artifactProducedOutbox.createdAt),
     )
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  if (row.artifactId !== baseArtifactId && row.severalArtifacts) return SEVERAL_OTHER_ARTIFACTS;
+  return { artifactId: row.artifactId, representationRevisionId: row.representationRevisionId };
 }
 
 /**
@@ -635,6 +647,10 @@ export async function completeDispatchedProducerRepairs(opts?: {
         segmentIntent && regenerateInput
           ? claimSegmentProduction({ orgId: repair.orgId, runId, record: regenerateInput }, segmentClaimDeps)
           : claimProduction(repair.orgId, runId, repair.baseArtifactId);
+      const stillNothingClaimable = async () => {
+        const again = await claimAgain();
+        return !again || again === SEVERAL_OTHER_ARTIFACTS;
+      };
       if (production === SEGMENT_RECEIPT_MISMATCH) {
         if (await escalateRegenerateRepairOfUndeclaredRun(repair.id, REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT)) {
           summary.escalated += 1;
@@ -645,7 +661,15 @@ export async function completeDispatchedProducerRepairs(opts?: {
         );
         continue;
       }
-      if (!production) {
+      // cinatra#6861: several artifacts and none of them the reviewed one is no
+      // answer. The repair takes the road of a run that left nothing to claim.
+      if (!production || production === SEVERAL_OTHER_ARTIFACTS) {
+        if (production) {
+          console.error(
+            `[lifecycle-repair-producer-completion-store] repair ${repair.id} has no answer: ` +
+              `${REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS}.`,
+          );
+        }
         // cinatra#6007: a requester who lost access ends the repair first, so a
         // run that ended with nothing never carries a decision for a removed
         // person (`escalateRepairOfEndedRun` would).
@@ -675,7 +699,9 @@ export async function completeDispatchedProducerRepairs(opts?: {
             executionLeg: run.executionLeg ?? null,
             parkedOnItsOwnWork,
           }) &&
-          (await escalateRepairOfEndedRun(repair.id, async () => !(await claimAgain())))
+          (production
+            ? await escalateRepairOfEndedRun(repair.id, stillNothingClaimable, REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS)
+            : await escalateRepairOfEndedRun(repair.id, stillNothingClaimable))
         ) {
           summary.escalated += 1;
           continue;
@@ -749,7 +775,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // A producing step is a generic agent run: it answers by writing its work
       // the only way a run can, through the create road, which mints an artifact
       // of its own. `claimProduction` above reads exactly that when the run wrote
-      // nothing for the reviewed artifact — and this seam used
+      // one artifact and it is not the reviewed one — and this seam used
       // to pin that artifact straight into the successor gate. So the reviewer
       // decided on one artifact and was handed another: gate `d6301eed` on
       // artifact `90dbf854`, successor `096296ae` on artifact `d8eca6bd`, with
