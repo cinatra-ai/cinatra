@@ -1,12 +1,21 @@
 // cinatra#4107: every pinned agent must be able to start for somebody. Reads the
 // real catalog and the real generated manifest of the pinned extensions, and
 // runs the real start check and the real card readiness. The rule itself is
-// proven on made-up packs; no pack is named.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// proven on made-up packs; no pack is named. The pinned agents run against what
+// the pinned connectors really register: the host boot runs as in production.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const connected = vi.hoisted(() => new Set<string>());
 const access = vi.hoisted(() => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: null } }));
 vi.mock("@/lib/connector-access-resolver", () => ({ resolveConnectorCanonicalAccessSync: () => access }));
+// The boot loader reads every bundled record as live; nothing else of it is replaced.
+vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined, loadInstalledConnectorView: async () => undefined }));
+vi.mock("@cinatra-ai/extensions", async (original) => ({
+  ...(await original<object>()),
+  readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
+}));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: vi.fn(async () => undefined) }));
 const unreadable = vi.hoisted(() => new Set<string>());
 vi.mock("@/lib/connection-use-gate", () => ({
@@ -31,36 +40,27 @@ import { registerConnectorReadinessProbe } from "@/lib/connectors-registry.serve
 import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
+  resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 
 // Loaded so that this file also runs, and fails on its assertions, where the
-// module does not exist yet.
-const setupNeedModule = "@/lib/extension-setup-need";
-const { clearSetupNeedForPackage, declaresSetup, recordSetupNeed } = (await import(/* @vite-ignore */ setupNeedModule).catch(() => ({
-  clearSetupNeedForPackage: () => {},
-  declaresSetup: () => false,
-  recordSetupNeed: () => {},
-}))) as typeof import("@/lib/extension-setup-need");
+// modules do not exist yet.
+const load = async (spec: string) => (await import(/* @vite-ignore */ spec).catch(() => ({}))) as Record<string, unknown>;
+const active = await load("@/lib/activated-extensions");
+const markExtensionActivated = (active.markExtensionActivated ?? (() => {})) as (name: string) => void;
+const clearExtensionActivated = (active.clearExtensionActivated ?? (() => {})) as (name: string) => void;
+const PAIRS = [...((await load("@/lib/unlisted-connector-requirement")).PROVIDER_CAPABILITY_BY_CATEGORY_SURFACE as Map<string, string> | undefined ?? new Map<string, string>())];
 
 const ADMIN = { principalType: "HumanUser", principalId: "u", organizationId: "o", orgRole: "org_admin", platformRole: "platform_admin", authSource: "ui", policyVersion: "1" } as never;
 
-// The surface a category registers and the capability its providers register.
-const CATEGORY_PAIRS = [
-  ["email-system", "email-send"],
-  ["crm-list-reader", "crm-provider"],
-  ["blog-system", "blog-provider"],
-  ["social-media-system", "social-post"],
-] as const;
 // A connector a person connects directly.
 const LISTED = listConnectorDescriptors().find((d) => !d.consumesConnectionFrom && !d.connectionConfigurationOnly)!.packageId;
 
 const manifest = Object.values(STATIC_EXTENSION_MANIFEST);
 const agents = manifest.filter((m) => m.kind === "agent");
-const connectors = manifest.filter((m) => m.kind === "connector");
 const listed = new Set(listConnectorDescriptors().map((d) => d.packageId));
 const connectorEdges = (m: (typeof manifest)[number]) => (m.dependencies ?? []).filter((d) => d.kind === "connector");
-const unlistedRequired = [...new Set(agents.flatMap(connectorEdges).filter((d) => d.requirement === "required").map((d) => d.packageName))].filter((name) => !listed.has(name));
 let ownStatus: () => Promise<{ status: string }>;
 
 async function start(packageName: string): Promise<string | null> {
@@ -79,46 +79,64 @@ async function cardNeeds(packageName: string) {
 }
 
 beforeEach(() => {
-  __resetCapabilityRegistry();
   connected.clear();
   unreadable.clear();
-  ownStatus = async () => ({ status: "not_connected" });
   for (const d of listConnectorDescriptors()) registerConnectorReadinessProbe(d.packageId, async () => {
     if (unreadable.has(d.packageId)) throw new Error("unreadable");
     return { connected: connected.has(d.packageId) };
   });
 });
 
-describe("pinned agents and the connectors they require", () => {
-  beforeEach(() => {
-    for (const m of connectors) recordSetupNeed(m.packageName, declaresSetup(m));
-    // Read from the manifest: a connector outside the catalog that other
-    // connectors require is a category, and those are its providers.
-    let next = 0;
-    for (const category of unlistedRequired) {
-      const providers = connectors.filter((m) => connectorEdges(m).some((d) => d.packageName === category));
-      if (providers.length === 0) continue;
-      const [surface, capability] = CATEGORY_PAIRS[next++]!;
-      registerCapabilityProvider(surface, { packageName: category, impl: {} });
-      for (const p of providers) registerCapabilityProvider(capability, { packageName: p.packageName, impl: { getStatus: () => ownStatus() } });
-    }
-  });
+describe("pinned agents and what the pinned connectors register", () => {
+  const providersOf = (capability: string) => resolveCapabilityProviders(capability).map((p) => p.packageName);
+  beforeAll(async () => {
+    const boot = readFileSync(path.resolve(__dirname, "../../instrumentation.node.ts"), "utf8");
+    for (const [, spec] of boot.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec!);
+    const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+    const failed = (await loadStaticBundleExtensions()).filter((r) => r.status === "failed");
+    expect(failed.map((r) => r.packageName)).toEqual([]);
+  }, 120_000);
 
   it.each(agents.map((m) => m.packageName))("%s starts once everything a person can connect is connected", async (name) => {
     for (const id of listed) connected.add(id);
-    ownStatus = async () => ({ status: "connected" });
     expect(await start(name)).toBeNull();
     expect(await cardNeeds(name)).toEqual([]);
   });
 
-  it.each(agents.map((m) => m.packageName))("%s: with nothing connected the card and the start agree", async (name) => {
-    const refusal = await start(name);
-    const needs = await cardNeeds(name);
-    expect(needs.length > 0).toBe(refusal !== null);
-    for (const n of needs.filter((x) => !listed.has(x.packageName))) {
-      expect(n.displayName).toBe(STATIC_EXTENSION_MANIFEST[n.packageName]!.displayName);
-      expect(n.settingsHref).toBe("/connectors");
+  it("every category is registered together with its providers", () => {
+    expect(PAIRS.length).toBeGreaterThan(0);
+    const present = PAIRS.filter(([surface, capability]) => providersOf(surface).length > 0 || providersOf(capability).length > 0);
+    expect(present.length).toBeGreaterThan(0);
+    for (const [surface, capability] of present) {
+      expect(providersOf(surface), surface).toHaveLength(1);
+      expect(providersOf(capability).length, capability).toBeGreaterThan(0);
     }
+  });
+
+  it("every provider in the catalog meets its category alone, and nothing else does", async () => {
+    const required = (pkg: string) => runConnectorPreflight({ [pkg]: "*" } as never, ADMIN, "use").then(() => "ok", (e: { reason?: string }) => e.reason);
+    const checked: string[] = [];
+    for (const [surface, capability] of PAIRS) {
+      const [category] = providersOf(surface);
+      if (!category) continue;
+      const others = resolveCapabilityProviders(capability).filter((p) => !listed.has(p.packageName));
+      const quiet = others.map((p) => vi.spyOn(p.impl as { getStatus: () => Promise<unknown> }, "getStatus").mockResolvedValue({ status: "not_connected" }));
+      connected.clear();
+      expect(await required(category), category).toBe("no_usable_provider");
+      for (const provider of providersOf(capability).filter((p) => listed.has(p))) {
+        connected.clear();
+        connected.add(provider);
+        expect(await required(category), provider).toBe("ok");
+      }
+      for (const spy of quiet) {
+        connected.clear();
+        spy.mockResolvedValueOnce({ status: "connected" });
+        expect(await required(category), category).toBe("ok");
+      }
+      quiet.forEach((spy) => spy.mockRestore());
+      checked.push(surface);
+    }
+    expect(checked.length).toBeGreaterThan(0);
   });
 });
 
@@ -134,10 +152,10 @@ describe("start, card and link agree on every case", () => {
   const FOREIGN = `@acme/${LISTED_SHORT_NAME}`;
   const LISTED_SETUP = `/connectors/${LISTED.slice(1)}/setup`;
   beforeEach(() => {
-    recordSetupNeed(CATEGORY, false);
-    recordSetupNeed(PLAIN, false);
-    recordSetupNeed(OWN, true);
-    clearSetupNeedForPackage(FOREIGN);
+    __resetCapabilityRegistry();
+    ownStatus = async () => ({ status: "not_connected" });
+    for (const name of [CATEGORY, PLAIN, OWN, LISTED]) markExtensionActivated(name);
+    clearExtensionActivated(FOREIGN);
     registerCapabilityProvider("email-system", { packageName: CATEGORY, impl: {} });
     registerCapabilityProvider("email-send", { packageName: OWN, impl: { getStatus: () => ownStatus() } });
     registerCapabilityProvider("email-send", { packageName: LISTED, impl: {} });
@@ -153,11 +171,13 @@ describe("start, card and link agree on every case", () => {
     { name: "category, a provider usable", pkg: CATEGORY, set: () => connected.add(LISTED), start: "ok", skip: null, link: null },
     { name: "category, only an own-status provider usable", pkg: CATEGORY, set: status("connected"), start: "ok", skip: null, link: null },
     { name: "category, no provider in service", pkg: CATEGORY, set: () => { __resetCapabilityRegistry(); registerCapabilityProvider("email-system", { packageName: CATEGORY, impl: {} }); }, start: "no_usable_provider", skip: "no_usable_provider", link: "/connectors" },
+    { name: "category, a connected provider whose activation failed", pkg: CATEGORY, set: () => { status("connected")(); connected.add(LISTED); clearExtensionActivated(OWN); clearExtensionActivated(LISTED); }, start: "no_usable_provider", skip: "no_usable_provider", link: "/connectors" },
+    { name: "category, an active provider whose contract has no status", pkg: CATEGORY, set: () => { markExtensionActivated(PLAIN); registerCapabilityProvider("email-send", { packageName: PLAIN, impl: {} }); }, start: "ok", skip: null, link: null },
     { name: "category, one unreadable and one usable", pkg: CATEGORY, set: () => { ownThrows(); connected.add(LISTED); }, start: "ok", skip: null, link: null },
     { name: "category, no provider usable", pkg: CATEGORY, start: "no_usable_provider", skip: "no_usable_provider", link: "/connectors" },
     { name: "category, one unreadable and none usable", pkg: CATEGORY, set: ownThrows, start: "error", skip: "status_unreadable", link: "/connectors" },
-    { name: "nothing to set up, active", pkg: PLAIN, start: "ok", skip: null, link: null },
-    { name: "nothing to set up, not active", pkg: PLAIN, set: () => clearSetupNeedForPackage(PLAIN), start: "unknown_connector", skip: "unknown_connector", link: "/connectors" },
+    { name: "no status to report, active", pkg: PLAIN, start: "ok", skip: null, link: null },
+    { name: "no status to report, not active", pkg: PLAIN, set: () => clearExtensionActivated(PLAIN), start: "unknown_connector", skip: "unknown_connector", link: "/connectors" },
     { name: "own status, connected", pkg: OWN, set: status("connected"), start: "ok", skip: null, link: null },
     { name: "own status, not connected", pkg: OWN, start: "no_usable_connection", skip: "no_usable_connection", link: "/connectors" },
     { name: "own status, unreadable", pkg: OWN, set: ownThrows, start: "error", skip: "status_unreadable", link: "/connectors" },

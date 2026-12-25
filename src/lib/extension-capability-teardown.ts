@@ -1,4 +1,4 @@
-import { clearSetupNeedForPackage } from "@/lib/extension-setup-need";
+import { clearExtensionActivated } from "@/lib/activated-extensions";
 import "server-only";
 
 // Single source of truth for the in-memory capability teardown closure the host
@@ -132,7 +132,7 @@ export function teardownExtensionCapabilities(packageName: string): {
   // of the operator control-plane register-channel kinds (same rationale as the
   // signed-activated marker above).
   clearServingRecordForPackage(packageName);
-  clearSetupNeedForPackage(packageName);
+  clearExtensionActivated(packageName);
   invalidateExtensionUiForPackage(packageName);
   // Deregister the package's object types so an archived/uninstalled extension's
   // types stop resolving/listing in the running process without a restart.

@@ -6,20 +6,30 @@ import "server-only";
 // never be answered:
 //
 //   - a CATEGORY connector routes to providers. It is met when one of its
-//     providers is usable;
-//   - a connector that needs NO SETUP is met when it is in service;
-//   - any other one (a provider outside the catalog) is judged on the status it
-//     reports itself.
+//     active providers is usable;
+//   - any other one is met when it is active, unless it reports a status itself
+//     and that status is not "connected".
 //
-// Everything is read from what the extensions registered when they came into
-// service; no connector is named here. The start gate and the readiness on the
-// cards both ask `resolveUnlistedConnectorRequirement`, and differ only in how
-// they judge a provider that IS in the catalog: each uses its own existing check.
+// How each category core resolves today is served:
+//
+//   email   providers register `email-send` in `register(ctx)` under their own
+//           package name. In the catalog: the person's connection. Outside it:
+//           `getStatus`, which the contract requires.
+//   CRM     `crm-provider`, same road and identity. The contract has no status;
+//           a catalog provider is judged by its connection.
+//   social  `social-post`, same road and identity, judged as email.
+//   blog    NOT a category here. The connector registers its own generic
+//           default when it activates, so it needs no provider; site connectors
+//           are extras, and those that come through the SDK slot carry a
+//           made-up identity and no status. It is met when it is active.
+//
+// A provider without `getStatus` has nothing to report: active is usable.
+// No connector is named here. The start gate and the readiness on the cards
+// both ask `resolveUnlistedConnectorRequirement`, and differ only in how they
+// judge a provider that IS in the catalog: each uses its own existing check.
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import {
-  BLOG_PROVIDER_CAPABILITY,
-  BLOG_SYSTEM_CAPABILITY,
   CRM_LIST_READER_CAPABILITY_ID,
   CRM_PROVIDER_CAPABILITY,
   EMAIL_SEND_CAPABILITY,
@@ -27,12 +37,12 @@ import {
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   SOCIAL_POST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
+import { isExtensionActivated } from "@/lib/activated-extensions";
 import {
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import { getConnectorRegistryEntryByPackageId } from "@/lib/connectors-registry.server";
-import { readSetupNeed } from "@/lib/extension-setup-need";
 
 /**
  * Where every refusal of an unlisted connector leads: it has no setup page the
@@ -41,18 +51,16 @@ import { readSetupNeed } from "@/lib/extension-setup-need";
 export const CONNECTORS_PAGE_HREF = "/connectors";
 
 /** The surface a category connector registers -> the capability its providers register. */
-const PROVIDER_CAPABILITY_BY_CATEGORY_SURFACE: ReadonlyMap<string, string> = new Map([
-  [BLOG_SYSTEM_CAPABILITY, BLOG_PROVIDER_CAPABILITY],
+export const PROVIDER_CAPABILITY_BY_CATEGORY_SURFACE: ReadonlyMap<string, string> = new Map([
   [CRM_LIST_READER_CAPABILITY_ID, CRM_PROVIDER_CAPABILITY],
   [EMAIL_SYSTEM_CAPABILITY, EMAIL_SEND_CAPABILITY],
   [SOCIAL_MEDIA_SYSTEM_CAPABILITY, SOCIAL_POST_CAPABILITY],
 ]);
 
 export type UnlistedConnectorKind =
-  | { kind: "not_in_service" }
+  | { kind: "not_active" }
   | { kind: "category"; providerCapability: string }
-  | { kind: "no_setup" }
-  | { kind: "own_status" };
+  | { kind: "single" };
 
 export type UnlistedConnectorRequirement =
   | { met: true }
@@ -67,20 +75,26 @@ export function isUnlistedConnector(packageId: string): boolean {
 
 /** THE SEAM: what an unlisted connector is. A declared category would be read here. */
 export function classifyUnlistedConnector(packageId: string): UnlistedConnectorKind {
-  const needsSetup = readSetupNeed(packageId);
-  if (needsSetup === undefined) return { kind: "not_in_service" };
+  if (!isExtensionActivated(packageId)) return { kind: "not_active" };
   const registered = snapshotCapabilityProviders().filter((p) => p.packageName === packageId);
   for (const { capability } of registered) {
     const providerCapability = PROVIDER_CAPABILITY_BY_CATEGORY_SURFACE.get(capability);
     if (providerCapability) return { kind: "category", providerCapability };
   }
-  return needsSetup === false ? { kind: "no_setup" } : { kind: "own_status" };
+  return { kind: "single" };
 }
 
-async function reportsConnected(impl: unknown, userId: string | null): Promise<boolean> {
+type StatusReader = (opts?: { userId: string }) => unknown;
+function statusReader(impl: unknown): StatusReader | null {
   const getStatus = (impl as { getStatus?: unknown } | null | undefined)?.getStatus;
-  if (typeof getStatus !== "function") return false;
-  const result: unknown = await getStatus.call(impl, userId ? { userId } : undefined);
+  return typeof getStatus === "function" ? (opts) => getStatus.call(impl, opts) : null;
+}
+
+/** `true` also for an implementation that has no status to report. */
+async function isImplementationUsable(impl: unknown, userId: string | null): Promise<boolean> {
+  const readStatus = statusReader(impl);
+  if (!readStatus) return true;
+  const result = await readStatus(userId ? { userId } : undefined);
   return (result as { status?: unknown } | null | undefined)?.status === "connected";
 }
 
@@ -92,15 +106,17 @@ export async function resolveUnlistedConnectorRequirement(input: {
 }): Promise<UnlistedConnectorRequirement> {
   const { packageId, userId } = input;
   const what = classifyUnlistedConnector(packageId);
-  if (what.kind === "not_in_service") return { met: false, reason: "unknown_connector" };
-  if (what.kind === "no_setup") return { met: true };
+  if (what.kind === "not_active") return { met: false, reason: "unknown_connector" };
 
   const candidates =
     what.kind === "category"
-      ? resolveCapabilityProviders(what.providerCapability).filter((p) => p.packageName !== packageId)
+      ? resolveCapabilityProviders(what.providerCapability).filter(
+          (p) => p.packageName !== packageId && isExtensionActivated(p.packageName),
+        )
       : [...new Set(snapshotCapabilityProviders().filter((p) => p.packageName === packageId).map((p) => p.capability))]
           .flatMap((capability) => resolveCapabilityProviders(capability))
-          .filter((p) => p.packageName === packageId);
+          .filter((p) => p.packageName === packageId && statusReader(p.impl) !== null);
+  if (what.kind === "single" && candidates.length === 0) return { met: true };
 
   // One usable provider is enough. A provider whose state could not be read is
   // not "absent": it is reported as unreadable when no other provider answers.
@@ -108,7 +124,7 @@ export async function resolveUnlistedConnectorRequirement(input: {
   for (const provider of candidates) {
     try {
       const usable = isUnlistedConnector(provider.packageName)
-        ? await reportsConnected(provider.impl, userId)
+        ? await isImplementationUsable(provider.impl, userId)
         : await input.isListedConnectorUsable(provider.packageName);
       if (usable) return { met: true };
     } catch (error) {
