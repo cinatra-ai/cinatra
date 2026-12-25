@@ -1160,7 +1160,7 @@ export function AppShell({
                   shell header for package pages without their own <PageHeader>;
                   activeHeader.title is computed at runtime
                   and the surrounding chrome differs from a normal page mount. */}
-              <h1 className="font-display italic font-extrabold text-page-title-lg text-balance text-foreground text-left">{activeHeader.title}</h1>
+              <h1 data-slot="page-title" className="font-sans font-semibold text-page-title-lg text-balance text-foreground text-left">{activeHeader.title}</h1>
             </section>
           ) : null}
           {children}

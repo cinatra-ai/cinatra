@@ -2515,6 +2515,23 @@
   box-shadow: var(--shadow-md);
 }
 
+/* Page title: the retro h1 is the display face, italic 800. The page header
+   and the shell title draw the title of the default theme (sans 600, upright).
+   The tight title tracking is the same in both themes: it comes with the
+   text-page-title-* sizes. cinatra#6724. */
+[data-theme="retro"] [data-slot="page-title"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+/* Page title lift: the retro display face takes an 8px optical lift on a lg
+   title with no label above it, in a top-aligned header. PageHeader marks
+   that title with `data-optical-lift`; the default title has no top margin. */
+[data-theme="retro"] [data-slot="page-title"][data-optical-lift] {
+  margin-top: -0.5rem;
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */

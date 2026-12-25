@@ -145,7 +145,7 @@
       ],
       "error": null,
       "warning": {
-        "light": 3.19,
+        "light": 3.21,
         "dark": 2.89
       }
     },
@@ -180,8 +180,8 @@
       ],
       "error": null,
       "warning": {
-        "light": 3.07,
-        "dark": 4.69
+        "light": 2.87,
+        "dark": 5.3
       }
     },
     "control-boundary": {
@@ -342,8 +342,8 @@
       ],
       "error": null,
       "warning": {
-        "light": 20.94,
-        "dark": 24.17
+        "light": 3.01,
+        "dark": 4.38
       }
     }
   }

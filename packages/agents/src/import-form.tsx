@@ -233,7 +233,7 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
             <DropzoneFileListItem
               key={file.id}
               file={file}
-              className="soft-panel flex flex-col gap-3 rounded-card p-4"
+              data-corner="box" className="soft-panel flex flex-col gap-3 rounded-xl p-4"
             >
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 min-w-0">

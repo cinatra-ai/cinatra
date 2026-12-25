@@ -94,7 +94,7 @@ export function SubAgentNode({
     : `/agents/${agentId}/${encodeURIComponent(instanceId)}/run`;
 
   return (
-    <div className="soft-panel rounded-card flex items-center gap-3 px-4 py-3">
+    <div data-corner="box" className="soft-panel rounded-xl flex items-center gap-3 px-4 py-3">
       {/* Status icon */}
       <Icon className={iconClass} aria-hidden="true" />
 

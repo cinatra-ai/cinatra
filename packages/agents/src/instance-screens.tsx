@@ -4263,7 +4263,7 @@ export async function TriggerScreen({
       */}
       {finishedNotice ? (
         <div
-          className="soft-panel rounded-card mb-4 flex flex-col items-start gap-2 p-4"
+          className="soft-panel rounded-2xl mb-4 flex flex-col items-start gap-2 p-4"
           data-run-finished-notice=""
         >
           <h2 className="text-sm font-semibold text-foreground">
