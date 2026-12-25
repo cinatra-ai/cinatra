@@ -18,8 +18,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/agents", async () => ({
-  // The real rules of an agent_run input, so the list is judged by what the handler asks.
-  readAgentRunInput: (await import("../../../../../../packages/agents/src/agent-run-input")).readAgentRunInput,
+  // The real rules of an agent_run input, so the list is judged by what the handler asks. Without that module
+  // (a source from before it) the file still loads, and each case fails on its own assertion.
+  ...(await import("../../../../../../packages/agents/src/agent-run-input").catch(() => ({}))),
   publishCallAllowed: async () => true,
   readAgentRunById: async () => ({ id: "run-1", runBy: "user-1", orgId: "org-1", templateId: "tpl-1", oboCeiling: [{ tier: "team", id: "team-1" }] }),
 }));
