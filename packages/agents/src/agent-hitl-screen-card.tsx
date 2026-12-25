@@ -1351,7 +1351,6 @@ export function AgentHitlScreenCard({
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
-        xRenderer: gate.xRenderer,
         schema: gate.inputSchema,
         payload: handedOver,
       });

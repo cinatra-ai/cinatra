@@ -52,7 +52,6 @@ import { Input } from "@/components/ui/input";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { fieldRendererRegistry, noteFieldRendererBindingKinds } from "../field-renderer-registry";
-import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { ensureOrCheckRunNameAction } from "../run-name-actions";
 import { RunPageChrome } from "../run-page-chrome";

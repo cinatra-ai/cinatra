@@ -35,7 +35,6 @@ import {
   SCHEMA_FIELD_FALLBACK_RENDERER_ID,
 } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { RunPageChrome } from "../run-page-chrome";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
@@ -79,45 +78,6 @@ const hitlActions = vi.hoisted(() => ({
   rejectReviewTask: vi.fn(async () => undefined),
 }));
 vi.mock("../hitl-actions", () => hitlActions);
-
-/**
- * The run window hands the panel its files through `onSubmit`'s second
- * argument. The run page draws the window without its paperclip, so a test
- * that needs a waiting file adds one send control beside the real window, and
- * only while `windowFiles.attachments` is set.
- *
- * THE MESSAGE IS EMPTY (cinatra#3487). The window is the run page chrome's,
- * and the chrome hands a message to the screen only while the screen has
- * something to manipulate, which needs the run's template. An empty message
- * still hands the files to the screen, and the run window sends nothing for an
- * empty message, so no turn goes to the run's conversation.
- */
-const windowFiles = vi.hoisted(() => ({ attachments: null as null | unknown[] }));
-vi.mock("../hitl-conversation-panel", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../hitl-conversation-panel")>();
-  const { Button: WindowButton } = await import("@/components/ui/button");
-  function WindowWithAFile(props: React.ComponentProps<typeof real.HitlConversationPanel>) {
-    return (
-      <>
-        <real.HitlConversationPanel {...props} />
-        {windowFiles.attachments ? (
-          <WindowButton
-            type="button"
-            onClick={() =>
-              void props.onSubmit(
-                "",
-                windowFiles.attachments as Parameters<typeof props.onSubmit>[1],
-              )
-            }
-          >
-            Send with a file
-          </WindowButton>
-        ) : null}
-      </>
-    );
-  }
-  return { ...real, HitlConversationPanel: WindowWithAFile };
-});
 
 vi.mock("../a2a-actions", () => ({
   getAgentBuilderTask: vi.fn(async () => null),
@@ -700,8 +660,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
       Record<string, unknown>,
     ];
     expect(payload).toMatchObject({ type: "list", listIds: ["two"], listNames: ["View two"] });
-    expect(typeof payload.approvalNote).toBe("string");
-    expect(payload).toMatchObject({ listIds: ["two"], listNames: ["View two"] });
+    expect(payload).not.toHaveProperty("approvalNote");
   });
 
   it("a report belongs to its own gate: the next gate, whose renderer reports nothing, is not held", async () => {
@@ -816,8 +775,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
     ];
     expect(taskId).toBe("review-run-3562");
     expect(payload).toMatchObject({ type: "list", listIds: ["two"], listNames: ["View two"], approved: true });
-    expect(typeof payload.approvalNote).toBe("string");
-    expect(payload).toMatchObject({ listIds: ["two"], listNames: ["View two"] });
+    expect(payload).not.toHaveProperty("approvalNote");
   });
 
   it("a held setup field's Continue is unavailable and carries no credential title", async () => {

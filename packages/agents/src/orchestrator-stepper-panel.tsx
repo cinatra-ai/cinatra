@@ -872,7 +872,6 @@ function HitlApprovalCard({
     interruptContext
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
-          xRenderer: interruptContext.xRenderer,
           schema: interruptContext.schema,
           payload,
         })

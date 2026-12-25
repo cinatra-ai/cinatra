@@ -1631,13 +1631,12 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  */
 export function carryGateAnswer(args: {
   reviewTaskId: string;
-  xRenderer: string;
   schema: unknown;
   payload: unknown;
   attachments?: ReadonlyArray<LlmAttachmentRef>;
   now?: string;
 }): unknown {
-  const { reviewTaskId, xRenderer, schema, payload, attachments = [] } = args;
+  const { reviewTaskId, schema, payload, attachments = [] } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
   if (isText(given.userResponse) || isText(given.approvalNote)) return payload;

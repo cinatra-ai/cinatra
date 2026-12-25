@@ -1364,7 +1364,6 @@ export function AgenticRunPanel({
       const asking = latestHitlContextRef.current;
       const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
-        xRenderer: args.xRenderer,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
         payload: args.payload,
         attachments: pendingAttachmentsRef.current,
@@ -2375,7 +2374,6 @@ export function AgenticRunPanel({
           // wrapped around the text, or they would be wrapped around the marker.
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
-            xRenderer: effectiveHitlContext.xRenderer,
             schema: effectiveHitlContext.inputSchema,
             payload: nextBuffered,
           }) as Record<string, unknown>;

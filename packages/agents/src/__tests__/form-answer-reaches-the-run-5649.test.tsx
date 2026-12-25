@@ -624,7 +624,6 @@ describe("the server never turns a missing answer into an approval", () => {
   it("files join the answer, and never the approval marker in its place", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,
-      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       schema: ONE_FIELD,
       payload: { topic: "Winter travel" },
       attachments: [FILE as never],
