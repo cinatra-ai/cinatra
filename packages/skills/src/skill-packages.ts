@@ -1050,3 +1050,25 @@ export function buildPrivateSkillUnchangedGuard(
     },
   ];
 }
+
+/** The guard for one catalog write. Read the snapshot it is built from AFTER this call. */
+export async function readSkillCatalogUnmovedGuard(): Promise<Array<{ text: string; values: unknown[] }>> {
+  const metadata = await import("@/lib/database-metadata");
+  const { postgresSchema } = await import("@/lib/database");
+  return [metadata.buildSkillCatalogUnmovedGuardQuery(postgresSchema, metadata.readSkillCatalogGenerationTokenInternal())];
+}
+
+/** Runs a guarded catalog write again, from a fresh snapshot, while other writers got there first. */
+export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, attempts = 5): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (err) {
+      const { SKILL_CATALOG_MOVED } = await import("@/lib/database-metadata");
+      if (!(err instanceof Error && err.message.includes(SKILL_CATALOG_MOVED))) throw err;
+      if (attempt >= attempts) {
+        throw new Error("The skill was not saved: other skills kept changing while it was being written. Save it again.", { cause: err });
+      }
+    }
+  }
+}

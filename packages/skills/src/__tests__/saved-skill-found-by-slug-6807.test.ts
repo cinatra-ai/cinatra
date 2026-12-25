@@ -27,6 +27,8 @@ const db = vi.hoisted(() => ({
   agentsOnDisk: "/nonexistent",
   coOwners: [] as Array<Record<string, unknown>>,
   runAgent: "",
+  generation: 0,
+  duringRecheck: undefined as undefined | (() => Promise<unknown>),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -54,8 +56,13 @@ vi.mock("@/lib/database", () => ({
   writeConnectorConfigToDatabase: vi.fn(),
   readSkillCatalogFromDatabase: () => db.catalog,
   // Stands in for the database running the guard's statements before the write.
-  replaceSkillCatalogInDatabase: (next: typeof db.catalog & { rowGuard?: Array<{ values?: unknown[] }> }) => {
-    const [id, owner, agentId, name, content] = (next.rowGuard?.at(-1)?.values ?? []) as string[];
+  replaceSkillCatalogInDatabase: (next: typeof db.catalog & { rowGuard?: Array<{ text: string; values?: unknown[] }> }) => {
+    const unmoved = next.rowGuard?.find((q) => q.text.includes("cinatra.skill_catalog_moved"));
+    if (unmoved && unmoved.values?.[1] !== String(db.generation)) {
+      throw new Error('unrecognized configuration parameter "cinatra.skill_catalog_moved"');
+    }
+    const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
+    const [id, owner, agentId, name, content] = (own?.values ?? []) as string[];
     if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
       const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
@@ -67,6 +74,7 @@ vi.mock("@/lib/database", () => ({
       if (!mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
+    db.generation += 1;
   },
   upsertCustomSkillAssignment: vi.fn(),
   readCustomSkillAssignmentsForAgent: () => [],
@@ -74,6 +82,10 @@ vi.mock("@/lib/database", () => ({
   readSkillLifecycleStates: (ids: string[]) => ({ ok: true, states: new Map(ids.map((i) => [i, "active"])) }),
   getPostgresConnectionString: () => "",
   postgresSchema: "cinatra",
+}));
+vi.mock("@/lib/database-metadata", async (orig) => ({
+  ...(await orig<object>()),
+  readSkillCatalogGenerationTokenInternal: () => String(db.generation),
 }));
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Array<{ text: string; values?: unknown[] }> }) =>
@@ -98,6 +110,7 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("../../../agents/src/store", () => ({
   readInstalledAgentTemplates: async () => {
+    await db.duringRecheck?.();
     if (!db.installedReadable) throw new Error("no connection");
     return db.installed.map((packageName) => ({ packageName, name: "Note", description: "" }));
   },
@@ -135,6 +148,7 @@ beforeEach(async () => {
   db.agentsOnDisk = "/nonexistent";
   db.coOwners = [];
   db.runAgent = "";
+  db.duringRecheck = undefined;
   db.catalog = {
     skillPackages: [{ id: "custom:base", packageId: "custom:base", name: FULL, slug: "base", description: "", isCustom: true }],
     skills: [{
@@ -276,6 +290,47 @@ describe("the skill the person made on the skills page", () => {
     await autosave();
     expect(row(made.id)).toEqual(before);
     expect(personal().filter((s) => s.id !== made.id)).toEqual([expect.objectContaining({ agentId: FULL })]);
+  });
+  const saveForAnother = (name: string, skillId?: string) =>
+    upsertCustomSkill({
+      skillId, agentId: "theirs", ownerUserId: "user-2", name, content: `---\nidentifier: t\n---\n${name}.`,
+      ownerType: "user", ownerId: "user-2", createdBy: "user-2",
+    });
+  it("keeps what another person saves while the agents are read again", async () => {
+    const made = await saveOnThePage(SLUG);
+    const theirs = await saveForAnother("Theirs");
+    let added = "";
+    vi.mocked(runResolvedDeterministicLlmTask).mockImplementationOnce(async () => {
+      db.duringRecheck = async () => {
+        db.duringRecheck = undefined;
+        await saveForAnother("Edited", theirs.id);
+        added = (await saveForAnother("Added")).id;
+      };
+      return { text: JSON.stringify({ name: "n", description: "d", content: "---\nidentifier: n\n---\nFrom the review." }) } as never;
+    });
+    await autosave();
+    expect(row(theirs.id).content).toContain("Edited.");
+    expect(row(added).content).toContain("Added.");
+    expect(row(made.id).content).toContain("From the review.");
+    expect(personal().filter((s) => s.ownerUserId === USER)).toHaveLength(1);
+  });
+  it("is refused, and nothing is written over, when the catalog moves at every try", async () => {
+    const made = await saveOnThePage(SLUG);
+    const before = structuredClone(row(made.id));
+    let tries = 0;
+    await expect(
+      upsertCustomSkill({
+        skillId: made.id, agentId: SLUG, ownerUserId: USER, name: "Mine", content: "---\nidentifier: mine\n---\nNew.",
+        guardWrite: async () => {
+          tries += 1;
+          await saveForAnother(`Try ${tries}`);
+          return [];
+        },
+      }),
+    ).rejects.toThrow("The skill was not saved");
+    expect(tries).toBe(5);
+    expect(row(made.id)).toEqual(before);
+    expect(db.catalog.skills.filter((s) => s.ownerUserId === "user-2")).toHaveLength(5);
   });
   it("is found for a package whose name carries a dot", async () => {
     db.runAgent = "@example-org/note.agent";
