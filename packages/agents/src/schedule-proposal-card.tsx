@@ -1215,10 +1215,10 @@ function SettledPhase({
   // the dead-floor reading made presence ambiguous.
   //
   // WHAT THIS DELIBERATELY DOES NOT CATCH. A one-off whose moment has passed
-  // while the release job has not drained yet has NOT fired — its gate is still
-  // shut and the server still authorizes what it authorized. The server does
-  // refuse a SAVE there (`canSaveInstalled` wants a future instant), so that
-  // card keeps its floor with Save changes dead. Widening "fired" to cover it
+  // and which was not let go has NOT fired: its gate is still shut, whether the
+  // release job has not come yet or refused because a required connection is not
+  // set up. That card keeps its rows and its floor, and the person gives the run
+  // a new time with Save changes (cinatra#6834). Widening "fired" to cover it
   // would take away an operation the server is still granting.
   //
   // AND WHY `arming` IS NOT CONSULTED. The installer exposes the schedule to

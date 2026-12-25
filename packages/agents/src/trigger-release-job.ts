@@ -4,6 +4,7 @@ import {
 } from "@/lib/background-jobs";
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { readRunTriggerPmState } from "@/lib/pm-integration-providers";
+import type { AgentRunNotReadyError } from "@/lib/agent-run-readiness";
 import {
   readRunTriggerByRunId,
   createOrUpdateRunTrigger,
@@ -196,6 +197,9 @@ export async function runAgentRunTriggerReleaseJob(
           .map((c) => c.displayName)
           .join(", ")} (leaving armed; audited)`,
       );
+      // A one-off has no later tick, so its owner is told here. The run stays
+      // armed, and the owner gives it a new time once the connection is set up.
+      if (trigger.triggerType !== "recurring") await tellOwnerOfConfigBlock(runForFire, fireBlock);
       return;
     }
   }
@@ -629,9 +633,7 @@ async function agentRunConfigBlockForTrigger(run: {
   templateId: string;
   runBy: string | null;
   orgId?: string | null;
-}): Promise<{
-  unconfiguredConnectors: { displayName: string; packageName: string }[];
-} | null> {
+}): Promise<AgentRunNotReadyError | null> {
   try {
     const template = await readAgentTemplateById(run.templateId);
     if (!template?.packageName) return null;
@@ -672,13 +674,31 @@ async function agentRunConfigBlockForTrigger(run: {
         auditErr instanceof Error ? auditErr.message : auditErr,
       );
     }
-    return { unconfiguredConnectors: block.unconfiguredConnectors };
+    return block;
   } catch (err) {
     console.warn(
       `[trigger-release] config-needs fire gate errored for run ${run.id} — firing anyway (fail-open):`,
       err instanceof Error ? err.message : err,
     );
     return null;
+  }
+}
+
+/** The bell entry for the run's owner. A failure is logged and changes nothing of the fire decision. */
+async function tellOwnerOfConfigBlock(
+  run: { id: string; runBy: string | null },
+  block: AgentRunNotReadyError,
+): Promise<void> {
+  if (!run.runBy) return;
+  try {
+    const { renewAgentConfigurationNeedsNotification } = await import("@/lib/agent-configuration-needs-notifications");
+    await renewAgentConfigurationNeedsNotification(run.runBy, {
+      agentPackageName: block.agent,
+      agentDisplayName: block.agentDisplayName,
+      connectors: block.unconfiguredConnectors,
+    });
+  } catch (err) {
+    console.warn("[trigger-release] the owner of run", run.id, "could not be told that a connection is not set up:", err);
   }
 }
 

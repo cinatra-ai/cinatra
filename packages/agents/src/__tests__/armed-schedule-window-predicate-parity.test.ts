@@ -75,7 +75,6 @@ describe("the window and Save changes read ONE predicate", () => {
     it(`agrees on ${c.name}`, () => {
       const canSave = canSaveInstalled({
         triggerType: c.trigger.triggerType as "immediate" | "scheduled" | "recurring",
-        scheduledAt: c.trigger.scheduledAt ?? null,
         released: !!c.trigger.releasedAt,
         arming: c.arming,
         stopped: c.trigger.stoppedAt != null,
@@ -99,7 +98,8 @@ describe("a refusal the window can say out loud", () => {
         trigger: row({ triggerType: "scheduled", cronExpression: null, scheduledAt: PAST }),
         arming: false,
       }),
-    ).toBe(SAVE_SCHEDULE_REFUSALS.firedOneOff);
+      "its time is over and it was not let go, so it has not run (cinatra#6834)",
+    ).toBeNull();
     expect(
       saveScheduleRefusalFor({
         trigger: row({ triggerType: "scheduled", cronExpression: null, scheduledAt: FUTURE, releasedAt: PAST }),
@@ -162,7 +162,6 @@ describe("the card's sentences and the server's are one table", () => {
       expect(
         canSaveInstalled({
           triggerType: trigger.triggerType as "immediate" | "scheduled" | "recurring",
-          scheduledAt: trigger.scheduledAt ?? null,
           released: !!trigger.releasedAt,
           arming: false,
           stopped: trigger.stoppedAt != null,

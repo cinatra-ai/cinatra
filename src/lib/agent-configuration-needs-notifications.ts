@@ -193,6 +193,20 @@ export function reconcileConfigurationNeedsNotifications(input: {
 }
 
 /**
+ * Tell one person NOW that an agent waits for its connections: a waiting run of
+ * theirs came to its time and was not started. It is the same one entry per
+ * agent as below, taken away first, so that it is unread again and names the
+ * connections that are missing now. A failure is the caller's to handle.
+ */
+export async function renewAgentConfigurationNeedsNotification(userId: string, agent: GatedAgent): Promise<void> {
+  await import("@/lib/notifications-host");
+  const { createNotificationForRecipient, deleteNotificationsByDedupeKeyForUserAsync } = await import("@cinatra-ai/notifications/server");
+  const input = buildConfigurationNeedsNotificationInput(agent);
+  await deleteNotificationsByDedupeKeyForUserAsync({ userId, dedupeKey: configurationNeedsDedupeKey(agent.agentPackageName) });
+  await createNotificationForRecipient({ kind: "user", userId }, input);
+}
+
+/**
  * Reconcile the current viewer's agent configuration-needs bell entries against
  * the gated-agent set derived for them. Idempotent + best-effort — safe to call
  * on every Extensions-page render (a re-run with an unchanged gated set is a

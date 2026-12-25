@@ -28,6 +28,8 @@ const h = vi.hoisted(() => ({
   /** Neither a row nor a job can be taken away. */
   undoFails: false,
   duringPreflight: null as null | (() => Promise<unknown>),
+  /** The connectors the later agent needs and its owner has not set up. */
+  missing: [] as string[],
 }));
 
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
@@ -50,6 +52,18 @@ vi.mock("../wayflow-preflight", async (importOriginal) => ({
     if (meanwhile && (await meanwhile()) === "refuse") return { code: "WAYFLOW_AGENT_NOT_REGISTERED", error: "The runtime has not loaded this agent." };
     return { code: "OK" };
   }),
+}));
+// The agent's install row and the state of its connectors; the check that reads them is the real one.
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>()),
+  readInstalledExtensionsByPackageName: vi.fn(async (packageName: string) => (h.missing.length > 0 ? [{ kind: "agent", packageName, dependencies: [] }] : [])),
+}));
+vi.mock("@/lib/configuration-needs.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/configuration-needs.server")>()),
+  resolveAgentConfigurationNeeds: vi.fn(async () => ({
+    hasConnectors: true, allConfigured: false,
+    needs: h.missing.map((name) => ({ displayName: name, packageName: `@example-org/${name}`, settingsHref: `/example/${name}` })),
+  })),
 }));
 /** Do one write, or fail it as `h.fail` says. */
 async function write<T>(name: NonNullable<typeof h.fail>["write"], act: () => Promise<T>): Promise<T> {
@@ -167,6 +181,7 @@ afterAll(async () => {
   await sql(`DELETE FROM "${SCHEMA}"."agent_templates" WHERE org_id = $1`, [ORG]);
   await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
   await sql(`DELETE FROM "${SCHEMA}"."projects" WHERE organization_id = $1`, [ORG]);
+  await sql(`DELETE FROM "${SCHEMA}"."notifications" WHERE user_id = $1`, [PERSON]);
   await sql(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
   await sql(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
 });
@@ -186,6 +201,7 @@ beforeEach(async () => {
   h.after = {};
   h.undoFails = false;
   h.duringPreflight = null;
+  h.missing = [];
   if (hasDb) await grantProject();
 });
 
@@ -423,6 +439,43 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
       await reach(later + 1_000);
       expect(h.executed, key).toEqual([runId]);
     }
+  }, 120_000);
+
+  it("a run whose connector is not set up at its time does not start, its owner is told each time, and it starts once the owner gives it a new time", async () => {
+    const { call, packageName } = await scene("connector");
+    const { updateRunTriggerScheduleForActor } = await import("../trigger-service");
+    const { resolveProposalForRun } = await import("../trigger-schedule-proposal-service");
+    const told = () => sql(`SELECT title, read_at, metadata->'configurationNeeds'->'connectors'->0->>'displayName' AS connector FROM "${SCHEMA}"."notifications" WHERE user_id = $1`, [PERSON]);
+    const card = (runId: string) => resolveProposalForRun(runId, { userId: PERSON, orgId: ORG } as never);
+    await withClock(async (forward) => {
+      const { runId } = await call(Date.now() + HOUR);
+      const save = (userId: string) =>
+        updateRunTriggerScheduleForActor({ userId, source: "ui" }, { runId: runId!, schedule: { kind: "scheduled", runAt: iso(Date.now() + HOUR).slice(0, -1), timezone: "UTC" } });
+      const timeComes = async () => { forward(HOUR + 1_000); await reach(Date.now()); };
+
+      for (const connector of ["first-connector", "second-connector"]) {
+        h.missing = [connector];
+        await timeComes();
+        expect(h.executed, connector).toEqual([]);
+        expect(await runOf(runId!), connector).toMatchObject({ status: "armed" });
+        expect(await told(), connector).toEqual([{ title: `Set up connections for "${packageName}":`, read_at: null, connector }]);
+        await sql(`UPDATE "${SCHEMA}"."notifications" SET read_at = now() WHERE user_id = $1`, [PERSON]);
+
+        // The card still changes the schedule, for the owner only.
+        expect(await card(runId!), connector).toMatchObject({ phase: "settled", canSave: true, released: false, firedOnce: false });
+        expect(await save("somebody-else"), connector).toEqual({ ok: false, error: "forbidden" });
+        expect(await save(PERSON), connector).toEqual({ ok: true, runId });
+      }
+
+      h.missing = [];
+      await reach(Date.now());
+      expect(h.executed).toEqual([]);
+      await timeComes();
+      expect(h.executed).toEqual([runId]);
+      expect(await told()).toHaveLength(1);
+      expect(await card(runId!)).toMatchObject({ canSave: false, released: true, firedOnce: true });
+      expect(await save(PERSON)).toMatchObject({ ok: false });
+    });
   }, 120_000);
 
   it("each write of the schedule fails, before and after it lands, and the undo works or fails: the answer is always a failure", async () => {

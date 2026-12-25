@@ -1068,10 +1068,9 @@ describe("a fired one-off resolves to the state the card reads it by", () => {
     expect(resolved.canSave).toBe(false);
   });
 
-  it("its moment has passed but the release job has not run: NOT released, and unsaveable", async () => {
-    // Real time is moved past the installed instant; nothing else changes. This
-    // is the state the card deliberately does NOT call fired — the gate is
-    // still shut, so Cancel is still the server's to grant.
+  it("its time is over but it was not let go: NOT released, and saveable (cinatra#6834)", async () => {
+    // Real time is moved past the installed instant; nothing else changes. The
+    // gate is still shut, so the schedule has not fired and takes a new time.
     const token = await settle();
     vi.useFakeTimers();
     try {
@@ -1082,7 +1081,7 @@ describe("a fired one-off resolves to the state the card reads it by", () => {
       if (resolved.phase !== "settled") return;
       expect(resolved.released).toBe(false);
       expect(resolved.arming).toBe(false);
-      expect(resolved.canSave).toBe(false);
+      expect(resolved.canSave).toBe(true);
     } finally {
       vi.useRealTimers();
     }

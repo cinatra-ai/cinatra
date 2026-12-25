@@ -21,15 +21,12 @@ import { describe, expect, it } from "vitest";
 
 import { canSaveInstalled } from "../trigger-schedule-proposal-service";
 
-const FUTURE = new Date(Date.now() + 60 * 60 * 1000);
-const PAST = new Date(Date.now() - 60 * 60 * 1000);
 
 describe("a RECURRING schedule stays changeable after it has fired", () => {
   it("is changeable before its first tick", () => {
     expect(
       canSaveInstalled({
         triggerType: "recurring",
-        scheduledAt: null,
         released: false,
         arming: false,
         stopped: false,
@@ -44,7 +41,6 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
     expect(
       canSaveInstalled({
         triggerType: "recurring",
-        scheduledAt: null,
         released: true,
         arming: false,
         stopped: false,
@@ -56,7 +52,6 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
     expect(
       canSaveInstalled({
         triggerType: "recurring",
-        scheduledAt: null,
         released: false,
         arming: false,
         stopped: true,
@@ -68,7 +63,6 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
     expect(
       canSaveInstalled({
         triggerType: "recurring",
-        scheduledAt: null,
         released: false,
         arming: true,
         stopped: false,
@@ -78,23 +72,10 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
 });
 
 describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
-  it("Schedule for later, still ahead of its moment: changeable", () => {
-    expect(
-      canSaveInstalled({
-        triggerType: "scheduled",
-        scheduledAt: FUTURE,
-        released: false,
-        arming: false,
-        stopped: false,
-      }),
-    ).toBe(true);
-  });
-
   it("Schedule for later, once it has FIRED: frozen", () => {
     expect(
       canSaveInstalled({
         triggerType: "scheduled",
-        scheduledAt: PAST,
         released: true,
         arming: false,
         stopped: false,
@@ -102,23 +83,21 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
     ).toBe(false);
   });
 
-  it("Schedule for later, past its moment but not yet released: still frozen by the instant", () => {
+  it("Schedule for later, not let go yet: changeable, whether its time is ahead or over (cinatra#6834)", () => {
     expect(
       canSaveInstalled({
         triggerType: "scheduled",
-        scheduledAt: PAST,
         released: false,
         arming: false,
         stopped: false,
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("Run right after setup, once it has FIRED: frozen", () => {
     expect(
       canSaveInstalled({
         triggerType: "immediate",
-        scheduledAt: null,
         released: true,
         arming: false,
         stopped: false,
@@ -130,7 +109,6 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
     expect(
       canSaveInstalled({
         triggerType: "immediate",
-        scheduledAt: null,
         released: false,
         arming: false,
         stopped: false,

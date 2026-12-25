@@ -45,6 +45,7 @@ import {
   buildCron,
   describeRecurrence,
   mayChangeRunSchedule,
+  oneOffHasFired,
   parseCronToRecurring,
   DEFAULT_RECURRING_CONFIG,
   SAVE_SCHEDULE_REFUSALS,
@@ -970,7 +971,6 @@ export async function resolveProposalForReader(
         triggerType:
           (trigger?.triggerType as "immediate" | "scheduled" | "recurring") ??
           (intent?.triggerType ?? "immediate"),
-        scheduledAt: trigger?.scheduledAt ?? intent?.scheduledAt ?? null,
         released: !!trigger?.releasedAt,
         arming: !!intent && intent.status !== "done" && intent.status !== "failed",
         stopped: trigger?.stoppedAt != null,
@@ -1252,7 +1252,6 @@ export async function resolveProposalForRun(
   // two lines below need the same answer and they must not drift apart.
   const scheduleIsSavable = canSaveInstalled({
     triggerType,
-    scheduledAt: trigger?.scheduledAt ?? intent?.scheduledAt ?? null,
     released: !!trigger?.releasedAt,
     arming: !!intent && intent.status !== "done" && intent.status !== "failed",
     stopped: trigger?.stoppedAt != null,
@@ -1399,7 +1398,7 @@ export function scheduleFiredOnce(input: {
   run?: { status?: string | null; startedAt?: Date | string | null } | null | undefined;
 }): boolean {
   if (input.triggerType === "recurring") return input.lastFiredAt != null;
-  return input.releasedAt != null;
+  return oneOffHasFired({ triggerType: input.triggerType, released: input.releasedAt != null });
 }
 
 /**
@@ -1503,7 +1502,6 @@ function naiveWallClockIn(at: Date, timezone: string): string {
  */
 export function canSaveInstalled(input: {
   triggerType: "immediate" | "scheduled" | "recurring";
-  scheduledAt: Date | null;
   released: boolean;
   arming: boolean;
   /** The schedule was stopped by **Cancel schedule** (cinatra#2972). */
@@ -1523,12 +1521,9 @@ export function canSaveInstalled(input: {
   // A ONE-OFF THAT HAS FIRED IS NOT A SCHEDULE. Re-arming it would create a
   // second run from a control whose whole promise is "change this one". Plan (A)
   // §7.2: "once a run set to **Run right after setup** or **Schedule for later**
-  // has fired, its schedule cannot be changed any more".
-  if (input.released) return false;
-  if (input.triggerType === "scheduled") {
-    return !!input.scheduledAt && input.scheduledAt.getTime() > Date.now();
-  }
-  return true;
+  // has fired, its schedule cannot be changed any more". One whose time is over
+  // and which was not let go has not fired, and is given a new time here.
+  return !oneOffHasFired(input);
 }
 
 /**

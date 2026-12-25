@@ -51,6 +51,7 @@ import {
   buildCron,
   SAVE_SCHEDULE_REFUSALS,
   mayChangeRunSchedule,
+  oneOffHasFired,
   type RecurringConfig,
 } from "./trigger-recurrence";
 // cinatra#2981 — the ONE serialization this service, **Cancel schedule** and the
@@ -822,8 +823,7 @@ export async function setRunTriggerForActor(
     args.enabled !== false;
   if (
     beforeChange &&
-    beforeChange.triggerType !== "recurring" &&
-    beforeChange.releasedAt &&
+    oneOffHasFired({ triggerType: beforeChange.triggerType, released: !!beforeChange.releasedAt }) &&
     !replaysTheSameImmediateArm
   ) {
     // ONE SENTENCE FOR BOTH KINDS. The reader is told the same thing whichever
@@ -1890,15 +1890,10 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
   // §7.2 as amended 2026-08-25 requires to stay TRUE for a fired recurring
   // schedule ("keeps its scheduler editable … a change applies to its future
   // runs"). The card and the server read one rule (cinatra#2972).
-  if (trigger.triggerType !== "recurring" && trigger.releasedAt) {
+  // A one-off whose time is over and which was NOT let go has not fired: the
+  // person gives it a new time (cinatra#6834).
+  if (oneOffHasFired({ triggerType: trigger.triggerType, released: !!trigger.releasedAt })) {
     return SAVE_SCHEDULE_REFUSALS.released;
-  }
-  // A one-off whose moment has passed has fired (or is firing).
-  if (
-    trigger.triggerType === "scheduled" &&
-    (!trigger.scheduledAt || trigger.scheduledAt.getTime() <= Date.now())
-  ) {
-    return SAVE_SCHEDULE_REFUSALS.firedOneOff;
   }
   return null;
 }

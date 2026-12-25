@@ -108,6 +108,7 @@ import { SetupCompletionWatcher } from "./setup-completion-watcher";
 // run's own access, resolved on the server so no window is drawn for a person
 // whose message it would refuse.
 import { canRespondInRunWindow } from "@/lib/lifecycle/run-window-turn";
+import { oneOffHasFired } from "./trigger-recurrence";
 import { TriggerStepWatcher } from "./trigger-step-watcher";
 import { type SerializedAgentRunMessage } from "./agentic-run-panel";
 import { AgentPageLayout, AgentPanelBody } from "./agent-page-layout";
@@ -337,11 +338,7 @@ export function shouldShowFinishedRunNotice(
 export function shouldFreezeFiredOneOffSchedule(
   trigger: { triggerType: string; releasedAt: Date | null } | null,
 ): boolean {
-  return (
-    trigger !== null &&
-    trigger.triggerType !== "recurring" &&
-    trigger.releasedAt !== null
-  );
+  return trigger !== null && oneOffHasFired({ triggerType: trigger.triggerType, released: trigger.releasedAt !== null });
 }
 
 /**

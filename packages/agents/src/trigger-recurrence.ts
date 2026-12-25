@@ -709,6 +709,20 @@ export const SAVE_SCHEDULE_REFUSALS = {
 } as const;
 
 /**
+ * HAS THIS ONE-OFF FIRED? The one reading for the run page, the card, the save
+ * and the tool (cinatra#6834): the stamp the release job writes when it opens
+ * the gate, never the clock. A one-off whose time is over but which was not let
+ * go, for example because a required connection is not set up, has not fired and
+ * can be given a new time. Everything that is not recurring is a one-off.
+ */
+export function oneOffHasFired(trigger: {
+  readonly triggerType: string;
+  readonly released: boolean;
+}): boolean {
+  return trigger.triggerType !== "recurring" && trigger.released;
+}
+
+/**
  * MAY THIS PERSON CHANGE THIS RUN'S SCHEDULE? (cinatra#2934, the fourth graded
  * capture.)
  *
