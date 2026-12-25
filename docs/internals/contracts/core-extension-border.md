@@ -276,10 +276,11 @@ Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manif
 leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
 exact path, and every `.json` file that is a direct child of `migrations/manifest.d/`. The first is the
 hand-written input of `scripts/config/generate-build-config.mjs`, which writes `tsconfig.json`'s
-`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift;
-nothing generates it from the locks or the extension manifests, and
-`scripts/extensions/generate-extension-manifest.mjs` requires a hand-written alias in it for an agent's
-renderer component. The second are the migration ledger fragments, read by
+`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift.
+Since cinatra#5367 it names no extension package: `scripts/extensions/generate-extension-manifest.mjs`
+writes the path alias of every extension specifier its generated maps import (the connector entries
+and pages, an agent's renderer component) into `src/lib/generated/artifact-renderer-aliases.json`, and
+the build config generator merges them into `tsconfig.json`. The second are the migration ledger fragments, read by
 `migrations/manifest-reader.mjs` for the schema-migration gate and the upgrade proof; they are
 hand-written, one per migration. Not read, as comments for people that no reader acts on: the
 manifest's top-level `//` lines and the `comment` member of an item of a `next*Packages` list (the
@@ -1542,6 +1543,8 @@ What it reads:
   today), at any path, is a vendor mark, and so is every import of `react-icons/si`. In the two Font
   Awesome entries, `react-icons/fa` and `react-icons/fa6`, only a brand icon is one: `FaLinkedin` is a
   finding, `FaArrowRight` is not.
+- Line Awesome, `react-icons/lia`, which draws Font Awesome again under the same names: an icon with
+  the name of one of Font Awesome's brands is one (`LiaLinkedin`), every other icon of it passes.
 
 How a Font Awesome brand is told from a generic icon: react-icons marks no icon as a brand, but writes
 each entry folder by folder, Font Awesome's `brands` first. The check reads that first block from the
@@ -1576,17 +1579,36 @@ entry only or moves in both.
 
 Next stage:
 
-- The other react-icons entries that hold brand icons among generic ones (for example `FcGoogle` in
-  `react-icons/fc`, `BsGithub` in `react-icons/bs`). Core imports none of them today.
+- Vendor marks in the other react-icons entries, for example `FcGoogle` in `react-icons/fc`,
+  `BsGithub` in `react-icons/bs`, the marks of Remix, Ant Design and css.gg, and in Line Awesome every
+  mark under another name than one of Font Awesome's brands. Core imports none of them today.
 - Vendor marks drawn by hand as inline SVG (five in `connector-brand-icons.tsx`, one in
   `chat-messages-view.tsx`): an import rule cannot read them.
-- A mark chosen by a provider's short name. The chat view tests an assistant handle with
-  `h.includes("anthropic")`, `h.includes("openai")` and `h.includes("gemini")`.
-  `vendor-short-name-includes-in-core` holds the first two. It takes its names from the pinned
-  packages whose code names a host with that short name, and `gemini` is not one of them, so the third
-  is not read; to read it, the check would have to guess which words are vendor names. The mark behind
-  it, `SiGooglegemini`, is held by this rule.
 - Files outside `src/` and `packages/`.
+
+### `vendor-provider-name-in-core` (cinatra#4517)
+
+The vendor short-name readings take their names from the pinned packages whose code names an outside
+host with that name. A provider connector need not name one (the Gemini connector names none), so this
+rule runs the same readings with the provider names the manifests declare.
+
+What it reads:
+
+- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact. A manifest
+  that cannot be read fails the gate closed. What a `vendor-short-name-*` rule already reports stays
+  with that rule.
+- A tag position is read too: those rules leave out a value whose name is `type` or `kind`, or ends in
+  `Type` or `Kind`; for a declared provider name `providerKind === "<provider>"` is a finding here.
+- The positions and files: every one the `vendor-short-name-*` rules read (comparisons, `.includes`,
+  `.has`, `.indexOf` and `.some` lookups, object keys, type positions, file, folder, route, table, job
+  and export names, and the imports of a module so named).
+
+A finding's key ends with the reading that found it, in brackets. The rule landed with six places, among
+them the chat view's third handle test (`h.includes("gemini")`), each recorded with its removing issue.
+
+Stated limits: a model or product name that no manifest declares as a provider is not read (the same
+chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
+lock file pins.
 
 ### Retired word rules (cinatra#5060)
 

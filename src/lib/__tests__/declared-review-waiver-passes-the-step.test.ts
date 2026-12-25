@@ -338,7 +338,7 @@ describe("a review waived on the lifecycle screen passes a declared review step 
     expect(message.metadata).toEqual({ cinatra_run_token: "leg-token" });
     // The credential is the claimed mint, under the attempt this leg runs in.
     expect(mintResumeRunTokenMetadata).toHaveBeenCalledWith("run-made-up", { executionAttemptId: "attempt-1" });
-    expect(JSON.parse(message.parts[0]!.text)).toEqual({
+    expect(message.parts[0]!.text).toBe(JSON.stringify({
       approved: true,
       review: {
         envelopeVersion: 1,
@@ -346,8 +346,10 @@ describe("a review waived on the lifecycle screen passes a declared review step 
         reviewTaskId: "wayflow-task-review",
         comment: null,
         targets: NOTES,
+        // cinatra#6846: the decision on each of the step's artifacts.
+        artifacts: NOTES.map((note) => ({ ...note, decision: "waived", comment: null })),
       },
-    });
+    }));
 
     // And the run reached the flow's end, bound to this step and attempt.
     expect(bindResumeLegToTaskSpy).toHaveBeenCalledWith(

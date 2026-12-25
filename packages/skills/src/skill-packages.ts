@@ -328,6 +328,40 @@ export function isExtensionRegisteredSkillPackage(pkg: { origin?: unknown }): bo
   return pkg.origin === EXTENSION_SKILL_SOURCE_ORIGIN;
 }
 
+/** Code-unit order by id: the same in every locale, no ties (ids are unique). */
+function compareIds(left: { id: string }, right: { id: string }): number {
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/**
+ * The snapshot in a FIXED order. The persisted rows are read without an ORDER
+ * BY, so any row update can move a row between two reads, and a page cursor over
+ * them would repeat one entry and skip another. The order keeps the two groups
+ * the rebuild engine returns: what the folder scan produces first, then the rows
+ * that only the database has. Within a group the id decides.
+ *
+ * A saved skill is recognised by its recorded `source`, which the scan never
+ * writes (or by the `custom:` package an older save gave it). `isCustom` does
+ * not tell: the scan sets it on a package without a plugin manifest too.
+ */
+export function orderCatalogSnapshot(snapshot: SkillsCatalogSnapshot): SkillsCatalogSnapshot {
+  const isSavedSkill = (skill: PersistedSkill) =>
+    Boolean(skill.source) || skill.packageId.startsWith("custom:");
+  const extensionPackageIds = new Set(
+    snapshot.skills.filter(isExtensionRegisteredSkill).map((skill) => skill.packageId),
+  );
+  const isKeptPackage = (pkg: PersistedSkillPackage) =>
+    Boolean(pkg.isCustom) || extensionPackageIds.has(pkg.packageId);
+  return {
+    skillPackages: [...snapshot.skillPackages].sort(
+      (a, b) => Number(isKeptPackage(a)) - Number(isKeptPackage(b)) || compareIds(a, b),
+    ),
+    skills: [...snapshot.skills].sort(
+      (a, b) => Number(isSavedSkill(a)) - Number(isSavedSkill(b)) || compareIds(a, b),
+    ),
+  };
+}
+
 export type SkillsCatalogRebuildState = { completedAt: string; reason: string } | null;
 
 /**
