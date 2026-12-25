@@ -448,7 +448,7 @@ describe("auth-route-guard - cinatra#2902 inline run panel seed matcher", () => 
   });
 
   it("accepts the `run_` prefixed form the dispatch paths mint", async () => {
-    // Both mint sites in
+    // `src/lib/project-dispatch.ts` and both mint sites in
     // `src/lib/host-content-editor-dispatch.ts` key their runs `run_<uuid>`. A
     // matcher that admitted only the bare form would leave exactly those runs
     // answering the widget with the 307 this entry removes.

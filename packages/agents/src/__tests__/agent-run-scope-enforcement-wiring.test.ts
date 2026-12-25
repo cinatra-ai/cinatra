@@ -536,6 +536,23 @@ describe.each([
   });
 });
 
+describe("the project dispatch path (cinatra#6285)", () => {
+  it("is gone: none of the three project tools is registered", () => {
+    // The inventory is generated from the tool registrations, and its check
+    // refuses a registration it does not list.
+    const inventory = JSON.parse(read("src/lib/authz/__generated__/inventory.json")) as {
+      primitives: { primitiveName: string }[];
+    };
+    const names = inventory.primitives.map((p) => p.primitiveName);
+    expect(names).toContain("agent_run");
+    expect(
+      names.filter((name) =>
+        ["project_instantiate", "project_tick_context", "project_dispatch_worker"].includes(name),
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("paths that carry an explicit actor thread it into the perimeter", () => {
   it.each([
     ["published-agent-as-MCP-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],

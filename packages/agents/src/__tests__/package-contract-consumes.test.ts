@@ -3,8 +3,8 @@
 //
 // Install side: the cinatra metadata schema is a CLOSED zod object (unknown
 // keys are silently stripped), so before this field existed a published
-// package's consumes block was erased by the parse — and a `pm-work-store`
-// binding claim with it. The zod shape is a SEMANTIC MIRROR of the
+// package's consumes block was erased by the parse — and the pm-work-store
+// PM-seat binding claim with it. The zod shape is a SEMANTIC MIRROR of the
 // authoritative SDK parser (sdk-extensions consumes.ts): non-blank primitive,
 // duplicate refusal, extra entry keys tolerated-but-stripped.
 //
