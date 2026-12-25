@@ -109,3 +109,14 @@ is an idempotent no-op that re-drives nothing.
   back-compat with existing WayFlow approval nodes, and additionally carries the
   typed `review` block so a review-aware workflow can branch uniformly on
   `review.decision`.
+- The answer states the decision on EACH artifact of the review step in
+  `review.artifacts` (cinatra#6846), because one step opens one review per
+  artifact and the flow receives one answer. Each entry has `artifactId`,
+  `representationRevisionId`, `decision` (`approved`, `not_approved` or `waived`)
+  and `comment`, in the order the step named the artifacts. The part is additive:
+  the envelope version stays 1, and `review.targets` and `review.comment` stay
+  those of the one decision whose answer is sent. A flow that hands on only the
+  approved work reads `review.artifacts`. An artifact whose review a person's
+  setting waives opens no review. When the step reviews others, their gates record
+  the whole order of the answer as they open, and the answer states it as `waived`
+  at its place.
