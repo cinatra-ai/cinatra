@@ -115,6 +115,9 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   // resolve INSTEAD of importing `@/lib/instance-connection-actor` /
   // `@/lib/connection-use-gate` / `@/lib/authz` (authz stays core — #975).
   instanceConnectionGate: "@cinatra-ai/host:instance-connection-gate",
+  // May a person, or everyone in an area, use a connector (cinatra#7121).
+  // First-party only, like the connection gate above.
+  connectorAccess: "@cinatra-ai/host:connector-access",
   runtimeMode: "@cinatra-ai/host:runtime-mode",
   notifications: "@cinatra-ai/host:notifications",
   skillsCatalog: "@cinatra-ai/host:skills-catalog",
@@ -136,6 +139,51 @@ export type HostConnectorConfigService = {
 // The legacy `HostNangoConnectionStorageService` type is RETIRED with its
 // adapter id (cinatra#151 Stage 3): consumers type the connector-authored
 // surface via `NangoSystemSurface` (./nango-system-contract).
+
+/** Who is to use a connector: one person, or everyone in an area of the
+ * organization the question names. */
+export type ConnectorUseSubject =
+  | { kind: "person"; userId: string }
+  | { kind: "organization" }
+  | { kind: "team"; teamId: string }
+  | { kind: "project"; projectId: string };
+
+/**
+ * `administrators_only`: the rule admits administrators and nobody else.
+ * `accessGivenBy` names who can change that, for the message to the person;
+ * `null` when the connector's own declaration fixes the rule.
+ */
+export type ConnectorUseAnswer =
+  | { allowed: true }
+  | {
+      allowed: false;
+      reason: "not_open" | "administrators_only" | "not_a_member" | "not_installed";
+      accessGivenBy: "organization_admin" | "platform_admin" | null;
+    };
+
+/**
+ * The host's one answer to "may this subject use this connector?"
+ * (cinatra#7121), from the connector's stored access rule.
+ *
+ * A person is judged by their standing in the organization now. An area is
+ * admitted only by a rule that opens the connector to all of it: a rule for the
+ * organization covers its teams and projects, a rule for one team covers that
+ * team only.
+ *
+ * All ids MUST come from trusted context (the run, the session), never from
+ * tool input. The promise REJECTS when the rule cannot be read, and when the
+ * team or project is not part of `orgId`: do nothing then, and let no other
+ * connector take over. One saved connection has its own check
+ * (`instanceConnectionGate`).
+ */
+export type HostConnectorAccessService = {
+  mayUseConnector(input: {
+    /** The package of the connector, as the capability registry names it. */
+    packageName: string;
+    orgId: string;
+    subject: ConnectorUseSubject;
+  }): Promise<ConnectorUseAnswer>;
+};
 
 /** MCP list pagination helpers (`@/lib/mcp-pagination` stays host-side). */
 export type HostMcpPaginationService = {

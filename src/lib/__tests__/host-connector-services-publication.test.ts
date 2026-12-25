@@ -353,6 +353,7 @@ import {
   type HostWordPressMcpService,
   type HostInstanceWriteAuthorityService,
   type HostExternalMcpRegistryService,
+  type HostConnectorAccessService,
   type HostInstanceConnectionGateService,
   type HostRuntimeModeService,
   type HostOpenAIConnectionService,
@@ -1110,6 +1111,25 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     }
     // Single reader by design — no writer members on the host delegation.
     expect(Object.keys(youtube)).toEqual(["getConfiguredAccessToken"]);
+  });
+
+  it("publishes @cinatra-ai/host:connector-access delegating to the host's one access question (cinatra#7121)", async () => {
+    const asked: unknown[] = [];
+    vi.doMock("@/lib/connector-use-access", () => ({
+      mayUseConnector: async (input: unknown) => {
+        asked.push(input);
+        return { allowed: true };
+      },
+    }));
+    const access = resolveSingle<HostConnectorAccessService>("@cinatra-ai/host:connector-access");
+    const question = {
+      packageName: "@example/provider-connector",
+      orgId: "org-1",
+      subject: { kind: "team", teamId: "team-1" },
+    } as const;
+    await expect(access.mayUseConnector(question)).resolves.toEqual({ allowed: true });
+    expect(asked).toEqual([question]);
+    vi.doUnmock("@/lib/connector-use-access");
   });
 
   it("publishes @cinatra-ai/host:instance-connection-gate delegating to the host seam (#975 Wave 3 prerequisite)", async () => {

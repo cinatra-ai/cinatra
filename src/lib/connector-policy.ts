@@ -111,6 +111,21 @@ export function enforceConnectorPolicy(
   if (!descriptor) {
     return { allowed: false, reason: "unknown_connector", visibility: "admin" };
   }
+  return decideConnectorPolicy(packageId, actor, mode);
+}
+
+/**
+ * The access rule itself, also for a connector without a catalog descriptor: a
+ * provider that has no page of its own still has a stored rule and a
+ * declaration (cinatra#7121). A package with neither resolves to administrators
+ * only. `connector-use-access.ts` is the caller; a page keeps using
+ * `enforceConnectorPolicy`, where an unknown connector is not shown.
+ */
+export function decideConnectorPolicy(
+  packageId: string,
+  actor: ActorContext | undefined,
+  mode: ConnectorPolicyMode,
+): ConnectorPolicyDecision {
   if (!actor) {
     return {
       allowed: false,
