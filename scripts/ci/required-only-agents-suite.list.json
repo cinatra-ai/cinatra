@@ -52,7 +52,6 @@
     "packages/agents/src/__tests__/wayflow-health.red.test.ts": "needs WAYFLOW_HEALTH_URL or LOCAL_WAYFLOW (a live WayFlow)"
   },
   "files": {
-    "packages/agents/src/__tests__/agentic-run-panel-setup-continue-3532.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/agentic-run-panel.placeholder-through-working-moment.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/artifact-binding-fanout.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/context-restoration-oas.test.ts": "cinatra#4853",
@@ -65,16 +64,13 @@
     "packages/agents/src/__tests__/field-renderer-binding-parity.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/field-renderer-bindings-server.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/gemini-model-train.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/grouped-renderer-registration.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-adoption-gate.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-bridge-output-declarations.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/orchestrator-stepper-isMidRunHitl.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/orchestrator-stepper-panel-setup-continue-3532.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/recipients-review-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/renderer-loader-run-access-audit.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/send-confirmation-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/source-oas-cinatra-llm-injection.test.ts": "cinatra#4853"
   }
 }
