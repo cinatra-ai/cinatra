@@ -248,11 +248,6 @@
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/configuration-needs.server.ts::reads the hand catalog",
-      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
-    },
-    {
-      "rule": "hand-catalog-reader-in-core",
       "key": "src/lib/connection-identity-seam.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
