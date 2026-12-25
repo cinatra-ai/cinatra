@@ -54,7 +54,7 @@
 import "drizzle-cube/client/styles.css";
 import "./dashboard-tokens.css";
 
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CubeProvider, DashboardGridSurface, DashboardProvider } from "drizzle-cube/client";
 
@@ -130,6 +130,23 @@ function MountedDataRoad({
   );
 }
 
+const subscribeToNothing = () => () => {};
+
+/**
+ * The grid, drawn in the browser only. The library sizes it by the window, and
+ * by 1200px where there is none, so a grid drawn on the server has other widths
+ * than the first one in the browser, and React reports that they do not match.
+ * The dashboards' own home waits in the same way.
+ */
+function GridInTheBrowser() {
+  const inTheBrowser = useSyncExternalStore(
+    subscribeToNothing,
+    () => true,
+    () => false,
+  );
+  return inTheBrowser ? <DashboardGridSurface /> : null;
+}
+
 /** The shadow of a portlet is the Card primitive's. It is a class, not a line of
  *  dashboard-tokens.css, because Tailwind puts a token of its theme into a build
  *  only when a file it scans uses it, and it does not scan that stylesheet. */
@@ -150,7 +167,7 @@ export function ReadOnlyComposedDashboard({ dataRoad, ...props }: ReadOnlyCompos
         editable={false}
       >
         <div data-cinatra-read-only-composition="dashboard" className={PORTLET_SHADOW}>
-          <DashboardGridSurface />
+          <GridInTheBrowser />
         </div>
       </DashboardProvider>
     </DataRoadProviders>
@@ -188,7 +205,7 @@ export function ReadOnlySinglePortlet({ portletId, dataRoad, ...rest }: ReadOnly
         editable={false}
       >
         <div data-cinatra-read-only-composition="single-portlet" className={PORTLET_SHADOW}>
-          <DashboardGridSurface />
+          <GridInTheBrowser />
         </div>
       </DashboardProvider>
     </DataRoadProviders>

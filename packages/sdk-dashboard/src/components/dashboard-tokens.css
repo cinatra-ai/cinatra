@@ -300,8 +300,10 @@
 }
 
 /* The bubble chart and the activity grid put a black tooltip into the body of
- * the page, outside the view, so the page is asked whether it holds one. */
-body:has([data-cinatra-read-only-composition]) > :is(.bubble-chart-tooltip, .activity-grid-tooltip) {
+ * the page, outside the view, with nothing that names its chart. It shows only
+ * while the pointer is on a mark of that chart, so it is this view's while the
+ * pointer is in this view; an editable dashboard beside it keeps its own. */
+body:has([data-cinatra-read-only-composition]:hover) > :is(.bubble-chart-tooltip, .activity-grid-tooltip) {
   background-color: var(--popover) !important;
   border: 1px solid var(--border) !important;
   color: var(--popover-foreground) !important;

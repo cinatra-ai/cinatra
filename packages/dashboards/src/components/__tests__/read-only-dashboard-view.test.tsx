@@ -19,9 +19,11 @@ import "./jsdom-shims";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
+import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { chartPluginRegistry } from "drizzle-cube/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { chartPluginRegistry, CubeProvider, DashboardGridSurface, DashboardProvider } from "drizzle-cube/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ReadOnlyComposedDashboard, ReadOnlySinglePortlet } from "@cinatra-ai/sdk-dashboard/components";
@@ -333,16 +335,37 @@ describe.each([
       await waitFor(() => expect(container.textContent).toContain("A note"));
       expect(framed(container)).toEqual([]);
     });
+  });
 
-    it("the server's markup, whose inline styles are spelt another way, gets the same frames", () => {
-      const [first] = (CONFIG as { portlets: object[] }).portlets;
-      const portlets = [first, { ...first, ...NOTE, id: "note", y: 8 }];
-      const host = document.createElement("div");
-      host.innerHTML = renderToString(viewOf({ portlets }));
-      document.body.appendChild(host);
-      expect(host.querySelectorAll("[data-portlet-id]").length).toBe(2);
-      expect(framed(host).map((element) => element.getAttribute("data-portlet-id"))).toEqual(["runs-by-agent"]);
-    });
+  it.each([
+    ["the dashboard", dashboard],
+    [
+      "a single portlet",
+      <ReadOnlySinglePortlet
+        key="single"
+        config={CONFIG}
+        portletId="runs-by-agent"
+        dataRoad={{ road: "session", apiUrl: "/api/dashboards/cubejs-api/v1" }}
+      />,
+    ],
+  ])("%s: the server's markup is what the browser draws first, and then the grid comes", async (_name, view) => {
+    const host = document.createElement("div");
+    const browser = globalThis.window;
+    vi.stubGlobal("window", undefined);
+    try {
+      host.innerHTML = renderToString(view);
+    } finally {
+      vi.stubGlobal("window", browser);
+    }
+    expect(host.querySelector("[data-cinatra-read-only-composition]")).not.toBeNull();
+    document.body.appendChild(host);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const recovered: unknown[] = [];
+    const root = await act(async () => hydrateRoot(host, view, { onRecoverableError: (error) => recovered.push(error) }));
+    expect(recovered).toEqual([]);
+    expect(errors.mock.calls.map(([message]) => String(message)).filter((message) => /hydrat/i.test(message))).toEqual([]);
+    await waitFor(() => expect(host.querySelectorAll("[data-portlet-id]").length).toBe(1));
+    await act(async () => root.unmount());
   });
 
   describe("a portlet has no control", () => {
@@ -682,28 +705,46 @@ describe.each([
     }, 30_000);
 
     it.each([
-      ["bubble", "bubble-chart-tooltip", BUBBLE],
-      ["activityGrid", "activity-grid-tooltip", { dateField: ["r.day"], valueField: ["r.one"] }],
-    ])("%s: the tooltip it puts into the body of the page", async (chartType, name, chartConfig) => {
-      await drawPortlet(
-        {
-          chartType,
-          query: JSON.stringify({
-            measures: ["r.one", "r.two", "r.three"],
-            dimensions: ["r.name"],
-            timeDimensions: [{ dimension: "r.day", granularity: "day" }],
-          }),
-          chartConfig,
-        },
-        rows([{ "r.name": "a", "r.day": "2026-01-01T00:00:00.000Z", "r.one": 1, "r.two": 5, "r.three": 3 }]),
-      );
-      await waitFor(() => expect(document.querySelector(`body > .${name}`)).not.toBeNull(), { timeout: 15_000 });
-      const tooltip = document.querySelector<HTMLElement>(`body > .${name}`)!;
-      expect(tooltip.style.background, "the library still paints it black, inline").toContain("rgba(0, 0, 0");
-      expect(colours(tooltip)).toEqual(POPOVER);
-      cleanup();
-      document.body.append(tooltip);
-      expect(allDeclared(tooltip, "color"), "a page without the view keeps the library's").toEqual([]);
+      ["bubble", "bubble-chart-tooltip", ".bubble", BUBBLE],
+      ["activityGrid", "activity-grid-tooltip", "svg rect", { dateField: ["r.day"], valueField: ["r.one"] }],
+    ])("%s: the tooltip it puts into the body of the page, but not that of an editable dashboard beside the view", async (chartType, name, mark, chartConfig) => {
+      const portlet = {
+        chartType,
+        query: JSON.stringify({
+          measures: ["r.one", "r.two", "r.three"],
+          dimensions: ["r.name"],
+          timeDimensions: [{ dimension: "r.day", granularity: "day" }],
+        }),
+        chartConfig,
+      };
+      const answer = rows([{ "r.name": "a", "r.day": "2026-01-01T00:00:00.000Z", "r.one": 1, "r.two": 5, "r.three": 3 }]);
+      const view = await drawPortlet(portlet, answer);
+      const [first] = (CONFIG as { portlets: object[] }).portlets;
+      const editable = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <CubeProvider apiOptions={{ apiUrl: "/api/dashboards/cubejs-api/v1" }} enableBatching={false}>
+            <DashboardProvider editable config={{ ...(CONFIG as object), portlets: [{ ...first, ...portlet }] } as never}>
+              <DashboardGridSurface />
+            </DashboardProvider>
+          </CubeProvider>
+        </QueryClientProvider>,
+      ).container;
+      /** Puts the pointer on a mark, and returns the tooltip that opens. */
+      const pointAt = async (container: HTMLElement) => {
+        await waitFor(() => expect(container.querySelector(mark)).not.toBeNull(), { timeout: 15_000 });
+        document.querySelectorAll(`body > .${name}`).forEach((tooltip) => tooltip.replaceChildren());
+        for (const element of container.querySelectorAll(mark)) fireEvent.mouseOver(element);
+        const open = [...document.querySelectorAll<HTMLElement>(`body > .${name}`)].filter((tooltip) => tooltip.textContent);
+        expect(open.length, "one tooltip opens").toBe(1);
+        expect(open[0].style.background, "the library still paints it black, inline").toContain("rgba(0, 0, 0");
+        return open[0];
+      };
+      const own = await pointAt(view);
+      expect(colours(own)).toEqual(POPOVER);
+      const other = await pointAt(editable);
+      expect(other).not.toBe(own);
+      expect(allDeclared(other, "color"), "the editable dashboard keeps the library's").toEqual([]);
+      expect(allDeclared(other, "background-color")).toEqual([]);
     }, 30_000);
   });
 
