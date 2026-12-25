@@ -66,8 +66,7 @@ export default defineConfig({
       },
       // @cinatra-ai/mcp-client is a light barrel leaf (no heavy transitive
       // deps) imported by several root-vitest-covered modules (e.g.
-      // src/app/api/chat, src/app/api/agents,
-      // src/lib/trigger-email-send-use-cases). Map it straight to source so
+      // src/app/api/chat, src/app/api/agents). Map it straight to source so
       // the barrel resolves without the tsconfig/vitest path gap.
       {
         find: "@cinatra-ai/mcp-client",

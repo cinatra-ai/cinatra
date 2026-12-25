@@ -782,6 +782,43 @@ describe("fixed engine source and subprocess boundary", () => {
       expect(() => f.reader("boundary", [], GROUP)).not.toThrow(/fixture-token/);
     } finally { f.dispose(); }
   });
+
+  /** The message of a failed engine call whose process ended with these properties. */
+  function failure(kind, properties) {
+    const f = fixture();
+    try {
+      f.state.error = Object.assign(new Error("Command failed: engine"), properties);
+      f.reader(kind, [], GROUP);
+    } catch (error) { return error.message; } finally { f.dispose(); }
+    throw new Error("the engine call did not fail");
+  }
+  const FAILED = kind => `merge-readiness: queue ${kind} engine refused or could not complete`;
+  const BOUNDARY = "verification-boundary: refused: direct/list comment read differs";
+
+  it("shows the engine's own refusal line", () => {
+    expect(failure("boundary", { stderr: `${BOUNDARY}\n` })).toBe(`${FAILED("boundary")}: ${BOUNDARY}`);
+    const finding = "truthful-attribution [queue-approved-head] pull request #7: no approval stands";
+    expect(failure("attribution", { stderr: `::notice::truthful-attribution [gate-suite-audit-stale] old\n::warning::${finding}\n::warning::truthful-attribution [second] x\n` }))
+      .toBe(`${FAILED("attribution")}: ${finding}`);
+    expect(failure("attribution", { stderr: "[truthful-attribution-gate] gate failed: no base\n" }))
+      .toBe(`${FAILED("attribution")}: [truthful-attribution-gate] gate failed: no base`);
+  });
+  it("shows nothing else of the engine's output", () => {
+    const secret = "ghs_" + "a".repeat(36), body = "a comment body verification-boundary: refused: quoted";
+    expect(failure("boundary", { stderr: `${secret}\n${body}\n${BOUNDARY}\n${secret}\n`, stdout: secret })).toBe(`${FAILED("boundary")}: ${BOUNDARY}`);
+    for (const kind of ["boundary", "attribution"]) expect(failure(kind, { stderr: `${secret}\n${body}\n`, stdout: `${BOUNDARY}\n` })).toBe(FAILED(kind));
+    expect(failure("boundary", { stderr: `${BOUNDARY} fixture-token\n` })).toBe(`${FAILED("boundary")}: ${BOUNDARY} ***`);
+  });
+  it("removes control characters from the refusal line and cuts it to 300 characters", () => {
+    expect(failure("boundary", { stderr: "verification-boundary: refused: a\u001b[31mb%0A::error::c\u2028d\u202e\r\n" }))
+      .toBe(`${FAILED("boundary")}: verification-boundary: refused: a[31mb::error::cd`);
+    const long = failure("boundary", { stderr: `${BOUNDARY}${"x".repeat(1000)}\n` });
+    expect(long).toHaveLength(`${FAILED("boundary")}: `.length + 300);
+  });
+  it("names a timeout, and adds nothing when the engine wrote no error output", () => {
+    expect(failure("boundary", { code: "ETIMEDOUT", stderr: `${BOUNDARY}\n` })).toBe(`${FAILED("boundary")} (timeout: no answer within 90 seconds)`);
+    for (const properties of [{}, { stderr: "" }, { stderr: null }]) expect(failure("boundary", properties)).toBe(FAILED("boundary"));
+  });
 });
 
 // The engine pins are read as YAML values, so a quoted and an unquoted SHA are the same pin.
@@ -1314,14 +1351,33 @@ globalThis.setTimeout = (fn, ms) => {
 const current = () => fixture.polls[Math.min(Math.max(poll, 1), fixture.polls.length) - 1];
 const reply = (status, body) =>
   ({ ok: status === 200, status, statusText: { 200: "OK", 403: "Forbidden" }[status] ?? "Not Found", json: async () => body });
+const failures = structuredClone(fixture.failures ?? []);
 globalThis.fetch = async (url) => {
   const { pathname, searchParams } = new URL(url);
+  fs.appendFileSync(process.env.READINESS_SLEEPS + ".gets", pathname + "\\n");
+  // A read that fails: the first entry for this path with a time left answers it.
+  const failing = failures.find((f) => pathname.endsWith(f.path) && f.times > 0);
+  if (failing) {
+    failing.times -= 1;
+    if (failing.network) throw new TypeError("fetch failed");
+    if (failing.notJson) return { ...reply(200), json: async () => JSON.parse("<html>") };
+    return { ok: false, status: failing.status, statusText: failing.statusText, headers: new Headers(failing.headers), json: async () => {
+      if (failing.brokenBody) throw new TypeError("terminated");
+      return failing.htmlBody ? JSON.parse("<html>") : { message: failing.message };
+    } };
+  }
   if (pathname.endsWith("/check-runs")) {
     if (searchParams.get("page") === "1") poll += 1;
     return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
-  if (pathname.endsWith("/files")) return reply(200, [fixture.file]);
+  if (pathname.endsWith("/files")) {
+    if (fixture.listedFiles === null) return reply(200, [fixture.file]);
+    // A listing of that many files, served 100 to a page.
+    const from = (Number(searchParams.get("page")) - 1) * 100;
+    const length = Math.max(0, Math.min(100, fixture.listedFiles - from));
+    return reply(200, Array.from({ length }, (_, i) => ({ ...fixture.file, filename: "src/listed-" + (from + i) + ".ts" })));
+  }
   if (pathname.endsWith("/pulls/7")) return reply(200, fixture.pull);
   return reply(404, { message: "not in the fixture" });
 };
@@ -1358,7 +1414,7 @@ esac
     return { PATH: `${bin}:/usr/bin:/bin` };
   }
 
-  function runEvaluator(polls, eventName = "pull_request") {
+  function runEvaluator(polls, eventName = "pull_request", row = null, listed = null, failures = []) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "readiness-cli-")));
     const queued = eventName === "merge_group";
     try {
@@ -1368,8 +1424,9 @@ esac
         ? { merge_group: { head_sha: GROUP, base_sha: BASE, base_ref: "refs/heads/main" } }
         : { pull_request: { number: 7, base: { ref: "main" } } }));
       const { state } = queueTransport();
-      const file = { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
-      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull: state.pull, file }));
+      const file = row ?? { filename: "src/app/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+      const pull = listed ? { ...state.pull, changed_files: listed.reported } : state.pull;
+      fs.writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ polls, pull, file, listedFiles: listed?.files ?? null, failures }));
       fs.writeFileSync(path.join(dir, "sleeps"), "");
       fs.writeFileSync(path.join(dir, "fetch-standin.mjs"), FETCH_STANDIN);
       const run = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "fetch-standin.mjs")).href, SCRIPT], {
@@ -1390,7 +1447,8 @@ esac
         },
       });
       const sleeps = fs.readFileSync(path.join(dir, "sleeps"), "utf8").split("\n").filter(Boolean).map(Number);
-      return { status: run.status, stdout: run.stdout, stderr: run.stderr, sleeps };
+      const gets = fs.readFileSync(path.join(dir, "sleeps.gets"), "utf8").split("\n").filter(Boolean);
+      return { status: run.status, stdout: run.stdout, stderr: run.stderr, sleeps, gets };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1430,7 +1488,6 @@ esac
     expect(status).toBe(1);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: ends at once as pending while one check still runs", () => {
     const { status, stdout, stderr, sleeps } = runEvaluator([buildRunning(), allGreen()]);
     expect(sleeps, "slept on a pull request").toEqual([]);
@@ -1440,7 +1497,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: an expected check that is not registered yet is pending, not missing", () => {
     const { status, stdout, stderr, sleeps } = runEvaluator([poll([release(), ...otherChecks()], "in_progress"), allGreen()]);
     expect(sleeps, "slept on a pull request").toEqual([]);
@@ -1451,7 +1507,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: a failed check beside a running one is named, and judged only on the re-run", () => {
     const { status, stderr, sleeps } = runEvaluator([
       poll([checkRun(1001, 1000, 100, "build", "completed", "failure"), checkRun(1002, 1000, 100, "Create GitHub Release", "queued"), ...otherChecks()], "in_progress"),
@@ -1462,7 +1517,6 @@ esac
     expect(status).toBe(EXIT_PENDING);
   });
 
-  // red-first-expect: slept on a pull request
   it("on a pull request: a check that never registers stays pending and named, never green", () => {
     for (const p of [poll([release(), ...otherChecks()]), { checkRuns: [], runs: listing([SELF_RUN]) }]) {
       const { status, stdout, stderr, sleeps } = runEvaluator([p]);
@@ -1484,7 +1538,6 @@ esac
     expect(status).toBe(0);
   });
 
-  // red-first-expect: slept on a pull request
   it("passes a draft pull request made ready seconds later on the re-run after the newer run is green", () => {
     const [first, second] = [
       // The first read: the first run of gates.yml was cancelled, its build killed;
@@ -1533,6 +1586,174 @@ esac
       expect(stderr).toContain("::error::");
       expect(stdout).not.toContain("merge-readiness: PASS");
       expect(status).toBe(1);
+    }
+  });
+
+  // A renamed file is listed under its new name, with the old one beside it
+  // (cinatra#6863). `design-visual-verify` is expected for `src/**` only.
+  const renamed = (from, to) => ({ filename: to, previous_filename: from, status: "renamed", sha: HEAD, additions: 0, deletions: 0, changes: 0 });
+  const movedOut = () => renamed("src/app/page.tsx", "docs/page.tsx");
+  const withoutDesign = () => ({
+    checkRuns: [checkRun(1001, 1000, 100, "build"), release(), otherChecks()[0]],
+    runs: listing([workflowRun(100, 1000, GATES), SELF_RUN, otherRuns()[0]]),
+  });
+  const withDesign = (status, conclusion) => ({
+    checkRuns: [...withoutDesign().checkRuns, checkRun(4001, 4000, 400, "design-visual-verify", status, conclusion)],
+    runs: listing([...withoutDesign().runs.workflow_runs, workflowRun(400, 4000, DESIGN, status, conclusion)]),
+  });
+
+  it("on a pull request: a file moved out of a check's paths keeps that check, and its failure fails the job", () => {
+    const { status, stderr } = runEvaluator([withDesign("completed", "failure")], "pull_request", movedOut());
+    expect(status, "the old name of a renamed file was not counted").toBe(1);
+    expect(stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+  });
+
+  it("on a pull request: a file moved out of a check's paths keeps that check, and is pending while it runs", () => {
+    const { status, stderr } = runEvaluator([withDesign("in_progress")], "pull_request", movedOut());
+    expect(status, "the old name of a renamed file was not counted").toBe(EXIT_PENDING);
+    expect(stderr).toContain("pending: 'design-visual-verify' is still 'in_progress'");
+    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  });
+
+  it("on a pull request: a file moved out of the paths of a workflow with no run at the head expects nothing from it", () => {
+    const { status, stdout, stderr } = runEvaluator([withoutDesign()], "pull_request", movedOut());
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(stdout).toContain('not applicable to this candidate (paths ["src/**"]): design-visual-verify');
+    expect(stderr).not.toContain("::error::");
+    expect(status).toBe(0);
+  });
+
+  it("on a pull request: a new name in a check's paths expects the check, with a run of its workflow or without one", () => {
+    const movedIn = renamed("docs/page.tsx", "src/app/page.tsx");
+    const failed = runEvaluator([withDesign("completed", "failure")], "pull_request", movedIn);
+    expect(failed.stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
+    expect(failed.status).toBe(1);
+    const absent = runEvaluator([withoutDesign()], "pull_request", movedIn);
+    expect(absent.stderr).toContain("not judged yet: missing: no check run named 'design-visual-verify'");
+    expect(absent.status).toBe(EXIT_PENDING);
+  });
+
+  it("on a pull request: a row without an old name is read by its name alone", () => {
+    const row = { filename: "docs/page.tsx", status: "modified", sha: HEAD, additions: 1, deletions: 0, changes: 1 };
+    const { status, stdout } = runEvaluator([withDesign("completed", "failure")], "pull_request", row);
+    expect(stdout).toContain("merge-readiness: PASS");
+    expect(status).toBe(0);
+  });
+
+  // The listed files are counted against the number the pull request reports
+  // (cinatra#6863). `reported` is that number, `files` is what the listing holds.
+  const mismatch = (reported, gave) => `the pull request reports ${reported} changed files and the files listing gave ${gave}`;
+  const judgeFiles = (reported, files) => runEvaluator([allGreen()], "pull_request", null, { reported, files });
+
+  it("on a pull request: refuses a file list shorter than the count the pull request reports", () => {
+    const { status, stdout, stderr } = judgeFiles(102, 101);
+    expect(status, "a file list shorter than the reported count was judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(102, 101)} \u2014 refusing`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  it("on a pull request: refuses a file listing that is still full at its page limit", () => {
+    const { status, stdout, stderr } = judgeFiles(3100, 3100);
+    expect(status, "a file list cut at the page limit was judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(3100, 3100)} and reached its page limit`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  it("on a pull request: refuses more changed files than GitHub's listing returns, and names both numbers", () => {
+    const { status, stdout, stderr } = judgeFiles(3001, 3000);
+    expect(status, "more files than the listing returns were judged").toBe(1);
+    expect(stderr).toContain(`${mismatch(3001, 3000)} (it returns at most 3000)`);
+    expect(stdout).not.toContain("merge-readiness: PASS");
+  });
+
+  it("on a pull request: judges a list that equals the reported count, over several pages and up to 3000 files", () => {
+    for (const count of [101, 3000]) {
+      const { status, stdout, stderr } = judgeFiles(count, count);
+      expect(stderr).not.toContain("::error::");
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    }
+  });
+
+  // A read of the API that fails for a moment does not end the run.
+  const CHECK_RUNS = `/commits/${GROUP}/check-runs`;
+  const onGroup = (p) => ({ ...p, runs: listing(p.runs.workflow_runs.map((r) => ({ ...r, head_sha: GROUP }))) });
+  const failingRead = (failure, eventName = "merge_group") => {
+    const run = runEvaluator([eventName === "merge_group" ? onGroup(allGreen()) : allGreen()], eventName, null, null, [{ path: CHECK_RUNS, times: 1, ...failure }]);
+    return { ...run, reads: run.gets.filter((p) => p.endsWith(failure.path ?? CHECK_RUNS)).length };
+  };
+  const UNAVAILABLE = { status: 503, statusText: "Service Unavailable" };
+  const FORBIDDEN = { status: 403, statusText: "Forbidden" };
+  const SECONDARY_LIMIT = { ...FORBIDDEN, message: "You have exceeded a secondary rate limit" };
+
+  it("asks again after a network error, a 5xx, a 429 and a 403 that names a rate limit", () => {
+    for (const [name, failure, wait] of [
+      ["network", { network: true }, 2000],
+      ["503", UNAVAILABLE, 2000],
+      ["429", { status: 429, statusText: "Too Many Requests", headers: { "retry-after": "7" } }, 7000],
+      ["a longer retry-after than the ceiling", { status: 429, statusText: "Too Many Requests", headers: { "retry-after": "3600" } }, 60_000],
+      ["403 with retry-after", { ...FORBIDDEN, headers: { "retry-after": "5" } }, 5000],
+      ["403 with nothing remaining", { ...FORBIDDEN, headers: { "x-ratelimit-remaining": "0" } }, 2000],
+    ]) {
+      const { status, stdout, sleeps, reads } = failingRead(failure);
+      expect(stdout, name).toContain("merge-readiness: PASS");
+      expect([status, sleeps, reads], name).toEqual([0, [wait], 2]);
+    }
+  });
+
+  it("asks again a minute later after a 403 that names a rate limit in its message only", () => {
+    const { status, stdout, sleeps, reads } = failingRead(SECONDARY_LIMIT);
+    expect(stdout, "the message-only limit ended the run").toContain("merge-readiness: PASS");
+    expect([status, sleeps, reads]).toEqual([0, [60_000], 2]);
+  });
+
+  it("fails after the third 403 that names a rate limit in its message only", () => {
+    const { status, stdout, stderr, sleeps, reads } = failingRead({ ...SECONDARY_LIMIT, times: 99 });
+    expect(stderr).toContain("-> 403 Forbidden (after 3 attempts)");
+    expect(stdout).toBe("");
+    expect([status, sleeps, reads]).toEqual([1, [60_000, 60_000], 3]);
+  });
+
+  it("asks again for the pull request's own reads as well", () => {
+    const { status, stdout, sleeps, reads } = failingRead({ ...UNAVAILABLE, path: "/pulls/7" }, "pull_request");
+    expect(stdout, "one failed read ended the run").toContain("merge-readiness: PASS");
+    expect([status, sleeps, reads]).toEqual([0, [2000], 2]);
+  });
+
+  it("fails after the third attempt and names the number, never as pending or passed", () => {
+    for (const [failure, text] of [[UNAVAILABLE, "503 Service Unavailable"], [{ network: true }, "fetch failed"]]) {
+      const { status, stdout, stderr, sleeps, reads } = failingRead({ ...failure, times: 99 });
+      expect(stderr).toContain(`check-runs?per_page=100&page=1 -> ${text} (after 3 attempts)`);
+      expect(stdout).toBe("");
+      expect([status, sleeps, reads]).toEqual([1, [2000, 10_000], 3]);
+    }
+  });
+
+  it("stops asking again when the run's time for failed reads is used up", () => {
+    const slow = { status: 429, statusText: "Too Many Requests", headers: { "retry-after": "60" }, times: 2 };
+    const { status, stderr, sleeps } = runEvaluator([onGroup(allGreen())], "merge_group", null, null,
+      [{ path: "/pulls/7", ...slow }, { path: CHECK_RUNS, ...slow }]);
+    expect(stderr).toContain("-> 429 Too Many Requests");
+    // Less than three full waits fit, as the failed attempts take time too.
+    expect(sleeps.length).toBeGreaterThanOrEqual(2);
+    expect(sleeps.length).toBeLessThanOrEqual(3);
+    expect(status).toBe(1);
+  });
+
+  it("fails at once on every other status and on an answer that is not JSON", () => {
+    for (const [failure, text] of [
+      [FORBIDDEN, "403 Forbidden"],
+      [{ ...FORBIDDEN, message: "Resource not accessible by integration" }, "403 Forbidden"],
+      [{ ...FORBIDDEN, htmlBody: true }, "403 Forbidden"],
+      [{ ...FORBIDDEN, brokenBody: true }, "403 Forbidden"],
+      [{ ...FORBIDDEN, headers: { "x-ratelimit-remaining": "12" } }, "403 Forbidden"],
+      [{ status: 404, statusText: "Not Found", headers: { "retry-after": "5" } }, "404 Not Found"],
+      [{ notJson: true }, "the answer is not JSON"],
+    ]) {
+      const { status, stdout, stderr, sleeps, reads } = failingRead({ ...failure, times: 99 });
+      expect(stderr.trimEnd()).toMatch(new RegExp(`-> ${text}$`));
+      expect(stdout).toBe("");
+      expect([status, sleeps, reads]).toEqual([1, [], 1]);
     }
   });
 });

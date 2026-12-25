@@ -4433,7 +4433,9 @@ describe("core/extension border — pack-named-core-tool", () => {
       const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
       expect(doc.rules).toContain(rule);
-      expect(found.length).toBeGreaterThan(0);
+      // The last recorded names went with the campaign send (cinatra#4860). The
+      // fixtures below show that the rule reads a set.
+      expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }
@@ -7061,7 +7063,9 @@ describe("core/extension border — pack-slug-in-core-manifest-json", () => {
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
       expect(doc.rules).toContain(RULE);
-      expect(found.length).toBeGreaterThan(0);
+      // The last findings left with the hand-kept extension lists of the build config manifest (cinatra#5367).
+      // The rule stays, and a rule the base ledger lists gains no new entry.
+      expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#(5367|5318) removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
     }, 60_000);
