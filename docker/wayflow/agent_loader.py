@@ -4750,12 +4750,18 @@ def _read_bridge_token() -> Optional[str]:
 # outputs in the request, reads the answer and checks it, and stops the step
 # when it does not fit (`src/app/api/llm-bridge/_open-outputs.ts`).
 #
-# The pass SAYS SO — each
-# such path is named in the per-node report and printed at load. That disclosure
-# is the actionable half: the fix for a free-form member is one line in the
-# AGENT's own OAS (`json_schema.items` / `json_schema.properties`), which is the
-# other branch the issue itself names, and this pass then carries it without
-# further change.
+# A level that names SOME fields and says beside them that others may stand there
+# is open for the same reason: closing it would take away the fields its author
+# declared another way. `_fields_beside_members` and `_composes_members` read
+# which declarations say so. The bridge removes a field from an answer only at a
+# level that is closed under the same reading; the cases both sides are tested
+# on stand in `docker/wayflow/tests/fixtures/open_object_levels.json`.
+#
+# The pass SAYS SO: each such path is named in the per-node report and printed at
+# load. That disclosure is the actionable half: the fix for a free-form member is
+# one line in the AGENT's own OAS (`json_schema.items` /
+# `json_schema.properties`), which is the other branch the issue itself names,
+# and this pass then carries it without further change.
 # ---------------------------------------------------------------------------
 
 #: The host route the derivation applies to. Mirrors `targetsLlmBridge` in
@@ -4823,8 +4829,100 @@ def _declared_types(node: Any) -> List[str]:
     return []
 
 
+#: Keywords that declare fields of an object beside its `properties`. A strict
+#: schema has none of them, so a provider cannot be asked to enforce the level.
+_FIELDS_BESIDE_PROPERTIES = (
+    "patternProperties",
+    "unevaluatedProperties",
+    "dependentSchemas",
+    "dependencies",
+    "if",
+)
+
+
+def _declared_keyword(node: Dict[str, Any], keyword: str) -> Any:
+    """The keyword's value in EITHER spelling; None when it is not declared."""
+    value = node.get(keyword)
+    if value is None:
+        nested = node.get("json_schema")
+        value = nested.get(keyword) if isinstance(nested, dict) else None
+    return value
+
+
+def _fields_beside_members(node: Dict[str, Any]) -> Dict[str, Any]:
+    """The keywords by which an object level admits fields it does not name.
+
+    Those of ``_FIELDS_BESIDE_PROPERTIES``, and `additionalProperties` given as
+    `true` or as a schema. Empty for a level that may be closed, and for a node
+    that is no object. An authored `additionalProperties: false` comes along
+    only beside another of them.
+    """
+    types = _declared_types(node)
+    if types and "object" not in types:
+        return {}
+    found = {
+        keyword: _declared_keyword(node, keyword)
+        for keyword in _FIELDS_BESIDE_PROPERTIES
+        if _declared_keyword(node, keyword) is not None
+    }
+    if "if" in found:
+        for keyword in ("then", "else"):
+            if _declared_keyword(node, keyword) is not None:
+                found[keyword] = _declared_keyword(node, keyword)
+    extra = _declared_keyword(node, "additionalProperties")
+    if extra is not None and (found or extra is not False):
+        found["additionalProperties"] = extra
+    return found
+
+
+def _composes_members(node: Dict[str, Any]) -> bool:
+    """True when the level's fields are named in several places that apply at once.
+
+    `properties` beside an `anyOf` whose branches name other fields, or two
+    `allOf` branches: closing each place alone would refuse the fields of the
+    others, and no answer could fit.
+    """
+
+    def named(keyword: str) -> List[set]:
+        branches = _declared_keyword(node, keyword)
+        members = [
+            _declared_members(branch)
+            for branch in (branches if isinstance(branches, list) else [])
+        ]
+        return [set(entry) for entry in members if entry]
+
+    own = _declared_members(node)
+    together = ([set(own)] if own else []) + named("allOf")
+    others = together[1:] + named("anyOf") + named("oneOf")
+    return bool(together) and any(names != together[0] for names in others)
+
+
+def _carried_beside_members(
+    beside: Dict[str, Any], path: str, free_form: List[str]
+) -> Dict[str, Any]:
+    """``_fields_beside_members`` as the request carries it.
+
+    The schemas of unnamed fields are levels like every other. The conditional
+    ones go as written: they narrow a level, they do not stand for one.
+    """
+    carried = dict(beside)
+    for keyword in ("additionalProperties", "unevaluatedProperties"):
+        if keyword in carried:
+            carried[keyword] = _strict_declared_subschema(
+                carried[keyword], f"{path}.*", free_form
+            )
+    patterns = carried.get("patternProperties")
+    if isinstance(patterns, dict):
+        carried["patternProperties"] = {
+            pattern: _strict_declared_subschema(member, f"{path}.*", free_form)
+            for pattern, member in patterns.items()
+        }
+    return carried
+
+
 class _OpenObjectLevel(str):
-    """The path of an OBJECT level without declared members (cinatra#7092).
+    """The path of an OBJECT level that may hold fields it does not name
+    (cinatra#7092): one without declared members, or with other fields beside them.
 
     A plain path in the same list is an array without `items`: reported too, but
     a provider can still be asked to enforce the schema around it.
@@ -4832,7 +4930,7 @@ class _OpenObjectLevel(str):
 
 
 def _strict_declared_subschema(
-    node: Any, path: str, free_form: List[str]
+    node: Any, path: str, free_form: List[str], close: bool = True
 ) -> Any:
     """One declared subschema -> the JSON Schema the request carries for it.
 
@@ -4846,7 +4944,9 @@ def _strict_declared_subschema(
     (cinatra#7092): the strict contract has no open map, so the caller does not
     have the schema enforced then. The level keeps what the author wrote on it,
     minus an empty member map and an `additionalProperties: false`, which would
-    say the opposite of "any fields". No member is invented. An ARRAY with no
+    say the opposite of "any fields". No member is invented. A level that names
+    members and admits others beside them (``_fields_beside_members``,
+    ``_composes_members``) stays open too, and keeps both. An ARRAY with no
     `items` at all is a different case — the strict contract asks nothing of it,
     and inventing an element shape would send a list the agent never declared —
     so that one is left exactly as declared. Both are appended to
@@ -4854,16 +4954,18 @@ def _strict_declared_subschema(
 
     An OBJECT level is recognised in either spelling — `"object"` and the
     nullable `["object", "null"]` — and object levels reached through `anyOf` /
-    `oneOf` / `allOf` or through the tuple spelling of `items` are carried down
-    into as well, because the provider validates every one of them and a single
-    node left open refuses the whole schema. A `$ref` is NOT followed: this pass
-    resolves no references, so a referenced level is not one it emits.
+    `oneOf` / `allOf`, through `$defs` or through the tuple spelling of `items`
+    are carried down into as well, because the provider validates every one of
+    them and a single node left open refuses the whole schema. A `$ref` is NOT
+    followed: this pass resolves no references; the level it names is read where
+    it stands in `$defs`.
 
     An authored `required` that names a SUBSET of the declared members is
     WIDENED, for the same reason the root widens: the strict surface has no
     notion of an optional key, and a member a node declares is a member it will
     read. That is the one authored keyword this pass overrides, and it overrides
-    it only where it also supplies `additionalProperties`.
+    it only on a level that names members. ``close=False`` is for a branch of a
+    level that composes its members: it keeps its own level as written.
     """
     if not isinstance(node, dict):
         return node
@@ -4871,19 +4973,35 @@ def _strict_declared_subschema(
         key: value for key, value in node.items() if key != "json_schema"
     }
     members = _declared_members(node)
+    beside = _fields_beside_members(node)
+    composed = _composes_members(node)
+    shape.update(_carried_beside_members(beside, path, free_form))
     if members is not None:
         shape["properties"] = {
             name: _strict_declared_subschema(member, f"{path}.{name}", free_form)
             for name, member in members.items()
         }
-        shape["required"] = list(shape["properties"])
-        shape["additionalProperties"] = False
-    elif "object" in _declared_types(node):
+        if close:
+            shape["required"] = list(shape["properties"])
+        if beside or composed:
+            free_form.append(_OpenObjectLevel(path))
+        elif close:
+            shape["additionalProperties"] = False
+    elif "object" in _declared_types(node) or beside or composed:
         # No members declared: any fields may stand here (cinatra#7092).
         shape.pop("properties", None)
-        if shape.get("additionalProperties") is False:
+        if not beside and shape.get("additionalProperties") is False:
             del shape["additionalProperties"]
         free_form.append(_OpenObjectLevel(path))
+    for keyword in ("$defs", "definitions"):
+        definitions = node.get(keyword)
+        if isinstance(definitions, dict):
+            shape[keyword] = {
+                name: _strict_declared_subschema(
+                    definition, f"{path}|{keyword}.{name}", free_form
+                )
+                for name, definition in definitions.items()
+            }
     for keyword in _BRANCH_KEYWORDS:
         branches = node.get(keyword)
         if isinstance(branches, list):
@@ -4893,10 +5011,19 @@ def _strict_declared_subschema(
             # absent, and one branch left open refuses the whole schema.
             shape[keyword] = [
                 _strict_declared_subschema(
-                    branch, f"{path}|{keyword}[{index}]", free_form
+                    branch,
+                    f"{path}|{keyword}[{index}]",
+                    free_form,
+                    close=close and not composed,
                 )
                 for index, branch in enumerate(branches)
             ]
+    positions = node.get("prefixItems")
+    if isinstance(positions, list):
+        shape["prefixItems"] = [
+            _strict_declared_subschema(item, f"{path}[{index}]", free_form)
+            for index, item in enumerate(positions)
+        ]
     items = _declared_items(node)
     if isinstance(items, list):
         # The tuple spelling: one declaration per position.
@@ -4941,17 +5068,33 @@ def _output_property_json_schema(
     if isinstance(description, str) and description:
         shape["description"] = description
     members = _declared_members(prop)
+    beside = _fields_beside_members(prop)
+    composed = type_ == "object" and _composes_members(prop)
+    shape.update(_carried_beside_members(beside, title, collected))
     if members is not None:
         shape["properties"] = {
             name: _strict_declared_subschema(member, f"{title}.{name}", collected)
             for name, member in members.items()
         }
         shape["required"] = list(shape["properties"])
-        shape["additionalProperties"] = False
+        if beside or composed:
+            collected.append(_OpenObjectLevel(title))
+        else:
+            shape["additionalProperties"] = False
     elif type_ == "object":
         # A whole declared output of type `object` naming no members: open, for
         # the same reason (cinatra#7092).
         collected.append(_OpenObjectLevel(title))
+    if composed:
+        for keyword in _BRANCH_KEYWORDS:
+            branches = _declared_keyword(prop, keyword)
+            if isinstance(branches, list):
+                shape[keyword] = [
+                    _strict_declared_subschema(
+                        branch, f"{title}|{keyword}[{index}]", collected, close=False
+                    )
+                    for index, branch in enumerate(branches)
+                ]
     items = _declared_items(prop)
     if isinstance(items, list):
         # The tuple spelling: one declaration per position, each carried down
@@ -4989,9 +5132,9 @@ def _derive_bridge_output_schemas(
     The root names every declared output in ``required`` and sets
     ``additionalProperties: False`` — see the block comment above for why that
     is load-bearing at the real provider and not cosmetic. EVERY object level
-    below the root that declares members gets the same two keywords.
+    below the root that names all its members gets the same two keywords.
 
-    A node with an object level that declares NO members gets the same shape
+    A node with an object level that may hold fields it does not name gets the shape
     under `open_output_schema`, with that level left open, and no
     `output_schema` (cinatra#7092): the bridge has no provider enforce it. Such
     a level is named in that node's report entry (and printed), because the
@@ -5059,7 +5202,7 @@ def _derive_bridge_output_schemas(
             )
             print(
                 f"[agent_loader] NOTE: {label}: bridge ApiNode {_quote_node_id(node_id)} "
-                f"declares no members for {', '.join(free_form)}; the request "
+                f"does not name every member of {', '.join(free_form)}; the request "
                 f"can promise nothing about them.{open_note} Declare the members "
                 f"in the agent's own OAS (`json_schema.items` / "
                 f"`json_schema.properties`) to have them enforced."

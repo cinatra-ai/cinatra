@@ -696,9 +696,9 @@ def test_an_authored_open_output_schema_wins():
 
 def test_a_reference_is_carried_as_written_because_the_pass_resolves_none():
     """The other half of the same decision, pinned so it is a decision and not
-    an oversight: a `$ref` names a level this pass never emits — it resolves no
-    references — so it rides through byte-for-byte. Closing what a reference
-    points at is the AGENT's own declaration to make.
+    an oversight: this pass resolves no references, so a `$ref` rides through
+    byte-for-byte. The level it names is read where it stands in `$defs`, and an
+    open one there opens the step like every other (cinatra#7092).
     """
     declared = {"$defs": {"Idea": {"type": "object"}}, "$ref": "#/$defs/Idea"}
     doc = _bridge_oas(
@@ -706,7 +706,7 @@ def test_a_reference_is_carried_as_written_because_the_pass_resolves_none():
     )
     agent_loader._derive_bridge_output_schemas(doc, "fixture/bridge")
     assert (
-        _write_node(doc)["data"]["output_schema"]["properties"]["ideas"]["items"]
+        _write_node(doc)["data"]["open_output_schema"]["properties"]["ideas"]["items"]
         == declared
     )
 
@@ -1042,17 +1042,81 @@ def test_the_outputs_shipped_agents_leave_open_on_purpose_are_enforced_by_no_pro
                     continue
                 assert "output_schema" not in node["data"], f"{package_dir} {output['title']}"
                 schema = _shape_only(node["data"]["open_output_schema"])
-                found.append((output["title"], schema["properties"][output["title"]]))
+                found.append((output["title"], schema))
 
     fixture = Path(__file__).parent / "fixtures" / "open_output_steps.json"
-    expected = [
-        (step["output"], step["schema"]["properties"][step["output"]])
-        for step in json.loads(fixture.read_text(encoding="utf-8"))
-    ]
-    assert len(expected) == 5
-    for _title, prop in expected:
+    steps = json.loads(fixture.read_text(encoding="utf-8"))
+    assert len(steps) == 5
+    for step in steps:
+        prop = step["schema"]["properties"][step["output"]]
         level = prop["items"] if prop["type"] == "array" else prop
         assert level["type"] == "object"
         assert "properties" not in level
         assert level.get("additionalProperties") is not False
+    # The WHOLE step: a sibling output that changes would leave the filled
+    # answers of the bridge's suites green against a schema no agent sends.
+    expected = [(step["output"], step["schema"]) for step in steps]
     assert sorted(found, key=repr) == sorted(expected, key=repr)
+
+
+_OPEN_LEVELS = json.loads(
+    (Path(__file__).parent / "fixtures" / "open_object_levels.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+@pytest.mark.parametrize("case", _OPEN_LEVELS, ids=lambda case: case["what"])
+def test_a_level_that_may_hold_fields_it_does_not_name_is_enforced_by_no_provider(case):
+    """One list for both sides (cinatra#7092): the bridge's suite answers each
+    `sent` level and proves which fields it removes
+    (src/app/api/llm-bridge/__tests__/open-outputs.test.ts).
+    """
+    before = json.dumps(case["declared"])
+    # As the entries of a list, and one object deeper.
+    for wrap in (lambda level: level, lambda level: {"type": "object", "properties": {"in": level}}):
+        shape = agent_loader._output_property_json_schema(
+            {"title": "rows", "type": "array", "items": wrap(case["declared"])}
+        )
+        level = shape["items"]
+        if wrap(case["sent"]) is not case["sent"]:
+            assert level["additionalProperties"] is False
+            level = level["properties"]["in"]
+        assert level == case["sent"]
+        doc = _bridge_doc_with_output(
+            {"title": "rows", "type": "array", "items": wrap(case["declared"])}
+        )
+        agent_loader._derive_bridge_output_schemas(doc, "case")
+        data = doc["data"]
+        assert ("output_schema" in data) is case["enforced"]
+        assert ("open_output_schema" in data) is not case["enforced"]
+    assert json.dumps(case["declared"]) == before, "the declaration is read, never changed"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        case
+        for case in _OPEN_LEVELS
+        if case["declared"].get("type") == "object" and "$defs" not in case["declared"]
+    ],
+    ids=lambda case: case["what"],
+)
+def test_a_whole_output_is_read_by_the_same_rule(case):
+    doc = _bridge_doc_with_output({"title": "row", **case["declared"]})
+    agent_loader._derive_bridge_output_schemas(doc, "case")
+    assert ("output_schema" in doc["data"]) is case["enforced"]
+    assert ("open_output_schema" in doc["data"]) is not case["enforced"]
+    schema = doc["data"].get("open_output_schema") or doc["data"]["output_schema"]
+    sent = {key: value for key, value in schema["properties"]["row"].items() if key != "title"}
+    assert sent == case["sent"]
+
+
+def _bridge_doc_with_output(output):
+    return {
+        "component_type": "ApiNode",
+        "id": "step",
+        "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+        "data": {},
+        "outputs": [output],
+    }

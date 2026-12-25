@@ -2180,6 +2180,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // durable run-token-keyed binding below is now the only run-context channel
   // the bridge writes; the per-run OBO token is the other (verified) channel.
   const durableBindingKeys: string[] = [];
+  // The model answered: it may have acted through its tools, so nothing that
+  // goes wrong from here on may have the runtime ask it again (cinatra#7092).
+  let answered = false;
 
   try {
     // Typed injection contract (cinatra#2091, epic #2086 S4). The bridge no
@@ -2701,6 +2704,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       throw err;
     }
 
+    answered = true;
     const openOutputs = openOutputSchema ? readOpenOutputs(result.text ?? "", openOutputSchema) : null;
     const text = openOutputs?.text ?? result.text ?? "";
 
@@ -2765,6 +2769,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);
+    if (answered) {
+      // The runtime tries a 500 three times; this answer stops the step at once.
+      return NextResponse.json(
+        {
+          error: "The step's answer could not be handed on",
+          code: STEP_OUTPUT_MISMATCH,
+          message: "The step stopped: its answer could not be handed on.",
+        },
+        { status: 422 },
+      );
+    }
     return NextResponse.json({ error: "Internal server error", detail: message }, { status: 500 });
   } finally {
     // #1195 — clear exactly the durable bindings this request wrote (keys are

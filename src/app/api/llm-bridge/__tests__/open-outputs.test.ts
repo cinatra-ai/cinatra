@@ -59,6 +59,7 @@ import { runResolvedSkillAwareDeterministicLlmTask } from "@cinatra-ai/llm";
 import { POST } from "../route";
 // The loader's suite holds these five against the pinned agents (docker/wayflow/tests/test_bridge_output_schema.py).
 import OPEN_STEPS from "../../../../../docker/wayflow/tests/fixtures/open_output_steps.json";
+import OPEN_LEVELS from "../../../../../docker/wayflow/tests/fixtures/open_object_levels.json";
 
 const BRIDGE_TOKEN = "open-outputs-token-32chars-AAAAA";
 
@@ -245,12 +246,55 @@ describe("a step with an output whose fields it does not name", () => {
     expect(res).toMatchObject({ status: 422, body: { message: expect.stringContaining("failures[0].error is missing") } });
   });
 
-  it.each(["anyOf", "oneOf", "allOf", "$ref"])("removes an undeclared field behind %s and keeps the branch that holds most", async (keyword) => {
+  it.each(["anyOf", "oneOf", "allOf", "$ref"])("removes an undeclared field behind %s and keeps every field a branch names", async (keyword) => {
     const both = root({ url: TEXT, error: TEXT });
     const items = { anyOf: { anyOf: [root({ url: TEXT }), both] }, oneOf: { oneOf: [root({ id: TEXT }), both] }, allOf: { allOf: [both] }, $ref: { $ref: "#/$defs/both" } }[keyword]!;
     const schema = { ...root({ rows: LIST(items), extra: OPEN }), $defs: { both } };
     const res = await step({ open_output_schema: schema }, { rows: [{ url: "u", error: "e", more: 1 }], extra: {} });
     expect(res).toEqual({ status: 200, body: { rows: [{ url: "u", error: "e" }], extra: {} } });
+  });
+
+  // Lost in silence is worse than a refusal: whichever branch were chosen, a named field would go.
+  it.each([
+    ["a long note against two short fields", { anyOf: [root({ a: TEXT, b: TEXT }), root({ note: TEXT })] }, { a: "1", b: "2", note: "long ".repeat(40) }],
+    ["a tie", { anyOf: [root({ a: TEXT }), root({ b: TEXT })] }, { a: "1", b: "2" }],
+    ["a tie, the branches the other way round", { oneOf: [root({ b: TEXT }), root({ a: TEXT })] }, { a: "1", b: "2" }],
+    ["a tie one level down", { anyOf: [root({ in: root({ a: TEXT }) }), root({ in: root({ b: TEXT }) })] }, { in: { a: "1", b: "2" } }],
+    ["two closed schemas at once", { allOf: [{ ...root({ a: TEXT }), required: [] }, { ...root({ b: TEXT }), required: [] }] }, { a: "1", b: "2" }],
+    ["a closed level beside a branch", { ...root({ a: TEXT }), anyOf: [{ properties: { b: TEXT } }] }, { a: "1", b: "2" }],
+  ])("never takes a field away that some branch names: %s", async (_what, items, row) => {
+    const res = await step({ open_output_schema: root({ rows: LIST(items), extra: OPEN }) }, { rows: [row], extra: {} });
+    expect(res).toMatchObject({ status: 422, body: { code: "STEP_OUTPUT_MISMATCH", message: expect.stringContaining('output "rows": rows[0]') } });
+  });
+
+  it("removes a field no branch names, also below a branch and beside null", async () => {
+    const items = { anyOf: [{ type: "null" }, { enum: ["none"] }, root({ kind: { const: "x" }, in: root({ a: TEXT }) }), root({ kind: { const: "y" }, in: root({ b: TEXT }) })] };
+    const rows = [null, "none", { kind: "x", in: { a: "1", more: 1 }, more: 2 }, { kind: "y", in: { b: "1", more: 1 } }];
+    expect(await step({ open_output_schema: root({ rows: LIST(items), extra: OPEN }) }, { rows, extra: {} })).toEqual({
+      status: 200,
+      body: { rows: [null, "none", { kind: "x", in: { a: "1" } }, { kind: "y", in: { b: "1" } }], extra: {} },
+    });
+  });
+
+  // One list for both sides: the loader's suite proves which level it sends open (test_bridge_output_schema.py).
+  it.each(OPEN_LEVELS)("removes an unnamed field exactly where the level is closed: $what", async ({ sent, row, other, keepsOther }) => {
+    const schema = root({ rows: LIST(sent), extra: OPEN });
+    const res = await step({ open_output_schema: schema }, { rows: [{ ...row, other }], extra: {} });
+    expect(res).toEqual({ status: 200, body: { rows: [keepsOther ? { ...row, other } : row], extra: {} } });
+    expect(asked().system).toContain(JSON.stringify(sent));
+  });
+
+  // Turning it into text would end the call stack; a 500 is tried three times by the runtime.
+  it.each([
+    ["a little too deep", 101],
+    ["deeper than the call stack", 200_000],
+  ])("stops the step on an answer nested %s, and does not fail itself", async (_how, depth) => {
+    const answer = `{"items":[{"a":${"[".repeat(depth)}${"]".repeat(depth)}}],"sourceUrls":[],"extractionNotes":"","failures":[]}`;
+    const res = await step({ open_output_schema: SCRAPE }, answer);
+    expect(res).toMatchObject({
+      status: 422,
+      body: { code: "STEP_OUTPUT_MISMATCH", message: "The step stopped: its answer is nested deeper than 100 levels." },
+    });
   });
 
   // They run on a model's text: each of these would hold the server for minutes.
@@ -287,6 +331,36 @@ describe("a step with an output whose fields it does not name", () => {
     const answer = "```json\n" + JSON.stringify({ error: { code: "read-failed", message: "m" } }) + "\n```";
     const res = await step({ open_output_schema: SCRAPE }, answer);
     expect(res).toMatchObject({ status: 422, body: { code: "STEP_DECLARED_FAILURE", stepErrorCode: "read-failed" } });
+  });
+});
+
+describe("a failure of the bridge after the model answered", () => {
+  it.each([
+    ["an open output", { open_output_schema: SCRAPE }],
+    ["fully declared outputs", { output_schema: root({ items: LIST(OPEN) }) }],
+    ["no declared output", {}],
+  ])("is final, so the runtime does not run the step's tools again: %s", async (_what, body) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // A selection without its list makes the log line after the answer throw.
+    vi.mocked(runResolvedSkillAwareDeterministicLlmTask).mockResolvedValueOnce({
+      text: JSON.stringify(SCRAPED), status: "completed", skillSelection: {},
+    } as never);
+    const res = await step(body, SCRAPED);
+    expect(res).toEqual({
+      status: 422,
+      body: {
+        error: "The step's answer could not be handed on",
+        code: "STEP_OUTPUT_MISMATCH",
+        message: "The step stopped: its answer could not be handed on.",
+      },
+    });
+  });
+
+  // red-first-pin: a failure before the answer stays a 500, which the runtime tries again
+  it("a failure before the answer stays a 500, which the runtime tries again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(runResolvedSkillAwareDeterministicLlmTask).mockRejectedValueOnce(new Error("connection reset"));
+    expect((await step({ open_output_schema: SCRAPE }, SCRAPED)).status).toBe(500);
   });
 });
 

@@ -22,6 +22,8 @@ export type OpenOutputSchema = Record<string, unknown>;
 export const STEP_OUTPUT_MISMATCH = "STEP_OUTPUT_MISMATCH";
 
 const REASON_MAX = 900;
+/** Deeper than any declared output, and well inside what every reader of the answer, the flow runtime included, can take. */
+const DEPTH_MAX = 100;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -53,7 +55,7 @@ const PATTERNS = new Set(["format", "pattern", "patternProperties"]);
  * text, and a flow's pattern, or the library's own one for the format `url`, can
  * hold the server for minutes on it. They are described to the model and not
  * judged. An object with `patternProperties` counts as open: which of its fields
- * are declared is not known here.
+ * are declared is not known here. An empty map stays as the mark of it.
  */
 function withoutPatterns(schema: unknown): unknown {
   if (Array.isArray(schema)) return schema.map(withoutPatterns);
@@ -67,6 +69,7 @@ function withoutPatterns(schema: unknown): unknown {
     } else copy[keyword] = withoutPatterns(value);
   }
   if ("patternProperties" in schema) {
+    copy.patternProperties = {};
     delete copy.additionalProperties;
     delete copy.unevaluatedProperties;
   }
@@ -89,44 +92,100 @@ function judge(value: unknown, schema: unknown, lookup: Lookup) {
   return validate(value, schema as Schema, "2020-12", lookup);
 }
 
+/** Keywords that can declare fields of a level under a condition; which ones apply is not worked out here. */
+const FIELDS_ON_CONDITION = ["dependencies", "dependentSchemas", "if", "patternProperties"];
+
+/** The schemas that apply beside this one's own keywords: all of them at once, and in groups of which one applies. */
+function beside(schema: Record<string, unknown>, lookup: Lookup): { all: unknown[]; oneOfThese: unknown[][] } {
+  // The library notes the resolved address of a reference; one it does not know is refused by `judge`.
+  const referred = typeof schema.$ref === "string" ? [Reflect.get(lookup, String(schema.__absolute_ref__)) as unknown] : [];
+  return {
+    all: [...referred, ...list(schema.allOf)],
+    oneOfThese: [list(schema.anyOf), list(schema.oneOf)].filter((group) => group.length > 0),
+  };
+}
+
+/** Whether a branch can stand for a value of this kind at all: `null` beside an object says nothing on its fields. */
+function mayBe(schema: unknown, kind: "array" | "object"): boolean {
+  if (!isObject(schema)) return schema !== false;
+  const types = Array.isArray(schema.type) ? schema.type : schema.type === undefined ? [kind] : [schema.type];
+  const values = "const" in schema ? [schema.const] : Array.isArray(schema.enum) ? schema.enum : null;
+  return types.includes(kind) && (values === null || values.some((value) => typeOf(value) === kind));
+}
+
 /**
- * `value` without the fields a CLOSED object (`additionalProperties: false`)
- * does not declare, on every level. No provider holds the model to this schema,
- * so an extra field is ordinary: it does not stop the step, and it does not
- * reach the next one. Where a schema offers branches and none fits the value as
- * it is, the branch that fits with the fewest fields removed decides.
+ * What a schema says on the fields of an object: every name it gives anywhere on
+ * this level, whether it closes the level to all others, and whether names may
+ * be missing here (`unsure`).
  */
-function declaredPart(value: unknown, declared: unknown, lookup: Lookup): unknown {
-  if (!isObject(declared)) return value;
-  let part = value;
-  if (isObject(part)) {
-    const members = isObject(declared.properties) ? declared.properties : {};
-    const kept: Record<string, unknown> = Object.create(null);
-    for (const [name, member] of Object.entries(part)) {
-      if (Object.hasOwn(members, name)) kept[name] = declaredPart(member, members[name], lookup);
-      else if (declared.additionalProperties !== false) kept[name] = declaredPart(member, declared.additionalProperties, lookup);
-    }
-    part = kept;
-  } else if (Array.isArray(part)) {
-    const positions = Array.isArray(declared.items) ? declared.items : list(declared.prefixItems);
-    const rest = Array.isArray(declared.items) ? declared.additionalItems : declared.items;
-    part = part.map((entry, index) => declaredPart(entry, index < positions.length ? positions[index] : rest, lookup));
+function fieldsOf(schema: unknown, lookup: Lookup): { names: string[]; closed: boolean; unsure: boolean } {
+  if (!isObject(schema)) return { names: [], closed: false, unsure: false };
+  const { all, oneOfThese } = beside(schema, lookup);
+  const every = all.map((other) => fieldsOf(other, lookup));
+  const groups = oneOfThese.map((group) => group.filter((branch) => mayBe(branch, "object")).map((branch) => fieldsOf(branch, lookup)));
+  const others = [...every, ...groups.flat()];
+  return {
+    names: [...Object.keys(isObject(schema.properties) ? schema.properties : {}), ...others.flatMap(({ names }) => names)],
+    closed:
+      schema.additionalProperties === false ||
+      schema.unevaluatedProperties === false ||
+      every.some(({ closed }) => closed) ||
+      groups.some((group) => group.length > 0 && group.every(({ closed }) => closed)),
+    unsure: FIELDS_ON_CONDITION.some((keyword) => keyword in schema) || others.some(({ unsure }) => unsure),
+  };
+}
+
+/** The schema of one field or list entry, put together from every schema of its level; `undefined` when none speaks of it. */
+function below(schema: unknown, step: string | number, lookup: Lookup): unknown {
+  if (!isObject(schema)) return undefined;
+  let own: unknown;
+  if (typeof step === "string") {
+    own = isObject(schema.properties) && Object.hasOwn(schema.properties, step) ? schema.properties[step] : schema.additionalProperties;
+  } else {
+    const positions = Array.isArray(schema.items) ? schema.items : list(schema.prefixItems);
+    own = step < positions.length ? positions[step] : Array.isArray(schema.items) ? schema.additionalItems : schema.items;
   }
-  if (typeof declared.$ref === "string") {
-    // The library notes the resolved address on the schema; an address it does not know is refused by `judge`.
-    part = declaredPart(part, Reflect.get(lookup, String(declared.__absolute_ref__)), lookup);
+  const { all, oneOfThese } = beside(schema, lookup);
+  const said = (schemas: unknown[]) => schemas.filter(isObject);
+  const kind = typeof step === "string" ? "object" : "array";
+  const groups = oneOfThese
+    .map((group) => group.filter((branch) => mayBe(branch, kind)).map((branch) => below(branch, step, lookup)))
+    // A branch that leaves the field open leaves its inside open too; one that closes it out has no say.
+    .map((group) => group.filter((branch) => branch !== false).map((branch) => (isObject(branch) ? branch : {})))
+    .filter((group) => group.length > 0);
+  const parts = [...said([own]), ...said(all.map((other) => below(other, step, lookup))), ...groups.map((anyOf) => ({ anyOf }))];
+  if (parts.length === 0) return own === false ? false : undefined;
+  return parts.length === 1 ? parts[0] : { allOf: parts };
+}
+
+/**
+ * `value` without its undeclared fields, on every level. No provider holds the
+ * model to this schema, so an extra field is ordinary: it does not stop the
+ * step, and it does not reach the next one. Removed is only a field that a
+ * closed level names NOWHERE, in no branch and in no schema beside it. A field
+ * that some branch names is never taken away to make another branch fit: the
+ * answer stays as it is, and the check refuses it by the output's name.
+ */
+function declaredPart(value: unknown, schema: unknown, lookup: Lookup): unknown {
+  if (!isObject(schema) || (!isObject(value) && !Array.isArray(value))) return value;
+  const { names, closed, unsure } = fieldsOf(schema, lookup);
+  if (unsure) return value;
+  if (Array.isArray(value)) return value.map((entry, index) => declaredPart(entry, below(schema, index, lookup), lookup));
+  const kept: Record<string, unknown> = Object.create(null);
+  for (const [name, member] of Object.entries(value)) {
+    if (!closed || names.includes(name)) kept[name] = declaredPart(member, below(schema, name, lookup), lookup);
   }
-  for (const branch of list(declared.allOf)) part = declaredPart(part, branch, lookup);
-  for (const branches of [list(declared.anyOf), list(declared.oneOf)]) {
-    if (branches.some((branch) => judge(part, branch, lookup).valid)) continue;
-    const fitting = branches
-      .map((branch) => ({ branch, part: declaredPart(part, branch, lookup) }))
-      .filter((option) => judge(option.part, option.branch, lookup).valid)
-      .map((option) => ({ part: option.part, size: JSON.stringify(option.part).length }))
-      .sort((one, other) => other.size - one.size);
-    if (fitting[0]) part = fitting[0].part;
+  return kept;
+}
+
+/** Whether a parsed answer is nested deeper than DEPTH_MAX. It does not call itself: a deep answer would end the call stack. */
+function isTooDeep(answer: unknown): boolean {
+  let level: unknown[] = [answer];
+  for (let depth = 0; level.length > 0; depth += 1) {
+    if (depth > DEPTH_MAX) return true;
+    level = level.flatMap((value) => (typeof value === "object" && value !== null ? Object.values(value) : []));
   }
-  return part;
+  return false;
 }
 
 /** The way to the first list entry without any field, on any depth, or null. */
@@ -228,6 +287,9 @@ export function readOpenOutputs(
     const names = Object.keys(isObject(schema.properties) ? schema.properties : {}).join(", ");
     return { said: raw, text: raw, mismatch: sentence(`its answer is not a JSON object with the declared outputs ${names}`) };
   }
+  if (isTooDeep(parsed)) {
+    return { said: raw, text: raw, mismatch: sentence(`its answer is nested deeper than ${DEPTH_MAX} levels`) };
+  }
   const said = JSON.stringify(parsed);
   try {
     const checked = withoutPatterns(schema) as Schema;
@@ -244,7 +306,7 @@ export function readOpenOutputs(
       mismatch: found && sentence(`its answer does not fit the declared output "${found.output}": ${found.reason}`),
     };
   } catch {
-    // A reference that leads nowhere, or nesting without end. The library's text is not passed on: it can quote the answer.
+    // A reference that leads nowhere, or a schema that leads back to itself. The library's text is not passed on: it can quote the answer.
     return { said, text: said, mismatch: sentence("its declared outputs cannot be checked") };
   }
 }
