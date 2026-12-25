@@ -146,7 +146,8 @@ vi.mock("../store", () => ({
   readAgentTemplateById: (...args: unknown[]) => readAgentTemplateById(...args),
   createAgentRunPendingInput: (...args: unknown[]) =>
     createAgentRunPendingInput(...args),
-  readAgentRunById: vi.fn(),
+  // The run a settled proposal created waits for its schedule.
+  readAgentRunById: async () => ({ status: "armed" }),
   transitionRunStatus: vi.fn(),
   RunTransitionError: class extends Error {},
 }));

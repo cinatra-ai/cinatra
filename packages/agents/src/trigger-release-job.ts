@@ -35,6 +35,7 @@ import {
   readAgentRunById,
   readAgentTemplateById,
 } from "./store";
+import { runSetupIsOpen } from "./run-status";
 import {
   advanceAgentRun,
   clearRunLifecycleMoment,
@@ -69,7 +70,8 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 //     Each cron tick creates a NEW pending run (clone of the schedule-defining
 //     run's templateId + inputParams + runBy) and arms it as immediate. The
 //     original schedule-defining run stays in its current status. The
-//     JobScheduler refires automatically on the next cron tick.
+//     JobScheduler refires automatically on the next cron tick. While that
+//     run's setup is still open a tick starts nothing.
 //
 //   trigger.enabled === false at fire time:
 //     Unschedule (recurring) and skip release. Re-read enabled at fire time;
@@ -310,6 +312,17 @@ export async function runAgentRunTriggerReleaseJob(
           }
           return;
         }
+        // THE COPY CARRIES THE ANSWERS OF THE SETUP (cinatra#6940), so the run is read
+        // again under the claim, which its setup's end takes too. While the setup is
+        // open, a copy would carry unfinished inputs and ask its own setup of nobody:
+        // this time starts nothing, and the schedule stays for the next one.
+        const source = await readAgentRunById(data.runId);
+        if (!source || runSetupIsOpen(source)) {
+          console.log(
+            `[trigger-release] the setup of recurring source run ${data.runId} is not finished — skipping tick`,
+          );
+          return;
+        }
         // A RECURRING TICK IS A LAUNCH, not a release (cinatra#2928): each tick is a
         // FRESH copy of the run, so it goes through the coordinator's launch entry
         // like every other way of starting an agent. It stays headless — nobody is
@@ -326,7 +339,7 @@ export async function runAgentRunTriggerReleaseJob(
               templateId: sourceRun.templateId,
               runBy: sourceRun.runBy,
               orgId: sourceRun.orgId,
-              inputParams: sourceRun.inputParams ?? {},
+              inputParams: source.inputParams ?? {},
               projectId: sourceRun.projectId,
             },
           },

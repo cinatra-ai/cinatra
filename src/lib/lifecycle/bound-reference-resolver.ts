@@ -403,7 +403,7 @@ const DEFAULT_PORTS: BoundReferencePorts = {
     // The fallback is reached only where the guard has nothing to say about a
     // schedule the card is already withholding its button from, and it says the
     // narrowest true thing rather than inventing a state.
-    return refusalFor({ trigger: input.trigger, arming: input.arming }) ?? noTrigger;
+    return refusalFor({ ...input, runStatus: null }) ?? noTrigger;
   },
 };
 
@@ -563,17 +563,18 @@ export async function resolveBoundReference(input: {
     // THE REASON, not a second rule: the guard the write itself asks twice —
     // and, where the person rather than the schedule is what stops the save,
     // the sentence that says so. A card that is perfectly changeable must never
-    // be described as one that is over.
+    // be described as one that is over. The card's own sentence comes first, so the
+    // window says no other thing than the card (cinatra#6981).
     const refusal = canSave
       ? null
-      : !mayAct
+      : (settled.saveRefusal ?? (!mayAct
         ? SAVE_SCHEDULE_REFUSALS.notYours
         : await ports
             .armedScheduleRefusal({
               trigger: await ports.readRunTrigger(armed.runId).catch(() => null),
               arming: settled.arming,
             })
-            .catch(() => "This schedule can no longer be changed.");
+            .catch(() => "This schedule can no longer be changed.")));
     return {
       kind: "armed_schedule_form",
       runId: armed.runId,

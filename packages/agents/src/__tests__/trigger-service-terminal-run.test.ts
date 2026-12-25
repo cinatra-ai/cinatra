@@ -310,7 +310,11 @@ describe("setRunTriggerForActor — immediate re-arm on a terminal run (cinatra#
   // FIRED one-off row does to the same two requests is a different rule, and it
   // is pinned in `schedule-moment-server-refusals.test.ts`: plan (A) §7.2 item 4,
   // "once a one-off has fired it cannot be changed".
-  it("does NOT gate a scheduled trigger on a finished run whose row never fired", async () => {
+  //
+  // THE SCHEDULED HALF IS TURNED BY cinatra#6981: a one-off time starts the run
+  // itself, so on a finished run it was accepted and never came true. A recurring
+  // schedule starts copies and stays free.
+  it("refuses a scheduled trigger on a finished run, before any write -6981", async () => {
     store.readAgentRunById.mockResolvedValue(runInStatus("completed"));
     triggerStore.readRunTriggerByRunId.mockResolvedValue(existingImmediate);
     const scheduledAt = new Date(Date.now() + 60 * 60 * 1000)
@@ -324,8 +328,9 @@ describe("setRunTriggerForActor — immediate re-arm on a terminal run (cinatra#
       timezone: "UTC",
     });
 
-    expect(result.ok).toBe(true);
-    expect(schedule.scheduleTrigger).toHaveBeenCalledTimes(1);
+    expect(result.ok === false && result.error).toMatch(/already finished/i);
+    expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
+    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
   });
 
   it("does NOT gate a recurring trigger on a finished run whose row never fired", async () => {

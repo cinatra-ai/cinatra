@@ -88,18 +88,10 @@ import {
 // same compensation shape.
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
+import { TERMINAL_RUN_STATUSES as ENDED, runTakesSchedule } from "./run-status";
 
-/**
- * Terminal run statuses (cinatra#2482). A run in one of these has no legal edge
- * back into dispatch, so an IMMEDIATE trigger against it is refused rather than
- * silently swallowed. Kept local — importing the run-status module here would
- * pull the store/bullmq chain into every trigger call site.
- */
-const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
+/** A run in one of these has no legal edge back into dispatch (cinatra#2482). */
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = ENDED;
 
 /**
  * The run statuses a scheduled or recurring schedule INSTALLED BY THIS CALL is
@@ -602,16 +594,19 @@ async function dispatchImmediateNow(
 // it waits for the claim, as the cheap refusal, and once under the claim, before
 // it cancels or writes anything. Each is one function, so the two cannot differ.
 
-/** An immediate start is refused by a run that is over, or that waits inside its own flow. */
-function immediateRefusalByRun(args: SetTriggerForActorArgs, runStatus: string): string | null {
-  if (args.triggerType !== "immediate") return null;
-  if (TERMINAL_RUN_STATUSES.has(runStatus)) {
-    return "This run has already finished — it can't be run again. Start a new run instead.";
-  }
-  if (runStatus === "waiting_trigger") {
-    return "This run is already in progress and paused at a trigger step inside its flow. It resumes on its own — it can't be restarted from here.";
-  }
-  return null;
+/**
+ * The run does not take the asked schedule (`runTakesSchedule`), or the one-off time it has
+ * can no longer start it: that schedule is over with the run, whatever would replace it.
+ */
+function refusalByRun(
+  asked: TriggerType | null,
+  row: Pick<TriggerRecord, "triggerType"> | null,
+  runStatus: string,
+): string | null {
+  const taken =
+    (asked === null || runTakesSchedule(asked, runStatus)) &&
+    (row?.triggerType !== "scheduled" || runTakesSchedule("scheduled", runStatus));
+  return taken ? null : immediateRefusalCopy(runStatus);
 }
 
 /** A one-off that has fired takes no change; the same immediate arm asked again is none. */
@@ -686,8 +681,10 @@ export async function setRunTriggerForActor(
   // exemption has nothing left to exempt and every terminal status is refused
   // alike. A genuinely finished run is never resurrected.
   //
-  // Scheduled/recurring are never gated here: their row is a future-fire
-  // schedule, meaningful independently of this run's own outcome.
+  // A one-off time is refused by a run that is over too, below, after the question
+  // whether it fired (cinatra#6981): it starts this run and no other. A recurring
+  // schedule is not: its row is a future-fire schedule, meaningful independently of
+  // this run's own outcome.
   //
   // IMMEDIATE IN-FLIGHT-WAIT GATE (cinatra#2523, codex round-1 finding).
   //
@@ -697,8 +694,9 @@ export async function setRunTriggerForActor(
   // upsert below — would cancel the scheduler that owns the resume and overwrite
   // the row with an immediate trigger that enqueues no release job, stranding a
   // live run. Refuse before any write instead.
-  const refusedByRun = immediateRefusalByRun(args, run.status);
-  if (refusedByRun) return { ok: false, error: refusedByRun };
+  const immediateRefusedByRun =
+    args.triggerType === "immediate" ? refusalByRun("immediate", null, run.status) : null;
+  if (immediateRefusedByRun) return { ok: false, error: immediateRefusedByRun };
 
   // CONFIGURATION-NEEDS RUN GATE — IMMEDIATE trigger surface (cinatra #1057
   // ruling (b)): an immediate trigger dispatches NOW (transitions the run to
@@ -849,6 +847,8 @@ export async function setRunTriggerForActor(
   if (beforeChange && beforeChange.stoppedAt) {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.stopped };
   }
+  const refusedByRun = refusalByRun(args.triggerType, beforeChange, run.status);
+  if (refusedByRun) return { ok: false, error: refusedByRun };
 
   // THE REPLACEMENT RUNS UNDER THE CLAIM (cinatra#2981).
   //
@@ -913,11 +913,12 @@ export async function setRunTriggerForActor(
         // fired, the run can have ended or come to wait inside its flow, and the
         // new time can have passed. Each would cost a schedule: a new time over a
         // fired row never starts, and a passed time takes the old one down first.
+        // A run that cannot be read is no evidence that it moved: the status settlement
+        // below, or the dispatch of an immediate start, decides then.
+        const runNow = await readAgentRunById(args.runId).catch(() => null);
         const refusedNow =
           firedOneOffRefusal(args, existing) ??
-          (args.triggerType === "immediate"
-            ? immediateRefusalByRun(args, (await readAgentRunById(args.runId))?.status ?? run.status)
-            : null) ??
+          refusalByRun(args.triggerType, existing, runNow?.status ?? run.status) ??
           (args.triggerType === "scheduled" && args.scheduledAt
             ? timeRefusal(naiveDatetimeToUtcMs(args.scheduledAt, tz))
             : null);
@@ -1078,7 +1079,12 @@ export async function setRunTriggerForActor(
           // and the call reported an armed schedule over a run that is not
           // armed and that nothing will ever release. Decided on a pending rung
           // and not settled live is the whole test.
-          if (!scheduleIsLive && armWasDecidedOnAPendingRun) {
+          // AND A ONE-OFF ON A RUN THAT ENDED SINCE THE QUESTION ABOVE (cinatra#6981):
+          // a stop takes no trigger claim, so it can land here, and the time just
+          // installed would never start the run.
+          const endedUnderAOneOff =
+            args.triggerType === "scheduled" && settled !== null && !runTakesSchedule("scheduled", settled);
+          if (!scheduleIsLive && (armWasDecidedOnAPendingRun || endedUnderAOneOff)) {
             // THE RUN MOVED OUT FROM UNDER ITS OWN ARM — the defect, exactly.
             // runId + status are discrete ARGUMENTS, never interpolated into the
             // format string (CodeQL js/tainted-format-string).
@@ -1100,11 +1106,10 @@ export async function setRunTriggerForActor(
             // NOTHING RACED THE ARM. Either the run stands exactly where it
             // stood when the call was decided, or it was never on a rung this
             // ladder flips and its own progress moved it (`queued → running`,
-            // `running → completed`). Both are the deliberately ungated case —
-            // "scheduled / recurring are never gated; their row is a future-fire
-            // schedule, meaningful independently of this run's own outcome"
-            // (cinatra#2482 item 4, and a recurring schedule's ticks are new
-            // runs of their own). The status is left as-is, exactly as it always
+            // `running → completed`). Both are the deliberately ungated case: a
+            // recurring row is a future-fire schedule, meaningful independently of
+            // this run's own outcome (cinatra#2482 item 4: its ticks are new runs
+            // of their own), and a one-off's run is not over. The status is left as-is, exactly as it always
             // was, and the schedule stands.
             console.log(
               "[setRunTriggerForActor] run",
@@ -1943,9 +1948,14 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
 export function saveScheduleRefusalFor(input: {
   readonly trigger: TriggerRecord | null;
   readonly arming: boolean;
+  /** The run's status: a one-off is over with its run, as the setter says (cinatra#6981). */
+  readonly runStatus: string | null;
 }): string | null {
   if (input.arming) return SAVE_SCHEDULE_REFUSALS.arming;
-  return saveScheduleGuardRefusal(input.trigger);
+  return (
+    saveScheduleGuardRefusal(input.trigger) ??
+    (input.runStatus === null ? null : refusalByRun(null, input.trigger, input.runStatus))
+  );
 }
 
 /** The status a run waits for its schedule CHOICE in (cinatra#3044) — the one
@@ -2013,7 +2023,8 @@ export async function armRunScheduleForActor(
   // — or a schedule the run page's own step armed — can land in the gap. Without
   // this read a `scheduled` request would sail past `setRunTriggerForActor`'s
   // terminal-run gate, which applies to `immediate` alone, and install a live
-  // future scheduler on a run that is over.
+  // future scheduler on a run that is over. (A one-off time is refused there too
+  // since cinatra#6981; a recurring schedule still is not.)
   //
   // THIS READ IS THE CHEAP REFUSAL, NOT THE BOUNDARY. It answers before any
   // write for the ordinary case — the reader pressed Confirm on a card that had

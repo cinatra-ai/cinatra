@@ -42,7 +42,7 @@ function row(over: Partial<TriggerRecord>): TriggerRecord {
 }
 
 /** Every armed state the two readings are both defined on. */
-const MATRIX: ReadonlyArray<{ name: string; trigger: TriggerRecord; arming: boolean }> = [
+const MATRIX: ReadonlyArray<{ name: string; trigger: TriggerRecord; arming: boolean; runStatus?: string }> = [
   { name: "recurring, never fired", trigger: row({}), arming: false },
   { name: "recurring, fired once", trigger: row({ lastFiredAt: PAST }), arming: false },
   { name: "recurring, released", trigger: row({ releasedAt: PAST }), arming: false },
@@ -68,6 +68,15 @@ const MATRIX: ReadonlyArray<{ name: string; trigger: TriggerRecord; arming: bool
     arming: false,
   },
   { name: "still arming", trigger: row({}), arming: true },
+  // The run's own end (cinatra#6981).
+  ...["completed", "failed", "stopped", "waiting_trigger", "running", "queued"].flatMap((runStatus) =>
+    (["scheduled", "recurring", "immediate"] as const).map((triggerType) => ({
+      name: `${triggerType}, never fired, on a run that is ${runStatus}`,
+      trigger: row({ triggerType, scheduledAt: triggerType === "scheduled" ? PAST : null }),
+      arming: false,
+      runStatus,
+    })),
+  ),
 ];
 
 describe("the window and Save changes read ONE predicate", () => {
@@ -79,8 +88,9 @@ describe("the window and Save changes read ONE predicate", () => {
         released: !!c.trigger.releasedAt,
         arming: c.arming,
         stopped: c.trigger.stoppedAt != null,
+        runStatus: c.runStatus ?? "armed",
       });
-      const refusal = saveScheduleRefusalFor({ trigger: c.trigger, arming: c.arming });
+      const refusal = saveScheduleRefusalFor({ trigger: c.trigger, arming: c.arming, runStatus: c.runStatus ?? "armed" });
       // The two readings are the SAME answer: a schedule Save changes is
       // withheld on is exactly a schedule the write guard refuses, and the other
       // way round.
@@ -95,30 +105,32 @@ describe("a refusal the window can say out loud", () => {
       saveScheduleRefusalFor({
         trigger: row({ triggerType: "scheduled", cronExpression: null, scheduledAt: PAST }),
         arming: false,
+        runStatus: "armed",
       }),
     ).toBeNull();
   });
 
   it("names the state, from the table the card already refuses from", () => {
-    expect(saveScheduleRefusalFor({ trigger: row({ stoppedAt: PAST }), arming: false })).toBe(
+    expect(saveScheduleRefusalFor({ trigger: row({ stoppedAt: PAST }), arming: false, runStatus: "armed" })).toBe(
       SAVE_SCHEDULE_REFUSALS.stopped,
     );
     expect(
       saveScheduleRefusalFor({
         trigger: row({ triggerType: "scheduled", cronExpression: null, scheduledAt: FUTURE, releasedAt: PAST }),
         arming: false,
+        runStatus: "armed",
       }),
     ).toBe(SAVE_SCHEDULE_REFUSALS.released);
   });
 
   it("covers the one state the write guard leaves to the card — arming", () => {
-    expect(saveScheduleRefusalFor({ trigger: row({}), arming: true })).toBe(
+    expect(saveScheduleRefusalFor({ trigger: row({}), arming: true, runStatus: "armed" })).toBe(
       SAVE_SCHEDULE_REFUSALS.arming,
     );
   });
 
   it("says nothing at all about a schedule that CAN still be changed", () => {
-    expect(saveScheduleRefusalFor({ trigger: row({}), arming: false })).toBeNull();
+    expect(saveScheduleRefusalFor({ trigger: row({}), arming: false, runStatus: "armed" })).toBeNull();
   });
 });
 
@@ -161,7 +173,7 @@ describe("the card's sentences and the server's are one table", () => {
       row({ lastFiredAt: PAST, stoppedAt: PAST }),
     ];
     for (const trigger of frozenRows) {
-      expect(saveScheduleRefusalFor({ trigger, arming: false })).not.toBeNull();
+      expect(saveScheduleRefusalFor({ trigger, arming: false, runStatus: "armed" })).not.toBeNull();
       expect(
         canSaveInstalled({
           triggerType: trigger.triggerType as "immediate" | "scheduled" | "recurring",
@@ -169,6 +181,7 @@ describe("the card's sentences and the server's are one table", () => {
           released: !!trigger.releasedAt,
           arming: false,
           stopped: trigger.stoppedAt != null,
+          runStatus: "armed",
         }),
       ).toBe(false);
     }

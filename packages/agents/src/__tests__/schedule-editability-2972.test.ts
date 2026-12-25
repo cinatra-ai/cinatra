@@ -33,6 +33,7 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
         released: false,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(true);
   });
@@ -48,6 +49,7 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
         released: true,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(true);
   });
@@ -60,6 +62,7 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
         released: false,
         arming: false,
         stopped: true,
+        runStatus: "armed",
       }),
     ).toBe(false);
   });
@@ -72,6 +75,7 @@ describe("a RECURRING schedule stays changeable after it has fired", () => {
         released: false,
         arming: true,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(false);
   });
@@ -86,6 +90,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
         released: false,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(true);
   });
@@ -98,6 +103,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
         released: true,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(false);
   });
@@ -110,6 +116,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
         released: false,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(true);
   });
@@ -122,6 +129,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
         released: true,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(false);
   });
@@ -134,6 +142,7 @@ describe("a ONE-OFF and an IMMEDIATE run freeze once they have fired", () => {
         released: false,
         arming: false,
         stopped: false,
+        runStatus: "armed",
       }),
     ).toBe(true);
   });

@@ -119,6 +119,29 @@ export function runExecutionIsOver(run: {
 }
 
 /**
+ * WHICH RUN TAKES WHICH SCHEDULE (cinatra#6981): the statuses each kind is refused in.
+ * The one list the form, the card, the trigger tools and the setter read.
+ *
+ *   - immediate: it starts this run now. A run that is over cannot start again, and one
+ *     that waits inside its own flow is already going.
+ *   - scheduled: its one time starts this run, so a run that is over never would.
+ *   - recurring: each time starts a copy, never this run, so no status speaks against it.
+ */
+const STATUSES_WITHOUT: Record<"immediate" | "scheduled" | "recurring", ReadonlySet<string>> = {
+  immediate: new Set<AgentRunStatus>([...TERMINAL_RUN_STATUSES, "waiting_trigger"]),
+  scheduled: TERMINAL_RUN_STATUSES,
+  recurring: new Set<AgentRunStatus>(),
+};
+
+/** `false` for a run that cannot be read (`null`): nothing is promised about it. */
+export function runTakesSchedule(
+  kind: "immediate" | "scheduled" | "recurring",
+  runStatus: string | null,
+): boolean {
+  return runStatus !== null && !STATUSES_WITHOUT[kind].has(runStatus);
+}
+
+/**
  * The run statuses a run holds BEFORE it has ever run (cinatra#2788, S9d).
  *
  * `armed` and `pending_trigger` are the schedule's own states — the trigger is
@@ -247,6 +270,18 @@ export function recommendationRunHasStartedForRow(
   if (typeof status === "string" && START_AMBIGUOUS_RUN_STATUSES.has(status)) return false;
   if (status === "queued") return false;
   return recommendationRunHasStarted(status);
+}
+
+/**
+ * IS THIS RUN'S SETUP STILL OPEN (cinatra#6940)? It has not started, and it waits at its
+ * setup form, or an answer was sent and its job has not come to the next step yet: the
+ * run is `queued` then and still states the form's moment. Its inputs are not complete.
+ */
+export function runSetupIsOpen(
+  run: NonNullable<Parameters<typeof recommendationRunHasStartedForRow>[0]> & { lifecycleMoment?: string | null },
+): boolean {
+  if (recommendationRunHasStartedForRow(run)) return false;
+  return run.status === "pending_approval" || (run.status === "queued" && run.lifecycleMoment === "hitl");
 }
 
 /**
