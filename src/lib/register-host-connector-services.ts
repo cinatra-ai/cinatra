@@ -107,6 +107,7 @@ import {
   type SiteToolCallInput,
   type HostExternalMcpRegistryService,
   type HostYouTubeConnectionService,
+  type HostConnectorAccessService,
   type HostInstanceConnectionGateService,
   type HostRuntimeModeService,
   type HostNotificationsService,
@@ -1818,6 +1819,12 @@ export function registerHostConnectorServices(): void {
     resolveTrustedSessionBinding,
     isConnectionUseDenied: isConnectionUseDeniedError,
   } satisfies HostInstanceConnectionGateService);
+
+  // Who may use a connector (cinatra#7121). Loaded on the first question: the
+  // access rule reads the sign-in store, which boot does not need here.
+  register(svc.connectorAccess, {
+    mayUseConnector: async (input) => (await import("@/lib/connector-use-access")).mayUseConnector(input),
+  } satisfies HostConnectorAccessService);
 
   // Observability parity: agent extensions log per-package via
   // `[cinatra:extensions:agent]`; skill extensions log a scan summary via

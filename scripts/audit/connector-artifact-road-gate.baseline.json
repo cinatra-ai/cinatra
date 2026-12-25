@@ -10,6 +10,9 @@
     "@cinatra-ai/host:blog-routing": {
       "createsArtifact": false
     },
+    "@cinatra-ai/host:connector-access": {
+      "createsArtifact": false
+    },
     "@cinatra-ai/host:connector-config": {
       "createsArtifact": false
     },
