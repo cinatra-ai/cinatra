@@ -1551,14 +1551,12 @@ esac
     runs: listing([...withoutDesign().runs.workflow_runs, workflowRun(400, 4000, DESIGN, status, conclusion)]),
   });
 
-  // red-first-expect: the old name of a renamed file was not counted
   it("on a pull request: a file moved out of a check's paths keeps that check, and its failure fails the job", () => {
     const { status, stderr } = runEvaluator([withDesign("completed", "failure")], "pull_request", movedOut());
     expect(status, "the old name of a renamed file was not counted").toBe(1);
     expect(stderr).toContain("::error::merge-readiness: failed: 'design-visual-verify'");
   });
 
-  // red-first-expect: the old name of a renamed file was not counted
   it("on a pull request: a file moved out of a check's paths keeps that check, and is pending while it runs", () => {
     const { status, stderr } = runEvaluator([withDesign("in_progress")], "pull_request", movedOut());
     expect(status, "the old name of a renamed file was not counted").toBe(EXIT_PENDING);
