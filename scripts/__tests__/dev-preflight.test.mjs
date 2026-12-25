@@ -3976,8 +3976,8 @@ describe("docker-compose.yml — advertised Nango URL tracks the published port"
   const PORT_VAR = "CINATRA_NANGO_SERVER_HOST_PORT";
 
   it("publishes the host port from the parameterized variable", () => {
-    expect(compose).toContain(`- "\${${PORT_VAR}:-3003}:3003"`);
-    expect(compose).toContain('- "${CINATRA_NANGO_CONNECT_HOST_PORT:-3009}:3009"');
+    expect(compose).toContain(`- "127.0.0.1:\${${PORT_VAR}:-3003}:3003"`);
+    expect(compose).toContain('- "127.0.0.1:${CINATRA_NANGO_CONNECT_HOST_PORT:-3009}:3009"');
   });
 
   it("interpolates both advertised URLs from that same variable", () => {

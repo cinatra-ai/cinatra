@@ -56,6 +56,17 @@ import {
   resolveDevSourceMaps,
   resolveNextDevArgs,
 } from "./lib/dev-source-maps.mjs";
+import {
+  DEV_LISTEN_ENV_VAR,
+  DEV_LISTEN_NETWORK,
+  IPV4_FIRST_NODE_OPTION,
+  LOOPBACK_ADDRESS,
+  containerRoadAddress,
+  localListenHostname,
+  openContainerRoad,
+  resolveDevListen,
+  resolveDevPort,
+} from "./lib/dev-listen.mjs";
 
 // Repo root (the dir holding docker-compose*.yml), resolved from THIS script's
 // location so the best-effort Nango heal targets the right compose files no
@@ -118,6 +129,21 @@ if (!devSourceMaps.sourceMaps) {
   console.log(
     `[dev-server] ${DEV_SOURCE_MAPS_ENV_VAR}=0 — starting the server process without source maps (${DISABLE_SOURCE_MAPS_FLAG}).`,
   );
+}
+
+// cinatra#6989: the server listens on this computer only, unless
+// CINATRA_DEV_LISTEN=network (shell or `.env.local`) or an explicit `-H` says
+// otherwise (see scripts/lib/dev-listen.mjs). Read here for the same reason.
+let devListen;
+try {
+  devListen = resolveDevListen({
+    processEnv: process.env,
+    envFileValues: ENV_FILES.map((file) => readEnvFileValue(file, DEV_LISTEN_ENV_VAR)),
+    forwardedArgs: process.argv.slice(2),
+  });
+} catch (error) {
+  console.error(`\n[dev-server] ✖ ${error.message}\n`);
+  process.exit(1);
 }
 
 // cinatra#2839: the bypass switch is resolved ONCE, from the real shell
@@ -623,9 +649,22 @@ const nextBin = path.join(process.cwd(), "node_modules", ".bin", "next");
 
 const nextArgs = resolveNextDevArgs({ forwardedArgs, sourceMaps: devSourceMaps.sourceMaps });
 
+const childEnv = { ...process.env };
+if (devListen === "local") {
+  nextArgs.push("--hostname", await localListenHostname());
+  childEnv.NODE_OPTIONS = [process.env.NODE_OPTIONS, IPV4_FIRST_NODE_OPTION].filter(Boolean).join(" ");
+  console.log(
+    `[dev-server] listening on this computer only (${LOOPBACK_ADDRESS}). ${DEV_LISTEN_ENV_VAR}=${DEV_LISTEN_NETWORK} opens the server to the network.`,
+  );
+} else if (devListen === "network") {
+  console.warn(
+    `[dev-server] ⚠ ${DEV_LISTEN_ENV_VAR}=${DEV_LISTEN_NETWORK} — the server listens on every network interface of this computer.`,
+  );
+}
+
 const child = spawn(nextBin, nextArgs, {
   stdio: "inherit",
-  env: process.env,
+  env: childEnv,
 });
 
 function writePidFile() {
@@ -675,4 +714,19 @@ child.on("exit", (code, signal) => {
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => child.kill(sig));
+}
+
+// The road for containers that call the application over `host.docker.internal`
+// (Linux only; see scripts/lib/dev-listen.mjs). Never fatal: the application
+// itself works without it.
+const roadAddress = devListen === "local" ? containerRoadAddress() : undefined;
+if (roadAddress) {
+  const port = resolveDevPort({ processEnv: process.env, forwardedArgs });
+  openContainerRoad({ address: roadAddress, port }).then(
+    () => console.log(`[dev-server] containers of this computer reach the server at host.docker.internal:${port}.`),
+    (error) =>
+      console.warn(
+        `[dev-server] ⚠ containers cannot reach the server at host.docker.internal:${port} (${error.code ?? "error"}).`,
+      ),
+  );
 }

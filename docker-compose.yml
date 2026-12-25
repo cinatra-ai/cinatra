@@ -14,6 +14,14 @@
 # Use `docker compose --profile drupal up -d` to bring up Drupal + the shared
 # wayflow runtime. Profiles can be combined: `--profile drupal --profile wordpress`.
 # See docker/drupal/README.md for Drupal widget post-install setup.
+#
+# PUBLISHED PORTS ARE LOOPBACK ONLY (cinatra#6989). Every `ports:` entry names
+# 127.0.0.1. Docker publishes a port without an address on every interface of the
+# computer, ahead of an ordinary host firewall, and the development passwords are
+# in this file. A container reaches another service by its service name; a
+# container that calls the application on the host uses `host.docker.internal`
+# (scripts/lib/dev-listen.mjs keeps that road open on Linux).
+# scripts/__tests__/compose-loopback-ports.test.mjs fails on a port without an address.
 # The `wayflow` service below serves every installed agent in one container.
 
 services:
@@ -84,7 +92,7 @@ services:
     # See docs/internals/workflows/upgrade-track.md §8.
     image: verdaccio/verdaccio:6@sha256:fcd45478bff37ec37100eb328fcb4d034cff3e904868d4f30e10a3db14a80ab9
     ports:
-      - "4873:4873"
+      - "127.0.0.1:4873:4873"
     volumes:
       - cinatra-verdaccio-storage:/verdaccio/storage
       - ./docker/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro
@@ -164,8 +172,8 @@ services:
     # resolves these, and every entry point that starts this stack goes through
     # it; the CONTAINER-side ports below are untouched.
     ports:
-      - "${CINATRA_NANGO_SERVER_HOST_PORT:-3003}:3003"
-      - "${CINATRA_NANGO_CONNECT_HOST_PORT:-3009}:3009"
+      - "127.0.0.1:${CINATRA_NANGO_SERVER_HOST_PORT:-3003}:3003"
+      - "127.0.0.1:${CINATRA_NANGO_CONNECT_HOST_PORT:-3009}:3009"
     # NANGO_ENCRYPTION_KEY comes from a NARROW, generated file — NOT inlined as
     # `environment: NANGO_ENCRYPTION_KEY: "${NANGO_ENCRYPTION_KEY}"`. That
     # interpolation reads the *shell* env, so a bare `docker compose up` (no
@@ -240,7 +248,7 @@ services:
     profiles: ["wordpress"]
     image: mariadb:11.4
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     environment:
       MARIADB_DATABASE: wordpress
       MARIADB_USER: wordpress
@@ -282,7 +290,7 @@ services:
     image: cinatra-wordpress-dev:6.9-php8.3
     pull_policy: build
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     environment:
       WORDPRESS_DB_HOST: wordpress-db:3306
       WORDPRESS_DB_USER: wordpress
@@ -347,7 +355,7 @@ services:
       context: ./dev/a2a-peers/helloworld
       dockerfile: Dockerfile
     ports:
-      - "10001:9999"
+      - "127.0.0.1:10001:9999"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:9999/.well-known/agent-card.json')\""]
       interval: 10s
@@ -364,7 +372,7 @@ services:
       dockerfile: Dockerfile
     command: ["python", "agent_Alice.py"]
     ports:
-      - "10002:8001"
+      - "127.0.0.1:10002:8001"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/.well-known/agent-card.json')\""]
       interval: 10s
@@ -390,7 +398,7 @@ services:
       dockerfile: Dockerfile
     command: ["python", "agent_Carol.py"]
     ports:
-      - "10004:8003"
+      - "127.0.0.1:10004:8003"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8003/.well-known/agent-card.json')\""]
       interval: 10s
@@ -409,7 +417,7 @@ services:
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       GOOGLE_GENAI_USE_VERTEXAI: ${GOOGLE_GENAI_USE_VERTEXAI:-}
     ports:
-      - "10005:10101"
+      - "127.0.0.1:10005:10101"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:10101/.well-known/agent-card.json')\""]
       interval: 10s
@@ -425,7 +433,7 @@ services:
       context: ./dev/a2a-peers/signing_and_verifying
       dockerfile: Dockerfile
     ports:
-      - "10006:9999"
+      - "127.0.0.1:10006:9999"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:9999/.well-known/agent-card.json')\""]
       interval: 10s
@@ -448,7 +456,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}
       GOOGLE_GENAI_USE_VERTEXAI: ${GOOGLE_GENAI_USE_VERTEXAI:-}
     ports:
-      - "10007:10002"
+      - "127.0.0.1:10007:10002"
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:10002/.well-known/agent-card.json')\""]
       interval: 10s
@@ -681,7 +689,7 @@ services:
       context: ./docker/wayflow
     restart: unless-stopped
     ports:
-      - "3010:3010"
+      - "127.0.0.1:3010:3010"
     # Host-secret env (CINATRA_BRIDGE_TOKEN / OPENAI_API_KEY / WAYFLOW_BASE_URL)
     # is sourced from a NARROW, generated file — NOT inlined as
     # `environment: CINATRA_BRIDGE_TOKEN: "${CINATRA_BRIDGE_TOKEN}"`. That
@@ -747,7 +755,7 @@ services:
   drupal-db:
     profiles: ["drupal"]
     image: mariadb:11.4
-    ports: ["3308:3306"]
+    ports: ["127.0.0.1:3308:3306"]
     environment:
       MARIADB_DATABASE: drupal
       MARIADB_USER: drupal
@@ -772,7 +780,7 @@ services:
     build:
       context: .
       dockerfile: docker/drupal/Dockerfile
-    ports: ["8082:80"]
+    ports: ["127.0.0.1:8082:80"]
     environment:
       MCP_TOOLS_API_KEY: dev-mcp-key
       DRUPAL_ADMIN_USER: admin
@@ -817,7 +825,7 @@ services:
     image: postgres:16
     container_name: cinatra-twenty-db-1
     profiles: ["twenty"]
-    ports: ["5532:5432"]
+    ports: ["127.0.0.1:5532:5432"]
     environment:
       POSTGRES_DB: default
       POSTGRES_USER: postgres
@@ -834,7 +842,7 @@ services:
     image: redis:7
     container_name: cinatra-twenty-redis-1
     profiles: ["twenty"]
-    ports: ["6479:6379"]
+    ports: ["127.0.0.1:6479:6379"]
     command: ["--maxmemory-policy", "noeviction"]
     volumes:
       - cinatra-twenty-redis:/data
@@ -848,7 +856,7 @@ services:
     image: twentycrm/twenty:${TWENTY_TAG:-v2.7.3}
     container_name: cinatra-twenty-1
     profiles: ["twenty"]
-    ports: ["3300:3000"]
+    ports: ["127.0.0.1:3300:3000"]
     environment:
       NODE_PORT: 3000
       NODE_ENV: development
@@ -902,8 +910,8 @@ services:
   #
   # SMOKE-PROVEN topology (Plane CE 1.3.1, on-the-wire, cinatra#315/#320):
   #   - LOOPBACK-ONLY: the only published port is `127.0.0.1:3400:80` on the
-  #     proxy (per docker-compose.dev.yml policy — NOT Twenty's non-loopback
-  #     exposure). DB/Redis/MQ/MinIO are container-network-internal (unpublished).
+  #     proxy (per docker-compose.dev.yml policy). DB/Redis/MQ/MinIO are
+  #     container-network-internal (unpublished).
   #   - The community compose binds the proxy via Swarm `mode: host` 80/443 +
   #     `deploy.replicas`; plain `docker compose` ignores `deploy:`, so we use a
   #     normal `ports:` bridge mapping and drop `deploy:`/`mode:host` here.

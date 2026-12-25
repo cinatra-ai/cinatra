@@ -195,6 +195,9 @@ describe("dev-server.mjs, run for real with a stub next", () => {
     };
     // Whatever the ambient shell carries, each case states its own inputs.
     delete childEnv[DEV_SOURCE_MAPS_ENV_VAR];
+    // The listen address is another switch with its own test (dev-listen.test.mjs).
+    // Opened to the network, the launcher adds neither an argument nor a node option.
+    childEnv.CINATRA_DEV_LISTEN = "network";
     delete childEnv.PORT;
     delete childEnv.COMPOSE_PROJECT_NAME;
     Object.assign(childEnv, env);

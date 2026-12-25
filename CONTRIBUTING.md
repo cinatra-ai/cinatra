@@ -114,6 +114,26 @@ the launcher with your own options, for example
 `NODE_OPTIONS='--disable-warning=DEP0169 --max-old-space-size=12288' node scripts/dev-server.mjs`.
 Stopping the server (`pnpm dev:stop`) gives all of its memory back.
 
+### Which addresses the development stack listens on
+
+`pnpm dev` and every port of `docker-compose.yml` listen on this computer only
+(`127.0.0.1`). Other computers cannot reach them.
+
+- **`CINATRA_DEV_LISTEN=network`** opens the development server to every network
+  interface. Set it in the shell or in `.env.local`. Unset or empty keeps the
+  default; any other value stops `pnpm dev` with an error that names the
+  variable. `pnpm dev -H <address>` listens on one address of your choice. An SSH
+  tunnel or a proxy on the same computer needs neither.
+- **Containers** call the application at `http://host.docker.internal:<port>`.
+  Docker Desktop carries that name to the loopback address. On Linux the launcher
+  opens the same port on the address of Docker's default bridge, for containers
+  of this computer only. With rootless Docker, a daemon that sets its own
+  `host-gateway-ip`, or a network with a bridge name of its own, use
+  `CINATRA_DEV_LISTEN=network`. Start Docker before `pnpm dev`.
+- **To publish a service port to the network**, add your own compose override
+  file. The repository's files stay on the loopback address, and
+  `scripts/__tests__/compose-loopback-ports.test.mjs` checks them.
+
 ### Verifying the toolchain
 
 ```bash
