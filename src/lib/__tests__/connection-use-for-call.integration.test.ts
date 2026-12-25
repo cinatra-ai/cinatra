@@ -176,7 +176,7 @@ describe.skipIf(!DB_URL)("a saved connection is used for the person and organiza
     for (const statement of [
       `CREATE TABLE IF NOT EXISTS public."user" (id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS public."organization" (id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int)`,
-      `CREATE TABLE IF NOT EXISTS public."team" (id text PRIMARY KEY, "organizationId" text, name text, slug text)`,
+      `CREATE TABLE IF NOT EXISTS public."team" (id text PRIMARY KEY, "organizationId" text, name text, slug text, "createdAt" timestamptz)`,
       `CREATE TABLE IF NOT EXISTS public."teamMember" (id text PRIMARY KEY, "teamId" text, "userId" text)`,
       `CREATE TABLE IF NOT EXISTS public."member" (id text PRIMARY KEY, "organizationId" text, "userId" text, "createdAt" timestamptz, role text)`,
       `DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`,
@@ -199,7 +199,7 @@ describe.skipIf(!DB_URL)("a saved connection is used for the person and organiza
         [org],
       );
     }
-    await db.query(`INSERT INTO public."team"(id, "organizationId", name, slug) VALUES ($1, $2, $1, $1)`, [TEAM, OWN]);
+    await db.query(`INSERT INTO public."team"(id, "organizationId", name, slug, "createdAt") VALUES ($1, $2, $1, $1, now())`, [TEAM, OWN]);
     for (const [user, orgs, role] of [
       [OWNER, [OWN, OTHER], "admin"],
       [MEMBER, [OWN], "member"],

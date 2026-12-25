@@ -3,6 +3,7 @@
   "scripts": {
     "test:agent-ui-durable-resume": {},
     "test:async-notification-seam": {},
+    "test:connection-use-for-call": {},
     "test:email-fanout-history": {},
     "test:extension-tables": {},
     "test:lent-action-grant": {},
