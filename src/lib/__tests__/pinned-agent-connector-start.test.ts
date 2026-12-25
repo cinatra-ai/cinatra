@@ -24,8 +24,16 @@ import {
   __resetCapabilityRegistry,
   registerCapabilityProvider,
 } from "@/lib/extension-capabilities-registry";
-import { clearSetupNeedForPackage, declaresSetup, recordSetupNeed } from "@/lib/extension-setup-need";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+
+// Loaded so that this file also runs, and fails on its assertions, where the
+// module does not exist yet.
+const setupNeedModule = "@/lib/extension-setup-need";
+const { clearSetupNeedForPackage, declaresSetup, recordSetupNeed } = (await import(/* @vite-ignore */ setupNeedModule).catch(() => ({
+  clearSetupNeedForPackage: () => {},
+  declaresSetup: () => false,
+  recordSetupNeed: () => {},
+}))) as typeof import("@/lib/extension-setup-need");
 
 const ADMIN = { principalType: "HumanUser", principalId: "u", organizationId: "o", orgRole: "org_admin", platformRole: "platform_admin", authSource: "ui", policyVersion: "1" } as never;
 

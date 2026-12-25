@@ -17,7 +17,6 @@ import "server-only";
 // they judge a provider that IS in the catalog: each uses its own existing check.
 
 import type { ActorContext } from "@/lib/authz/actor-context";
-import { getConnectorDescriptorByPackageId } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
   BLOG_PROVIDER_CAPABILITY,
   BLOG_SYSTEM_CAPABILITY,
@@ -32,6 +31,7 @@ import {
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
+import { getConnectorRegistryEntryByPackageId } from "@/lib/connectors-registry.server";
 import { readSetupNeed } from "@/lib/extension-setup-need";
 
 /** Where a person finds the connectors that can meet a category. */
@@ -56,7 +56,7 @@ export type UnlistedConnectorRequirement =
   | { met: false; reason: "unknown_connector" | "no_usable_provider" | "no_usable_connection" };
 
 export function isUnlistedConnector(packageId: string): boolean {
-  return !getConnectorDescriptorByPackageId(packageId);
+  return !getConnectorRegistryEntryByPackageId(packageId);
 }
 
 /** THE SEAM: what an unlisted connector is. A declared category would be read here. */

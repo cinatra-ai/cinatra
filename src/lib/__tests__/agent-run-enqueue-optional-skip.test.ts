@@ -11,6 +11,9 @@ vi.mock("@/lib/background-jobs", () => ({
   enqueueBackgroundJob: (...a: unknown[]) => enqueueBackgroundJob(...(a as [])),
 }));
 
+// The made-up ids here stand for catalog connectors.
+vi.mock("@/lib/unlisted-connector-requirement", () => ({ isUnlistedConnector: () => false }));
+
 const requireConnectorAuthority = vi.fn();
 vi.mock("@/lib/connector-authority", () => ({
   requireConnectorAuthority: (...a: unknown[]) => requireConnectorAuthority(...(a as [])),
@@ -91,7 +94,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
       runConnectorPreflight(
         {
           "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" },
-          "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" },
+          "@cinatra-ai/wp": { range: "*", requirement: "required" },
         },
         ACTOR,
         "use",
@@ -104,14 +107,14 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
     const res = await runConnectorPreflight(
       {
         "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" },
-        "@cinatra-ai/github-connector": { range: "*", requirement: "optional" },
+        "@cinatra-ai/hunter-connector": { range: "*", requirement: "optional" },
       },
       ACTOR,
       "use",
     );
     expect(res.skippedOptional.map((s) => s.packageId).sort()).toEqual([
       "@cinatra-ai/apollo-connector",
-      "@cinatra-ai/github-connector",
+      "@cinatra-ai/hunter-connector",
     ]);
   });
 
