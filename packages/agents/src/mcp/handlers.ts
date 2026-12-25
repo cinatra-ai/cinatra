@@ -242,7 +242,7 @@ import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPu
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
-import { describeStartedRun } from "../run-status";
+import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
 // (requireActorFrame in packages/llm/src/index.ts).
@@ -1270,13 +1270,14 @@ async function handleAgentBuilderGet(
 // ---------------------------------------------------------------------------
 
 async function handleAgentBuilderRunGet(
-  request: PrimitiveRequest<{ runId?: string }>,
+  request: PrimitiveRequest<{ runId?: string; waitMs?: number }> & { signal?: AbortSignal },
 ): Promise<unknown> {
   // see handleAgentBuilderList for rationale; LLM frame
   // requirement is enforced at orchestration entry.
-  const { runId } = request.input;
+  const { runId, waitMs } = request.input;
   if (!runId || typeof runId !== "string") return { error: "runId is required." };
-  try {
+  // One read with the whole access check; a wait (cinatra#6984) repeats all of it.
+  const readOnce = async () => {
     // scope reads to session.activeOrganizationId.
     // Non-admin actors without an active org are denied at the handler
     // boundary. The kernel cross-org guard inside enforceRunAccess
@@ -1304,6 +1305,9 @@ async function handleAgentBuilderRunGet(
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     return run;
+  };
+  try {
+    return waitMs === undefined ? await readOnce() : await readRunUntilItMovedOn(readOnce, { waitMs, signal: request.signal });
   } catch (err) {
     // branch on AuthzError so 404 hidden ("don't leak existence")
     // and 403 forbidden produce indistinguishable error messages externally.

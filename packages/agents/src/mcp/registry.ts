@@ -110,6 +110,19 @@ function buildActorFromMcpContext(): Record<string, unknown> {
   };
 }
 
+/**
+ * The abort signal of one tool call (cinatra#6984): the MCP request's own, which
+ * a cancel or a closed transport fires, and the HTTP request's, which fires when
+ * the caller goes away from the stateless 2025-era transport.
+ */
+function callerAbortSignal(context: unknown): AbortSignal | undefined {
+  const call = context as { mcpReq?: { signal?: AbortSignal }; http?: { req?: { signal?: AbortSignal } } } | undefined;
+  const signals = [call?.mcpReq?.signal, call?.http?.req?.signal].filter(
+    (signal): signal is AbortSignal => signal instanceof AbortSignal,
+  );
+  return signals.length > 0 ? AbortSignal.any(signals) : undefined;
+}
+
 export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServer): Promise<void> {
   // MCP primitives are auto-registered via the loop below
   // (they appear in createAgentBuilderPrimitiveHandlers()):
@@ -136,7 +149,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         description: meta.description,
         inputSchema: meta.inputSchema,
       },
-      (async (input: unknown) => {
+      (async (input: unknown, context?: unknown) => {
         // Bridge A2A actor context for authenticated actor threading.
         // Trust boundary: a2aActorContext is ONLY written by src/app/api/a2a/route.ts
         // after verifyA2AAccessToken succeeds (see auth-policy.ts:15). When present,
@@ -147,12 +160,14 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         // in enforceRunAccess fires on subsequent agent_run_get calls.
         // Mirrors the pattern in packages/objects/src/mcp/registry.ts:66-86.
         const actorBase = buildActorFromMcpContext();
+        const signal = callerAbortSignal(context);
 
         const result = await handler({
           primitiveName: name,
           input,
           actor: actorBase as any,
           mode: "agentic",
+          ...(signal ? { signal } : {}),
         });
 
         const baseContent = [{ type: "text" as const, text: JSON.stringify(result) }];

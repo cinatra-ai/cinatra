@@ -44,6 +44,74 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
   "stopped",
 ]);
 
+// ---------------------------------------------------------------------------
+// THE BOUNDED WAIT OF `agent_run_get` (cinatra#6984). It lives here, beside the
+// status sets it reads, because this leaf is already on every route that
+// carries the tool.
+// ---------------------------------------------------------------------------
+
+/** The statuses that move again only when a person acts: a review or setup
+ *  gate, a parked setup, an open trigger form. `armed` and `waiting_trigger`
+ *  wait on a trigger, not on a person. */
+export const PERSON_WAIT_RUN_STATUSES: ReadonlySet<string> = new Set<AgentRunStatus>([
+  "pending_approval",
+  "pending_input",
+  "pending_trigger",
+]);
+
+/** Does a bounded wait end at this status: the run ended, or it waits on a person? */
+export function runStatusEndsBoundedWait(status: string): boolean {
+  return TERMINAL_RUN_STATUSES.has(status as AgentRunStatus) || PERSON_WAIT_RUN_STATUSES.has(status);
+}
+
+/** The lowest `waitMs` the tool takes. */
+export const AGENT_RUN_GET_MIN_WAIT_MS = 1_000;
+/** The highest `waitMs` the tool takes. One tool call has to end well inside the
+ *  shortest limit on its road: an MCP client built on the official SDK gives a
+ *  request up after 60 s unless it is told otherwise. */
+export const AGENT_RUN_GET_MAX_WAIT_MS = 45_000;
+/** The pause between two reads of a wait. */
+export const AGENT_RUN_GET_WAIT_INTERVAL_MS = 2_000;
+
+/**
+ * Reads a run again until it has ended or waits on a person, the time is over,
+ * or the caller's signal aborts, and answers with the last read. A time that ran
+ * out is no error. An answer without a status (no such run) ends the wait at
+ * once, and a read that throws (access withdrawn) goes to the caller.
+ *
+ * `read` does the whole access check, so every answer sent has passed it.
+ * Nothing is held between two reads but one timer.
+ */
+export async function readRunUntilItMovedOn<T>(
+  read: () => Promise<T>,
+  wait: { waitMs: number; signal?: AbortSignal },
+): Promise<T> {
+  // Bounded here too: an in-process caller does not pass the tool's schema.
+  const deadline = Date.now() + Math.min(Number(wait.waitMs) || 0, AGENT_RUN_GET_MAX_WAIT_MS);
+  for (;;) {
+    const answer = await read();
+    const status = (answer as { status?: unknown }).status;
+    const left = deadline - Date.now();
+    if (typeof status !== "string" || runStatusEndsBoundedWait(status) || left <= 0 || wait.signal?.aborted) {
+      return answer;
+    }
+    await pauseUnlessAborted(Math.min(AGENT_RUN_GET_WAIT_INTERVAL_MS, left), wait.signal);
+    if (wait.signal?.aborted) return answer;
+  }
+}
+
+function pauseUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /** cinatra#5961: the task states in which the runtime has stopped executing a
  *  leg's task: it ended (completed, failed, canceled, rejected) or it waits for
  *  an answer (input-required, auth-required). A `submitted` or `working` answer,
