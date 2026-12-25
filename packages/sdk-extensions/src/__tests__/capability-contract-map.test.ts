@@ -11,7 +11,6 @@ import type {
   EmailConnector,
   CrmConnector,
   SocialMediaConnector,
-  HostConnectorAccessService,
   HostInstanceConnectionGateService,
   HostGoogleOAuthService,
   LlmProviderAdapterSurface,
@@ -42,9 +41,6 @@ describe("CapabilityContractMap (typed capability-id -> contract surface)", () =
     expectTypeOf<
       CapabilityContractMap["@cinatra-ai/host:instance-connection-gate"]
     >().toEqualTypeOf<HostInstanceConnectionGateService>();
-    expectTypeOf<
-      CapabilityContractMap["@cinatra-ai/host:connector-access"]
-    >().toEqualTypeOf<HostConnectorAccessService>();
   });
 
   it("KnownCapabilityId is the union of the mapped first-party ids (open string is NOT collapsed into it)", () => {

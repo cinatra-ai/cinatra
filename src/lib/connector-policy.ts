@@ -6,7 +6,10 @@ import {
   readConnectorAccessPolicy,
   type ConnectorVisibility,
 } from "@/lib/connector-policy-store";
-import { resolveConnectorCanonicalAccessSync } from "@/lib/connector-access-resolver";
+import {
+  resolveConnectorCanonicalAccessSync,
+  type CanonicalConnectorAccess,
+} from "@/lib/connector-access-resolver";
 import {
   evaluateExtensionAccess,
   type ExtensionAccessOp,
@@ -15,7 +18,10 @@ import type {
   AgentAuthPolicy,
   AgentAuthPolicyVisibility,
 } from "@cinatra-ai/agents/auth-policy";
-import { connectorAccessVisibilityTier } from "@cinatra-ai/sdk-extensions/access-config";
+import {
+  connectorAccessVisibilityTier,
+  type ResolvedConnectorAccessDeclaration,
+} from "@cinatra-ai/sdk-extensions/access-config";
 import {
   connectorCatalogAccessDeclaration,
   connectorCatalogDefaultVisibility,
@@ -102,6 +108,96 @@ function resolveEffectiveVisibility(
   return connectorCatalogDefaultVisibility(packageId);
 }
 
+/**
+ * The access rule of a connector with an installed record of its own. A page
+ * reads the record in `enforceConnectorPolicy`; `connector-use-access.ts` reads
+ * the live one (cinatra#7121).
+ */
+export function decideRecordedConnectorAccess(
+  packageId: string,
+  access: CanonicalConnectorAccess,
+  actor: ActorContext,
+  mode: ConnectorPolicyMode,
+): ConnectorPolicyDecision {
+  // cinatra#955: the declared `only:"admin"` ceiling is SERVER-ENFORCED on
+  // the connector package surface — a stored policy row cannot loosen an
+  // exclusive admin declaration (the SDK contract: `only` is "the only scope
+  // that may ever have access"). The full ceiling algebra exists for
+  // CONNECTIONS (the W2 use-gate clamp); the package surface is 2-tier, so
+  // the admin ceiling is the entire enforceable vocabulary here.
+  if (
+    access.accessDeclaration?.mode === "only" &&
+    access.accessDeclaration.scope === "admin" &&
+    !isOrgAdmin(actor)
+  ) {
+    return { allowed: false, reason: "admin_only_connector", visibility: "admin" };
+  }
+  // Policy-row fallback: the row's cached cinatra/config.json declaration
+  // (2-tier projection), then the shipped catalog default for pre-reader
+  // rows — never a hand-maintained catalog value (deleted, cinatra#955).
+  const fallbackVisibility = access.accessDeclaration
+    ? connectorAccessVisibilityTier(access.accessDeclaration)
+    : connectorCatalogDefaultVisibility(packageId);
+  const effectivePolicy = access.policy ?? policyFromVisibility(fallbackVisibility);
+  const visibility = visibilityFromPolicy(effectivePolicy);
+  // Connector `manage` stays ADMIN-ONLY (preserve the legacy rule): the
+  // uniform `manage` op also admits installer/co-owners, which would broaden
+  // who can manage a connector. Gate it here before delegating.
+  if (mode === "manage") {
+    return isOrgAdmin(actor)
+      ? { allowed: true, visibility }
+      : { allowed: false, reason: "manage_requires_admin", visibility };
+  }
+  const decision = evaluateExtensionAccess({
+    kind: "connector",
+    policy: effectivePolicy,
+    coOwnerUserIds: access.coOwnerUserIds,
+    installedByUserId: access.installedByUserId,
+    owner: access.owner,
+    actor,
+    op: CONNECTOR_MODE_TO_OP[mode],
+  });
+  return decision.allowed
+    ? { allowed: true, visibility }
+    : { allowed: false, reason: decision.reason, visibility };
+}
+
+/**
+ * The access rule of a connector that ships with the image and has no installed
+ * record of an organization or the workspace: its shipped declaration, or the
+ * `visibility` an organization stored for it.
+ */
+export function decideShippedConnectorAccess(
+  declaration: ResolvedConnectorAccessDeclaration | null,
+  visibility: ConnectorVisibility,
+  actor: ActorContext,
+  mode: ConnectorPolicyMode,
+): ConnectorPolicyDecision {
+  // cinatra#955: the shipped `only:"admin"` declaration is server-enforced on
+  // the LEGACY fallback path too — a legacy `connector_access_policy` row
+  // cannot loosen an exclusive admin declaration (codex diff-round finding 1).
+  if (
+    declaration?.mode === "only" &&
+    declaration.scope === "admin" &&
+    !isOrgAdmin(actor)
+  ) {
+    return { allowed: false, reason: "admin_only_connector", visibility: "admin" };
+  }
+  if (mode === "manage") {
+    return isOrgAdmin(actor)
+      ? { allowed: true, visibility }
+      : { allowed: false, reason: "manage_requires_admin", visibility };
+  }
+
+  if (visibility === "admin") {
+    return isOrgAdmin(actor)
+      ? { allowed: true, visibility }
+      : { allowed: false, reason: "admin_only_connector", visibility };
+  }
+
+  return { allowed: true, visibility };
+}
+
 export function enforceConnectorPolicy(
   packageId: string,
   actor: ActorContext | undefined,
@@ -111,21 +207,6 @@ export function enforceConnectorPolicy(
   if (!descriptor) {
     return { allowed: false, reason: "unknown_connector", visibility: "admin" };
   }
-  return decideConnectorPolicy(packageId, actor, mode);
-}
-
-/**
- * The access rule itself, also for a connector without a catalog descriptor: a
- * provider that has no page of its own still has a stored rule and a
- * declaration (cinatra#7121). A package with neither resolves to administrators
- * only. `connector-use-access.ts` is the caller; a page keeps using
- * `enforceConnectorPolicy`, where an unknown connector is not shown.
- */
-export function decideConnectorPolicy(
-  packageId: string,
-  actor: ActorContext | undefined,
-  mode: ConnectorPolicyMode,
-): ConnectorPolicyDecision {
   if (!actor) {
     return {
       allowed: false,
@@ -148,48 +229,7 @@ export function decideConnectorPolicy(
     };
   }
   if (canonical.status === "found") {
-    const { access } = canonical;
-    // cinatra#955: the declared `only:"admin"` ceiling is SERVER-ENFORCED on
-    // the connector package surface — a stored policy row cannot loosen an
-    // exclusive admin declaration (the SDK contract: `only` is "the only scope
-    // that may ever have access"). The full ceiling algebra exists for
-    // CONNECTIONS (the W2 use-gate clamp); the package surface is 2-tier, so
-    // the admin ceiling is the entire enforceable vocabulary here.
-    if (
-      access.accessDeclaration?.mode === "only" &&
-      access.accessDeclaration.scope === "admin" &&
-      !isOrgAdmin(actor)
-    ) {
-      return { allowed: false, reason: "admin_only_connector", visibility: "admin" };
-    }
-    // Policy-row fallback: the row's cached cinatra/config.json declaration
-    // (2-tier projection), then the shipped catalog default for pre-reader
-    // rows — never a hand-maintained catalog value (deleted, cinatra#955).
-    const fallbackVisibility = access.accessDeclaration
-      ? connectorAccessVisibilityTier(access.accessDeclaration)
-      : connectorCatalogDefaultVisibility(packageId);
-    const effectivePolicy = access.policy ?? policyFromVisibility(fallbackVisibility);
-    const visibility = visibilityFromPolicy(effectivePolicy);
-    // Connector `manage` stays ADMIN-ONLY (preserve the legacy rule): the
-    // uniform `manage` op also admits installer/co-owners, which would broaden
-    // who can manage a connector. Gate it here before delegating.
-    if (mode === "manage") {
-      return isOrgAdmin(actor)
-        ? { allowed: true, visibility }
-        : { allowed: false, reason: "manage_requires_admin", visibility };
-    }
-    const decision = evaluateExtensionAccess({
-      kind: "connector",
-      policy: effectivePolicy,
-      coOwnerUserIds: access.coOwnerUserIds,
-      installedByUserId: access.installedByUserId,
-      owner: access.owner,
-      actor,
-      op: CONNECTOR_MODE_TO_OP[mode],
-    });
-    return decision.allowed
-      ? { allowed: true, visibility }
-      : { allowed: false, reason: decision.reason, visibility };
+    return decideRecordedConnectorAccess(packageId, canonical.access, actor, mode);
   }
 
   // status === "absent" → absence-only legacy fallback (org not yet migrated).
@@ -202,34 +242,15 @@ export function decideConnectorPolicy(
       "[connector-policy] using legacy connector_access_policy fallback — run the connector migration to move off it.",
     );
   }
-  // cinatra#955: the shipped `only:"admin"` declaration is server-enforced on
-  // the LEGACY fallback path too — a legacy `connector_access_policy` row
-  // cannot loosen an exclusive admin declaration (codex diff-round finding 1).
-  const catalogDeclaration = connectorCatalogAccessDeclaration(packageId);
-  if (
-    catalogDeclaration?.mode === "only" &&
-    catalogDeclaration.scope === "admin" &&
-    !isOrgAdmin(actor)
-  ) {
-    return { allowed: false, reason: "admin_only_connector", visibility: "admin" };
-  }
   const visibility =
     resolveEffectiveVisibility(packageId, actor.organizationId) ??
     connectorCatalogDefaultVisibility(packageId);
-
-  if (mode === "manage") {
-    return isOrgAdmin(actor)
-      ? { allowed: true, visibility }
-      : { allowed: false, reason: "manage_requires_admin", visibility };
-  }
-
-  if (visibility === "admin") {
-    return isOrgAdmin(actor)
-      ? { allowed: true, visibility }
-      : { allowed: false, reason: "admin_only_connector", visibility };
-  }
-
-  return { allowed: true, visibility };
+  return decideShippedConnectorAccess(
+    connectorCatalogAccessDeclaration(packageId),
+    visibility,
+    actor,
+    mode,
+  );
 }
 
 /**

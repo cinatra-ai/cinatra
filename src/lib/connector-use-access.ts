@@ -5,16 +5,17 @@ import "server-only";
 //
 // The one place that answers it for callers that have no session actor at hand:
 // a run, a tool call, a category connector that picks a provider. For a person
-// it is the same rule the connector pages apply (`decideConnectorPolicy`, op
+// it is the same rule the connector pages apply (`connector-policy.ts`, op
 // `use`), with the person's standing read from the database now. For an area
-// (organization, team, project) it reads the stored access rule alone.
+// (organization, team, project) it reads the stored access rule alone. Only a
+// live installed record counts: a removed connector is not installed.
 //
 // It answers for the CONNECTOR. Whether one saved connection may be used is the
 // connection use-gate's question (`connection-use-gate.ts`).
 //
 // The ids come from the caller's trusted context (a run, a session), never from
-// tool input. That a team or project belongs to `orgId` is read here, not taken
-// from the caller.
+// tool input. That the organization exists, and that a team or project belongs
+// to it, is read here, not taken from the caller.
 // ---------------------------------------------------------------------------
 
 import { eq } from "drizzle-orm";
@@ -28,13 +29,22 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { resolveUserContextForUserId } from "@/lib/auth-session";
 import {
   betterAuthDb,
+  betterAuthOrganizations,
   betterAuthUsers,
   readProjectOrganizationFacts,
   readTeamForOrg,
 } from "@/lib/better-auth-db";
-import { connectorCatalogAccessDeclaration } from "@/lib/connector-access-config-host";
-import { resolveConnectorCanonicalAccessSync } from "@/lib/connector-access-resolver";
-import { decideConnectorPolicy } from "@/lib/connector-policy";
+import {
+  connectorCatalogAccessDeclaration,
+  connectorCatalogDefaultVisibility,
+} from "@/lib/connector-access-config-host";
+import { resolveLiveConnectorRecordSync } from "@/lib/connector-access-resolver";
+import {
+  decideRecordedConnectorAccess,
+  decideShippedConnectorAccess,
+  type ConnectorPolicyDecision,
+} from "@/lib/connector-policy";
+import { readConnectorAccessPolicy } from "@/lib/connector-policy-store";
 
 type Area = Exclude<ConnectorUseSubject, { kind: "person" }>;
 type Refusal = Extract<ConnectorUseAnswer, { allowed: false }>;
@@ -60,6 +70,15 @@ async function projectIsInOrganization(projectId: string, orgId: string): Promis
   if (project.organizationId) return project.organizationId === orgId;
   if (project.ownerLevel === "organization") return project.ownerId === orgId;
   return project.ownerLevel === "team" && (await readTeamForOrg(project.ownerId, orgId)) !== null;
+}
+
+async function requireOrganization(orgId: string): Promise<void> {
+  const [organization] = await betterAuthDb
+    .select({ id: betterAuthOrganizations.id })
+    .from(betterAuthOrganizations)
+    .where(eq(betterAuthOrganizations.id, orgId))
+    .limit(1);
+  if (!organization) throw new Error("mayUseConnector: the organization is not known");
 }
 
 /** Rejects an area that is not part of the organization: the question mixes two
@@ -95,12 +114,62 @@ function tokensOpeningArea(
   }
 }
 
+type AccessRule = {
+  /** The entries that say who the connector is open to. */
+  openTo: readonly string[];
+  /** Its own declaration fixes it to administrators, whatever is stored. */
+  fixedToAdministrators: boolean;
+  /** Who can open it further. */
+  openedBy: "organization_admin" | "platform_admin";
+  decide: (actor: ActorContext) => ConnectorPolicyDecision;
+};
+
+/** The rule that governs the connector for the organization, or `null` when it
+ *  is not installed there. Throws when it cannot be read. */
+function readAccessRule(packageName: string, orgId: string): AccessRule | null {
+  const record = resolveLiveConnectorRecordSync(orgId, packageName);
+  if (record.status === "error") throw new Error(`The access rule of ${packageName} could not be read.`);
+  if (record.status === "archived") return null;
+
+  const shipped = connectorCatalogAccessDeclaration(packageName);
+  // No record at all: only a connector that ships with the image is there.
+  if (record.status === "absent" && !shipped) return null;
+
+  const access = record.status === "live" ? record.access : null;
+  const declaration = access?.accessDeclaration ?? shipped;
+  const fixedToAdministrators = declaration?.mode === "only" && declaration.scope === "admin";
+  const declared = declaration
+    ? connectorAccessVisibilityTier(declaration)
+    : connectorCatalogDefaultVisibility(packageName);
+
+  // The older table holds what an organization stored for a connector that ships
+  // with the image. It takes no new entries; "admin" there still closes the
+  // connector, and nothing there opens one.
+  const ships = record.status === "absent" || record.shipped;
+  const closed = ships && readConnectorAccessPolicy(orgId, packageName)?.visibility === "admin";
+  if (access && (access.policy || !ships) && !closed) {
+    return {
+      openTo: access.policy?.runDataVisibility ?? [declared],
+      fixedToAdministrators,
+      openedBy: access.owner.organizationId ? "organization_admin" : "platform_admin",
+      decide: (actor) => decideRecordedConnectorAccess(packageName, access, actor, "use"),
+    };
+  }
+  const visibility = closed ? "admin" : declared;
+  return {
+    openTo: [visibility],
+    fixedToAdministrators,
+    openedBy: "platform_admin",
+    decide: (actor) => decideShippedConnectorAccess(declaration, visibility, actor, "use"),
+  };
+}
+
 /**
  * Whether `subject` may use the connector `packageName` in the organization.
  *
- * Rejects when the access rule cannot be read, and when the team or project is
- * not part of the organization: the caller then does nothing, and must not take
- * it for a "no" that lets another connector step in.
+ * Rejects when the access rule cannot be read, when the organization is not
+ * known, and when the team or project is not part of it: the caller then does
+ * nothing, and must not take it for a "no" that lets another connector step in.
  */
 export const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = async ({
   packageName,
@@ -108,42 +177,24 @@ export const mayUseConnector: HostConnectorAccessService["mayUseConnector"] = as
   subject,
 }) => {
   if (!packageName || !orgId) throw new Error("mayUseConnector: packageName and orgId are required");
+  await requireOrganization(orgId);
   if (subject.kind !== "person") await requireAreaInOrganization(subject, orgId);
 
-  const stored = resolveConnectorCanonicalAccessSync(orgId, packageName);
-  if (stored.status === "error") {
-    throw new Error(`The access rule of ${packageName} could not be read.`);
-  }
-  if (stored.status === "absent") {
-    return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
-  }
+  const rule = readAccessRule(packageName, orgId);
+  if (!rule) return { allowed: false, reason: "not_installed", accessGivenBy: "platform_admin" };
 
-  const { owner, policy } = stored.access;
-  const declaration = stored.access.accessDeclaration ?? connectorCatalogAccessDeclaration(packageName);
-  const fixedToAdministrators = declaration?.mode === "only" && declaration.scope === "admin";
-  const openTo: readonly string[] =
-    policy?.runDataVisibility ?? [declaration ? connectorAccessVisibilityTier(declaration) : "admin"];
-
-  const accessGivenBy: Refusal["accessGivenBy"] = fixedToAdministrators
-    ? null
-    : owner.organizationId
-      ? "organization_admin"
-      : "platform_admin";
+  const { openTo, fixedToAdministrators } = rule;
   const refusal: Refusal = {
     allowed: false,
     reason:
       fixedToAdministrators || openTo.every((token) => token === "admin") ? "administrators_only" : "not_open",
-    accessGivenBy,
+    accessGivenBy: fixedToAdministrators ? null : rule.openedBy,
   };
 
   if (subject.kind === "person") {
     const actor = await readPerson(subject.userId, orgId);
     if (!actor) return { allowed: false, reason: "not_a_member", accessGivenBy: "organization_admin" };
-    const decision = decideConnectorPolicy(packageName, actor, "use");
-    if (decision.reason === "access_read_error") {
-      throw new Error(`The access rule of ${packageName} could not be read.`);
-    }
-    return decision.allowed ? { allowed: true } : refusal;
+    return rule.decide(actor).allowed ? { allowed: true } : refusal;
   }
 
   const opening = tokensOpeningArea(subject, orgId);

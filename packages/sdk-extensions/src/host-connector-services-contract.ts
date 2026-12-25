@@ -171,9 +171,9 @@ export type ConnectorUseAnswer =
  * team only.
  *
  * All ids MUST come from trusted context (the run, the session), never from
- * tool input. The promise REJECTS when the rule cannot be read, and when the
- * team or project is not part of `orgId`: do nothing then, and let no other
- * connector take over. One saved connection has its own check
+ * tool input. The promise REJECTS when the rule cannot be read, when the
+ * organization is not known, and when the team or project is not part of it: do
+ * nothing then, and let no other connector take over. One saved connection has its own check
  * (`instanceConnectionGate`).
  */
 export type HostConnectorAccessService = {
