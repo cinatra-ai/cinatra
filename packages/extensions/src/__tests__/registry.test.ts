@@ -77,6 +77,8 @@ vi.mock("../canonical-store", () => ({
   readInstalledExtensionById: vi.fn(async () => null),
   listInstalledExtensions: vi.fn(async () => []),
   readEffectiveStatusByPackageNames: vi.fn(async () => new Map<string, "active" | "archived">()),
+  // The real one locks the row; here the write runs as it is.
+  withInstalledRowHeld: vi.fn((_row: unknown, write: () => Promise<unknown>) => write()),
 }));
 
 // cinatra#793: the store-routed kinds (agent/skill/artifact/connector) ensure a

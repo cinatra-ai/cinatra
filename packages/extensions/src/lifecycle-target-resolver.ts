@@ -249,6 +249,21 @@ export class SupersededUpdateTargetError extends Error {
   }
 }
 
+/** The installation an update works on is not there any more (cinatra#7108): it
+ *  was removed or archived while the update ran, or removed and installed again,
+ *  which is another installation under the same package name. */
+export class InstalledRowGoneError extends Error {
+  /** Stable discriminant (cinatra#2416) — see NoAddressableRowError. */
+  public readonly code = "INSTALLED_ROW_GONE";
+  constructor(public readonly packageName: string) {
+    super(
+      `the installation of ${packageName} to be updated is no longer there: it was removed, archived or ` +
+        `installed again while the update ran. The update stopped and left what is installed now as it is.`,
+    );
+    this.name = "InstalledRowGoneError";
+  }
+}
+
 /** The actor does not hold destructive-write standing over the resolved row —
  *  defense in depth under the resolver (should be impossible for an org actor by
  *  the org-equality resolution; the safety net for a NULL-org row an org actor

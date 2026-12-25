@@ -68,6 +68,8 @@ vi.mock("../canonical-store", () => ({
     _internalDeleteInstalledExtension(...(a as [string])),
   listInstalledExtensions: (...a: unknown[]) => listInstalledExtensions(...(a as [])),
   readEffectiveStatusByPackageNames: vi.fn(async () => new Map()),
+  // The real one locks the row; here the write runs as it is.
+  withInstalledRowHeld: (_row: unknown, write: () => Promise<unknown>) => write(),
 }));
 vi.mock("../lifecycle-primitive", () => ({
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
@@ -306,8 +308,8 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // First fire: the NEW version's pipeline. Second fire: the compensation's
     // forward re-install of the CAPTURED PRIOR version (0.9.0).
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0");
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0");
+    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0", { installedRowId: "iext_prior" });
+    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0", { installedRowId: "iext_prior" });
     // The previously-working row is never deleted.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
     expect(rows.find((r) => r.id === "iext_prior")).toBeDefined();
@@ -376,7 +378,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // Happy update: pipeline finalizes the new digest.
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
     await extensionRegistry.update("connector", makeRef("@v/e-connector"), orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/e-connector", "org-1", "1.0.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/e-connector", "org-1", "1.0.0", { installedRowId: rows[0]!.id });
 
     // Failed update: a non-finalizing new digest THROWS but does NOT delete the
     // previously-working install (ownsRollback:false for an update of a healthy row).
@@ -437,7 +439,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // The SAME update at a SATISFYING version proceeds (gate passes).
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
     await extensionRegistry.update("connector", { ...makeRef("@v/lib"), version: "1.9.0" }, orgActor);
-    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0");
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/lib", "org-1", "1.9.0", { installedRowId: expect.any(String) });
   });
 
   it("Design B: a CLEAN durable rollback (rolledBack:true, rollbackComplete:true) → calm 'previous version retained' error; old row NOT deleted", async () => {

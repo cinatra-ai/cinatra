@@ -417,6 +417,50 @@ export async function readInstalledExtensionById(id: string): Promise<InstalledE
   return rows[0] ? hydrateSingleRow(db, rows[0]) : null;
 }
 
+/** One installation, named by its row id, with the scope its records are kept under. */
+export type HeldInstalledRow = { id: string; packageName: string; organizationId: string | null };
+
+/**
+ * Run `write` while the installation `held` is certain to exist (cinatra#7108).
+ *
+ * The install journal, the grants and the native stores of an extension are kept
+ * per (package, organization), not per row. A write to them cannot match a row id
+ * itself, so it runs under a `FOR KEY SHARE` lock on the row: no other process can
+ * delete that row until the write is done, and so none can put another
+ * installation in its place. Ordinary updates of the row are not blocked.
+ *
+ * Refuses with {@link InstalledRowGoneError} when the row is gone. An archived row
+ * is refused as well, unless `evenArchived`: putting the previous state back is
+ * right for an installation that was archived meanwhile.
+ */
+export async function withInstalledRowHeld<T>(
+  held: HeldInstalledRow,
+  write: () => Promise<T>,
+  opts: { evenArchived?: boolean } = {},
+): Promise<T> {
+  const db = await getDb();
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ status: installedExtensionTable.status })
+      .from(installedExtensionTable)
+      .where(
+        and(
+          eq(installedExtensionTable.id, held.id),
+          eq(installedExtensionTable.packageName, held.packageName),
+          held.organizationId === null
+            ? sql`${installedExtensionTable.organizationId} IS NULL`
+            : eq(installedExtensionTable.organizationId, held.organizationId),
+        ),
+      )
+      .for("key share");
+    if (!row || (row.status === "archived" && opts.evenArchived !== true)) {
+      const { InstalledRowGoneError } = await import("./lifecycle-target-resolver");
+      throw new InstalledRowGoneError(held.packageName);
+    }
+    return write();
+  });
+}
+
 export async function readInstalledExtensionByIdentity(
   identity: CanonicalIdentity,
 ): Promise<InstalledExtension | null> {

@@ -33,6 +33,8 @@ import {
   storeDigestDirV2,
   storeSlugSegments,
 } from "@/lib/extension-package-store-core";
+import type { HeldInstalledRow } from "@cinatra-ai/extensions/canonical-store";
+import { bindInstallWritesToRow } from "@/lib/extension-install-row-binding";
 import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
 /**
@@ -57,8 +59,13 @@ import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/ext
  * calls `makeDefaultInstallPipelineDeps()` + `installExtensionFromRegistry(...)`
  * to drive the REAL-integrity pipeline against the real registry. This factory
  * also exists so the DI defaults are wired + unit-testable.
+ *
+ * `installedRow` (cinatra#7108) names the row an update works on: every write of
+ * the attempt then goes to that row, or is refused once it is gone.
  */
-export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineDeps> {
+export async function makeDefaultInstallPipelineDeps(
+  opts: { installedRow?: HeldInstalledRow } = {},
+): Promise<InstallPipelineDeps> {
   const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
   const { materializePackageToStore } = await import("@/lib/extension-package-store");
   const [{ readRequestedHostPortsFromStore }, { makeHostPortGrantInstallDeps }] = await Promise.all([import("@/lib/extension-host-port-grants"), import("@/lib/extension-host-port-grant-install-deps")]);
@@ -91,7 +98,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     return loadVerdaccioConfigForServer();
   };
 
-  return {
+  const deps: InstallPipelineDeps = {
     resolveIntegrity: async (packageName, version) => {
       if (isGatekeptInstallEnabled()) {
         // Broker-pointed config: registryUrl = broker base, token = opaque grant.
@@ -217,6 +224,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     // trust on the recorded registry URL).
     ...makeCanonicalRowInstallDeps({
       provenanceRegistryUrl: (requestUrl) => (isGatekeptInstallEnabled() ? finalRegistryUrl : requestUrl),
+      boundRowId: opts.installedRow?.id,
     }),
     applyMigrations: async (i) => {
       const { applyExtensionMigrationsFromStore } = await import("@/lib/extension-migration-host");
@@ -297,6 +305,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       console.error(`[operational-event] ${JSON.stringify(event)}`);
     },
   };
+  return opts.installedRow ? bindInstallWritesToRow(deps, opts.installedRow) : deps;
 }
 
 /**
@@ -509,7 +518,7 @@ export async function isStoreDirInUse(input: StoreDirUse): Promise<boolean> {
  * the content digest, plus the store's active digest so the pipeline's
  * finalize-time cross-check has the same basis it has for a registry install.
  */
-async function makeSuppliedProvenanceWriter(): Promise<
+async function makeSuppliedProvenanceWriter(installedRowId?: string): Promise<
   Pick<
     SuppliedInstallPipelineDeps,
     "recordSuppliedProvenance" | "readActiveDigest" | "readCurrentSource" | "recordProvenance"
@@ -521,6 +530,8 @@ async function makeSuppliedProvenanceWriter(): Promise<
     );
     const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
     const rows = await readInstalledExtensionsByPackageName(packageName);
+    // cinatra#7108: a replacement writes to the row it replaces, or to none.
+    if (installedRowId) return rows.find((r) => r.id === installedRowId) ?? null;
     return pickSingleActiveRow(rows, orgId);
   };
 
@@ -622,12 +633,14 @@ async function makeSuppliedProvenanceWriter(): Promise<
  * Production deps for `installExtensionFromSuppliedSnapshot`. The base is the
  * registry road's own default deps — unchanged — plus the three supplied seams.
  */
-export async function makeDefaultSuppliedInstallPipelineDeps(): Promise<SuppliedInstallPipelineDeps> {
+export async function makeDefaultSuppliedInstallPipelineDeps(
+  opts: { installedRow?: HeldInstalledRow } = {},
+): Promise<SuppliedInstallPipelineDeps> {
   const { makeDefaultInstallPipelineDeps } = await import("@/lib/extension-install-pipeline-deps");
-  const base = await makeDefaultInstallPipelineDeps();
+  const base = await makeDefaultInstallPipelineDeps(opts);
   const { materializeSuppliedPackageToStore, computeSuppliedContentDigestForStoreDir } =
     await import("@/lib/extension-package-store");
-  const provenance = await makeSuppliedProvenanceWriter();
+  const provenance = await makeSuppliedProvenanceWriter(opts.installedRow?.id);
 
   return {
     ...base,

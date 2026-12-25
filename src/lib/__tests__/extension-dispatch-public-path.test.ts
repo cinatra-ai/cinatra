@@ -64,6 +64,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   },
   listInstalledExtensions: async () => rows.map((r) => ({ ...r })),
   readEffectiveStatusByPackageNames: async () => new Map(),
+  // The real one locks the row; here it only says whether that row is there.
+  withInstalledRowHeld: async (held: { id: string }, write: () => Promise<unknown>) => {
+    if (!rows.some((r) => r.id === held.id)) throw new Error(`row ${held.id} is no longer there`);
+    return write();
+  },
 }));
 
 vi.mock("@cinatra-ai/extensions/lifecycle-primitive", () => ({

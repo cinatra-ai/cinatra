@@ -1314,6 +1314,8 @@ async function compensateHandlerFailureAfterFinalize(input: {
    *  re-pins the SAME row identity the failed attempt wrote — at the org-NULL
    *  scope a workspace row and a bundled platform anchor are two rows. */
   ownerLevel?: string;
+  /** cinatra#7108: the row the failed attempt wrote; the re-install writes no other. */
+  installedRowId?: string;
   op: "install" | "update";
   rowId: string;
   ownsRollback: boolean;
@@ -1327,12 +1329,16 @@ async function compensateHandlerFailureAfterFinalize(input: {
 }): Promise<{ ok: true } | { ok: false; detail: string }> {
   // An uploaded package that replaced a version (cinatra#5567) → install the
   // replaced version's own upload again, from the source the row held.
+  const anchor = {
+    ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
+    ...(input.installedRowId === undefined ? {} : { installedRowId: input.installedRowId }),
+  };
   if (input.replaced) {
     const { version, source } = input.replaced;
     try {
       const { fireExtensionActivate } = await import("./activate-hook");
       const res = await fireExtensionActivate(input.packageName, input.orgId, version ?? "0.0.0", {
-        ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
+        ...anchor,
         suppliedSource: source,
       });
       if (res.finalized !== true || res.rolledBack === true) {
@@ -1362,19 +1368,12 @@ async function compensateHandlerFailureAfterFinalize(input: {
     }
     try {
       const { fireExtensionActivate } = await import("./activate-hook");
-      const res =
-        input.ownerLevel === undefined
-          ? await fireExtensionActivate(
-              input.packageName,
-              input.orgId,
-              input.capturedPriorVersion,
-            )
-          : await fireExtensionActivate(
-              input.packageName,
-              input.orgId,
-              input.capturedPriorVersion,
-              { ownerLevel: input.ownerLevel },
-            );
+      const res = await fireExtensionActivate(
+        input.packageName,
+        input.orgId,
+        input.capturedPriorVersion,
+        anchor,
+      );
       if (res.finalized !== true) {
         return {
           ok: false,
@@ -1852,11 +1851,19 @@ class ExtensionRegistryImpl {
       options?.replaceInstalledRowId,
       updateTarget?.row.id,
     );
+    // cinatra#7108: an update, and an upload that replaces the installed version,
+    // name the row they work on; the pipeline writes to that row or not at all.
+    const boundRowId = updateTarget?.row.id ?? ensure.replaced?.id;
     // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
     // row still names the installed ones.
-    const activateAnchor = ensure.replaced
-      ? { ...tierAnchor, suppliedSource: suppliedRowSource(ref) ?? undefined }
-      : tierAnchor;
+    const activateAnchor =
+      boundRowId === undefined
+        ? tierAnchor
+        : {
+            ...tierAnchor,
+            installedRowId: boundRowId,
+            ...(ensure.replaced ? { suppliedSource: suppliedRowSource(ref) ?? undefined } : {}),
+          };
 
     // 1.5 (cinatra#793) METADATA-ONLY STORE-PIPELINE KINDS (agent/skill/
     //    artifact): fire the host activate hook (= the real-integrity pipeline:
@@ -1967,20 +1974,30 @@ class ExtensionRegistryImpl {
     try {
       if (updateTarget) {
         // cinatra#7108: the handler reads the package and keeps the owner of the
-        // row that is updated, and writes to that row only.
-        await handler.update(ref, actor, {
-          rowOwnership: updateTarget.anchor,
-          installedRowId: updateTarget.row.id,
-        });
+        // row that is updated, and writes to that row only. Its own tables are kept
+        // per package, so it runs only while that row is there.
+        const { withInstalledRowHeld } = await import("./canonical-store");
+        await withInstalledRowHeld(
+          { id: updateTarget.row.id, packageName: ref.packageName, organizationId: rowOrgId },
+          () =>
+            handler.update(ref, actor, {
+              rowOwnership: updateTarget.anchor,
+              installedRowId: updateTarget.row.id,
+            }),
+        );
       } else {
         await handler.install(ref, actor, options);
       }
     } catch (err) {
+      // cinatra#7108: the updated installation is gone. There is nothing of it to
+      // put back, and what stands there now is another one's.
+      if ((err as { code?: unknown } | null)?.code === "INSTALLED_ROW_GONE") throw err;
       if (pipelineFinalizedBeforeHandler && ensure.rowId) {
         const comp = await compensateHandlerFailureAfterFinalize({
           packageName: ref.packageName,
           orgId: rowOrgId,
           ownerLevel: tierAnchor?.ownerLevel,
+          installedRowId: boundRowId,
           op,
           rowId: ensure.rowId,
           ownsRollback: ensure.ownsRollback,

@@ -47,6 +47,7 @@ import {
   type PackageStoreRecord,
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
+import type { HeldInstalledRow } from "@cinatra-ai/extensions/canonical-store";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
@@ -1267,6 +1268,7 @@ async function runSuppliedInstallAndActivate(
   packageName: string,
   orgId: string | null,
   passedVersion?: string,
+  installedRow?: HeldInstalledRow,
 ): Promise<ExtensionActivateResult> {
   const { isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
   if (!isSuppliedDigestSource(row.source)) {
@@ -1294,7 +1296,7 @@ async function runSuppliedInstallAndActivate(
     const { makeDefaultSuppliedInstallPipelineDeps } = await import(
       "@/lib/extension-install-pipeline-deps"
     );
-    const deps = await makeDefaultSuppliedInstallPipelineDeps();
+    const deps = await makeDefaultSuppliedInstallPipelineDeps({ installedRow });
     // cinatra#793 parity: the SAME override the registry road applies, for a first
     // install and for other bytes over an earlier finalized install.
     await applyNoInProcessModule(deps, row.kind);
@@ -1383,8 +1385,11 @@ export async function runHostExtensionInstallAndActivate(
   const rows = await readInstalledExtensionsByPackageName(packageName);
   // A restored built-in connector has no pipeline to stamp what it declares, so
   // it is stamped here (cinatra#5317). A failure never undoes the restore: the
-  // record keeps its previous value until the next boot stamps it.
-  if (rows.some((r) => r.kind === "connector" && r.source?.type === "bundled")) {
+  // record keeps its previous value until the next boot stamps it. An update brings
+  // nothing back, and a bundled row beside the updated one is not its to write
+  // (cinatra#7108).
+  const installedRowId = anchor?.installedRowId;
+  if (installedRowId === undefined && rows.some((r) => r.kind === "connector" && r.source?.type === "bundled")) {
     try {
       const { stampRestoredBuiltInConnector } = await import("@/lib/static-bundle-lifecycle");
       await stampRestoredBuiltInConnector(rows);
@@ -1400,7 +1405,18 @@ export async function runHostExtensionInstallAndActivate(
   // existing caller (and every existing test double of this module) sees the
   // exact import shape it saw before #2698.
   let row: (typeof rows)[number] | null;
-  if (orgId === null && anchor?.ownerLevel === "workspace") {
+  if (installedRowId !== undefined) {
+    // cinatra#7108: the row the update chose, or none. The same package installed
+    // again meanwhile is another installation, whose checks this update did not run.
+    row =
+      rows.find(
+        (r) => r.id === installedRowId && r.status !== "archived" && (r.organizationId ?? null) === orgId,
+      ) ?? null;
+    if (!row) {
+      const { InstalledRowGoneError } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+      return { finalized: false, activated: false, reason: new InstalledRowGoneError(packageName).message };
+    }
+  } else if (orgId === null && anchor?.ownerLevel === "workspace") {
     const { pickSingleWorkspaceAnchoredActiveRow } = await import(
       "@/lib/extension-install-anchor"
     );
@@ -1410,6 +1426,9 @@ export async function runHostExtensionInstallAndActivate(
     row = pickSingleActiveRow(rows, orgId);
   }
   if (!row) return { finalized: false, activated: false, reason: "no-active-canonical-row" };
+  // Every write of the update below goes to this row, or is refused (cinatra#7108).
+  const installedRow =
+    installedRowId === undefined ? undefined : { id: row.id, packageName, organizationId: orgId };
   // cinatra#3204 D1 — a SUPPLIED row (local / github) that carries a well-formed
   // content digest IS drivable: the supplied pipeline entry materializes the
   // snapshot it names, re-verifies that digest over the delivered tree, and runs
@@ -1426,7 +1445,7 @@ export async function runHostExtensionInstallAndActivate(
     // cinatra#5567: an upload that replaces the installed version names its own
     // bytes; only a row that was itself supplied is ever replaced this way.
     const source = anchor?.suppliedSource ?? row.source;
-    return runSuppliedInstallAndActivate({ ...row, source }, packageName, orgId, passedVersion);
+    return runSuppliedInstallAndActivate({ ...row, source }, packageName, orgId, passedVersion, installedRow);
   }
   if (!row.source || row.source.type !== "verdaccio") {
     // github / local / proposed sources WITHOUT a content digest, and bundled rows,
@@ -1456,7 +1475,7 @@ export async function runHostExtensionInstallAndActivate(
     const { installExtensionFromRegistry, makeDefaultInstallPipelineDeps } = await import(
       "@/lib/extension-install-pipeline"
     );
-    const deps = await makeDefaultInstallPipelineDeps();
+    const deps = await makeDefaultInstallPipelineDeps({ installedRow });
     await applyNoInProcessModule(deps, row.kind);
     // cinatra#791: thread the canonical row's kind — it is AUTHORITATIVE for the
     // kind-segregated store placement (the DDL constrains it to the store kinds;

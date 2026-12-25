@@ -16,7 +16,7 @@
  * Run: SUPABASE_DB_URL=<scratch database> pnpm test:extension-tables
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -49,6 +49,8 @@ const SCOPE = "@x7108";
 type Kind = "skill" | "agent" | "connector" | "artifact";
 /** Runs before the `at`-th next read of a package's installed rows. */
 const reads = vi.hoisted(() => ({ at: 0, before: async (): Promise<void> => undefined }));
+/** Runs before every write that is kept per package and organization. */
+const writes = vi.hoisted(() => ({ before: async (): Promise<void> => undefined }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>();
   return {
@@ -56,6 +58,10 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
     readInstalledExtensionsByPackageName: async (packageName: string) => {
       if (reads.at > 0 && --reads.at === 0) await reads.before();
       return real.readInstalledExtensionsByPackageName(packageName);
+    },
+    withInstalledRowHeld: async (...args: Parameters<typeof real.withInstalledRowHeld>) => {
+      await writes.before();
+      return real.withInstalledRowHeld(...args);
     },
   };
 });
@@ -79,6 +85,8 @@ const published = new Map<string, Map<string, Version>>();
 let server: Server;
 let registryUrl = "";
 let work = "";
+/** Runs before the registry hands out the next package file. */
+let beforeDownload: (() => Promise<void>) | null = null;
 
 function serveRegistry(): Promise<void> {
   server = createServer((req, res) => {
@@ -92,8 +100,12 @@ function serveRegistry(): Promise<void> {
     if (file) {
       const hit = [...versions].find(([v]) => file.endsWith(`-${v}.tgz`));
       if (!hit) return res.writeHead(404).end();
-      res.writeHead(200, { "content-type": "application/octet-stream" });
-      return res.end(hit[1].tarball);
+      const first = beforeDownload;
+      beforeDownload = null;
+      return void (first?.() ?? Promise.resolve()).then(() => {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(hit[1].tarball);
+      });
     }
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     return res.end(
@@ -333,6 +345,8 @@ afterAll(async () => {
 beforeEach(() => {
   loads().length = 0;
   reads.at = 0;
+  writes.before = async () => undefined;
+  beforeDownload = null;
 });
 
 async function install(
@@ -362,11 +376,25 @@ async function install(
 const update = (kind: Kind, pkg: string, version: string, orgId: string) =>
   registry.update(kind, ref(pkg, version), adminOf(orgId));
 
+/** One digest over the name and the content of every file below `dir`; `butTime` leaves
+ *  out the moment the store noted for placing the files. */
+function folderDigest(dir: string, butTime = false): string {
+  const hash = createHash("sha256");
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })
+    .map((e) => ({ file: e.isFile(), at: path.join(e.parentPath, e.name) }))
+    .sort((a, b) => (a.at < b.at ? -1 : 1))) {
+    hash.update(`${path.relative(dir, entry.at)}\0`);
+    if (!entry.file) continue;
+    const noted = butTime && path.basename(entry.at) === ".cinatra-store.json";
+    hash.update(noted ? readFileSync(entry.at, "utf8").replace(/"materializedAt": "[^"]*"/, "") : readFileSync(entry.at));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
 /** Everything a refused or failed update must leave as it was. */
 async function everythingOf(packageName: string) {
-  const files = await Promise.all(
-    digestDirs(packageName).map(async (dir) => [dir, await readFile(path.join(dir, "package.json"), "utf8")]),
-  );
+  const files = digestDirs(packageName).map((dir) => [dir, folderDigest(dir)]);
   const ops = await db.query(
     `SELECT * FROM ${T("extension_install_ops")} WHERE package_name = $1 ORDER BY install_op_id`,
     [packageName],
@@ -376,8 +404,37 @@ async function everythingOf(packageName: string) {
     ops: ops.rows,
     template: await templateOf(packageName),
     skills: await skillsOf(packageName),
+    grants: (
+      await db.query(`SELECT * FROM ${T("extension_host_port_grant")} WHERE package_name = $1 ORDER BY org_id`, [
+        packageName,
+      ])
+    ).rows,
     files,
   };
+}
+
+/** What another process does meanwhile: removes the installation, installs the package again. */
+async function installedAgainMeanwhile(kind: Kind, packageName: string): Promise<string> {
+  const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive");
+  const [row] = await rowsOf(packageName);
+  await lifecycle.deleteScopedCanonicalRow(row!.id);
+  const id = `iext_again_${++n}`;
+  await lifecycle.installExtensionManifest(
+    {
+      id,
+      packageName,
+      ownerLevel: "workspace",
+      ownerId: "__platform__",
+      organizationId: null,
+      kind,
+      source: { ...row!.source, version: "1.0.0" } as never,
+      requiredInProd: false,
+      dependencies: [],
+      manifestHash: null,
+    },
+    { actor: { source: "test" }, reason: "installed again" },
+  );
+  return id;
 }
 
 describeDb("an update stays on the installation it updates (cinatra#7108)", () => {
@@ -562,6 +619,90 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(after.files).toEqual(files);
   });
 
+  describe("when another process removes the installation and installs the package again", () => {
+    it.each(KINDS)("%s: before the files are fetched, the new installation stays as it is", async (kind) => {
+      const pkg = nameOf(kind);
+      await publish(kind, pkg, "1.0.0");
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      await publish(kind, pkg, "2.0.0");
+      let again: Awaited<ReturnType<typeof everythingOf>> | null = null;
+      // After the update's last own look at the row, before the activation's.
+      reads.before = async () => {
+        await installedAgainMeanwhile(kind, pkg);
+        again = await everythingOf(pkg);
+      };
+      reads.at = 3;
+
+      await expect(update(kind, pkg, "2.0.0", ORG_B)).rejects.toThrow(/is no longer there/);
+
+      expect(again).not.toBeNull();
+      expect(await everythingOf(pkg)).toEqual(again);
+    });
+
+    it.each(KINDS)("%s: while the files are fetched, the new installation keeps its records", async (kind) => {
+      const pkg = nameOf(kind);
+      await publish(kind, pkg, "1.0.0");
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      await publish(kind, pkg, "2.0.0");
+      let again: Awaited<ReturnType<typeof everythingOf>> | null = null;
+      beforeDownload = async () => {
+        await installedAgainMeanwhile(kind, pkg);
+        again = await everythingOf(pkg);
+      };
+
+      await expect(update(kind, pkg, "2.0.0", ORG_B)).rejects.toThrow(/is no longer there/);
+
+      expect(again).not.toBeNull();
+      // The fetched files stay in the store; no installation names them.
+      const before = again as unknown as Awaited<ReturnType<typeof everythingOf>>;
+      expect({ ...(await everythingOf(pkg)), files: before.files }).toEqual(before);
+      // The check before the commit may have started the new code apart; it answers nobody.
+      if (kind === "connector") expect(await answersWith(pkg)).toBe("1.0.0");
+      else expect(await servedVersion(kind, pkg, null)).toBe("1.0.0");
+    });
+
+    it.each(["skill", "agent", "artifact"] as Kind[])(
+      "%s: after the files are in place, the new installation's own tables are not written",
+      async (kind) => {
+        const pkg = nameOf(kind);
+        await publish(kind, pkg, "1.0.0");
+        await install(kind, pkg, ORG_A, WORKSPACE);
+        await publish(kind, pkg, "2.0.0");
+        let again: Awaited<ReturnType<typeof everythingOf>> | null = null;
+        writes.before = async () => {
+          const done = (await everythingOf(pkg)).ops.filter((o) => o.phase === "finalized" || o.phase === "superseded");
+          if (again || done.length < 2) return;
+          await installedAgainMeanwhile(kind, pkg);
+          again = await everythingOf(pkg);
+        };
+
+        await expect(update(kind, pkg, "2.0.0", ORG_B)).rejects.toThrow(/is no longer there/);
+
+        expect(again).not.toBeNull();
+        expect(await everythingOf(pkg)).toEqual(again);
+      },
+    );
+
+    it("a removal waits for a write that is under way", async () => {
+      const pkg = nameOf("skill");
+      await publish("skill", pkg, "1.0.0");
+      await install("skill", pkg, ORG_A, WORKSPACE);
+      const [row] = await rowsOf(pkg);
+      const { withInstalledRowHeld } = await import("@cinatra-ai/extensions/canonical-store");
+      const { deleteScopedCanonicalRow } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const order: string[] = [];
+      let removal: Promise<void> = Promise.resolve();
+      await withInstalledRowHeld({ id: row!.id, packageName: pkg, organizationId: null }, async () => {
+        removal = deleteScopedCanonicalRow(row!.id).then(() => void order.push("removed"));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        order.push("written");
+      });
+      await removal;
+      expect(order).toEqual(["written", "removed"]);
+      expect(await rowsOf(pkg)).toEqual([]);
+    });
+  });
+
   it.each(KINDS)("%s: a new version that is refused leaves the installed one active", async (kind) => {
     const pkg = nameOf(kind);
     await publish(kind, pkg, "1.0.0");
@@ -684,7 +825,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const nowhere = nameOf(kind);
       await publish(kind, nowhere, "1.0.0");
       await expect(update(kind, nowhere, "1.0.0", ORG_A)).rejects.toThrow(`No addressable installed_extension row for "${nowhere}"`);
-      expect(await everythingOf(nowhere)).toEqual({ rows: [], ops: [], template: [], skills: [], files: [] });
+      expect(await everythingOf(nowhere)).toEqual({ rows: [], ops: [], template: [], skills: [], grants: [], files: [] });
     });
 
     it.each(KINDS)("%s: an update of the workspace installation leaves the bundled row, its dependencies and its dependents alone", async (kind) => {
@@ -699,6 +840,32 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(after.find((r) => r.id === bundled)).toEqual(before);
       expect(await edgesOfRow(installed)).toEqual(["@x7108/needed-by-two"]);
       expect(await edgesOfRow(bundled)).toEqual(["@x7108/needed-by-the-image"]);
+    });
+
+    it("connector: the bundled row of a connector this image ships keeps what it declares", async () => {
+      // On the shipped list, so its bundled row has a declaration of the image to be written.
+      const pkg = "@cinatra-ai/crm-connector";
+      const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
+      expect(STATIC_EXTENSION_RECORDS.map((r) => r.packageName)).toContain(pkg);
+      await publish("connector", pkg, "1.0.0");
+      await install("connector", pkg, ORG_A, WORKSPACE);
+      const bundled = await bundledRow("connector", pkg, []);
+      const { recordExtensionConnectorConnectionDeclaration } = await import(
+        "@cinatra-ai/extensions/lifecycle-primitive"
+      );
+      await recordExtensionConnectorConnectionDeclaration(
+        bundled,
+        { mcpPrimitivePrefixes: ["crm_", "crm_earlier_"] },
+        { actor: { source: "test" }, reason: "an earlier image" },
+      );
+      const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
+      await publish("connector", pkg, "2.0.0");
+
+      await update("connector", pkg, "2.0.0", ORG_B);
+
+      const after = await rowsOf(pkg);
+      expect(after.find((r) => r.id === bundled)).toEqual(before);
+      expect(after.find((r) => r.id !== bundled)).toMatchObject({ source: { version: "2.0.0" } });
     });
 
     it.each(KINDS)("%s: a dependent of the workspace installation still blocks its update", async (kind) => {
@@ -753,15 +920,17 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     const [row] = await rowsOf(pkg);
     const [dir] = digestDirs(pkg);
     const original = await readFile(path.join(dir!, "package.json"), "utf8");
+    const whole = folderDigest(dir!, true);
     await writeFile(path.join(dir!, "package.json"), original.replace("Apache-2.0", "changed"));
 
     await update(kind, pkg, "1.0.0", ORG_B);
 
     expect(await readFile(path.join(dir!, "package.json"), "utf8")).toBe(original);
+    expect(folderDigest(dir!, true)).toBe(whole);
     expect((await rowsOf(pkg)).map(anchorOf)).toEqual([anchorOf(row!)]);
 
     await rm(dir!, { recursive: true });
     await update(kind, pkg, "1.0.0", ORG_B);
-    expect(await readFile(path.join(dir!, "package.json"), "utf8")).toBe(original);
+    expect(folderDigest(dir!, true)).toBe(whole);
   });
 });

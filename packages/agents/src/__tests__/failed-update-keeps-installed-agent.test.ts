@@ -43,6 +43,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: vi.fn(async () => state.rows),
   readInstalledExtensionById: vi.fn(async (id: string) => state.rows.find((r) => r.id === id) ?? null),
   listInstalledExtensions: vi.fn(async () => state.rows),
+  // The real one locks the row; here the write runs as it is.
+  withInstalledRowHeld: vi.fn((_row: unknown, write: () => Promise<unknown>) => write()),
 }));
 const edges = vi.hoisted(() => ({ write: vi.fn() }));
 vi.mock("@cinatra-ai/extensions/manifest-dependencies", async (importOriginal) => ({
