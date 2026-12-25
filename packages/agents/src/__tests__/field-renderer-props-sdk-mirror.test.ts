@@ -36,8 +36,10 @@ describe("field-renderer props — host mirror of @cinatra-ai/sdk-ui", () => {
 
   it("re-exports the three props types of the SDK leaf and no other", async () => {
     const source = await readFile(new URL("../field-renderer-registry.ts", import.meta.url), "utf8");
-    const block = /export type \{([^}]*)\} from "@cinatra-ai\/sdk-ui\/field-renderer-props";/.exec(source)?.[1] ?? "";
-    const names = block.split(",").map((name) => name.trim()).filter(Boolean).sort();
+    // Every re-export declaration of the leaf, not only the first one.
+    const blocks = source.matchAll(/export (?:type )?\{([^}]*)\} from ["']@cinatra-ai\/sdk-ui\/field-renderer-props["']/g);
+    const names = [...blocks].flatMap((block) => block[1].split(",")).map((name) => name.trim()).filter(Boolean).sort();
     expect(names).toEqual(["FieldRendererContext", "FieldRendererProps", "RendererMode"]);
+    expect(source).not.toMatch(/export \*[^;]*["']@cinatra-ai\/sdk-ui\/field-renderer-props["']/);
   });
 });

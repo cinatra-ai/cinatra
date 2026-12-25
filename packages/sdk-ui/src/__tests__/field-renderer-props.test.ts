@@ -62,9 +62,14 @@ describe("@cinatra-ai/sdk-ui field-renderer props contract", () => {
   // A field added to or removed from the reader context changes the public
   // contract, and no connector gets a field of its own there (cinatra#4852).
   it("the reader context has these fields and no other", async () => {
+    // By type: the typecheck fails on any other key, however the field is written.
+    expectTypeOf<keyof ContextFromLeaf>().toEqualTypeOf<
+      "connectedApps" | "allFieldValues" | "runId" | "templateId" | "xRenderer"
+    >();
+    // The same list read from the declaration, so a run without a typecheck sees it too.
     const source = await readFile(new URL("../field-renderer-props.ts", import.meta.url), "utf8");
     const body = /export type FieldRendererContext = \{([\s\S]*?)\n\};/.exec(source)?.[1] ?? "";
-    const fields = [...body.matchAll(/^  (\w+)\??:/gm)].map((match) => match[1]);
+    const fields = [...body.matchAll(/^  (?:readonly )?(\w+)\??:/gm)].map((match) => match[1]);
     expect(fields).toEqual(["connectedApps", "allFieldValues", "runId", "templateId", "xRenderer"]);
   });
 
