@@ -10,13 +10,13 @@
 // Where the data leaves a drawing question open, it does what the application's
 // declared-form renderer does.
 //
-// The supplied page is the truth. What the drawer remembers about a part of it
-// (the answer of an action, an open confirmation) is tied to the node object of
-// the checked copy, so it ends with that page: nothing is matched by position.
-// A typed value and the open tab are kept by name, and only while each page
-// still has that field or tab.
+// The supplied page is the truth. What the drawer keeps beside it is one record,
+// made anew for each supplied page: typed text and the shown tabs carry over by
+// field name and tab id, an answer of an action and an open confirmation do not.
+// An action reads the value of an input from the control itself, so it receives
+// what the person sees.
 
-import { useId, useMemo, useState, useSyncExternalStore } from "react";
+import { useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RefreshCwIcon, Unplug } from "lucide-react";
 
 import type { ConnectionStatus } from "./connection-status-badge";
@@ -123,14 +123,18 @@ type InputNode = SetupPageFieldNode | SetupPageSecretFieldNode;
 /** The two states a page can give a status card. */
 type Status = "connected" | "disconnected";
 
-/** The field nodes of the whole page and the status card of each `columns`. */
+/** The field nodes, the tab ids of each tabs group and the status card of each `columns`. */
 function readPage(page: SetupPageNode) {
   const inputs: InputNode[] = [];
+  const groups: string[][] = [];
   const cards = new Map<SetupPageColumnsNode, SetupPageStatusCardNode>();
   const walk = (nodes: readonly SetupPageAnyNode[]) => {
     for (const node of nodes) {
       if (node.component === "field" || node.component === "secret-field") inputs.push(node);
-      else if (node.component === "tabs" || node.component === "tab") walk(node.children);
+      else if (node.component === "tabs") {
+        groups.push(node.children.map((tab) => tab.props.id));
+        walk(node.children);
+      } else if (node.component === "tab") walk(node.children);
       else if (node.component === "columns") {
         for (const child of node.children) {
           if (child.component === "status-card") cards.set(node, child);
@@ -140,7 +144,7 @@ function readPage(page: SetupPageNode) {
     }
   };
   walk(page.children);
-  return { inputs, cards };
+  return { inputs, groups, cards };
 }
 
 /** A value the person typed or chose, and the kind of field it was given to. */
@@ -166,18 +170,51 @@ function stillTaken(typed: ReadonlyMap<string, Typed>, inputs: readonly InputNod
   return kept;
 }
 
+/** What the drawer keeps about the supplied page. A newly supplied page replaces the record. */
+type Kept = {
+  page: SetupPageNode;
+  /** Typed text and choices, by field name. It draws a control; an action does not read an input from it. */
+  typed: ReadonlyMap<string, Typed>;
+  /** The id of the shown tab of each tabs group, from the first drawing on. */
+  shownTabs: readonly string[];
+  /** What actions answered, by the card node of this page. */
+  outcomes: ReadonlyMap<SetupPageStatusCardNode, Status>;
+  /** The button node of this page whose confirmation is open. */
+  confirming?: SetupPageActionButtonNode;
+};
+
+/**
+ * The record of a supplied page. From the record before it, it takes over the
+ * typed values and, by id, the shown tabs; a group whose shown tab is gone shows
+ * its first tab and keeps that one.
+ */
+function keptFor(page: SetupPageNode, { inputs, groups }: ReturnType<typeof readPage>, before?: Kept): Kept {
+  return {
+    page,
+    typed: stillTaken(before?.typed ?? new Map(), inputs),
+    shownTabs: groups.map((ids) => ids.find((id) => before?.shownTabs.includes(id)) ?? ids[0]),
+    outcomes: new Map(),
+  };
+}
+
 type Draw = {
   pageKey: string;
   idPrefix: string;
-  read: (node: InputNode) => string;
+  /** What the control of a field is drawn with. */
+  valueFor: (node: InputNode) => string;
   setValue: (node: InputNode, value: string) => void;
-  /** Runs the action with the field values of the page. */
+  /** Runs the action with the field values as the page shows them now. */
   run: (actionId: string) => Promise<SetupPageActionResult | null>;
   /** The card a role button of these columns reads; outside columns, the only card. */
   cardFor: (columns: SetupPageColumnsNode | undefined) => SetupPageStatusCardNode | undefined;
   statusOf: (card: SetupPageStatusCardNode) => Status;
   /** What an action answered for a card. It is shown until the next page is supplied. */
   setOutcome: (card: SetupPageStatusCardNode, status: Status) => void;
+  shownTabOf: (node: SetupPageTabsNode) => string;
+  showTab: (node: SetupPageTabsNode, id: string) => void;
+  isConfirming: (node: SetupPageActionButtonNode) => boolean;
+  /** Opens or closes the confirmation of a button. Closing closes only its own. */
+  setConfirming: (node: SetupPageActionButtonNode, open: boolean) => void;
 };
 
 /**
@@ -188,15 +225,6 @@ function useCardStatus(draw: Draw, card: SetupPageStatusCardNode | undefined): C
   const checking = useIsRunning(draw.pageKey, card?.props.checkActionId);
   if (!card) return undefined;
   return checking ? "checking" : draw.statusOf(card);
-}
-
-/**
- * The open state of a confirmation. It is open for the node it was opened on, so
- * a newly supplied page closes it and it can never confirm another node.
- */
-function useOpenFor(node: object) {
-  const [openFor, setOpenFor] = useState<object>();
-  return [openFor === node, (next: boolean) => setOpenFor(next ? node : undefined)] as const;
 }
 
 /** The status card. Check sends no field value, as the application's card does. */
@@ -240,7 +268,8 @@ function StatusCard({
 function ActionButton({ node, draw }: { node: SetupPageActionButtonNode; draw: Draw }) {
   const { actionId, label, confirm, description } = node.props;
   const pending = useIsRunning(draw.pageKey, actionId);
-  const [open, setOpen] = useOpenFor(node);
+  const open = draw.isConfirming(node);
+  const setOpen = (next: boolean) => draw.setConfirming(node, next);
   const run = async () => {
     if (await draw.run(actionId)) setOpen(false);
   };
@@ -317,7 +346,8 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const pending = useIsRunning(draw.pageKey, actionId);
   const connected = useCardStatus(draw, card) === "connected";
-  const [open, setOpen] = useOpenFor(node);
+  const open = draw.isConfirming(node);
+  const setOpen = (next: boolean) => draw.setConfirming(node, next);
   const run = async () => {
     const result = await draw.run(actionId);
     if (!result) return;
@@ -362,7 +392,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
 function InputField({ node, draw }: { node: InputNode; draw: Draw }) {
   const { name, label, description } = node.props;
   const id = `${draw.idPrefix}${name}`;
-  const value = draw.read(node);
+  const value = draw.valueFor(node);
   let control;
   if (node.component === "secret-field") {
     control = (
@@ -439,19 +469,13 @@ function Columns({ node, draw, check }: { node: SetupPageColumnsNode; draw: Draw
 }
 
 /**
- * The tabs. The open tab is remembered by its id. A tab without columns holds
- * the narrow width of a connector's own tab; a tab with columns is as wide as
- * the page, like the Setup tab.
+ * The tabs. A tab without columns holds the narrow width of a connector's own
+ * tab; a tab with columns is as wide as the page, like the Setup tab.
  */
 function TabSet({ node, draw, check }: { node: SetupPageTabsNode; draw: Draw; check: SetupPageRunAction }) {
-  const [chosen, setChosen] = useState<string>();
-  const ids = node.children.map((tab) => tab.props.id);
-  // A tab that the supplied page no longer has is forgotten, so it does not
-  // open by itself when a later page has it again.
-  if (chosen !== undefined && !ids.includes(chosen)) setChosen(undefined);
-  const open = chosen !== undefined && ids.includes(chosen) ? chosen : ids[0];
+  const open = draw.shownTabOf(node);
   return (
-    <Tabs value={open} onValueChange={setChosen} className="gap-6">
+    <Tabs value={open} onValueChange={(id) => draw.showTab(node, id)} className="gap-6">
       <TabsListRow>
         {node.children.map((tab) => (
           <TabsTrigger key={tab.props.id} value={tab.props.id}>
@@ -546,38 +570,59 @@ function NodeList({
 /** A checked page with the values typed into it. */
 function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
   const idPrefix = useId();
-  const { inputs, cards } = useMemo(() => readPage(page), [page]);
-  // By field name. Each newly supplied page drops what it can no longer take.
-  const [held, setHeld] = useState(() => ({ page, typed: new Map<string, Typed>() }));
-  if (held.page !== page) setHeld({ page, typed: stillTaken(held.typed, inputs) });
-  // By the card node of one checked page: the nodes of a later page are other
-  // objects, so no answer outlives its page or moves to another card.
-  const [outcomes, setOutcomes] = useState<ReadonlyMap<SetupPageStatusCardNode, Status>>(() => new Map());
+  const layout = useMemo(() => readPage(page), [page]);
+  const { inputs, cards } = layout;
+  const [kept, setKept] = useState(() => keptFor(page, layout));
+  if (kept.page !== page) setKept(keptFor(page, layout, kept));
+  // Holds every field of the page, also those of the tabs that are not shown.
+  const controls = useRef<HTMLFieldSetElement>(null);
 
-  const read = (node: InputNode): string => {
-    const entry = held.typed.get(node.props.name);
+  /** Changes the record of the page drawn here; a late answer for an earlier page changes nothing. */
+  const keep = (change: (current: Kept) => Partial<Kept>) =>
+    setKept((current) => (current.page === page ? { ...current, ...change(current) } : current));
+
+  const valueFor = (node: InputNode): string => {
+    const entry = kept.typed.get(node.props.name);
     if (entry) return entry.value;
     if (node.component === "secret-field") return "";
     if (node.props.kind !== "select") return node.props.defaultValue ?? "";
     return node.props.defaultValue ?? node.props.options[0].value;
   };
 
+  /**
+   * What the person sees in a field. An input can change the text it is given (it
+   * takes no line break, a url input no outer space), so it is asked itself. The
+   * select list shows exactly the value it is drawn with.
+   */
+  const shown = (node: InputNode): string => {
+    if (node.component === "field" && node.props.kind === "select") return valueFor(node);
+    return (controls.current!.elements.namedItem(node.props.name) as HTMLInputElement).value;
+  };
+
   const draw: Draw = {
     pageKey,
     idPrefix,
-    read,
+    valueFor,
     setValue: (node, value) =>
-      setHeld((current) => ({
-        page: current.page,
-        typed: new Map(current.typed).set(node.props.name, { kind: kindOf(node), value }),
-      })),
-    run: (actionId) => {
-      const values = Object.fromEntries(inputs.map((node) => [node.props.name, read(node)]));
-      return runOnce(pageKey, actionId, () => onRunAction(actionId, values));
-    },
+      keep((current) => ({ typed: new Map(current.typed).set(node.props.name, { kind: kindOf(node), value }) })),
+    run: (actionId) =>
+      runOnce(pageKey, actionId, () =>
+        onRunAction(actionId, Object.fromEntries(inputs.map((node) => [node.props.name, shown(node)]))),
+      ),
     cardFor: (columns) => (columns ? cards.get(columns) : cards.size === 1 ? [...cards.values()][0] : undefined),
-    statusOf: (card) => outcomes.get(card) ?? card.props.status,
-    setOutcome: (card, status) => setOutcomes((current) => new Map(current).set(card, status)),
+    statusOf: (card) => kept.outcomes.get(card) ?? card.props.status,
+    setOutcome: (card, status) => keep((current) => ({ outcomes: new Map(current.outcomes).set(card, status) })),
+    shownTabOf: (node) =>
+      node.children.find((tab) => kept.shownTabs.includes(tab.props.id))?.props.id ?? node.children[0].props.id,
+    showTab: (node, id) =>
+      keep((current) => ({
+        shownTabs: [...current.shownTabs.filter((old) => !node.children.some((tab) => tab.props.id === old)), id],
+      })),
+    isConfirming: (node) => kept.confirming === node,
+    setConfirming: (node, open) =>
+      keep((current) => ({
+        confirming: open ? node : current.confirming === node ? undefined : current.confirming,
+      })),
   };
 
   return (
@@ -588,7 +633,7 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
       // A tab row directly under the header owns the section rule.
       divider={page.children[0]?.component !== "tabs"}
     >
-      <FieldSet>
+      <FieldSet ref={controls}>
         <NodeList nodes={page.children} draw={draw} check={onRunAction} />
       </FieldSet>
     </ConnectorSetupPage>

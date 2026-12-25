@@ -397,6 +397,15 @@ describe("SetupPage shows the status that the supplied page holds", () => {
 });
 
 describe("SetupPage never confirms on another node", () => {
+  it("keeps a confirmation open when another button gets its answer", async () => {
+    const { onRunAction, answer } = held();
+    render(<SetupPage page={page()} pageKey="a" onRunAction={onRunAction} />);
+    await click(button("Sync now"));
+    await click(button("Reset"));
+    await answer();
+    expect(dialog()).toBeTruthy();
+  });
+
   it.each([
     ["reorders", [account("y", "connected", true), account("x", "connected", true)]],
     ["removes", [account("y", "connected", true)]],
@@ -501,6 +510,164 @@ describe("SetupPage keeps the open tab only while the page has it", () => {
     expect(openTab()).toBe("one");
     next(tabs("one", "two"));
     expect(openTab()).toBe("one");
+  });
+});
+
+const tabsOf = (...ids: string[]) => ({
+  component: "tabs",
+  children: ids.map((id) => ({
+    component: "tab",
+    props: { id, label: id },
+    children: [{ component: "text", props: { text: `body of ${id}` } }],
+  })),
+});
+
+const shownTabs = () => screen.getAllByRole("tab", { selected: true }).map((tab) => tab.textContent);
+
+describe("SetupPage keeps the shown tab from the first drawing on", () => {
+  it("shows the same tab after a new order, with no tab chosen by hand", () => {
+    const next = supply(pageOf(tabsOf("one", "two")));
+    next(pageOf(tabsOf("two", "one")));
+    expect(shownTabs()).toEqual(["one"]);
+  });
+
+  it("shows the same tab after a new order that follows a fallback", () => {
+    const next = supply(pageOf(tabsOf("one", "two", "three")));
+    next(pageOf(tabsOf("two", "three")));
+    expect(shownTabs()).toEqual(["two"]);
+    next(pageOf(tabsOf("three", "two")));
+    expect(shownTabs()).toEqual(["two"]);
+    next(pageOf(tabsOf("one", "three", "two")));
+    expect(shownTabs()).toEqual(["two"]);
+  });
+
+  it("keeps the shown tab of each group when the groups change places", () => {
+    const next = supply(pageOf(tabsOf("a1", "a2"), tabsOf("b1", "b2")));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "a2" }));
+    expect(shownTabs()).toEqual(["a2", "b1"]);
+    next(pageOf(tabsOf("b2", "b1"), tabsOf("a1", "a2")));
+    expect(shownTabs()).toEqual(["b1", "a2"]);
+  });
+});
+
+const oneField = (props: object, component = "field") =>
+  pageOf({ component, props: { name: "k", label: "K", ...props } }, {
+    component: "action-button",
+    props: { actionId: "send", label: "Send" },
+  });
+
+/** Presses Send and reads what the action received for the field. */
+async function sent(onRunAction: ReturnType<typeof ok>) {
+  await click(button("Send"));
+  const [, values] = onRunAction.mock.calls.at(-1) as unknown as [string, Record<string, string>];
+  return values.k;
+}
+
+describe("SetupPage hands an action what the person sees", () => {
+  it.each([
+    ["text", "a line break", "a\nb", "ab"],
+    ["text", "a carriage return", "a\r\nb", "ab"],
+    ["text", "outer spaces", "  a  ", "  a  "],
+    ["text", "a tab character", "a\tb", "a\tb"],
+    ["url", "a line break", "https://x.test/a\nb", "https://x.test/ab"],
+    ["url", "outer spaces", "  https://x.test  ", "https://x.test"],
+    ["url", "outer tabs and line breaks", "\t\nhttps://x.test\r\n\t", "https://x.test"],
+    ["url", "a tab character", "https://x.test/a\tb", "https://x.test/a\tb"],
+  ])("for a %s default with %s", async (kind, _what, defaultValue, seen) => {
+    const onRunAction = ok();
+    render(<SetupPage page={oneField({ kind, defaultValue })} pageKey="a" onRunAction={onRunAction} />);
+    expect(input("K").value).toBe(seen);
+    expect(await sent(onRunAction)).toBe(input("K").value);
+  });
+
+  it.each([
+    ["text", "field", " a\n\tb "],
+    ["url", "field", " https://x.test/\nb\t "],
+    ["secret", "secret-field", " a\n\tb "],
+  ])("for text put into a %s field", async (kind, component, typed) => {
+    const onRunAction = ok();
+    const props = kind === "secret" ? {} : { kind };
+    render(<SetupPage page={oneField(props, component)} pageKey="a" onRunAction={onRunAction} />);
+    type("K", typed);
+    expect(input("K").value).not.toContain("\n");
+    expect(await sent(onRunAction)).toBe(input("K").value);
+  });
+
+  it.each(["a\nb", "  a  ", "a\tb"])("for the select option %j", async (value) => {
+    const onRunAction = ok();
+    const options = [
+      { value: "other", label: "Other" },
+      { value, label: "Meant" },
+    ];
+    const props = { kind: "select", options, defaultValue: value };
+    render(<SetupPage page={oneField(props)} pageKey="a" onRunAction={onRunAction} />);
+    expect(screen.getByRole("combobox", { name: "K" }).textContent).toBe("Meant");
+    expect(await sent(onRunAction)).toBe(value);
+  });
+
+  it("draws no control for a default that is not among the options", () => {
+    const props = { kind: "select", options: [{ value: "a", label: "A" }], defaultValue: "b" };
+    render(<SetupPage page={oneField(props)} pageKey="a" onRunAction={ok()} />);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it("reads a field of a tab that is not shown, from behind a confirmation", async () => {
+    const onRunAction = ok();
+    const tab = (id: string, child: object) => ({ component: "tab", props: { id, label: id }, children: [child] });
+    const address = { component: "field", props: { kind: "url", name: "k", label: "K", defaultValue: " https://x.test " } };
+    const reset = { component: "action-button", props: { actionId: "send", label: "Send", confirm: "Sure?" } };
+    const view = pageOf({ component: "tabs", children: [tab("act", reset), tab("data", address)] });
+    render(<SetupPage page={view} pageKey="a" onRunAction={onRunAction} />);
+    await click(button("Send"));
+    await click(within(dialog()).getByRole("button", { name: "Send" }));
+    expect(onRunAction).toHaveBeenCalledWith("send", { k: "https://x.test" });
+  });
+});
+
+type Kept = { outcomes: ReadonlyMap<unknown, unknown> };
+type Hook = { memoizedState: Kept | null; next: Hook | null };
+type Fiber = { type: unknown; memoizedState: Hook | null; child: Fiber | null; sibling: Fiber | null };
+
+/** The record the drawer keeps about its page, read from React's own tree. */
+function keptRecord(container: HTMLElement): Kept {
+  const key = Object.keys(container).find((name) => name.startsWith("__reactContainer$"))!;
+  const root = (container as unknown as Record<string, { stateNode: { current: Fiber } }>)[key];
+  const fibers = [root.stateNode.current];
+  while (fibers.length > 0) {
+    const fiber = fibers.pop()!;
+    if (typeof fiber.type === "function" && fiber.type.name === "CheckedPage") {
+      for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+        if (hook.memoizedState?.outcomes) return hook.memoizedState;
+      }
+    }
+    fibers.push(...[fiber.child, fiber.sibling].filter((next) => next !== null));
+  }
+  throw new Error("The drawer keeps no record.");
+}
+
+describe("SetupPage keeps nothing of an earlier page", () => {
+  it("holds the answers of the supplied page only, over ten supplied pages", async () => {
+    const onRunAction = ok();
+    const both = () => <SetupPage page={pageOf(account("x"), account("y"))} pageKey="a" onRunAction={onRunAction} />;
+    const view = render(both());
+    for (let i = 0; i < 10; i += 1) {
+      await click(button("Connect x"));
+      await click(button("Connect y"));
+      expect(keptRecord(view.container).outcomes.size).toBe(2);
+      view.rerender(both());
+      expect(keptRecord(view.container).outcomes.size).toBe(0);
+    }
+  });
+
+  it("stores no answer that arrives for an earlier page", async () => {
+    const { onRunAction, answer } = held();
+    const one = () => <SetupPage page={pageOf(account("x"))} pageKey="a" onRunAction={onRunAction} />;
+    const view = render(one());
+    await click(button("Connect x"));
+    view.rerender(one());
+    await answer();
+    expect(keptRecord(view.container).outcomes.size).toBe(0);
   });
 });
 
