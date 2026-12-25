@@ -376,6 +376,12 @@ export function mergeBaseWith(repoRoot, ref) {
 }
 
 /**
+ * The largest floor read from a commit, in bytes: the one limit of
+ * `sameBytesAtCommit`, `readFileAtBase` and `readBaseFloor`.
+ */
+export const BASE_FLOOR_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
  * True when the checkout's file at `path` is byte-identical to the file at
  * `commit`; false when either is missing or they differ.
  */
@@ -390,12 +396,28 @@ export function sameBytesAtCommit(repoRoot, commit, path) {
     const atCommit = execFileSync("git", ["show", `${commit}:${path}`], {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: BASE_FLOOR_MAX_BYTES,
     });
     return Buffer.compare(head, atCommit) === 0;
   } catch {
     return false;
   }
+}
+
+/**
+ * The revision a gate that keeps its own base comparison judges its floor
+ * against (the same rule as `compareFloorWithBase`, "A BASE THAT MOVED" above):
+ * the merge base of HEAD with `ref` when the base moved after this change
+ * branched off and the checkout's `floorPath` is byte-identical to the file at
+ * the merge base; else `ref` itself. A merge base that cannot be read, or a
+ * floor file this change edits, gives `ref`: the strict comparison stands.
+ */
+export function floorComparisonBase(repoRoot, ref, floorPath) {
+  const base = commitOf(repoRoot, ref);
+  if (base === undefined) return ref;
+  const mb = mergeBaseWith(repoRoot, ref);
+  if (!mb.ok || mb.sha === base) return ref;
+  return sameBytesAtCommit(repoRoot, mb.sha, floorPath) ? mb.sha : ref;
 }
 
 /**
@@ -440,12 +462,53 @@ export function readFileAtBase(repoRoot, ref, path) {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: BASE_FLOOR_MAX_BYTES,
     });
     return { ok: true, text };
   } catch {
     return { ok: false, reason: `${path} is not on the base "${ref}"` };
   }
+}
+
+/** True when `value` has the declared shape: "array" or `{ arrayAt: key }`. */
+function hasShape(value, shape) {
+  if (shape === "array") return Array.isArray(value);
+  if (typeof shape?.arrayAt !== "string") return false;
+  return value !== null && typeof value === "object" && !Array.isArray(value) && Array.isArray(value[shape.arrayAt]);
+}
+
+/**
+ * The floor file `path` (repo-relative, forward slashes) as the commit `ref`
+ * holds it, for a gate that keeps its own base comparison. The guard decides
+ * what the read means; the answer is exactly one of:
+ *   `{ absent: true }`  git lists the commit's tree and `path` is not in it
+ *   `{ value }`         the file's JSON, of the declared `shape`
+ *   `{ problem }`       every other case; the gate fails on it
+ * `shape` is "array", or `{ arrayAt: key }` for an object that holds an array
+ * under `key`.
+ */
+export function readBaseFloor(repoRoot, ref, path, shape) {
+  const problem = (what) => ({ problem: `the floor ${path} on the base "${ref}" ${what}` });
+  if (ref.startsWith("-")) return problem("is not read: the base is flag-like");
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: BASE_FLOOR_MAX_BYTES });
+  let text;
+  try {
+    if (git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", ref, "--", path]) === "") return { absent: true };
+    text = git(["show", `${ref}:${path}`]);
+  } catch (err) {
+    if (err?.code === "ENOBUFS") return problem(`is larger than ${BASE_FLOOR_MAX_BYTES} bytes`);
+    return problem("cannot be read");
+  }
+  if (text === "") return problem("is empty (zero bytes)");
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return problem("is not JSON");
+  }
+  if (hasShape(value, shape)) return { value };
+  return problem(shape === "array" ? "is not an array" : `is not an object with an array "${shape?.arrayAt}"`);
 }
 
 /**

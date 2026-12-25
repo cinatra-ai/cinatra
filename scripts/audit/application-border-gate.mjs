@@ -206,7 +206,9 @@
 // `--write-baseline` refuses to write a grown floor and never writes a new key
 // (also at count 0); APPLICATION_BORDER_BASE fails closed on a flag-like or
 // unresolvable reference and refuses a committed floor that grew against the
-// base (a new key, also at count 0, or a raised count; no constraint when the
+// base (the merge base when the base moved and the change does not touch the
+// floor file, lib/floor-base-guard.mjs, cinatra#5743; growth is a new key, also
+// at count 0, or a raised count; no constraint when the
 // base holds no floor; a section the base floor does not hold yet is being
 // introduced and is not constrained). ONE growth is admitted, by the base guard
 // and by `--write-baseline` with APPLICATION_BORDER_BASE set: a NEW `setup` key
@@ -235,6 +237,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, posix, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
+import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
 import { OBJECT_TYPE_ID_RE } from "./lib/artifact-presentation-identity.mjs";
 import { namespaceOf } from "./lib/claimed-type-vocabulary.mjs";
@@ -1587,6 +1590,31 @@ export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => fa
   return grown.sort();
 }
 
+/**
+ * The committed floor against the base reference `baseRef`, which resolves (see
+ * `baseRefProblem`). A floor file this change does not touch is compared with
+ * the merge base when the base moved (floorComparisonBase, cinatra#5743).
+ * Returns `{ ref, grown, packagesChanged }`; a base without a floor (the
+ * introducing change) imposes nothing.
+ */
+export function checkBaseFloor(repoRoot, baseRef, committed) {
+  const ref = floorComparisonBase(repoRoot, baseRef, BASELINE_REL);
+  let baseText;
+  try {
+    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
+  }
+  if (!baseText) return { ref, grown: [], packagesChanged: false };
+  const { packagesChanged, isUnchangedAtBase } = baseAdmission(repoRoot, ref);
+  return { ref, grown: baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase }), packagesChanged };
+}
+
 /** Why a base reference cannot be used (flag-like, unresolvable), or null. */
 export function baseRefProblem(ref, repoRoot, variable) {
   if (ref.startsWith("-")) return `${variable}="${ref}" is flag-like.`;
@@ -1685,12 +1713,11 @@ function main() {
     process.exit(2);
   }
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
-  // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
+  // For --write-baseline, byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
   // nothing is admitted (a file committed with a new crossing is identical at HEAD);
   // nor when the workspace packages the classification reads changed against the base.
-  const { packagesChanged, isUnchangedAtBase } = baseAdmission(REPO_ROOT, baseRef);
-
   if (args.includes("--write-baseline")) {
+    const { packagesChanged, isUnchangedAtBase } = baseAdmission(REPO_ROOT, baseRef);
     let doc;
     try {
       doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
@@ -1723,25 +1750,12 @@ function main() {
   }
 
   if (baseRef) {
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        maxBuffer: 64 * 1024 * 1024,
-      });
-    } catch {
-      baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
-    }
-    if (baseText) {
-      const grew = baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase });
-      if (grew.length) {
-        console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
-        grew.forEach((g) => console.error(`  + ${g}`));
-        if (packagesChanged) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
-        process.exit(1);
-      }
+    const guard = checkBaseFloor(REPO_ROOT, baseRef, committed);
+    if (guard.grown.length) {
+      console.error(`${TAG} FAIL — the committed floor GREW vs ${guard.ref} (shrink-only; no regenerate can raise it):`);
+      guard.grown.forEach((g) => console.error(`  + ${g}`));
+      if (guard.packagesChanged) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
+      process.exit(1);
     }
   }
 
