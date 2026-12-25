@@ -1041,7 +1041,7 @@ const TEST_MERGE = "e".repeat(40);
 
 /** One entry of the head's workflow runs listing. */
 const workflowRun = (id, suite, workflowPath, status = "completed", conclusion = status === "completed" ? "success" : null) =>
-  ({ id, check_suite_id: suite, path: workflowPath, head_sha: HEAD, event: "pull_request", status, conclusion });
+  ({ id, check_suite_id: suite, path: workflowPath, head_sha: HEAD, event: "pull_request", status, conclusion, run_attempt: 1 });
 
 /** One entry of the head's check-runs listing, as the API returns it. */
 const checkRun = (id, suite, runId, name, status = "completed", conclusion = status === "completed" ? "success" : null) => ({
@@ -1124,11 +1124,11 @@ const singleBatch = () => [
 ];
 
 /** What the CLI does with one poll's two listings. */
-const judgeListings = (checkRuns, runs, { waitedMinutes, baseRef = null, checksAskedAfter } = {}) => {
+const judgeListings = (checkRuns, runs, { waitedMinutes, baseRef = null, latestJobs } = {}) => {
   const checks = readiness.resolveLatestRuns(
     checkRuns.map(readiness.checkRunFromApi),
     readiness.readWorkflowRuns(listing(runs), HEAD),
-    { checksAskedAfter },
+    latestJobs,
   );
   const args = { inventory: inventory(), checks, changedPaths: ["src/app/page.tsx"], baseRef };
   const result = evaluateReadiness({ ...args, eventName: "pull_request", waitedMinutes });
@@ -1323,7 +1323,20 @@ globalThis.fetch = async (url) => {
     return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns }, current().date);
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs, current().date);
-  if (pathname.endsWith("/files")) return reply(200, [fixture.file], current().askedDate);
+  if (pathname.endsWith("/jobs")) {
+    const of = current().jobs?.[pathname.split("/").at(-2)];
+    if (!of) return reply(404, { message: "no jobs in the fixture" });
+    // As the API: only filter=latest leaves the earlier attempts out.
+    const ids = searchParams.get("filter") === "latest" ? of.latest : [...of.latest, ...of.earlier];
+    const page = Number(searchParams.get("page"));
+    const jobs = ids.slice((page - 1) * 100, page * 100)
+      .map((id) => ({ id, check_run_url: "https://api.github.com/repos/octo-org/octo-repo/check-runs/" + id }));
+    return reply(200, { total_count: ids.length, jobs }, current().date);
+  }
+  if (pathname.endsWith("/files")) {
+    const listed = current().filePages?.[Number(searchParams.get("page")) - 1];
+    return listed ? reply(200, listed.rows, listed.date) : reply(200, [fixture.file]);
+  }
   if (pathname.endsWith("/pulls/7")) return reply(200, fixture.pull);
   return reply(404, { message: "not in the fixture" });
 };
@@ -1585,191 +1598,240 @@ esac
   });
 
   // A restarted run keeps its id and check suite and counts its attempts
-  // (cinatra#6863). The first attempt started at FIRST, the second at RESTART,
-  // and a completed second attempt ended at DONE.
-  const FIRST = "2026-09-25T09:00:00Z";
-  const RESTART = "2026-09-25T11:00:00Z";
-  const AGAIN = "2026-09-25T11:00:05Z";
-  const DONE = "2026-09-25T11:30:00Z";
-  const BEFORE_DONE = "2026-09-25T11:29:59Z";
-  const AFTER_DONE = "2026-09-25T11:30:01Z";
-  const attempt2 = (run, status, conclusion) =>
-    ({ ...run, status, conclusion: status === "completed" ? conclusion ?? "success" : null, run_attempt: 2, run_started_at: RESTART, updated_at: DONE });
-  const restarted = (status, conclusion) => attempt2(workflowRun(100, 1000, GATES), status, conclusion);
-  const startedAt = (at, id, status, conclusion) => ({ ...checkRun(id, 1000, 100, "build", status, conclusion), started_at: at });
-  const earlier = (conclusion) => startedAt(FIRST, 1001, "completed", conclusion);
-  const newer = (status, conclusion) => startedAt(AGAIN, 1003, status, conclusion);
-  const judgeBuild = (builds, run, asked) =>
-    judgeListings([...builds, ...otherChecks()], [run, ...otherRuns()], { checksAskedAfter: asked && Date.parse(asked) });
-  const pendingOnAttempt = (status) =>
-    `pending: 'build' is not yet reported by attempt 2 of run 100 of ${GATES} (still '${status}')`;
+  // (cinatra#6863). Every attempt has check runs of its own, also for a job it
+  // carries over; the jobs of the latest attempt name the ones that are results.
+  const restarted = (status, conclusion) => ({ ...workflowRun(100, 1000, GATES, status, conclusion), run_attempt: 2 });
+  const older = (conclusion) => checkRun(1001, 1000, 100, "build", "completed", conclusion);
+  const newer = (status, conclusion) => checkRun(1003, 1000, 100, "build", status, conclusion);
+  const named = (...ids) => new Map([[100, new Set(ids)]]);
+  const judgeBuild = (builds, run, latestJobs) =>
+    judgeListings([...builds, ...otherChecks()], [run, ...otherRuns()], { latestJobs });
+  const notYet = `pending: 'build' is not yet reported by the latest attempt of run 100 of ${GATES}`;
+  const expectPending = ({ result, settled }, label) => {
+    expect(result.verdict, label).toBe("PENDING");
+    expect(result.failures, label).toEqual([]);
+    expect(settled, label).toBe(false);
+  };
 
-  it("an earlier attempt's green is pending while the restarted run has not reported the check again", () => {
-    for (const status of ["queued", "in_progress"]) {
-      const { result, settled } = judgeBuild([earlier("success")], restarted(status));
-      expect(result.verdict).toBe("PENDING");
-      expect(result.failures).toEqual([]);
-      expect(result.pending.join("\n")).toContain(pendingOnAttempt(status));
-      expect(settled).toBe(false);
+  it("an earlier attempt's green is pending while the latest attempt does not name it", () => {
+    for (const status of ["queued", "in_progress", "completed"]) {
+      const judged = judgeBuild([older("success")], restarted(status), named(1003));
+      expectPending(judged, status);
+      expect(judged.result.pending.join("\n")).toContain(`${notYet} (attempt 2, run '${status}')`);
     }
   });
 
-  it("an earlier attempt's red is pending, not failed, while the restarted run has not reported the check again", () => {
-    const { result, settled } = judgeBuild([earlier("failure")], restarted("in_progress"));
-    expect(result.verdict).toBe("PENDING");
-    expect(result.failures).toEqual([]);
-    expect(settled).toBe(false);
+  it("an earlier attempt's red is pending, not failed, while the latest attempt does not name it", () => {
+    for (const status of ["queued", "in_progress", "completed"]) {
+      expectPending(judgeBuild([older("failure")], restarted(status), named(1003)), status);
+    }
   });
 
   it("a queued or running newer attempt is pending beside the older green", () => {
     for (const status of ["queued", "in_progress"]) {
-      const { result, settled } = judgeBuild([earlier("success"), newer(status)], restarted("in_progress"));
-      expect(result.verdict).toBe("PENDING");
-      expect(result.pending.join("\n")).toContain(`pending: 'build' is still '${status}'`);
-      expect(settled).toBe(false);
+      const judged = judgeBuild([older("success"), newer(status)], restarted("in_progress"), named(1003));
+      expectPending(judged, status);
+      expect(judged.result.pending.join("\n")).toContain(`pending: 'build' is still '${status}'`);
     }
   });
 
   it("the newer attempt decides once it has reported: green over an older red, red over an older green", () => {
     for (const run of [restarted("in_progress"), restarted("completed")]) {
-      const green = judgeBuild([newer("completed", "success"), earlier("failure")], run);
+      const green = judgeBuild([newer("completed", "success"), older("failure")], run, named(1003));
       expect(green.result.verdict).toBe("PASS");
       expect(green.settled).toBe(true);
-    }
-    const red = judgeBuild([earlier("success"), newer("completed", "failure")], restarted("completed", "failure"));
-    expect(red.result.failures).toEqual(["failed: 'build'"]);
-  });
-
-  // The run completed between the two reads: the check runs still hold the
-  // earlier attempt's result, green or red.
-  it("an earlier attempt's result stays pending when the restarted run completed after the check runs were asked for", () => {
-    for (const [older, now] of [["success", "failure"], ["failure", "success"]]) {
-      for (const asked of [undefined, BEFORE_DONE, DONE]) {
-        const { result, settled } = judgeBuild([earlier(older)], restarted("completed", now), asked);
-        expect(result.verdict, `${older} then ${now}, asked ${asked}`).toBe("PENDING");
-        expect(result.failures).toEqual([]);
-        expect(result.pending.join("\n")).toContain("(completed, but the check runs were not asked for after it)");
-        expect(settled).toBe(false);
-      }
+      const red = judgeBuild([older("success"), newer("completed", "failure")], run, named(1003));
+      expect(red.result.failures).toEqual(["failed: 'build'"]);
     }
   });
 
-  // A job that a partial re-run does not repeat is listed under a new id with
-  // the start of the attempt that ran it.
-  it("a result carried into a partial re-run is read when the check runs were asked for after the run completed", () => {
-    const carried = (conclusion) => startedAt(FIRST, 1003, "completed", conclusion);
-    for (const asked of [undefined, BEFORE_DONE, DONE]) {
-      expect(judgeBuild([carried("success")], restarted("completed"), asked).result.verdict).toBe("PENDING");
+  // A job that a partial re-run does not repeat has a check run of its own in
+  // the new attempt, listed from the restart on.
+  it("a result carried into a partial re-run is read as soon as the latest attempt names it", () => {
+    for (const run of [restarted("in_progress"), restarted("completed")]) {
+      expect(judgeBuild([newer("completed", "success")], run, named(1003)).result.verdict).toBe("PASS");
+      expect(judgeBuild([newer("completed", "failure")], run, named(1003)).result.failures).toEqual(["failed: 'build'"]);
     }
-    expect(judgeBuild([carried("success")], restarted("completed"), AFTER_DONE).result.verdict).toBe("PASS");
-    expect(judgeBuild([carried("failure")], restarted("completed", "failure"), AFTER_DONE).result.failures).toEqual(["failed: 'build'"]);
-    expect(judgeBuild([carried("success")], restarted("in_progress"), AFTER_DONE).result.verdict).toBe("PENDING");
-    const noEnd = { ...restarted("completed"), updated_at: undefined };
-    expect(judgeBuild([carried("success")], noEnd, AFTER_DONE).result.verdict).toBe("PENDING");
   });
 
-  it("a check run without a readable start, or a run without a readable restart time, vouches for nothing", () => {
-    expect(judgeBuild([checkRun(1001, 1000, 100, "build")], restarted("in_progress")).result.verdict).toBe("PENDING");
-    const noRestart = { ...restarted("completed"), run_started_at: undefined };
-    expect(judgeBuild([newer("completed", "success")], noRestart, BEFORE_DONE).result.verdict).toBe("PENDING");
+  it("a restarted run whose jobs were not read, or a check run without an id, vouches for nothing", () => {
+    for (const latestJobs of [undefined, new Map(), new Map([[300, new Set([1003])]])]) {
+      const judged = judgeBuild([newer("completed", "success")], restarted("completed"), latestJobs);
+      expectPending(judged);
+      expect(judged.result.pending.join("\n")).toContain("its jobs could not be read");
+    }
+    expectPending(judgeBuild([{ ...newer("completed", "success"), id: undefined }], restarted("completed"), named(1003)));
+    for (const [check, run, jobs, answer] of [
+      [{ id: 1003 }, { run_attempt: 2 }, new Set([1003]), "vouches"],
+      [{ id: 1001 }, { run_attempt: 2 }, new Set([1003]), "does-not-vouch"],
+      [{ id: 1001 }, { run_attempt: 1 }, undefined, "vouches"],
+      [{ id: 1001 }, { run_attempt: 2 }, undefined, "unknown"],
+      [{ id: null }, { run_attempt: 2 }, new Set([null]), "unknown"],
+    ]) expect(readiness.latestAttemptVouches(check, run, jobs)).toBe(answer);
   });
 
-  it("a first attempt that still runs reads its finished check as before", () => {
-    const run = { ...workflowRun(100, 1000, GATES, "in_progress"), run_attempt: 1, run_started_at: RESTART };
-    const { result, settled } = judgeBuild([earlier("success")], run);
+  it("a first attempt that still runs reads its finished check as before, with no jobs listing", () => {
+    const { result, settled } = judgeBuild([older("success")], workflowRun(100, 1000, GATES, "in_progress"));
     expect(result.verdict).toBe("PASS");
     expect(settled).toBe(true);
   });
 
-  // Two restarted workflows. Each completes before the check runs are asked
-  // for, between that read and the runs listing, or after both. The check runs
-  // hold the new result only for a run that had completed by then.
-  it("two restarted workflows: in every order of completions and reads, only the latest attempt's result counts", () => {
-    const ASKED = "2026-09-25T12:00:00Z";
-    const times = { before: "2026-09-25T11:30:00Z", between: "2026-09-25T12:00:01Z", after: null };
-    const LEAK_CONTEXT = "source-leak-gate / source-leak-gate";
-    const jobs = [
-      { context: "build", run: workflowRun(100, 1000, GATES), older: earlier, latest: (c) => newer("completed", c) },
-      {
-        context: LEAK_CONTEXT,
-        run: workflowRun(300, 3000, LEAK),
-        older: (c) => ({ ...checkRun(3001, 3000, 300, LEAK_CONTEXT, "completed", c), started_at: FIRST }),
-        latest: (c) => ({ ...checkRun(3003, 3000, 300, LEAK_CONTEXT, "completed", c), started_at: AGAIN }),
-      },
-    ];
-    for (const [was, now] of [["success", "failure"], ["failure", "success"]]) {
-      for (const a of Object.keys(times)) {
-        for (const b of Object.keys(times)) {
-          const when = [a, b];
-          const builds = jobs.map((job, i) => (when[i] === "before" ? job.latest(now) : job.older(was)));
-          const runs = jobs.map((job, i) => ({
-            ...attempt2(job.run, when[i] === "after" ? "in_progress" : "completed", now),
-            updated_at: times[when[i]] ?? ASKED,
-          }));
-          const { result } = judgeListings([...builds, otherChecks()[1]], [...runs, otherRuns()[1]], { checksAskedAfter: Date.parse(ASKED) });
-          jobs.forEach((job, i) => {
-            const label = `${was} then ${now}, A completes ${a}, B completes ${b}: ${job.context}`;
-            const pending = result.pending.some((p) => p.startsWith(`pending: '${job.context}'`));
-            const failed = result.failures.some((f) => f.includes(`'${job.context}'`));
-            expect(pending, label).toBe(when[i] !== "before");
-            expect(failed, label).toBe(when[i] === "before" && now === "failure");
-          });
+  it("an attempt number that cannot be read is not a first attempt", () => {
+    for (const run_attempt of [undefined, null, "", "1", 0]) {
+      const run = { ...workflowRun(100, 1000, GATES), run_attempt };
+      expectPending(judgeBuild([older("success")], run), String(run_attempt));
+      expect(judgeBuild([older("success")], run, named(1001)).result.verdict).toBe("PASS");
+    }
+  });
+
+  // No time decides which attempt a result is of.
+  it("no time field of a check run or a run, readable or not, changes which attempt decides", () => {
+    const forms = [undefined, null, "", "not a date", "2999-01-01T00:00:00Z"];
+    for (const value of forms) {
+      for (const status of ["in_progress", "completed"]) {
+        const checkTimes = { started_at: value, completed_at: value, created_at: value };
+        for (const times of [...Object.keys(checkTimes).map((k) => ({ [k]: value })), checkTimes]) {
+          for (const key of ["run_started_at", "updated_at", "created_at", "started_at"]) {
+            const run = { ...restarted(status), [key]: value };
+            const label = `${key} and ${Object.keys(times)} as ${JSON.stringify(value)}, run ${status}`;
+            for (const conclusion of ["success", "failure"]) {
+              expectPending(judgeBuild([{ ...older(conclusion), ...times }], run, named(1003)), label);
+            }
+            const latest = judgeBuild([{ ...older("failure"), ...times }, { ...newer("completed", "success"), ...times }], run, named(1003));
+            expect(latest.result.verdict, label).toBe("PASS");
+          }
         }
       }
     }
   });
 
-  // The other job of the same run has run again in the second attempt.
-  const releaseAgain = () => ({ ...release(), started_at: AGAIN });
-  const restartPoll = (build, run, { date, askedDate } = {}) =>
-    ({ checkRuns: [build, releaseAgain(), ...otherChecks()], runs: listing([run, SELF_RUN, ...otherRuns()]), date, askedDate });
-
-  it("on a pull request: ends as pending on an earlier attempt's green while the restarted run runs", () => {
-    const { status, stderr, sleeps } = runEvaluator([restartPoll(earlier("success"), restarted("in_progress"))]);
-    expect(status).toBe(EXIT_PENDING);
-    expect(stderr).toContain(pendingOnAttempt("in_progress"));
-    expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
-    expect(sleeps).toEqual([]);
-  });
-
-  // Workflow A (leak) has completed its restart. Workflow B (gates) restarts,
-  // its earlier result is still listed, and it completes before any second read.
-  it("on a pull request: an earlier result does not decide when a second restarted run completes during the reads", () => {
-    const leakAgain = { ...checkRun(3001, 3000, 300, "source-leak-gate / source-leak-gate"), started_at: AGAIN };
-    const read = (older, bRun) => ({
-      checkRuns: [earlier(older), releaseAgain(), leakAgain, otherChecks()[1]],
-      runs: listing([bRun, SELF_RUN, attempt2(otherRuns()[0], "completed"), otherRuns()[1]]),
-      askedDate: BEFORE_DONE,
-      date: BEFORE_DONE,
-    });
-    for (const [older, now] of [["success", "failure"], ["failure", "success"]]) {
-      for (const polls of [
-        [read(older, restarted("in_progress")), read(older, restarted("completed", now))],
-        [read(older, restarted("completed", now))],
-      ]) {
-        const { status, stdout, stderr } = runEvaluator(polls);
-        expect(status, `${older} then ${now}`).toBe(EXIT_PENDING);
-        expect(stdout).not.toContain("merge-readiness: PASS");
-        expect(stderr).not.toContain("::error::merge-readiness: failed:");
-        expect(lastLine(stderr)).toMatch(PENDING_SENTENCE);
+  // Two restarted workflows. Each completes before the check runs are read,
+  // between that read and the runs listing, or after both. The check runs hold
+  // the new result only for a run that had completed by then; the jobs are read
+  // last and name the new check runs.
+  it("two restarted workflows: in every order of completions and reads, only the latest attempt's result counts", () => {
+    const LEAK_CONTEXT = "source-leak-gate / source-leak-gate";
+    const jobs = [
+      { context: "build", run: workflowRun(100, 1000, GATES), older, latest: (c) => newer("completed", c) },
+      {
+        context: LEAK_CONTEXT,
+        run: workflowRun(300, 3000, LEAK),
+        older: (c) => checkRun(3001, 3000, 300, LEAK_CONTEXT, "completed", c),
+        latest: (c) => checkRun(3003, 3000, 300, LEAK_CONTEXT, "completed", c),
+      },
+    ];
+    const latestJobs = new Map([[100, new Set([1003])], [300, new Set([3003])]]);
+    const whens = ["before", "between", "after"];
+    for (const [was, now] of [["success", "failure"], ["failure", "success"]]) {
+      for (const when of whens.flatMap((a) => whens.map((b) => [a, b]))) {
+        const builds = jobs.map((job, i) => (when[i] === "before" ? job.latest(now) : job.older(was)));
+        const runs = jobs.map((job, i) => ({
+          ...job.run,
+          run_attempt: 2,
+          ...(when[i] === "after" ? { status: "in_progress", conclusion: null } : { status: "completed", conclusion: now }),
+        }));
+        const { result } = judgeListings([...builds, otherChecks()[1]], [...runs, otherRuns()[1]], { latestJobs });
+        jobs.forEach((job, i) => {
+          const label = `${was} then ${now}, A completes ${when[0]}, B completes ${when[1]}: ${job.context}`;
+          expect(result.pending.some((p) => p.startsWith(`pending: '${job.context}'`)), label).toBe(when[i] !== "before");
+          expect(result.failures.some((f) => f.includes(`'${job.context}'`)), label).toBe(when[i] === "before" && now === "failure");
+        });
       }
     }
   });
 
-  it("on a pull request: reads a carried result when GitHub's clock had passed the completion before the check runs were asked for", () => {
-    const carried = startedAt(FIRST, 1003, "completed", "success");
-    const after = runEvaluator([restartPoll(carried, restarted("completed"), { askedDate: AFTER_DONE, date: AFTER_DONE })]);
-    expect(after.stdout).toContain("merge-readiness: PASS");
-    expect(after.status).toBe(0);
-    // The answer to the check runs is later than the completion, the request was not shown to be.
-    const unproven = runEvaluator([restartPoll(carried, restarted("completed"), { askedDate: BEFORE_DONE, date: AFTER_DONE })]);
-    expect(unproven.status).toBe(EXIT_PENDING);
+  // Run 100 on its second attempt: 1002 (Create GitHub Release) and 1003
+  // (build) are its latest jobs, 1001 (build) is of the first attempt.
+  const latestOf100 = { latest: [1002, 1003], earlier: [1001] };
+  const restartPoll = (build, run, extra = {}) => ({
+    checkRuns: [build, release(), ...otherChecks()],
+    runs: listing([run, SELF_RUN, ...otherRuns()]),
+    jobs: { 100: latestOf100 },
+    ...extra,
+  });
+  const expectPendingRun = (run, label) => {
+    expect(run.status, label).toBe(EXIT_PENDING);
+    expect(run.stdout, label).not.toContain("merge-readiness: PASS");
+    expect(run.stderr, label).not.toContain("::error::merge-readiness: failed:");
+    expect(lastLine(run.stderr), label).toMatch(PENDING_SENTENCE);
+  };
+
+  it("on a pull request: ends as pending on an earlier attempt's green while the restarted run runs", () => {
+    const run = runEvaluator([restartPoll(older("success"), restarted("in_progress"))]);
+    expectPendingRun(run);
+    expect(run.stderr).toContain(`${notYet} (attempt 2, run 'in_progress')`);
+    expect(run.sleeps).toEqual([]);
   });
 
-  it("on the queue event: waits for the restarted run to report the check again", () => {
+  it("on a pull request: reads a result the latest attempt names, carried or new, green or red", () => {
+    const green = runEvaluator([restartPoll(newer("completed", "success"), restarted("completed"))]);
+    expect(green.stdout).toContain("merge-readiness: PASS");
+    expect(green.status).toBe(0);
+    const red = runEvaluator([restartPoll(newer("completed", "failure"), restarted("completed", "failure"))]);
+    expect(red.stderr).toContain("::error::merge-readiness: failed: 'build'");
+    expect(red.status).toBe(1);
+  });
+
+  // Workflow A (leak) has completed its restart. Workflow B (gates) completes
+  // its restart while the job reads, with its earlier result still listed.
+  it("on a pull request: an earlier result does not decide when a second restarted run completes during the reads", () => {
+    const leakRun = { ...otherRuns()[0], run_attempt: 2 };
+    for (const [was, now] of [["success", "failure"], ["failure", "success"]]) {
+      const read = (bRun) => ({
+        checkRuns: [older(was), release(), otherChecks()[0], otherChecks()[1]],
+        runs: listing([bRun, SELF_RUN, leakRun, otherRuns()[1]]),
+        jobs: { 100: latestOf100, 300: { latest: [3001], earlier: [] } },
+      });
+      for (const polls of [[read(restarted("in_progress")), read(restarted("completed", now))], [read(restarted("completed", now))]]) {
+        expectPendingRun(runEvaluator(polls), `${was} then ${now}, ${polls.length} read(s)`);
+      }
+    }
+  });
+
+  const AFTER = "Fri, 25 Sep 2026 11:30:01 GMT";
+  const DONE = "2026-09-25T11:30:00Z";
+
+  it("on a pull request: a completed restart with an unreadable start stays pending, however late the reads are", () => {
+    for (const value of [undefined, null, "", "not a date"]) {
+      for (const [field, build, run] of [
+        ["started_at", { ...older("success"), started_at: value }, { ...restarted("completed"), run_started_at: DONE, updated_at: DONE }],
+        ["run_started_at", older("success"), { ...restarted("completed"), run_started_at: value, updated_at: DONE }],
+      ]) {
+        const poll = restartPoll(build, run, { date: AFTER, filePages: [{ rows: [{ filename: "src/app/page.tsx" }], date: AFTER }] });
+        expectPendingRun(runEvaluator([poll]), `${field} ${JSON.stringify(value)}`);
+      }
+    }
+  });
+
+  it("on a pull request: the date of an answer, on any page or none, changes no verdict", () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts` }));
+    const dates = [AFTER, undefined, "", "not a date", "Sat, 01 Jan 2999 00:00:00 GMT"];
+    for (const [first, second] of [[AFTER, undefined], [undefined, AFTER], ...dates.map((d) => [d, d])]) {
+      const extra = { date: second, filePages: [{ rows, date: first }, { rows: [{ filename: "src/last.ts" }], date: second }] };
+      const run = { ...restarted("completed"), updated_at: DONE };
+      expectPendingRun(runEvaluator([restartPoll(older("success"), run, extra)]), `${first} then ${second}`);
+      expect(runEvaluator([restartPoll(newer("completed", "success"), run, extra)]).status, `${first} then ${second}`).toBe(0);
+    }
+  });
+
+  it("on a pull request: finds a job on the second page of the jobs listing", () => {
+    const filler = Array.from({ length: 100 }, (_, i) => 9000 + i);
+    const poll = restartPoll(newer("completed", "success"), restarted("completed"),
+      { jobs: { 100: { latest: [...filler, 1002, 1003], earlier: [1001] } } });
+    expect(runEvaluator([poll]).status).toBe(0);
+  });
+
+  it("on a pull request: a jobs listing that cannot be read leaves its run pending", () => {
+    const run = runEvaluator([restartPoll(newer("completed", "success"), restarted("completed"), { jobs: {} })]);
+    expectPendingRun(run);
+    expect(run.stderr).toContain("::warning::merge-readiness: cannot read the jobs of run 100: GET ");
+    expect(run.stderr).toContain("its jobs could not be read");
+  });
+
+  it("on the queue event: waits for the latest attempt to report the check", () => {
     const onGroup = (p) => ({ ...p, runs: listing(p.runs.workflow_runs.map((r) => ({ ...r, head_sha: GROUP }))) });
     const { status, stdout, sleeps } = runEvaluator(
-      [restartPoll(earlier("success"), restarted("in_progress")), restartPoll(newer("completed", "success"), restarted("in_progress"))].map(onGroup),
+      [restartPoll(older("success"), restarted("in_progress")), restartPoll(newer("completed", "success"), restarted("in_progress"))].map(onGroup),
       "merge_group",
     );
     expect(sleeps).toEqual([30_000]);

@@ -45,12 +45,10 @@
 //
 //   A RESTARTED run keeps its id and check suite, and the check runs of the
 //   earlier attempt stay listed until the new attempt creates its own
-//   (cinatra#6863). A restarted run, running or completed, vouches only for a
-//   check run that started in its latest attempt. An earlier start is read only
-//   when the run has completed AND the check runs were asked for after that, by
-//   GitHub's own clock; otherwise its context is pending, never green or red.
-//   The two listings are read at different moments, so nothing here rests on
-//   which one was read later without comparing those times.
+//   (cinatra#6863). A check run of a run that is not on its first attempt is a
+//   result only when the jobs listing of the LATEST attempt names it; otherwise
+//   its context is pending, never green or red. Every attempt creates its own
+//   check runs, also for a job it carries over, so no time is compared.
 //
 //   It fails on missing, failed, cancelled, duplicate-source or timed-out
 //   checks. The single exception is a `skipped` conclusion on a context the
@@ -633,7 +631,6 @@ export function checkRunFromApi(c) {
     name: c.name,
     status: c.status,
     conclusion: c.conclusion,
-    startedAt: c.started_at ?? null,
     completedAt: c.completed_at ?? null,
     app: c.app?.slug ?? null,
     checkSuiteId: typeof c.check_suite?.id === "number" ? c.check_suite.id : null,
@@ -716,6 +713,33 @@ export function readWorkflowRuns(listing, headSha) {
   return runs;
 }
 
+/** The latest run of each workflow at the head: the highest run id per workflow path. */
+function latestRunByWorkflow(runs) {
+  const latest = new Map();
+  for (const r of runs) {
+    const seen = latest.get(r.path);
+    if (seen === undefined || r.id > seen.id) latest.set(r.path, r);
+  }
+  return latest;
+}
+
+/**
+ * Does the latest attempt of a run vouch for this check run (cinatra#6863)?
+ * The one reading that decides it: a run on its first attempt has no other, and
+ * of a restarted run only the check runs its latest attempt's jobs name. A
+ * check run names no attempt itself.
+ *
+ * @param {object} check      a check run as checkRunFromApi shapes it
+ * @param {object} run        its workflow run
+ * @param {Set|undefined} jobs the check run ids the latest attempt's jobs name; undefined when not read
+ * @returns {"vouches"|"does-not-vouch"|"unknown"} anything but "vouches" is pending
+ */
+export function latestAttemptVouches(check, run, jobs) {
+  if (run.run_attempt === 1) return "vouches";
+  if (!(jobs instanceof Set) || !positive(check.id)) return "unknown";
+  return jobs.has(check.id) ? "vouches" : "does-not-vouch";
+}
+
 /**
  * Judge every check run against the LATEST run of its workflow at the head
  * (cinatra#3673). A draft pull request marked ready seconds after it was
@@ -725,44 +749,29 @@ export function readWorkflowRuns(listing, headSha) {
  * workflow path is that workflow's latest run; a check run of an older run is
  * marked `superseded`, and the evaluation ignores it: neither a failure nor a
  * pass. A re-run keeps its run id and check suite, so the attempts of one run
- * stay one run here. A check run names no attempt, so its start against the
- * run's `run_started_at` tells them apart (cinatra#6863): a check run of a
- * restarted run that started before the latest attempt carries `restart`,
- * unless the run has completed and the check runs were asked for after its
- * `updated_at` (a job that a partial re-run did not repeat keeps its start). A
- * time that cannot be read vouches for nothing. A check run maps to its run
- * through its check suite, as
- * resolveCheckWorkflows maps it to its workflow; a check run no listed run
- * owns (an app outside Actions) is left exactly as that leaves it.
+ * stay one run here; a check run the latest attempt does not vouch for carries
+ * `restart` (see latestAttemptVouches). A check run maps to its run through its
+ * check suite, as resolveCheckWorkflows maps it to its workflow; a check run no
+ * listed run owns (an app outside Actions) is left exactly as that leaves it.
  *
  * @param {Array} checks check runs as checkRunFromApi shapes them
  * @param {Array} runs   the head's workflow runs, as readWorkflowRuns accepted them
- * @param {object} [read]
- * @param {number|null} [read.checksAskedAfter]  a time on GitHub's clock that had passed when the
- *        check runs were asked for (milliseconds); null when none is known
+ * @param {Map}   [latestJobs] for a restarted run's id, the check run ids its latest attempt's jobs name
  */
-export function resolveLatestRuns(checks, runs, { checksAskedAfter = null } = {}) {
-  const latestByWorkflow = new Map();
-  for (const r of runs) {
-    const seen = latestByWorkflow.get(r.path);
-    if (seen === undefined || r.id > seen.id) latestByWorkflow.set(r.path, r);
-  }
+export function resolveLatestRuns(checks, runs, latestJobs = new Map()) {
+  const latestByWorkflow = latestRunByWorkflow(runs);
   const runBySuite = new Map(runs.map((r) => [r.check_suite_id, r]));
   return resolveCheckWorkflows(checks, workflowPathsBySuite(runs)).map((c) => {
     const run = c.workflowResolved === true ? runBySuite.get(c.checkSuiteId) : undefined;
     if (run === undefined) return c;
     const latest = latestByWorkflow.get(run.path);
-    const restarted = run.id === latest.id && run.run_attempt > 1;
-    const ofLatestAttempt = () => Date.parse(c.startedAt ?? "") >= Date.parse(run.run_started_at ?? "");
-    // Both times are whole seconds: only a later second is after the completion.
-    const askedOnceCompleted = () => run.status === "completed" && checksAskedAfter > Date.parse(run.updated_at ?? "");
-    const earlier = restarted && !ofLatestAttempt() && !askedOnceCompleted();
+    const vouched = run.id === latest.id ? latestAttemptVouches(c, run, latestJobs.get(run.id)) : "vouches";
     return {
       ...c,
       runId: run.id,
       superseded: run.id !== latest.id,
       latestRun: { id: latest.id, status: latest.status, conclusion: latest.conclusion },
-      ...(earlier ? { restart: { attempt: run.run_attempt, status: run.status } } : {}),
+      ...(vouched !== "vouches" ? { restart: { attempt: run.run_attempt, status: run.status, vouched } } : {}),
     };
   });
 }
@@ -900,10 +909,10 @@ export function evaluateReadiness({ inventory, checks, changedPaths, previousPat
       continue;
     }
     if (run.restart) {
-      const { attempt, status } = run.restart;
-      const state = status === "completed" ? "completed, but the check runs were not asked for after it" : `still '${status}'`;
+      const { attempt, status, vouched } = run.restart;
+      const unread = vouched === "unknown" ? ", its jobs could not be read" : "";
       pending.push(
-        `pending: '${e.context}' is not yet reported by attempt ${attempt} of run ${run.runId} of ${run.workflow} (${state}) after ${waited} minutes — not a failure`,
+        `pending: '${e.context}' is not yet reported by the latest attempt of run ${run.runId} of ${run.workflow} (attempt ${attempt}, run '${status}'${unread}) after ${waited} minutes — not a failure`,
       );
       continue;
     }
@@ -990,7 +999,7 @@ export function exitCodeFor(result) {
  * A workflow that does not run for the base (#3653) is not waited for. A
  * check run of a superseded workflow run never settles a context
  * (cinatra#3673); of the rest, the one the evaluation reads decides, and one
- * of an earlier attempt of a restarted run does not settle it (cinatra#6863).
+ * the latest attempt of its run does not vouch for does not settle it (cinatra#6863).
  */
 export function isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef = null }) {
   const applicable = applicableTo({ inventory, changedPaths, previousPaths, runs, baseRef });
@@ -1067,10 +1076,6 @@ export function renderReadFrom(result) {
  * CLI (the only part that talks to the GitHub API)
  * ------------------------------------------------------------------ */
 
-// GitHub's clock, from the `date` header of the newest answer. A request sent
-// from then on is sent after that time.
-let serverTime = null;
-
 const api = async (token, urlPath) => {
   const res = await fetch(`https://api.github.com${urlPath}`, {
     headers: {
@@ -1081,8 +1086,6 @@ const api = async (token, urlPath) => {
     },
   });
   if (!res.ok) throw new Error(`merge-readiness: GET ${urlPath} -> ${res.status} ${res.statusText}`);
-  const answeredAt = Date.parse(res.headers?.get("date") ?? "");
-  if (!Number.isNaN(answeredAt)) serverTime = answeredAt;
   return res.json();
 };
 
@@ -1119,6 +1122,32 @@ async function listWorkflowRuns(token, repo, sha) {
     if (body.workflow_runs.length < 100) break;
   }
   return readWorkflowRuns({ total_count: total, workflow_runs: runs }, sha);
+}
+
+/**
+ * For each restarted run that can report an expected context: the check run ids
+ * the jobs of its latest attempt name. A listing that cannot be read leaves its
+ * run out, so nothing of that run is vouched for; a job missing from a listing
+ * that is cut short is pending in the same way.
+ */
+async function listLatestJobs(token, repo, inventory, runs) {
+  const expected = new Set(inventory.expected.map((e) => e.workflow));
+  const jobsByRun = new Map();
+  for (const run of latestRunByWorkflow(runs).values()) {
+    if (run.run_attempt === 1 || !expected.has(run.path)) continue;
+    const ids = new Set();
+    try {
+      for (let page = 1; page <= 10; page++) {
+        const body = await api(token, `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100&page=${page}`);
+        for (const job of body.jobs) ids.add(Number(String(job.check_run_url).split("/").at(-1)));
+        if (body.jobs.length < 100) break;
+      }
+      jobsByRun.set(run.id, ids);
+    } catch (err) {
+      console.warn(`::warning::merge-readiness: cannot read the jobs of run ${run.id}: ${err.message.replace(/^merge-readiness: /, "")}`);
+    }
+  }
+  return jobsByRun;
 }
 
 /** Both names of the pull request's listed files: the current ones, and the old names of renamed ones. */
@@ -1175,8 +1204,6 @@ async function main() {
   let checks = [];
   let runs = [];
   for (;;) {
-    // Taken before the request: it has passed when the check runs are asked for.
-    const checksAskedAfter = serverTime;
     const listed = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
     // The wait can end only once every applicable context has a completed
@@ -1188,7 +1215,8 @@ async function main() {
     const completed = listed.filter((c) => c.status === "completed");
     if (expired || isSettled({ inventory, checks: completed, changedPaths, baseRef })) {
       runs = await listWorkflowRuns(token, repo, lookupSha);
-      checks = resolveLatestRuns(listed, runs, { checksAskedAfter });
+      // After the runs listing: a restarted run's jobs name the check runs of its latest attempt.
+      checks = resolveLatestRuns(listed, runs, await listLatestJobs(token, repo, inventory, runs));
       if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
     }
     await new Promise((r) => setTimeout(r, intervalMs));
