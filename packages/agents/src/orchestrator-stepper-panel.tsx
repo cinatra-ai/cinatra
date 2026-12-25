@@ -973,9 +973,7 @@ function HitlApprovalCard({
   // cinatra#5444: read off the binding's declared A2UI output translator, not
   // an id suffix.
   const isOutputHitl = hasMidRunOutputBinding(interruptContext.xRenderer);
-  const isGroupedSetup = isGroupedSetupRenderer(interruptContext.xRenderer, {
-    includeSetupFormSuffix: true,
-  });
+  const isGroupedSetup = isGroupedSetupRenderer(interruptContext.xRenderer);
   // cinatra#3380 — a mid-run gate that declares a value its renderer must
   // produce (`hitl-gate-submit.ts`) keeps its outer Continue unavailable
   // until the renderer has written one. A gate that declares none is held by
@@ -1112,7 +1110,7 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (list-picker / setup-form /
+    // Renderer-specific approvalNote lifts (list-picker /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
     // agentic-run-panel via ./hitl-gate-submit.
@@ -1657,17 +1655,7 @@ function HitlApprovalCard({
                           approved: true,
                           approvedAt: new Date().toISOString(),
                         };
-                        // Renderer approvalNote lift — for the grouped-setup
-                        // path only the `:setup-form` suffix matches (the
-                        // other lifted renderers are never grouped-setup).
-                        const groupedLift = liftRendererApprovalNote(
-                          interruptContext.xRenderer,
-                          nextBuffered,
-                        );
                         approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
-                        if (groupedLift) {
-                          approvalPayload = { ...approvalPayload, ...groupedLift };
-                        }
                         // Wrap renderer-inline submit with the attachment
                         // envelope. The helper is a no-op on setup-* gates
                         // because the paperclip is hidden there, but guards

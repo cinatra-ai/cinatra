@@ -21,7 +21,6 @@ import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/age
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
 vi.mock("@cinatra-ai/sdk-ui", () => ({
@@ -139,7 +138,6 @@ async function pickAndContinue(title: string) {
 
 beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
-  noteFieldRendererBindingKinds([{ id: CONTEXT_KIND_RENDERER, kind: "context-selector" }]);
   publishState.mockImplementation(async () => ({ state: "none" }));
   stream.current = null;
 });

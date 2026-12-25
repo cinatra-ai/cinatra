@@ -17,9 +17,6 @@
     },
     "list-picker :: packages/agents/src/list-picker-renderer.tsx": {
       "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
-    },
-    "wayflow-setup-form :: packages/agents/src/grouped-setup-form-renderer.tsx": {
-      "owner": "application generic setup form"
     }
   },
   "ceilings": {
@@ -78,24 +75,6 @@
         "src/lib/cinatra-toast"
       ],
       "owner": "@cinatra-ai/email-artifacts"
-    },
-    "packages/agents/src/grouped-setup-form-renderer.tsx": {
-      "topLevel": 2,
-      "imports": [
-        "@hookform/resolvers/zod",
-        "lucide-react",
-        "packages/agents/src/agent-builder-ids",
-        "packages/agents/src/field-renderer-registry",
-        "packages/agents/src/humanize-field-name",
-        "packages/agents/src/json-schema-to-zod",
-        "packages/agents/src/schema-field-renderer",
-        "react",
-        "react-hook-form",
-        "src/components/ui/button",
-        "src/components/ui/form",
-        "src/components/ui/separator"
-      ],
-      "owner": "application generic setup form"
     },
     "packages/agents/src/list-picker-renderer.tsx": {
       "topLevel": 3,

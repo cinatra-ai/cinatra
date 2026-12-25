@@ -3246,7 +3246,7 @@ const POINTS: Record<string, () => Promise<void>> = {
 
   // The class of a gate without a special id ending. Core classes some ids by
   // their ending (packages/agents/src/hitl-gate-submit.ts: `:list-picker`,
-  // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
+  // `:scrape-schema-review`, `:final-list-review`,
   // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
   // and four of those). The made-up gate's id has none of them. The point reads
   // the classifiers the panels call: the run panel's list step
@@ -3262,7 +3262,8 @@ const POINTS: Record<string, () => Promise<void>> = {
     __clearInstalledFieldRendererBindingsCache();
     registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
     expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
-    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER), "nor a grouped setup form").toBe(false);
+    expect(isGroupedSetupRenderer, "the id is all that question reads: no option or binding kind widens it").toHaveLength(1);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
     expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);

@@ -24,7 +24,6 @@ import {
 } from "@cinatra-ai/agent-ui-protocol";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
-import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
@@ -85,18 +84,10 @@ function isSchemaFieldFallbackRenderer(xRenderer: string): boolean {
 
 /**
  * Grouped-setup form classification. Both panels match the base renderer
- * id and its `<id>:` prefixed variants; the orchestrator stepper
- * additionally treats a renderer whose binding declares the setup form kind
- * as grouped-setup (it owns its own submit button) — opt in via
- * `includeSetupFormSuffix` (the name is historical: the declared binding is
- * read, not the end of the id; cinatra#5445).
+ * id and its `<id>:` prefixed variants; no binding kind makes a step one.
  */
-export function isGroupedSetupRenderer(
-  xRenderer: string,
-  opts?: { includeSetupFormSuffix?: boolean },
-): boolean {
-  if (namesOwnRenderer(xRenderer, GROUPED_SETUP_FORM_RENDERER_ID, true)) return true;
-  return opts?.includeSetupFormSuffix === true && hasSetupFormBinding(xRenderer);
+export function isGroupedSetupRenderer(xRenderer: string): boolean {
+  return namesOwnRenderer(xRenderer, GROUPED_SETUP_FORM_RENDERER_ID, true);
 }
 
 /**
@@ -498,9 +489,6 @@ export function liftRendererApprovalNote(
       }),
     };
   }
-  // A step whose binding declares the setup form kind (cinatra#5445). Its note
-  // is empty: core names no field of an agent's form (cinatra#5700).
-  if (hasSetupFormBinding(xRenderer)) return { approvalNote: "{}" };
   // Gate 1: scrape-schema-review — snapshot the operator-edited
   // instructions + outputSchema + seedUrls exactly as approved.
   if (xRenderer.endsWith(":scrape-schema-review")) {

@@ -954,12 +954,6 @@ export async function readSiblingCinatraJson(
       );
       if (conns.length > 0) out.requiredConnections = conns;
     }
-    if (parsed.defaults && typeof parsed.defaults === "object") {
-      const senderName = parsed.defaults.senderName;
-      if (typeof senderName === "string" || senderName === null) {
-        out.defaults = { senderName };
-      }
-    }
     return out;
   } catch {
     // absent or unreadable: no sibling config
@@ -1530,7 +1524,6 @@ export type CompiledAgentOas = {
 export type CinatraAgentConfig = {
   limits?: { maxRecipients?: number };
   requiredConnections?: Array<{ type: string; preferred?: string }>;
-  defaults?: { senderName?: string | null };
 };
 
 /** What the compile's own sibling `package.json` read found about

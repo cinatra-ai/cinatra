@@ -54,10 +54,10 @@ describe("readSiblingCinatraJson", () => {
       }),
     );
     const cfg = await readSiblingCinatraJson(agentJsonPath);
+    // `defaults` is a root nothing reads: it is dropped like any unknown root.
     expect(cfg).toEqual({
       limits: { maxRecipients: 200 },
       requiredConnections: [{ type: "email", preferred: "gmail" }],
-      defaults: { senderName: null },
     });
   });
 

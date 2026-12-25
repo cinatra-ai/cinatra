@@ -28,7 +28,6 @@
 // falls back to the schema-field path.
 
 import { useEffect, useState } from "react";
-import { noteFieldRendererBindingKinds } from "./field-renderer-registry";
 
 // The request every caller mounted at the same time waits on (cinatra#5849).
 let inFlight: Promise<boolean> | null = null;
@@ -41,9 +40,6 @@ function loadRuntimeBindings(): Promise<boolean> {
       );
       const bindings = await getRuntimeFieldRendererBindingsAction();
       if (!Array.isArray(bindings) || bindings.length === 0) return false;
-      // The declared kinds, so a runtime agent's step is found by what it
-      // declares, not by the end of its id (cinatra#5445).
-      noteFieldRendererBindingKinds(bindings);
       const { registerFieldRendererBindings } = await import(
         "./register-default-renderers"
       );

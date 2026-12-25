@@ -6,14 +6,31 @@
  * agent whose renderer ID happens to share the same suffix. Those renderer IDs
  * are matched only by strict equality against the full namespaced renderer ID.
  */
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 import { classifyMidRunHitl } from "../orchestrator-mid-run-hitl";
 import {
   ensureDefaultFieldRenderersRegistered,
   registerFieldRendererBindings,
 } from "../register-default-renderers";
-import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
+
+// A made-up binding that still names the removed setup form kind (cinatra#5700),
+// beside the real generated ones: no reading of the host may act on the word.
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/generated/agent-bindings")>();
+  return {
+    ...real,
+    GENERATED_FIELD_RENDERER_BINDINGS: [
+      ...real.GENERATED_FIELD_RENDERER_BINDINGS,
+      {
+        id: "@example-org/intake-agent:intake",
+        kind: "wayflow-setup-form",
+        priority: 90,
+        declaredBy: "@example-org/intake-agent",
+      },
+    ],
+  };
+});
 
 // The strict slice is registry-driven (cinatra#151 Stage 5): the flagged IDs
 // come from each agent's manifest `midRunHitl: true` declaration via the
@@ -54,11 +71,10 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:scrape-schema-review")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:final-list-review")).toBe(true);
-    // The setup form step is found by its declared kind, not by the id's end
-    // (cinatra#5445): a made-up agent that declares it is, a look-alike is not.
-    noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
+    // Neither an id that ends like a setup form's, nor a binding of the removed
+    // setup form kind, makes a mid-run gate (cinatra#5700).
     expect(classifyMidRunHitl("@cinatra/whatever:setup-form")).toBe(false);
-    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
+    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(false);
   });
 
   it("non-HITL renderer ids return false", () => {

@@ -264,9 +264,6 @@ async function driveCustomRenderer(
     case "@cinatra-ai/email-test-delivery-agent:input":
       await advanceEmailTestDeliveryInput(page, screen.action);
       break;
-    case "@cinatra-ai/email-outreach-agent:setup-form":
-      await advanceEmailOutreachSetupForm(page, screen.action);
-      break;
     case "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review":
       await advanceCampaignRecipientsReview(page, screen.action);
       break;
@@ -419,50 +416,6 @@ async function advanceSchemaFieldFallback(
     await expect(submitBtn).toBeEnabled({ timeout: 15_000 });
     await submitBtn.click();
   }
-}
-
-/**
- * Advancement for `@cinatra-ai/email-outreach-agent:setup-form`.
- *
- * Renderer source: packages/agents/src/grouped-setup-form-renderer.tsx
- * The form has three fields:
- *   - offeringCompanyWebsite (text input, required, URI format)
- *   - callToAction (Textarea — via CtaRenderer sub-renderer, required)
- *   - senderName (text input, optional)
- * Submit button: "Save & start run".
- */
-async function advanceEmailOutreachSetupForm(
-  page: Page,
-  action: Record<string, unknown>,
-): Promise<void> {
-  const website =
-    typeof action.offeringCompanyWebsite === "string"
-      ? action.offeringCompanyWebsite
-      : "https://example.com";
-  const cta =
-    typeof action.callToAction === "string"
-      ? action.callToAction
-      : "Book a 15-min intro call: https://example.com/book";
-  const senderName =
-    typeof action.senderName === "string" ? action.senderName : "UAT Sender";
-
-  await page
-    .getByLabel("Offering company website", { exact: false })
-    .first()
-    .fill(website);
-  await page
-    .getByLabel("Call to action", { exact: false })
-    .first()
-    .fill(cta);
-  // senderName is optional; only fill if a Sender name field is present.
-  const senderField = page.getByLabel("Sender name", { exact: false }).first();
-  if (await senderField.isVisible().catch(() => false)) {
-    await senderField.fill(senderName);
-  }
-
-  const submitBtn = page.getByRole("button", { name: /Save & start run/i }).first();
-  await expect(submitBtn).toBeEnabled({ timeout: 30_000 });
-  await submitBtn.click();
 }
 
 /**

@@ -222,7 +222,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same shape
   // as final-list-review above.
   "test-delivery-input": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
 };
 
 /** Pinned by the kind-vocabulary set-equality test. */

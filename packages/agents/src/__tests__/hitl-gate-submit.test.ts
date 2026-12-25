@@ -8,7 +8,7 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/hitl-gate-submit.test.ts
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import * as gateSubmit from "../hitl-gate-submit";
@@ -27,7 +27,6 @@ import {
   setupFieldRendererValue,
 } from "../hitl-gate-submit";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "../agent-builder-ids";
-import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import {
   GENERIC_FIELD_LABEL,
   HITL_PLACEHOLDER_FIELD_NAME,
@@ -36,18 +35,24 @@ import {
 
 const NOW = "2026-01-02T03:04:05.000Z";
 
-// A made-up agent whose binding declares the setup form kind on an id that does
-// not end in `:setup-form`, noted on the road a runtime binding takes
-// (cinatra#5445). An id that only ends in `:setup-form` declares nothing here.
-const DECLARED_SETUP = "@example-org/intake-agent:intake";
-const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
-const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
-beforeEach(() => {
-  noteFieldRendererBindingKinds([
-    { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
-    { id: OTHER_KIND_SUFFIX, kind: "cta" },
-  ]);
+// A made-up binding that still names the removed setup form kind (cinatra#5700),
+// beside the real generated ones: no reading of the host may act on the word.
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/generated/agent-bindings")>();
+  return {
+    ...real,
+    GENERATED_FIELD_RENDERER_BINDINGS: [
+      ...real.GENERATED_FIELD_RENDERER_BINDINGS,
+      {
+        id: "@example-org/intake-agent:intake",
+        kind: "wayflow-setup-form",
+        priority: 90,
+        declaredBy: "@example-org/intake-agent",
+      },
+    ],
+  };
 });
+const REMOVED_KIND_STEP = "@example-org/intake-agent:intake";
 
 const ATTACHMENT: LlmAttachmentRef = {
   artifactId: "art-1",
@@ -72,20 +77,9 @@ describe("gate classification", () => {
     expect(isGroupedSetupRenderer("@cinatra-ai/other:setup-form")).toBe(false);
   });
 
-  it("isGroupedSetupRenderer includes a declared setup form binding only when opted in (orchestrator semantics)", () => {
-    expect(isGroupedSetupRenderer(DECLARED_SETUP, { includeSetupFormSuffix: true })).toBe(true);
-    expect(isGroupedSetupRenderer(DECLARED_SETUP)).toBe(false);
-    // The end of the id decides nothing (cinatra#5445): undeclared, or declared
-    // with another kind, a `:setup-form` id is no grouped setup form.
-    expect(isGroupedSetupRenderer(UNDECLARED_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
-    expect(isGroupedSetupRenderer(OTHER_KIND_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
-    // The base grouped-setup id must NOT be treated as a `:setup-form`
-    // suffix match (its own last segment merely CONTAINS "setup-form").
-    expect(
-      isGroupedSetupRenderer(GROUPED_SETUP_FORM_RENDERER_ID, {
-        includeSetupFormSuffix: true,
-      }),
-    ).toBe(true);
+  it("a binding of the removed setup form kind makes no step a grouped setup form (cinatra#5700)", () => {
+    expect(isGroupedSetupRenderer(REMOVED_KIND_STEP)).toBe(false);
+    expect(liftRendererApprovalNote(REMOVED_KIND_STEP, { region: "eu" }, NOW)).toBeNull();
   });
 
   it("isAlreadyResolvedError is case-insensitive substring match", () => {
@@ -388,25 +382,6 @@ describe("liftRendererApprovalNote", () => {
       listNames: ["First", "", ""],
       snapshotAt: NOW,
     });
-  });
-
-  it("a declared setup form lifts an empty note: core names no field of it (cinatra#5700)", () => {
-    // The bytes a form that holds none of the three once-named fields always sent.
-    const none = JSON.stringify({
-      offeringCompanyWebsite: undefined,
-      callToAction: undefined,
-      senderName: undefined,
-    });
-    expect(none).toBe("{}");
-    expect(liftRendererApprovalNote(DECLARED_SETUP, {}, NOW)).toEqual({ approvalNote: none });
-    expect(liftRendererApprovalNote(DECLARED_SETUP, { accountScope: "all" }, NOW)).toEqual({ approvalNote: none });
-    // A form with fields of the three once-named names gets the same.
-    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
-    // red-first-expect: to deeply equal { approvalNote: '{}' }
-    expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toEqual({ approvalNote: "{}" });
-    // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
-    expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
-    expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
   });
 
   it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {
@@ -878,10 +853,10 @@ describe("applyRendererApprovalNote (cinatra#3562)", () => {
   it("merges every other renderer's lift as before, its userResponse kept", () => {
     const apply = gateSubmit.applyRendererApprovalNote;
     expect(typeof apply).toBe("function");
-    const SETUP = DECLARED_SETUP;
-    const lift = liftRendererApprovalNote(SETUP, { callToAction: "Book" }, NOW);
+    const REVIEW = "@example-org/other-agent:scrape-schema-review";
+    const lift = liftRendererApprovalNote(REVIEW, {}, NOW);
     expect(lift).not.toBeNull();
-    const out = apply(SETUP, { userResponse: "keep", approved: true }, lift);
+    const out = apply(REVIEW, { userResponse: "keep", approved: true }, lift);
     expect(out).toMatchObject({ userResponse: "keep", approvalNote: lift!.approvalNote });
   });
 

@@ -15,9 +15,6 @@ import { describe, it, expect, beforeAll } from "vitest";
 import type { ComponentType } from "react";
 import {
   fieldRendererRegistry,
-  hasSetupFormBinding,
-  noteFieldRendererBindingKinds,
-  SETUP_FORM_BINDING_KINDS,
 } from "../field-renderer-registry";
 import {
   ensureDefaultFieldRenderersRegistered,
@@ -469,33 +466,27 @@ describe("mid-run HITL classification parity", () => {
 
   it("neither :output nor :setup-form decides by the id's end (#5444, #5445)", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(false);
-    // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
-    noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
-    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
   });
 });
 
-describe("setup form kind facts (cinatra#5445)", () => {
-  it("every setup form kind is a core binding kind", () => {
-    expect(SETUP_FORM_BINDING_KINDS.size).toBeGreaterThan(0);
-    for (const kind of SETUP_FORM_BINDING_KINDS) {
-      expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
-    }
+describe("the removed setup form kind is an unknown kind (cinatra#5700)", () => {
+  const PACKAGE = "@example-org/intake-agent";
+  const DECLARED = [{ id: `${PACKAGE}:intake`, kind: "wayflow-setup-form", priority: 90 }];
+
+  it("a package that declares it is refused by name, like every unknown kind", () => {
+    const { errors } = validateFieldRendererDeclarations(PACKAGE, DECLARED) as { errors: string[] };
+    expect(errors).toEqual([expect.stringContaining('unknown kind "wayflow-setup-form"')]);
   });
 
-  it("a build-time binding is a setup form exactly when its declared kind is one", () => {
-    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) {
-      expect(hasSetupFormBinding(b.id)).toBe(SETUP_FORM_BINDING_KINDS.has(b.kind));
-    }
-  });
-
-  it("a later declaration of an id replaces the earlier one", () => {
-    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "wayflow-setup-form" }]);
-    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(true);
-    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "cta" }]);
-    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(false);
+  it("an installed package keeps such a binding with a warning that names the kind, drawn by the plain form", () => {
+    const { entries, warnings } = validateFieldRendererDeclarations(PACKAGE, DECLARED, {
+      keepUnknownKind: true,
+    }) as { entries: Array<{ id: string; kind: string; priority: number }>; warnings: string[] };
+    expect(warnings).toEqual([expect.stringContaining('unknown kind "wayflow-setup-form"')]);
+    registerFieldRendererBindings(entries);
+    expect(resolveWith(`${PACKAGE}:intake`)?.renderer).toBe(SchemaOnlyFloorRenderer);
   });
 });
 

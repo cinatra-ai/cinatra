@@ -45,15 +45,16 @@
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, renderHook } from "@testing-library/react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
+import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { fieldRendererRegistry, noteFieldRendererBindingKinds } from "../field-renderer-registry";
+import { fieldRendererRegistry } from "../field-renderer-registry";
 import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
+import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { ensureOrCheckRunNameAction } from "../run-name-actions";
 import { RunPageChrome } from "../run-page-chrome";
 
@@ -143,6 +144,15 @@ vi.mock("../hitl-conversation-panel", async (importOriginal) => {
   return { ...real, HitlConversationPanel: PassThroughConversationPanel };
 });
 
+// What the runtime collector answers for an installed agent. Only the case that
+// calls the real hook asks (cinatra#5700); the panel's own call is stubbed below.
+const installed = vi.hoisted(() => ({
+  bindings: [] as Array<{ id: string; kind: string; priority: number }>,
+}));
+vi.mock("../server-actions", () => ({
+  getRuntimeFieldRendererBindingsAction: vi.fn(async () => installed.bindings),
+}));
+
 vi.mock("../use-runtime-field-renderer-bindings", () => ({
   useRuntimeFieldRendererBindings: () => ({ bindings: {}, loading: false }),
 }));
@@ -172,9 +182,10 @@ const CONTROL_LESS_RENDERER_ID = "@cinatra-test/pack-agent:cta-like";
 /** The same, reached on a gate the panel classifies as MID-RUN (`:output`). */
 const MID_RUN_RENDERER_ID = "@cinatra-test/pack-agent:output";
 /** The same, on a GROUPED-SETUP gate — it draws its own one submit for the
- *  whole form, and the product must add nothing beside it. Its binding declares
- *  the setup form; its id does not end in `:setup-form` (cinatra#5445). */
-const GROUPED_SETUP_RENDERER_ID = "@example-org/pack-agent:intake";
+ *  whole form, and the product must add nothing beside it. A `:` variant of the
+ *  host's own grouped setup id, registered as a mid-run gate: no binding kind
+ *  makes a step a grouped form. */
+const GROUPED_SETUP_RENDERER_ID = `${GROUPED_SETUP_FORM_RENDERER_ID}:intake`;
 
 function ControlLessRenderer({ fieldName, value, onChange }: FieldRendererProps) {
   const current = typeof value === "string" ? value : "";
@@ -417,12 +428,11 @@ beforeEach(() => {
   fieldRendererRegistry.register({
     id: GROUPED_SETUP_RENDERER_ID,
     priority: 100,
+    midRunHitl: true,
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_SETUP_RENDERER_ID,
     renderer: GroupedFormRenderer,
   });
-  // Its binding declares the setup form kind, as a runtime agent's does (cinatra#5445).
-  noteFieldRendererBindingKinds([{ id: GROUPED_SETUP_RENDERER_ID, kind: "wayflow-setup-form" }]);
 });
 
 afterEach(() => {
@@ -1401,7 +1411,7 @@ function holdRunNameCheck(): () => Promise<void> {
 
 describe("OrchestratorStepperPanel — every send of a held gate sends nothing (cinatra#3562)", () => {
   const OWN_SUBMIT_ID = "@cinatra-test/pack-agent:own-submit";
-  const GROUPED_TICKING_ID = "@example-org/pack-agent-ticking:intake";
+  const GROUPED_TICKING_ID = `${GROUPED_SETUP_FORM_RENDERER_ID}:ticking`;
 
   beforeEach(() => {
     fieldRendererRegistry.register({
@@ -1415,12 +1425,11 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
     fieldRendererRegistry.register({
       id: GROUPED_TICKING_ID,
       priority: 100,
+      midRunHitl: true,
       condition: (_fieldName, schema) =>
         (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_TICKING_ID,
       renderer: OwnSubmitRenderer,
     });
-    // Its binding declares the setup form kind (cinatra#5445).
-    noteFieldRendererBindingKinds([{ id: GROUPED_TICKING_ID, kind: "wayflow-setup-form" }]);
     for (const id of [TICKING_RENDERER_ID, MID_RUN_TICKING_RENDERER_ID]) {
       fieldRendererRegistry.register({
         id,
@@ -1586,55 +1595,38 @@ function registerAs(id: string, renderer: (props: FieldRendererProps) => React.R
 }
 
 // ---------------------------------------------------------------------------
-// cinatra#5700 — the note a setup form's own submit sends names no field.
+// cinatra#5700 — the setup form step kind left the host.
 // ---------------------------------------------------------------------------
-describe("OrchestratorStepperPanel — a setup form's approval note names no field (cinatra#5700)", () => {
+describe("OrchestratorStepperPanel — an installed agent that still declares the removed setup form kind", () => {
   const FORM_ID = "@example-org/noted-agent:intake";
-  let typed: Record<string, unknown> = {};
 
-  beforeEach(() => {
-    fieldRendererRegistry.register({
-      id: FORM_ID,
-      priority: 100,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === FORM_ID,
-      renderer: ({ onChange }: FieldRendererProps) => (
-        <Button type="button" onClick={() => void onChange(typed)}>
-          Send form
-        </Button>
-      ),
-    });
-    noteFieldRendererBindingKinds([{ id: FORM_ID, kind: "wayflow-setup-form" }]);
-  });
+  it("has an ordinary step: the plain form draws it and its submit carries no note", async () => {
+    installed.bindings = [{ id: FORM_ID, kind: "wayflow-setup-form", priority: 90 }];
+    // The road the run pages take for an installed agent's bindings, unstubbed.
+    const real = await vi.importActual<typeof import("../use-runtime-field-renderer-bindings")>(
+      "../use-runtime-field-renderer-bindings",
+    );
+    renderHook(() => real.useRuntimeFieldRendererBindings());
+    const entry = () => fieldRendererRegistry.resolve("intake", { "x-renderer": FORM_ID }, {} as never);
+    await waitFor(() => expect(entry()?.id).toBe(FORM_ID));
+    expect(entry()?.renderer).toBe(SchemaOnlyFloorRenderer);
 
-  it.each([
-    ["other fields", { accountScope: "all", region: "eu" }],
-    [
-      "the three once-named fields",
-      { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" },
-    ],
-  ])("sends an empty note for a form with %s, its values beside it", async (_kind, values) => {
-    typed = values;
     const view = await mountGate({
       xRenderer: FORM_ID,
-      fieldName: "intake",
+      fieldName: "region",
       reviewTaskId: "wayflow-task-5700",
-      schema: {
-        type: "object",
-        properties: Object.fromEntries(Object.keys(values).map((name) => [name, { type: "string" }])),
-      },
+      schema: { type: "string", title: "Region" },
     });
-
-    fireEvent.click(await view.findByRole("button", { name: "Send form" }));
+    fireEvent.change(await view.findByRole("textbox", { name: /Region/ }), { target: { value: "eu" } });
+    fireEvent.click(view.getByRole("button", { name: /Continue/ }));
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
     const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
       string,
       Record<string, unknown>,
     ];
     expect(taskId).toBe("wayflow-task-5700");
-    expect(payload.approvalNote).toBe("{}");
-    expect(JSON.parse(payload.userResponse as string)).toEqual(values);
-    expect(payload).toMatchObject(values);
+    expect(payload).not.toHaveProperty("approvalNote");
+    expect(JSON.stringify(payload)).toContain("eu");
   });
 });
 

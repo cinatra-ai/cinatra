@@ -34,7 +34,6 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
   "scrape-schema-review",
   "send-confirmation",
   "test-delivery-input",
-  "wayflow-setup-form",
 ]);
 
 // Mirrors RENDERER_NAMESPACE_RE in packages/agents/src/field-renderer-registry.ts
