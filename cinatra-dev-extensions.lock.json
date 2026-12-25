@@ -60,7 +60,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "108dc716135a7a77617399ac72c7d59b5b73bf8d"
+      "resolvedSha": "ffde1b0daf9652ca752d5d4a372eef80d7a6bb7a"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
@@ -85,7 +85,7 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "873e48c07f35d4b2f9936c3c93deaa18ea35ec67"
+      "resolvedSha": "fc783a92afaf5453a3665646abc6c62532cbdeff"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
@@ -225,7 +225,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "239063c20d99400b231b2ef291eb12550e09f642"
+      "resolvedSha": "43917d2eeb59a091e06ace7a277ec309b06a4cf1"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
