@@ -269,6 +269,10 @@ export async function readReviewTargetHeadersReading(
           await readPinnedRevisionDisplay(actorCtx.orgId, actor, artifact, target, state.state === "settled"),
         );
       }
+      // Only for an id that names this one pin: the card finds the address by it.
+      const recordAddress = revision.exact && distinctRevisions
+        ? await readPinnedRecordAddress(actorCtx.orgId, artifact, target, state.state === "settled")
+        : null;
       headers.push({
         title: clamp(artifact.title ?? artifact.artifactId, artifact.artifactId),
         typeLabel: artifact.objectType
@@ -289,6 +293,7 @@ export async function readReviewTargetHeadersReading(
         })
           .slice(0, LIFECYCLE_TARGET_HEADER_FACTS_MAX)
           .map((fact) => clamp(fact, "—")),
+        ...(recordAddress !== null ? { recordAddress } : {}),
       });
       if (headers.length === LIFECYCLE_TARGET_HEADERS_MAX) break;
     }
@@ -358,6 +363,31 @@ async function readPinnedRevisionDisplay(
       propsApiVersion: ARTIFACT_RENDERER_PROPS_API_VERSION,
     });
     return artifactDisplayFamily(orgId, mount, member.mime);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * THE ADDRESS OF THE REVIEWED ITEM'S OWN RECORD (cinatra#3092), from the pinned
+ * revision, under the same live or historical bound as the preview; null for a
+ * type that names none and for every failure. Dynamic for the reason above.
+ */
+async function readPinnedRecordAddress(
+  orgId: string,
+  artifact: ArtifactSummary,
+  target: { artifactId: string; representationRevisionId: string },
+  settled: boolean,
+): Promise<string | null> {
+  try {
+    const { readDeclaredRecordAddress } = await import("@/lib/artifacts/declared-record-address");
+    return await readDeclaredRecordAddress({
+      orgId,
+      objectType: artifact.objectType,
+      artifactId: target.artifactId,
+      representationRevisionId: target.representationRevisionId,
+      liveOnly: !settled,
+    });
   } catch {
     return null;
   }

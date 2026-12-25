@@ -18,6 +18,7 @@ import {
   claimedTypeRegisteringPackage,
   parseClaimPublishedFields,
   CLAIM_PUBLISHED_FIELDS_KEYWORD,
+  parseClaimRecordAddress,
 } from "../claims";
 import { isTombstonedObjectTypeId } from "../namespace";
 import { parseSemanticArtifactManifest } from "../semantic-manifest";
@@ -429,12 +430,22 @@ function registerDeclaredArtifactTypes(
       );
     }
     const publishedFields = published.ok ? published.fields : [];
+    // The record address the type names in its JSON content (cinatra#3092), under
+    // the same two rules: only on an owned type, and none when it is malformed.
+    const recordAddress = parseClaimRecordAddress(claim.schema);
+    if (!recordAddress.ok) {
+      console.warn(
+        `[artifacts:bridge] ${packageName} type '${claim.type}' registered without a record address: ${recordAddress.error}`,
+      );
+    }
+    const recordAddressPath = recordAddress.ok ? recordAddress.path : null;
     objectTypeRegistry.register(
       {
         type: claim.type,
         category: "report",
         schema,
         ...(publishedFields.length > 0 ? { publishedFields } : {}),
+        ...(recordAddressPath !== null ? { recordAddressPath } : {}),
         lifecycle: {
           sources: ["agent", "user", "import"],
           mutableBy: ["agent", "user"],

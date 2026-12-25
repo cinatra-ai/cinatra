@@ -19,6 +19,7 @@ import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import {
   PUBLISHED_FIELD_VALUE_MAX_CHARS,
   publishedFieldDeclarationProblem,
+  readableAddressHref,
 } from "@cinatra-ai/objects/claims";
 // Effective-identity service (epic #1785): the ONE resolution point for
 // artifact identity — now TYPE-DRIVEN (the type's installed namespace-defining
@@ -184,12 +185,9 @@ export function declaredPublishedFieldsOf(
     if (typeof raw !== "string" || raw.length === 0) continue;
     if (raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
     if (kind === "address") {
-      const href = safeHttpHref(raw);
-      if (href === null || href.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
-      // An address that carries a user name or password is left out: the
-      // reader would get a credential.
-      const parsed = new URL(href);
-      if (parsed.username !== "" || parsed.password !== "") continue;
+      // No address with a user name or password: the reader would get a credential.
+      const href = readableAddressHref(raw);
+      if (href === null) continue;
       out[field] = href;
     } else {
       out[field] = raw;
