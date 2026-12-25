@@ -135,7 +135,7 @@ describe("countOutcomes", () => {
 });
 
 describe("the module", () => {
-  it("holds the neutral checks only: how a provider writes a batch is its connector's part", () => {
+  it("exports the neutral checks only", () => {
     expect(Object.keys(batchV2).sort()).toEqual([
       "BATCH_V2_CUSTOM_ID_MAX_LENGTH",
       "assertValidBatchV2Requests",
@@ -149,21 +149,21 @@ describe("the normalized error vocabulary", () => {
   it("DRIFT GUARD: the normalized error vocabulary is exactly these eleven codes", () => {
     // Adding a code is a CONTRACT change: every v2 adapter maps into this set,
     // so a silent addition would make one connector emit a code its peers and
-    // its consumers do not know.
-    const codes: LlmBatchV2ErrorCode[] = [
-      "invalid_request",
-      "authentication",
-      "permission",
-      "not_found",
-      "rate_limit",
-      "request_too_large",
-      "overloaded",
-      "timeout",
-      "billing",
-      "provider_error",
-      "unknown",
-    ];
-    expect(codes).toHaveLength(11);
-    expect(new Set(codes).size).toBe(11);
+    // its consumers do not know. The record must name each code of the union, so
+    // the typecheck refuses this file when one is added or taken away.
+    const codes: Record<LlmBatchV2ErrorCode, true> = {
+      invalid_request: true,
+      authentication: true,
+      permission: true,
+      not_found: true,
+      rate_limit: true,
+      request_too_large: true,
+      overloaded: true,
+      timeout: true,
+      billing: true,
+      provider_error: true,
+      unknown: true,
+    };
+    expect(Object.keys(codes)).toHaveLength(11);
   });
 });
