@@ -148,7 +148,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
       // and vendor label all inherit the banner's white (or archived-muted)
       // ground colour. `text-xs` is the app's sanctioned byline size
       // (named-token/standard-size gate).
-      className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs leading-tight text-current"
+      className="flex min-w-0 items-center gap-[var(--extension-byline-gap,5px)] overflow-hidden whitespace-nowrap text-xs [line-height:var(--extension-byline-leading,1.2)] text-current"
     >
       <span className="shrink-0 text-current" aria-hidden="true">
         {extensionKindEmblem(card.kindSlug, "size-[13px]")}
@@ -162,7 +162,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
             target="_blank"
             rel="noopener noreferrer"
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current hover:underline"
+            className="[font-weight:var(--extension-vendor-weight,var(--font-weight-medium))] text-current hover:underline"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -170,7 +170,7 @@ function PublisherLine({ card }: { card: MarketplaceCardData }) {
         ) : (
           <span
             data-slot="extension-card-vendor-label"
-            className="font-semibold text-current"
+            className="[font-weight:var(--extension-vendor-weight,var(--font-weight-medium))] text-current"
             title={vendorLabel}
           >
             {vendorLabel}
@@ -310,7 +310,7 @@ export function MarketplaceListingCardInstallFace({
       data-kind={card.kindSlug}
       data-accent={accentColor}
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 shadow-[var(--extension-card-shadow,var(--shadow-sm))] bg-surface-strong",
+        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] bg-surface-strong",
         CARD_BLOCK_SIZE,
         className,
       )}
@@ -408,7 +408,7 @@ export function MarketplaceListingCard({
       // weight 500 and no meta text is below 12px; retro keeps its muted
       // 1.5 description, its bold price and its 10px meta text.
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 shadow-[var(--extension-card-shadow,var(--shadow-sm))] bg-surface-strong",
+        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] bg-surface-strong",
         // Shared with the install face — the open/close geometry invariant.
         CARD_BLOCK_SIZE,
         className,
@@ -449,7 +449,7 @@ export function MarketplaceListingCard({
             keeps its own line; the CTA and "More details" render as a single
             row beneath it (cinatra#2363) — details to the RIGHT of the CTA,
             wrapping only when the pair does not fit the card body width. */}
-        <div className="mt-3 flex flex-col items-center gap-2">
+        <div className="mt-[var(--extension-actions-top,11px)] flex flex-col items-center gap-[var(--extension-actions-gap,9px)]">
           {price && (
             <div
               data-slot="extension-card-price"
@@ -458,7 +458,7 @@ export function MarketplaceListingCard({
               {price}
             </div>
           )}
-          <div className="flex min-w-0 flex-row flex-wrap items-center justify-center gap-2">
+          <div className="flex min-w-0 flex-row flex-wrap items-center justify-center gap-[var(--extension-cta-gap,10px)]">
             {/* Conformance-contract CTA slot (cinatra#985): `display: contents`
                 so the wrapper adds ZERO layout impact while giving the
                 functional-acceptance suite a stable hook + the resolved

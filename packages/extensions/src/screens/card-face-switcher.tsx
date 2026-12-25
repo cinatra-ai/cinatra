@@ -35,6 +35,7 @@
 // the freshly-mounted button, never a detached node.
 // ---------------------------------------------------------------------------
 
+import { cn } from "@/lib/utils";
 import {
   createContext,
   useCallback,
@@ -172,7 +173,7 @@ export function InstallPanelOpenButton({
     <Button
       ref={registerCta}
       type="button"
-      className={className}
+      className={cn("h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]", className)}
       aria-expanded={open}
       onClick={openPanel}
       // Conformance contract (cinatra#985 testid-contract.json): the stable
@@ -215,7 +216,7 @@ export function InstallPanelCancelButton() {
     <Button
       type="button"
       variant="outline"
-      size="sm"
+      className="h-[var(--extension-card-button-height,calc(var(--spacing)*8))] gap-[var(--extension-card-button-gap,calc(var(--spacing)*1.5))] rounded-[var(--extension-card-button-radius,var(--radius-2xl))] [font-size:var(--extension-card-button-text,var(--text-sm))] has-data-[icon=inline-start]:pl-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] has-data-[icon=inline-end]:pr-[var(--extension-card-button-icon-pad,calc(var(--spacing)*2.5))] [&_svg:not([class*='size-'])]:size-[var(--extension-card-button-icon-size,calc(var(--spacing)*4))]"
       onClick={closePanel}
       data-testid="extension-install-panel-cancel"
     >

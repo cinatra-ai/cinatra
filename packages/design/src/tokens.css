@@ -763,3 +763,26 @@
   --table-band: flat;
   --kicker-display: block;
 }
+
+/* =====================================================================
+   CARD RING: the mode axis of the stock Card ring.
+
+     --card-ring-alpha   5% in light mode, 10% in dark mode
+
+   The stock shadcn Card draws its edge as `ring-1 ring-foreground/5`
+   with `dark:ring-foreground/10`. `ring-card-ring` (theme.css) mixes the
+   foreground with this alpha, so an extension card gets the same edge
+   without a `dark:` utility. The selectors are the selectors of the
+   `dark:` variant (src/app/globals.css). `:where()` keeps the palette
+   scopes `:root` and `.dark` out of these blocks: the value is the same
+   in every pack, and it is not a colour.
+   ===================================================================== */
+:where(:root),
+[data-mode="light"] {
+  --card-ring-alpha: 5%;
+}
+
+:where(.dark),
+[data-mode="dark"] {
+  --card-ring-alpha: 10%;
+}

@@ -200,6 +200,12 @@ export type AccessComboboxProps = {
    * visibility intersection maps onto THIS, not onto a single `parentScope`.
    */
   allowedScopes?: AllowedScopes;
+  /**
+   * Extra classes for the single-select trigger, merged after its own. The
+   * install side of the extension card passes the filled field without an
+   * edge at rest; every other caller passes nothing and keeps the trigger.
+   */
+  triggerClassName?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -375,6 +381,7 @@ function AccessComboboxSingleSelect({
   installWorkspaceScopes = false,
   parentScope,
   allowedScopes,
+  triggerClassName,
 }: AccessComboboxProps) {
   const [open, setOpen] = useState(false);
 
@@ -817,7 +824,7 @@ function AccessComboboxSingleSelect({
             // No `h-9` override: the shared form-control height is the Button
             // default (`h-8`), matching Input + the multi-select trigger
             // (cinatra#1509 §3.2 — the mechanism behind #1505's misaligned rows).
-            className="w-full justify-between rounded-control border-line font-normal"
+            className={cn("w-full justify-between rounded-control border-line font-normal", triggerClassName)}
           >
             {/* Trigger ≡ row, verbatim (spec c-3.1): EVERY kind carries its
                 `<Type>:` prefix, in the SAME casing as the row — the prefix

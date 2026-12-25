@@ -149,7 +149,7 @@ export function ExtensionCard({
           // border-line, no ring, no shadow, the 1px lift and shadow-strong
           // on hover.
           "block h-auto p-0 text-sm font-normal whitespace-normal hover:bg-transparent hover:text-inherit",
-          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border-[length:var(--extension-card-border-width,0px)] border-line bg-surface-strong text-left ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 shadow-[var(--extension-card-shadow,var(--shadow-sm))] transition-all hover:-translate-y-[var(--extension-card-hover-lift,0px)] hover:shadow-[var(--extension-card-hover-shadow,var(--shadow-md))] focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
+          "group/extension relative w-full overflow-hidden rounded-[var(--radius-card)] border-[length:var(--extension-card-border-width,0px)] border-line bg-surface-strong text-left ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))] transition-all hover:-translate-y-[var(--extension-card-hover-lift,0px)] hover:shadow-[var(--extension-card-hover-shadow,var(--shadow-md))] focus-visible:ring-3 focus-visible:ring-ring/40 outline-none",
           className,
         )}
       >
@@ -168,7 +168,7 @@ export function ExtensionCard({
       data-slot="extension-card"
       data-accent={accentColor}
       className={cn(
-        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line bg-surface ring-[length:var(--extension-card-ring-width,1px)] ring-foreground/5 shadow-[var(--extension-card-shadow,var(--shadow-sm))]",
+        "flex h-full flex-col overflow-hidden rounded-card border-[length:var(--extension-card-border-width,0px)] border-line bg-surface ring-[length:var(--extension-card-ring-width,1px)] ring-card-ring shadow-[var(--extension-card-shadow,var(--shadow-sm))]",
         className,
       )}
     >
@@ -515,7 +515,7 @@ function Indicator({
   spinning,
 }: { label: string; dotColour: string; spinning?: boolean }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-strong px-2.5 py-0.5 text-badge-2xs font-bold uppercase text-foreground shadow-sm">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-strong px-2.5 py-0.5 [font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)] font-bold uppercase text-foreground shadow-sm">
       {spinning ? (
         <svg
           viewBox="0 0 24 24"

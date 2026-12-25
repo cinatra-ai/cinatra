@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-23T18:34:32.766Z",
+  "generatedAt": "2026-12-25T15:07:34.398Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -461,6 +461,7 @@
       "--color-destructive": "var(--destructive)",
       "--color-destructive-foreground": "var(--destructive-foreground)",
       "--color-success": "var(--success)",
+      "--color-card-ring": "color-mix(in oklab, var(--foreground) var(--card-ring-alpha), transparent)",
       "--color-success-foreground": "var(--success-foreground)",
       "--color-warning": "var(--warning)",
       "--color-warning-foreground": "var(--warning-foreground)",

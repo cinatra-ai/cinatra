@@ -82,6 +82,40 @@
     --extension-listing-desc-leading: var(--leading-normal);
     --extension-price-weight: var(--font-weight-bold);
     --extension-meta-size: var(--text-badge-xs);
+    /* The retro extension controls: the 28px card buttons with their 4px
+       icon gap, 8px icon inset, small corner, 0.8rem text and 14px icon, the 96px sdk-ui banner with the name on
+       three lines, the 12px/8px/8px gaps of the card body, the byline gap
+       and line height, the semibold vendor, the 9.5px status badge, the
+       16px padding of the installed actions, the 12px needs-review strip,
+       the mono uppercase "Install for" eyebrow and the outline picker.
+       The default theme draws the values of the extensions drawing; each
+       value falls back to it at the call site. */
+    --extension-card-button-height: calc(var(--spacing) * 7);
+    --extension-card-button-gap: calc(var(--spacing) * 1);
+    --extension-card-button-icon-pad: calc(var(--spacing) * 2);
+    --extension-card-button-radius: min(var(--radius-md), 12px);
+    --extension-card-button-text: 0.8rem;
+    --extension-card-button-icon-size: calc(var(--spacing) * 3.5);
+    --extension-sdk-banner-min-h: 96px;
+    --extension-sdk-name-lines: 3;
+    --extension-actions-top: calc(var(--spacing) * 3);
+    --extension-actions-gap: calc(var(--spacing) * 2);
+    --extension-cta-gap: calc(var(--spacing) * 2);
+    --extension-byline-gap: calc(var(--spacing) * 1.5);
+    --extension-byline-leading: var(--leading-tight);
+    --extension-vendor-weight: var(--font-weight-semibold);
+    --extension-badge-size: var(--text-badge-2xs);
+    --extension-badge-tracking: var(--badge-tracking);
+    --extension-actions-pad-y: calc(var(--spacing) * 4);
+    --extension-strip-size: var(--text-xs);
+    --extension-strip-pad-y: calc(var(--spacing) * 2.5);
+    --extension-eyebrow-font: var(--font-mono);
+    --extension-eyebrow-size: var(--text-badge-xs);
+    --extension-eyebrow-weight: var(--font-weight-bold);
+    --extension-eyebrow-case: uppercase;
+    --extension-eyebrow-tracking: var(--tracking-wider);
+    --extension-picker-ground: var(--color-background);
+    --extension-picker-edge: var(--color-line);
   }
   /* Table: the retro head cell is a mono kicker at 10px, uppercase, with a
      wide tracking. A class that a call site sets wins against each value. */
