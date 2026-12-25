@@ -1,15 +1,4 @@
 {
-  "@cinatra-ai/email-artifacts": {
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-delivery-agent:output\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-delivery-agent:send-confirmation\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-drafting-agent:email-drafts-review\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-drafting-agent:follow-up-cadence\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-follow-up-agent:email-drafts-review\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-follow-up-agent:follow-up-cadence\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-outreach-agent:gmail-sender\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review\"]": "cinatra#5290",
-    "roles.step-screen-component-in-artifact::package.json::cinatra.fieldRenderers[\"@cinatra-ai/email-test-delivery-agent:input\"]": "cinatra#5290"
-  },
   "@cinatra-ai/list-curator-agent": {
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:final-list-review\"]": "cinatra#5107",
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:scrape-schema-review\"]": "cinatra#5107",

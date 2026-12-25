@@ -1174,19 +1174,44 @@ reviewer.
   declared (a slot is looked for in the registering module only: in the impl
   it registers and the same-module functions that impl names), or a road
   longer than six edges;
-- an artifact-typed row written through the generic objects write with a type
-  chosen at run time (the `@cinatra-ai/host:objects-integration` capability
-  hands a connector the objects provider; a run-time refusal is outside these
-  gates);
 - an application MCP tool a connector calls.
 
 The connector's own side, classes 4 and 5, belongs to the conformance checker
 (`scripts/extensions/lib/conformance-rules.mjs`), not to these gates: its rules
 for a package of kind connector refuse a declared produced type or a claimed
 object type (class 4), and connector code that calls a road that creates an
-artifact (class 5). Those rules are the sibling change of cinatra#3821 and run
+artifact or writes an object through the objects provider (class 5). Those rules are the sibling change of cinatra#3821 and run
 in each connector's repository and over the materialized tree on the
 application's pull requests.
+
+**The object write rule** (`border.connector-writes-object`, cinatra#4529)
+refuses a connector that writes an object through the provider the host serves
+as `@cinatra-ai/host:objects-integration`.
+
+- *Which packages.* A package of kind connector whose published source names the
+  provider: the capability id, the SDK constant `objectsIntegration`, the type
+  `ObjectsProvider`, or `getObjectsProvider`, `requireObjectsProvider` or
+  `getObjectsProviderOrNull`.
+- *Which files.* Every published source file of that package that the other
+  source rules of the checker read, also one that does not name the provider
+  itself.
+- *Which positions.* `saveObject` taken off a value: a member access (plain,
+  optional or with a quoted name), called or not, and a destructured name, in a
+  declaration, a parameter or an assignment.
+- *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
+  on `this` or `super`; and a call whose request is an object literal, in place
+  or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
+  has a method of that name).
+- *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
+  per file and only shrinks. Its one entry is the CRM connector's pointer write:
+  the type, external id and name of an outside system's record, not authored
+  content.
+- *What it does not read.* A method name put together at run time; a write in
+  another package the connector depends on; the provider's
+  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  A connector that names the provider and also calls its own client's
+  `saveObject` with a request the file does not show is refused: rename that
+  method.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
@@ -2561,9 +2586,13 @@ The rules the helper holds for every gate:
   elsewhere; the change's run cannot see that, the base's run after the merge
   does. Required checks do not require a branch up to date with the base, so
   this limit holds for every check.
-- **One base read, three answers**: `workspace-dep-cycles` (array `cycles`)
-  and `artifact-ui-boundary-gate` (array `entries`) compare with the merge base
-  by the same rule (`floorComparisonBase`) and read the base copy with
+- **One base read, three answers**: `workspace-dep-cycles` (array `cycles`),
+  `artifact-ui-boundary-gate` (array `entries`), `artifact-review-floor-gate`
+  (array `floorTypes`), `exdev-rename-gate` and `skill-canonicality-gate`
+  (array `findings`), `workspace-phantom-deps`, `host-peer-value-import-ban`
+  and the produced-artifact classes of `extension-produces-deps-gate` (an
+  object, whose sections each gate reads) compare with the merge base by the
+  same rule (`floorComparisonBase`) and read the base copy with
   `readBaseFloor`. It answers absent (git lists the commit's tree and the file
   is not in it: no constraint), the floor's value, or a problem that fails the
   gate: unreadable, over 64 MiB (`BASE_FLOOR_MAX_BYTES`, also the limit of the
