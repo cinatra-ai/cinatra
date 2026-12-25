@@ -110,6 +110,7 @@ export function AgentAllCard({
       kindIcon={extensionKindEmblem("agent", "size-3.5")}
       kindLabel="Agent"
       vendor={vendor}
+      actionsPanel="agent"
       description={row.description || undefined}
       // §IV (cinatra#3227): "The description is capped at three lines."
       descriptionLineClamp={3}

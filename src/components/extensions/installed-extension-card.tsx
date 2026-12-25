@@ -123,6 +123,12 @@ export type InstalledExtensionCardProps = {
    */
   actions?: ReactNode;
   /**
+   * Width of the actions panel at md and up: "installed" (default) is the
+   * 176px panel of the Installed page; "agent" is the 208px panel of the
+   * agent card (the extensions drawing, section IV).
+   */
+  actionsPanel?: "installed" | "agent";
+  /**
    * Description clamp — 2 lines everywhere since cinatra#1005: §VI
    * (Installed extensions) caps the card description at two lines, matching
    * the derived §VII "Agent card (All Agents)" (cinatra#1007 / design#25).
@@ -184,9 +190,10 @@ export function UpdateAvailableChip() {
       data-slot="status-indicator"
       data-status="update-available"
       className={cn(
-        // Mirror InstalledStatusIndicator's canonical badge kicker (named
-        // tokens per the ui-design-system gate; no arbitrary text-[]/tracking-[]).
-        "inline-flex items-center gap-1.5 font-mono text-badge-2xs font-bold uppercase",
+        // The same label as InstalledStatusIndicator: mono, uppercase, at
+        // the 12px badge size of the Badge primitive (retro: badge-2xs and
+        // the badge letter-spacing, from the retro pack rule).
+        "inline-flex items-center gap-1.5 font-mono [font-size:var(--extension-badge-size,var(--text-xs))] [letter-spacing:var(--extension-badge-tracking,normal)] font-bold uppercase",
         "text-info",
       )}
       title="A newer compatible version is published — update from More details."
@@ -259,6 +266,7 @@ export function InstalledExtensionCard({
   updateChip,
   specLineMuted = false,
   actions,
+  actionsPanel = "installed",
   archived = false,
   configurationNeeds,
   className,
@@ -399,7 +407,10 @@ export function InstalledExtensionCard({
           className={cn(
             // gap-[9px]: the drawing's exact 9px actions-panel gap (a layout
             // arbitrary, not a color/type one — cinatra#803 convention).
-            "flex flex-col items-center justify-center gap-[9px] border-t border-line px-4 py-[var(--extension-actions-pad-y,14px)] md:w-[176px] md:shrink-0 md:border-l md:border-t-0",
+            "flex flex-col items-center justify-center gap-[9px] border-t border-line px-4 py-[var(--extension-actions-pad-y,14px)] md:shrink-0 md:border-l md:border-t-0",
+            // The installed card draws a 176px panel, the agent card a
+            // 208px panel (the extensions drawing, section IV).
+            actionsPanel === "agent" ? "md:w-[208px]" : "md:w-[176px]",
             greyed && "opacity-70",
           )}
         >

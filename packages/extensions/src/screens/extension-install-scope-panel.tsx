@@ -365,8 +365,12 @@ export function ExtensionInstallScopePanel({
               // The install side of the card (the extensions drawing,
               // section I.1): the picker is a filled field without an edge
               // at rest, 32px (the Select primitive; the page drew 36px).
-              // The retro pack rule keeps the outline trigger.
-              triggerClassName="bg-[var(--extension-picker-ground,color-mix(in_oklab,var(--input)_50%,transparent))] border-[var(--extension-picker-edge,transparent)]"
+              // The fill is the one of the Input and Select primitives
+              // (bg-input/50) in both modes; the dark: ground takes the
+              // outline Button's dark:bg-transparent away, which would
+              // otherwise win in dark mode. The retro pack rule keeps the
+              // outline trigger and its dark ground.
+              triggerClassName="bg-[var(--extension-picker-ground,color-mix(in_oklab,var(--input)_50%,transparent))] dark:bg-[var(--extension-picker-ground-dark,color-mix(in_oklab,var(--input)_50%,transparent))] border-[var(--extension-picker-edge,transparent)]"
             />
           </div>
         )}
