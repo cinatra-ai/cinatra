@@ -306,3 +306,112 @@ describe("the real tree", () => {
     120_000,
   );
 });
+
+describe("what the same file writes into a set or a table after or beside its literal (cinatra#5056)", () => {
+  /** The new names the check reports at one position, sorted. */
+  const found = (r, position) =>
+    r.lines
+      .map((l) => l.match(/^\s+\+ \S+ :: (.+?) :: (\S+) \(/))
+      .filter((m) => m && m[1] === position)
+      .map((m) => m[2])
+      .sort();
+  const names = (...suffixes) => suffixes.map((s) => `alpha_beta_${s}`).sort();
+  /** The made-up route with the given members written into its admission set's literal. */
+  const withMembers = (members, code = route()) => code.replace(`"objects_save",\n`, `"objects_save",\n  ${members},\n`);
+  const expectNames = async (code, position, ...suffixes) => {
+    const r = await check({ code });
+    expect(found(r, position), text(r)).toEqual(names(...suffixes));
+  };
+
+  it("RED: add, a chain of adds, an add of a same-file const and an add on the declaration", async () => {
+    const code =
+      `const SEND = "alpha_beta_const";\n` +
+      route().replace(`]);\nconst TOOL`, `]).add("alpha_beta_declared");\nconst TOOL`) +
+      `ALLOWED_TOOLS.add("alpha_beta_one");\nALLOWED_TOOLS.add("alpha_beta_two").add("alpha_beta_three");\nALLOWED_TOOLS.add(SEND);\n`;
+    await expectNames(code, "admission set", "const", "declared", "one", "two", "three");
+  });
+
+  it("RED: a spread into the set of a literal list, of a same-file list and of a same-file set", async () => {
+    const code =
+      `const MORE = ["alpha_beta_list"];\nconst BASE = new Set(["alpha_beta_set"]);\n` +
+      withMembers(`...["alpha_beta_inline"], ...MORE, ...BASE`);
+    await expectNames(code, "admission set", "inline", "list", "set");
+  });
+
+  it("RED: concat into the set, and a set built from a same-file list", async () => {
+    const code =
+      `const MORE = ["alpha_beta_list"];\nconst ALL = ["objects_save"].concat(["alpha_beta_one"], "alpha_beta_two", MORE);\n` +
+      route().replace(/new Set\(\[[^\]]*\]\)/, "new Set(ALL)");
+    await expectNames(code, "admission set", "list", "one", "two");
+  });
+
+  it("RED: the set assigned again, with a plain or a logical assignment", async () => {
+    const code =
+      route().replace("const ALLOWED_TOOLS", "let ALLOWED_TOOLS") +
+      `ALLOWED_TOOLS = new Set([...ALLOWED_TOOLS, "alpha_beta_again"]);\n` +
+      `ALLOWED_TOOLS ||= new Set(["alpha_beta_or"]);\nALLOWED_TOOLS ??= new Set(["alpha_beta_nullish"]);\n` +
+      `ALLOWED_TOOLS &&= new Set(["alpha_beta_and"]);\n`;
+    await expectNames(code, "admission set", "again", "and", "nullish", "or");
+  });
+
+  it("RED: the keys of a matched Map, those of its entries and those set later", async () => {
+    const code =
+      route() +
+      `const KNOWN = new Map([["alpha_beta_entry", 1]]);\nKNOWN.set("alpha_beta_later", 2);\n` +
+      `export const known = (tool: string) => KNOWN.has(tool);\n`;
+    await expectNames(code, "admission set", "entry", "later");
+  });
+
+  it("RED: every assignment operator on a property or an element of the table", async () => {
+    const operators = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="];
+    const code =
+      route() +
+      operators
+        .map((op, i) => `TOOL_INPUT_SHAPERS.alpha_beta_p${i} ${op} shape;\nTOOL_INPUT_SHAPERS["alpha_beta_e${i}"] ${op} shape;\n`)
+        .join("");
+    await expectNames(code, "input shaper table", ...operators.flatMap((_, i) => [`p${i}`, `e${i}`]));
+  });
+
+  it("RED: Object.assign of literal objects into the table, and as its declaration", async () => {
+    const code =
+      route() +
+      `Object.assign(TOOL_INPUT_SHAPERS, { alpha_beta_one: shape }, { "alpha_beta_two": shape });\n` +
+      `const MORE = { alpha_beta_three: shape };\nObject.assign(TOOL_INPUT_SHAPERS, MORE);\n` +
+      `const BUILT = Object.assign({}, { alpha_beta_built: shape });\nexport const built = (tool: string) => BUILT[tool];\n`;
+    await expectNames(code, "input shaper table", "built", "one", "three", "two");
+  });
+
+  it("RED: a spread into the table, and the table assigned again", async () => {
+    const code =
+      `const MORE = { alpha_beta_more: shape };\n` +
+      route({ shapers: `  ...MORE,\n  ...{ alpha_beta_inline: shape },\n` }).replace("const TOOL_INPUT_SHAPERS", "let TOOL_INPUT_SHAPERS") +
+      `TOOL_INPUT_SHAPERS = { ...TOOL_INPUT_SHAPERS, alpha_beta_again: shape };\n`;
+    await expectNames(code, "input shaper table", "again", "inline", "more");
+  });
+
+  it("RED: a name written once that reaches two sets is counted once", async () => {
+    const code =
+      `const MORE = ["alpha_beta_send"];\n` +
+      withMembers("...MORE") +
+      `const SECOND = new Set(["objects_save", ...MORE]);\nexport const second = (tool: string) => SECOND.has(tool);\n`;
+    const r = await check({ code, entries: [entry("admission set", "alpha_beta_send")] });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("ordinary code stays green: a name held elsewhere, an imported list, a set or table that is not matched", async () => {
+    const code =
+      `import { MORE, EXTRA } from "./lists";\n` +
+      withMembers("...MORE") +
+      `ALLOWED_TOOLS.add("alpha_send");\n` +
+      `export function extend(name: string, others: string[], table: Record<string, number>) {\n` +
+      `  ALLOWED_TOOLS.add(name);\n  for (const other of others) ALLOWED_TOOLS.add(other);\n` +
+      `  Object.assign(TOOL_INPUT_SHAPERS, EXTRA, table);\n  return new Set(["objects_save"].concat(others, MORE));\n}\n` +
+      `const SEEN = new Set<string>();\nSEEN.add("alpha_beta_seen");\n` +
+      `const LABELS: Record<string, string> = {};\nLABELS.alpha_beta_label ??= "x";\nObject.assign(LABELS, { alpha_beta_other: "y" });\n` +
+      `export const copy = Object.assign({}, TOOL_INPUT_SHAPERS, { alpha_beta_copy: 1 });\n` +
+      `export function own(ALLOWED_TOOLS: Set<string>) { ALLOWED_TOOLS.add("alpha_beta_param"); }\n`;
+    const r = await check({ code });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.counts.items).toBe(0);
+  });
+});

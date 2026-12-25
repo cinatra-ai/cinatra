@@ -16,11 +16,19 @@
 // declaration its identifier resolves to in its own lexical scope (the nearest enclosing
 // binding), so a same-named declaration in a sibling function is not read. Four positions:
 //   (1) admission set: each string member of a set or a list declared in the same file whose
-//       `.has(<tool name>)` the file calls (a member may be a same-file `const` of one string);
+//       `.has(<tool name>)` the file calls (a member may be a same-file `const` of one string).
+//       Its members are what the same file writes into it: the elements of the declaration
+//       (an array, `new Set(...)`, or the keys of `new Map(...)`), what is spread or `concat`ed
+//       into it, what `.add(...)` (also chained) or a Map's `.set(...)` adds to it, and what is
+//       assigned to the set itself with any assignment operator. A spread, a `concat` argument
+//       or an assigned value is followed into a literal or a declaration of the same file;
 //   (2) input shaper table: each key of an object-literal table declared in the same file that
 //       the file looks up as `<table>[<tool name>]` (an identifier, a string, or a computed key
-//       of a string or a template without expressions), and each name assigned to it later as
-//       `<table>.<name> = ...` or `<table>["<name>"] = ...`;
+//       of a string or a template without expressions), each name assigned to it later as
+//       `<table>.<name>` or `<table>["<name>"]` with any assignment operator, and each key of
+//       what `Object.assign` puts into it, what is spread into it and what is assigned to the
+//       table itself, followed into a literal or a declaration of the same file;
+//   A name is counted once for each place it is written, also when that place reaches two sets.
 //   (3) tool comparison: each string compared (`===`, `!==`, `==`, `!=`) with the tool name, and
 //       each `case` string of a `switch` on it;
 //   (4) shape value: each string compared with, or a `case` string of a `switch` on, the field
@@ -44,12 +52,16 @@
 // raised count fails. A base that holds neither this script nor its list is the change that
 // introduces the check.
 //
-// NOT READ (stated limits): a name held in a variable other than `tool` or a `.tool` property; a
-// set or a table declared in another file (the generic lists the route spreads or imports from
-// src/lib; the border gate reads the sets among them); a spread member; a name built at run time;
-// a tool named after a domain word that no pinned package name carries (for example the plan
-// tool of the campaign test send); files outside the folder (the agents tool table in
-// packages/agents, which the border gate reads); deliberate disguise.
+// NOT READ (stated limits): a name held in a variable other than `tool`, a `.tool` property or a
+// same-file `const` of one string; a set or a table declared in another file (the generic lists
+// the route spreads or imports from src/lib; the border gate reads the sets among them), and so a
+// spread, `concat` or `Object.assign` argument that is not a literal or a same-file declaration of
+// one (an import, a parameter, a function's result); an `add` or `set` through another name of the
+// set, by a bracketed method name, or of a name a loop holds; an entry pushed into a list before
+// the list is spread; a name built at run time; a tool named after a domain word that no pinned
+// package name carries (for example the plan tool of the campaign test send); files outside the
+// folder (the agents tool table in packages/agents, which the border gate reads); deliberate
+// disguise.
 //
 // DATA (beside this script): passthrough-extension-tool-names-gate.recorded.json,
 //   `entries`: { file, position, name, count, issue }.
@@ -237,43 +249,134 @@ export function namesInFile(file, text) {
     }
   });
 
-  for (const decl of sets) {
-    let init = decl.initializer ? unwrap(decl.initializer) : null;
-    if (init && ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "Set") {
-      init = init.arguments?.[0] ? unwrap(init.arguments[0]) : null;
-    }
-    if (!init || !ts.isArrayLiteralExpression(init)) continue;
-    for (const el of init.elements) {
-      if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
-      const s = memberName(el);
-      if (s !== null) add("admission set", s, el);
-    }
-  }
-  for (const decl of tables) {
-    const init = decl.initializer ? unwrap(decl.initializer) : null;
-    if (init && ts.isObjectLiteralExpression(init)) {
-      for (const p of init.properties) {
-        if (ts.isSpreadAssignment(p) || !p.name) continue;
-        const key = propertyKey(p.name);
-        if (key !== null) add("input shaper table", key, p.name);
+  // Each written name counts once per position, also when its place reaches two sets or tables.
+  const written = { "admission set": new Set(), "input shaper table": new Set() };
+  const addWritten = (position, name, node) => {
+    if (name === null || written[position].has(node)) return;
+    written[position].add(node);
+    add(position, name, node);
+  };
+  /** The call `<receiver>.<method>(...)`, as { receiver, method, args }, else null. */
+  const methodCall = (n) =>
+    n && ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)
+      ? { receiver: unwrap(n.expression.expression), method: n.expression.name.text, args: n.arguments }
+      : null;
+  /** The identifier a chain of `.add(...)` / `.set(...)` calls starts from, else null. */
+  const chainRoot = (n) => {
+    let e = n;
+    for (let c = methodCall(e); c && (c.method === "add" || c.method === "set"); c = methodCall(e)) e = c.receiver;
+    return e && ts.isIdentifier(e) ? e : null;
+  };
+  /** The initializers of the same-file declarations an identifier resolves to, each followed once. */
+  const initializers = (id, seen) =>
+    resolve(id)
+      .filter((d) => d.initializer && !seen.has(d))
+      .map((d) => (seen.add(d), d.initializer));
+
+  // The members a collection expression writes: a literal, what is spread or concatenated into it,
+  // what is added to it, or a same-file declaration of one. A `new Map` and a `.set` give their keys.
+  const setMembers = (expr, seen = new Set()) => {
+    const e = unwrap(expr);
+    if (!e) return;
+    if (ts.isArrayLiteralExpression(e)) {
+      for (const el of e.elements) {
+        if (ts.isOmittedExpression(el)) continue;
+        if (ts.isSpreadElement(el)) setMembers(el.expression, seen);
+        else addWritten("admission set", memberName(el), el);
       }
+      return;
     }
-  }
-  if (tables.size) {
-    walk(sf, (n) => {
-      if (!ts.isBinaryExpression(n) || n.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return;
-      const left = unwrap(n.left);
-      if (!(ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left))) return;
-      const target = unwrap(left.expression);
-      if (!target || !ts.isIdentifier(target) || !resolve(target).some((d) => tables.has(d))) return;
-      if (ts.isPropertyAccessExpression(left)) {
-        add("input shaper table", left.name.text, left.name);
-      } else {
-        const s = stringOf(left.argumentExpression);
-        if (s !== null) add("input shaper table", s, left.argumentExpression);
+    if (ts.isNewExpression(e) && ts.isIdentifier(e.expression)) {
+      const first = e.arguments?.[0];
+      if (first && e.expression.text === "Set") setMembers(first, seen);
+      if (first && e.expression.text === "Map") mapKeys(first, seen);
+      return;
+    }
+    const call = methodCall(e);
+    if (call && call.method === "concat") {
+      setMembers(call.receiver, seen);
+      for (const a of call.args) {
+        const name = memberName(a);
+        if (name !== null) addWritten("admission set", name, a);
+        else setMembers(a, seen);
       }
-    });
-  }
+      return;
+    }
+    if (call && (call.method === "add" || call.method === "set")) {
+      setMembers(call.receiver, seen);
+      if (call.args[0]) addWritten("admission set", memberName(call.args[0]), call.args[0]);
+      return;
+    }
+    if (ts.isIdentifier(e)) for (const init of initializers(e, seen)) setMembers(init, seen);
+  };
+  // The keys of the entries `new Map(...)` takes: each `[key, value]` pair of an array.
+  const mapKeys = (expr, seen) => {
+    const e = unwrap(expr);
+    if (!e) return;
+    if (ts.isArrayLiteralExpression(e)) {
+      for (const el of e.elements) {
+        if (ts.isSpreadElement(el)) mapKeys(el.expression, seen);
+        else {
+          const pair = unwrap(el);
+          if (pair && ts.isArrayLiteralExpression(pair) && pair.elements[0]) {
+            addWritten("admission set", memberName(pair.elements[0]), pair.elements[0]);
+          }
+        }
+      }
+      return;
+    }
+    if (ts.isIdentifier(e)) for (const init of initializers(e, seen)) mapKeys(init, seen);
+  };
+  /** `Object.assign(...)`'s arguments, else null. */
+  const assignArgs = (n) => {
+    const c = methodCall(n);
+    return c && c.method === "assign" && c.receiver && ts.isIdentifier(c.receiver) && c.receiver.text === "Object" ? c.args : null;
+  };
+  // The keys a table expression writes: a literal object, what is spread into it, what
+  // `Object.assign` puts together, or a same-file declaration of one.
+  const tableKeys = (expr, seen = new Set()) => {
+    const e = unwrap(expr);
+    if (!e) return;
+    if (ts.isObjectLiteralExpression(e)) {
+      for (const p of e.properties) {
+        if (ts.isSpreadAssignment(p)) tableKeys(p.expression, seen);
+        else if (p.name) addWritten("input shaper table", propertyKey(p.name), p.name);
+      }
+      return;
+    }
+    const args = assignArgs(e);
+    if (args) {
+      for (const a of args) tableKeys(a, seen);
+      return;
+    }
+    if (ts.isIdentifier(e)) for (const init of initializers(e, seen)) tableKeys(init, seen);
+  };
+
+  for (const decl of sets) if (decl.initializer) setMembers(decl.initializer, new Set([decl]));
+  for (const decl of tables) if (decl.initializer) tableKeys(decl.initializer, new Set([decl]));
+
+  // What the file writes into a set or a table after its declaration.
+  const isOneOf = (node, decls) => Boolean(node) && ts.isIdentifier(node) && resolve(node).some((d) => decls.has(d));
+  walk(sf, (n) => {
+    const call = methodCall(n);
+    if (call && (call.method === "add" || call.method === "set") && call.args[0] && isOneOf(chainRoot(n), sets)) {
+      addWritten("admission set", memberName(call.args[0]), call.args[0]);
+    }
+    const args = assignArgs(n);
+    if (args && args[0] && isOneOf(unwrap(args[0]), tables)) {
+      for (const a of args.slice(1)) tableKeys(a);
+    }
+    if (!ts.isBinaryExpression(n)) return;
+    const operator = n.operatorToken.kind;
+    if (operator < ts.SyntaxKind.FirstAssignment || operator > ts.SyntaxKind.LastAssignment) return;
+    const left = unwrap(n.left);
+    if (isOneOf(left, sets)) setMembers(n.right);
+    if (isOneOf(left, tables)) tableKeys(n.right);
+    if (!(ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left))) return;
+    if (!isOneOf(unwrap(left.expression), tables)) return;
+    if (ts.isPropertyAccessExpression(left)) addWritten("input shaper table", left.name.text, left.name);
+    else addWritten("input shaper table", stringOf(left.argumentExpression), left.argumentExpression);
+  });
   return { names: out, sets: sets.size, tables: tables.size };
 }
 
