@@ -247,6 +247,16 @@ interface ClaimedProduction {
   representationRevisionId: string;
 }
 
+/** A run that wrote several artifacts and none of them the reviewed one (cinatra#6861). */
+const SEVERAL_OTHER_ARTIFACTS = "several-other-artifacts" as const;
+
+/** Why a repair whose run is over was not repaired: the run wrote nothing. */
+const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new work";
+
+/** Why it was not: the run wrote several artifacts, none of them the reviewed one (cinatra#6861). */
+const REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS =
+  "the repair run wrote several artifacts and none of them is the reviewed one";
+
 /** The revisions table, read only for the number of a revision of the reviewed artifact. */
 const representationRef = appSchema.table("representation", { id: text("id").primaryKey() });
 
@@ -257,18 +267,25 @@ const representationRef = appSchema.table("representation", { id: text("id").pri
  * THE REVIEWED ARTIFACT FIRST (cinatra#6861). A run may write several artifacts.
  * A write to the reviewed artifact itself is the answer, whatever else the run
  * wrote and in whatever order: taking the run's last write instead filed another
- * artifact's content as a revision of the reviewed one. Of several such writes the one with
- * the highest REVISION NUMBER counts, never the one with the latest event: a
- * draft's event can carry the same or a later time than the final write's.
+ * artifact's content as a revision of the reviewed one.
  *
- * A run with no write for the reviewed artifact answers with the LATEST artifact
- * it wrote. NEXT STAGE (cinatra#6861): such a run is not yet left open, also
- * when it wrote several artifacts.
+ * FAILING THAT, THE ONE OTHER ARTIFACT. A producing step that writes through the
+ * create road mints an artifact of its own, so a run that wrote exactly one
+ * artifact, and not the reviewed one, answers with it. Whether the reviewed
+ * artifact accepts its type is the re-file door's question.
  *
- * THE LATEST, not the first. A producing step that wrote more than once has
- * answered with what it ended on; pinning an intermediate write into the
- * successor gate would ask a reviewer to decide on a draft the producer had
- * already moved past.
+ * FAILING THAT, NOTHING. Of several other artifacts none says that it answers the
+ * request, so none is taken (`SEVERAL_OTHER_ARTIFACTS`): the repair is not
+ * repaired, and each of them gets its ordinary review once the repair has ended.
+ * Artifacts are counted, not writes, and also those of a type the reviewed
+ * artifact does not accept.
+ *
+ * OF SEVERAL WRITES OF THE ANSWERING ARTIFACT, THE HIGHEST REVISION, whichever
+ * artifact it is. Pinning an intermediate write into the successor gate would ask
+ * a reviewer to decide on a draft the producer had already moved past, and the
+ * event time does not tell which write that is: a draft's event can carry the
+ * same or a later time than the final write's. It only settles the order of
+ * writes for which no revision is recorded.
  *
  * STATED LIMIT: the claim reads what is written when it runs. A stopped or
  * failed run whose execution leg is still active can write the reviewed artifact
@@ -283,12 +300,14 @@ async function claimProduction(
   orgId: string,
   producerRunId: string,
   baseArtifactId: string,
-): Promise<ClaimedProduction | null> {
+): Promise<ClaimedProduction | typeof SEVERAL_OTHER_ARTIFACTS | null> {
   const ofTheReviewed = sql`${artifactProducedOutbox.artifactId} = ${baseArtifactId}`;
   const [row] = await db
     .select({
       artifactId: artifactProducedOutbox.artifactId,
       representationRevisionId: artifactProducedOutbox.representationRevisionId,
+      // Over every write the filter below admits, not only the row returned.
+      severalArtifacts: sql<boolean>`min(${artifactProducedOutbox.artifactId}) OVER () <> max(${artifactProducedOutbox.artifactId}) OVER ()`,
     })
     .from(artifactProducedOutbox)
     .where(
@@ -306,17 +325,58 @@ async function claimProduction(
     .orderBy(
       // A write of the reviewed artifact stands before every other write.
       desc(sql`(${ofTheReviewed})`),
-      // Among those, by revision number. The outer columns are named through
-      // their table: a bare column of a one-table select is rendered without it.
-      sql`CASE WHEN ${ofTheReviewed} THEN (
+      // Then by revision number, for every artifact alike. The outer columns are
+      // named through their table: a bare column of a one-table select is rendered
+      // without it.
+      sql`(
         SELECT written.revision FROM ${representationRef} written
          WHERE written.id = ${artifactProducedOutbox}.representation_revision_id
            AND written.org_id = ${orgId}
-           AND written.artifact_id = ${artifactProducedOutbox}.artifact_id) END DESC NULLS LAST`,
+           AND written.artifact_id = ${artifactProducedOutbox}.artifact_id) DESC NULLS LAST`,
       desc(artifactProducedOutbox.createdAt),
     )
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  if (row.artifactId !== baseArtifactId && row.severalArtifacts) return SEVERAL_OTHER_ARTIFACTS;
+  return { artifactId: row.artifactId, representationRevisionId: row.representationRevisionId };
+}
+
+/**
+ * How a repair run that is over ended, as the reason its escalation records, or
+ * null when this is no ending without an answer. Asked by
+ * `escalateRepairOfEndedRun` while it holds the run's row, and at module level on
+ * purpose: nothing the drain read before the lock is in scope, because the run
+ * can be retried and write in between. It reads the repair and the run's writes
+ * itself and takes the run's inputs from the locked row (cinatra#6861).
+ *
+ * Null leaves the repair open for the next pass, which decides it by the drain's
+ * own rules: an answer landed, the repair moved on, or a Regenerate's inputs or
+ * receipt are not the recorded ones (each has its own escalation).
+ */
+async function endingOfLockedRun(
+  repairId: string,
+  lockedRun: { inputParams: string | null },
+): Promise<string | null> {
+  const repair = await readRepair(repairId);
+  if (!repair || repair.status !== "dispatched") return null;
+  const runId = repairRunId(repair.id);
+  let claimed: Awaited<ReturnType<typeof claimProduction>> | typeof SEGMENT_RECEIPT_MISMATCH;
+  if (hasRegenerateIntent(repair.regenerateNodeId)) {
+    const record = repair.regenerateNodeId
+      ? recordedRegenerateInput({
+          regenerateNodeId: repair.regenerateNodeId,
+          findings: repair.findings,
+          inputParams: lockedRun.inputParams,
+        })
+      : null;
+    if (!record) return null;
+    claimed = await claimSegmentProduction({ orgId: repair.orgId, runId, record }, segmentClaimDeps);
+  } else {
+    claimed = await claimProduction(repair.orgId, runId, repair.baseArtifactId);
+  }
+  if (claimed === null) return REPAIR_RUN_ENDED_WITHOUT_WORK;
+  if (claimed === SEVERAL_OTHER_ARTIFACTS) return REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS;
+  return null;
 }
 
 /**
@@ -629,12 +689,6 @@ export async function completeDispatchedProducerRepairs(opts?: {
             segmentClaimDeps,
           )
         : await claimProduction(repair.orgId, runId, repair.baseArtifactId);
-      // cinatra#5961: the same claim, asked again inside the escalation's
-      // transaction (the same two readers on the same inputs).
-      const claimAgain = () =>
-        segmentIntent && regenerateInput
-          ? claimSegmentProduction({ orgId: repair.orgId, runId, record: regenerateInput }, segmentClaimDeps)
-          : claimProduction(repair.orgId, runId, repair.baseArtifactId);
       if (production === SEGMENT_RECEIPT_MISMATCH) {
         if (await escalateRegenerateRepairOfUndeclaredRun(repair.id, REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT)) {
           summary.escalated += 1;
@@ -645,7 +699,9 @@ export async function completeDispatchedProducerRepairs(opts?: {
         );
         continue;
       }
-      if (!production) {
+      // cinatra#6861: several artifacts and none of them the reviewed one is no
+      // answer. The repair takes the road of a run that left nothing to claim.
+      if (!production || production === SEVERAL_OTHER_ARTIFACTS) {
         // cinatra#6007: a requester who lost access ends the repair first, so a
         // run that ended with nothing never carries a decision for a removed
         // person (`escalateRepairOfEndedRun` would).
@@ -665,20 +721,25 @@ export async function completeDispatchedProducerRepairs(opts?: {
         // lets a declared review's parked run go on with the review's latest
         // decision, and owes the reviewed run's initiator a notice. Otherwise it
         // stays open (unresolved), and a write that still lands is taken as the
-        // answer by a later pass. The escalation re-reads the run under a share
-        // lock with the same rule and asks the same claim again.
-        if (
-          runExecutionIsOver({
-            status: run.status,
-            executionLegEndedAt: run.executionLegEndedAt ?? null,
-            executionAttemptId: run.executionAttemptId ?? null,
-            executionLeg: run.executionLeg ?? null,
-            parkedOnItsOwnWork,
-          }) &&
-          (await escalateRepairOfEndedRun(repair.id, async () => !(await claimAgain())))
-        ) {
+        // answer by a later pass. What was read above decides only whether to ask
+        // for the escalation: it re-reads the run under a share lock with the same
+        // rule, and `endingOfLockedRun` alone says how the run ended.
+        const over = runExecutionIsOver({
+          status: run.status,
+          executionLegEndedAt: run.executionLegEndedAt ?? null,
+          executionAttemptId: run.executionAttemptId ?? null,
+          executionLeg: run.executionLeg ?? null,
+          parkedOnItsOwnWork,
+        });
+        if (over && (await escalateRepairOfEndedRun(repair.id, (lockedRun) => endingOfLockedRun(id, lockedRun)))) {
           summary.escalated += 1;
           continue;
+        }
+        if (!over && production) {
+          console.error(
+            `[lifecycle-repair-producer-completion-store] repair ${repair.id} stays open, its run may still write; ` +
+              `so far ${REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS}.`,
+          );
         }
         summary.unresolved += 1;
         continue;
@@ -749,7 +810,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // A producing step is a generic agent run: it answers by writing its work
       // the only way a run can, through the create road, which mints an artifact
       // of its own. `claimProduction` above reads exactly that when the run wrote
-      // nothing for the reviewed artifact — and this seam used
+      // one artifact and it is not the reviewed one — and this seam used
       // to pin that artifact straight into the successor gate. So the reviewer
       // decided on one artifact and was handed another: gate `d6301eed` on
       // artifact `90dbf854`, successor `096296ae` on artifact `d8eca6bd`, with
