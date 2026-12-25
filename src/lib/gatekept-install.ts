@@ -21,9 +21,13 @@ import "server-only";
  */
 
 import { createHash } from "node:crypto";
-import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
+import {
+  classifyMarketplaceFailure,
+  createHttpMarketplaceMcpClient,
+} from "@cinatra-ai/marketplace-mcp-client/http-client";
 import {
   MarketplaceMcpError,
+  type MarketplaceFailureOrigin,
   type MarketplaceExtensionInstallAuthorizeOutput,
   type MarketplaceMcpClient,
 } from "@cinatra-ai/marketplace-mcp-client";
@@ -41,6 +45,27 @@ import { resolveConsumerOrVendorMarketplaceToken } from "@/lib/marketplace-crede
 // it here is the coherent host seam, and it moves to the published contract
 // alongside the rest of the swap.
 export { MarketplaceMcpError };
+
+// The errors the marketplace calls of an install threw. Several of them are
+// plain errors (a broken-off answer, a timeout), so the error alone does not say
+// that it came from the marketplace. They are thrown on unchanged.
+const marketplaceCallFailures = new WeakSet<object>();
+
+async function marketplaceCall<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    if (error !== null && typeof error === "object") marketplaceCallFailures.add(error);
+    throw error;
+  }
+}
+
+/** Why the marketplace call that threw `error` failed; null when none of an install's calls threw it. */
+export function marketplaceCallFailureOrigin(error: unknown): MarketplaceFailureOrigin | null {
+  return error !== null && typeof error === "object" && marketplaceCallFailures.has(error)
+    ? classifyMarketplaceFailure(error)
+    : null;
+}
 
 /**
  * Master flag. When `false` (default), gatekept install is OFF and the legacy
@@ -126,7 +151,7 @@ async function resolveListedVersion(
   mcpClient: MarketplaceMcpClient,
   packageName: string,
 ): Promise<string> {
-  const detail = await mcpClient.extensionGet({ packageName });
+  const detail = await marketplaceCall(mcpClient.extensionGet({ packageName }));
   const listed = detail.latestVersion;
   if (!listed || listed.trim() === "") {
     throw new Error(
@@ -185,10 +210,12 @@ export async function resolveGatekeptInstallConfig(
     ? await resolveListedVersion(mcpClient, packageName)
     : (version as string);
 
-  const authorized = await mcpClient.extensionInstallAuthorize({
-    package_name: packageName,
-    version: exactVersion,
-  });
+  const authorized = await marketplaceCall(
+    mcpClient.extensionInstallAuthorize({
+      package_name: packageName,
+      version: exactVersion,
+    }),
+  );
 
   const config: VerdaccioConfig = {
     registryUrl: authorized.broker_base_url,

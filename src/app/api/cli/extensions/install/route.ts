@@ -130,6 +130,163 @@ function rollbackIncompleteOf(error: unknown): string[] {
 }
 
 type Refusal = { status: number; code: string; error: string };
+type RefusalKind =
+  | "notFound"
+  | "notInstallable"
+  | "notAllowed"
+  | "notConnected"
+  | "unavailable"
+  | "marketplaceError";
+
+function refusal(kind: RefusalKind, wanted: string): Refusal {
+  switch (kind) {
+    case "notFound":
+      return {
+        status: 404,
+        code: "PACKAGE_NOT_FOUND",
+        error: `${wanted}, or a package it needs, is not available to this instance.`,
+      };
+    case "notInstallable":
+      return {
+        status: 422,
+        code: "PACKAGE_NOT_INSTALLABLE",
+        error: `${wanted} cannot be installed: the marketplace cannot resolve it or a package it needs.`,
+      };
+    case "notAllowed":
+      return {
+        status: 403,
+        code: "INSTALL_NOT_ALLOWED",
+        error: `This instance is not entitled to install ${wanted}.`,
+      };
+    case "notConnected":
+      return {
+        status: 409,
+        code: "MARKETPLACE_NOT_CONNECTED",
+        error: "This instance's connection to the marketplace is missing or no longer valid.",
+      };
+    case "unavailable":
+      return {
+        status: 503,
+        code: "TEMPORARILY_UNAVAILABLE",
+        error: `${wanted} could not be installed right now. Try again later.`,
+      };
+    case "marketplaceError":
+      return {
+        status: 502,
+        code: "MARKETPLACE_ERROR",
+        error: `The marketplace answered the request for ${wanted} with an error. The server log has the reason.`,
+      };
+  }
+}
+
+/** The marketplace's public codes (`cinatra.<code>`) for an install and its registry reads. */
+const CONTRACT_CODES = new Map<string, RefusalKind>([
+  ["install_not_listed", "notFound"],
+  ["install_not_found", "notFound"],
+  ["invalid_package_name", "notInstallable"],
+  ["invalid_version", "notInstallable"],
+  ["install_closure_unresolved", "notInstallable"],
+  ["install_member_integrity_mismatch", "notInstallable"],
+  ["install_not_entitled", "notAllowed"],
+  ["install_unauthenticated", "notConnected"],
+  ["install_closure_changed", "unavailable"],
+  ["install_not_covered", "unavailable"],
+  ["install_rate_limited", "unavailable"],
+  ["install_proxy_unconfigured", "unavailable"],
+  ["install_upstream_unavailable", "unavailable"],
+]);
+
+/** The `code` of a registry read, of a connection, or of this instance's own registry settings. */
+const ERROR_CODES = new Map<string, RefusalKind>([
+  ["E404", "notFound"],
+  ["ETARGET", "notFound"],
+  ["ENOVERSIONS", "notFound"],
+  ["NO_SATISFYING_VERSION", "notFound"],
+  ["E403", "notAllowed"],
+  ["E401", "notConnected"],
+  ["EOTP", "notConnected"],
+  ["EAUTHIP", "notConnected"],
+  ["INSTANCE_NAMESPACE_NOT_CONFIGURED", "notConnected"],
+  ["REGISTRY_SETTINGS_UNUSABLE", "notConnected"],
+  ...[
+    "E408", "E429", "E500", "E502", "E503", "E504",
+    "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EPIPE", "ETIMEDOUT",
+    "ECONNECTIONTIMEOUT", "EIDLETIMEOUT", "ERESPONSETIMEOUT", "ETRANSFERTIMEOUT", "ERR_SOCKET_TIMEOUT",
+    "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET",
+  ].map((code): [string, RefusalKind] => [code, "unavailable"]),
+]);
+
+const ERROR_NAMES = new Map<string, RefusalKind>([
+  ["VendorCredentialsMissingError", "notConnected"],
+  // The marketplace did not extend its permission for a running install; a new
+  // install asks for a fresh one.
+  ["GrantRefreshUnavailableError", "unavailable"],
+  ["GrantRefreshRefusedError", "unavailable"],
+]);
+
+const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+// The marketplace's sign-in check answers a call with this JSON-RPC code.
+const MARKETPLACE_AUTH_REFUSAL = -32010;
+
+type ErrorNode = Record<string, unknown>;
+
+function errorChain(error: unknown): ErrorNode[] {
+  const chain: ErrorNode[] = [];
+  for (let node = error; chain.length < 6 && node !== null && typeof node === "object"; ) {
+    chain.push(node as ErrorNode);
+    node = (node as ErrorNode).cause;
+  }
+  return chain;
+}
+
+/** The public codes an error carries. Each has an underscore; the host name `*.cinatra.ai` has none. */
+function contractCodesOf(chain: ErrorNode[]): string[] {
+  return chain.flatMap((node) =>
+    [node.message, node.responseBody, node.code].flatMap((text) =>
+      typeof text === "string"
+        ? [...text.matchAll(/\bcinatra\.([a-z0-9]+_[a-z0-9_]+)/gi)].map((match) => match[1]!.toLowerCase())
+        : [],
+    ),
+  );
+}
+
+/** What a failed marketplace call answers when it carries no code this route knows. */
+function marketplaceRefusal(node: ErrorNode, origin: string, unknownCode: boolean): RefusalKind {
+  const { name, code } = node;
+  if (name === "InsufficientScopeError" || name === "UnauthorizedError" || code === MARKETPLACE_AUTH_REFUSAL) {
+    return "notConnected";
+  }
+  // No answer, or one that broke off or cannot be read.
+  if (origin !== "peer-response") return "unavailable";
+  if (unknownCode) return "marketplaceError";
+  // The client keeps a tool's own "not found" as `httpStatus`. A plain HTTP 404
+  // (`status`) is about the address of the marketplace, not about the package.
+  if (node.httpStatus === 404) return "notFound";
+  const status = node.httpStatus ?? node.status;
+  if (status === 401) return "notConnected";
+  if (status === 403) return "notAllowed";
+  return TRANSIENT_STATUSES.has(status as number) ? "unavailable" : "marketplaceError";
+}
+
+/** What an error of the marketplace or the registry answers; null for any other error. */
+async function upstreamRefusal(error: unknown): Promise<RefusalKind | null> {
+  const chain = errorChain(error);
+  const contractCodes = contractCodesOf(chain);
+  for (const code of contractCodes) {
+    const known = CONTRACT_CODES.get(code);
+    if (known) return known;
+  }
+  for (const node of chain) {
+    const known = ERROR_NAMES.get(String(node.name)) ?? ERROR_CODES.get(String(node.code));
+    if (known) return known;
+  }
+  const { marketplaceCallFailureOrigin } = await import("@/lib/gatekept-install");
+  for (const node of chain) {
+    const origin = marketplaceCallFailureOrigin(node);
+    if (origin) return marketplaceRefusal(node, origin, contractCodes.length > 0);
+  }
+  return null;
+}
 
 /**
  * What a failed install answers. Only sentences this product composes itself
@@ -160,47 +317,15 @@ async function refusalFor(error: unknown, input: InstallInput): Promise<Refusal>
     };
   }
 
-  const failed: Refusal = {
+  const kind = await upstreamRefusal(error);
+  // A package that failed while the batch was installing: the request was fine,
+  // so its cause counts only when it says that a later try can work.
+  if (kind && (name !== "BatchMemberInstallError" || kind === "unavailable")) return refusal(kind, wanted);
+  return {
     status: 500,
     code: "INSTALL_FAILED",
     error: `${wanted} could not be installed. The server log has the reason.`,
   };
-  // A package failed while the batch was installing: the request was fine.
-  if (name === "BatchMemberInstallError") return failed;
-  const notFound: Refusal = {
-    status: 404,
-    code: "PACKAGE_NOT_FOUND",
-    error: `${wanted}, or a package it needs, is not available to this instance.`,
-  };
-  if (code === "E404") return notFound;
-
-  const { classifyMarketplaceFailure } = await import(
-    "@cinatra-ai/extensions/screens/marketplace-failure-copy"
-  );
-  switch (classifyMarketplaceFailure(error)) {
-    case "unavailable-version":
-      return notFound;
-    case "denied-entitlement":
-      return {
-        status: 403,
-        code: "INSTALL_NOT_ALLOWED",
-        error: `This instance is not entitled to install ${wanted}.`,
-      };
-    case "missing-creds":
-      return {
-        status: 409,
-        code: "MARKETPLACE_NOT_CONNECTED",
-        error: "This instance's connection to the marketplace is missing or no longer valid.",
-      };
-    case "retryable":
-      return {
-        status: 503,
-        code: "TEMPORARILY_UNAVAILABLE",
-        error: `${wanted} could not be installed right now. Try again later.`,
-      };
-    default:
-      return failed;
-  }
 }
 
 export async function POST(request: Request): Promise<Response> {
