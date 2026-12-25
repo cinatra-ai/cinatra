@@ -74,7 +74,7 @@ import {
   CONNECTOR_OBJECT_WRITE_FLOOR,
   OBJECTS_INTEGRATION_ROAD,
   namesObjectsProvider,
-  objectWriteLines,
+  objectWrites,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   SETUP_PAGE_FILES,
@@ -620,18 +620,19 @@ function checkFsAndEnvBans(pkg, relFiles) {
 //     tree (connector-artifact-border-fleet.test.mjs) FAILS on it, so the
 //     application drops the entry in the change that moves its pin.
 //   class 5 (source, cinatra#4529): `border.connector-writes-object`, one
-//     finding per use of the objects provider's `saveObject` (the provider the
-//     host serves as OBJECTS_INTEGRATION_ROAD) in a package whose source names
-//     that provider. The road is no member of ARTIFACT_CREATING_ROADS: a
-//     connector may name it to register an object type or a sync adapter. Uses
-//     up to the number CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to
-//     `known`; a recorded number above the live one is stale, as above.
+//     finding per use of a writing method (OBJECTS_PROVIDER_WRITE_METHODS) of
+//     the objects provider the host serves as OBJECTS_INTEGRATION_ROAD, in a
+//     package whose source names that provider. The road is no member of
+//     ARTIFACT_CREATING_ROADS: a connector may name it to register an object
+//     type or a sync adapter. `saveObject` uses up to the number
+//     CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to `known`; a
+//     recorded number above the live one is stale, as above.
 // All run for `cinatra.kind === "connector"` only.
 //
 // WHAT THESE RULES CANNOT SEE: a road id assembled at run time or passed in a
 // variable; a road reached through another package the connector depends on;
 // a creating road the application adds without declaring it in
-// ARTIFACT_CREATING_ROADS; `saveObject` spelled at run time; and a writing port the SDK adds without declaring it
+// ARTIFACT_CREATING_ROADS; a writing method's name spelled at run time; and a writing port the SDK adds without declaring it
 // in ARTIFACT_WRITING_HOST_PORTS.
 // ---------------------------------------------------------------------------
 
@@ -715,25 +716,26 @@ export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
 function addObjectWrites(pkg, sources, out) {
   const live = new Map();
   if (sources.some(({ text }) => namesObjectsProvider(text))) {
-    for (const { rel, raw } of sources) live.set(rel, objectWriteLines(rel, raw, `${pkg.name}: ${rel}`));
+    for (const { rel, raw } of sources) live.set(rel, objectWrites(rel, raw, `${pkg.name}: ${rel}`));
   }
-  for (const [rel, lines] of live) {
+  for (const [rel, writes] of live) {
     const floorKey = `${pkg.name}:${rel}`;
     const recorded = Object.prototype.hasOwnProperty.call(CONNECTOR_OBJECT_WRITE_FLOOR, floorKey) ? CONNECTOR_OBJECT_WRITE_FLOOR[floorKey] : 0;
-    lines.forEach((line, i) => {
+    let saves = 0;
+    for (const { method, line } of writes) {
       const finding = {
         rule: "border.connector-writes-object",
         file: rel,
-        detail: `writes an object through "${OBJECTS_INTEGRATION_ROAD}" (saveObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced. Registering an object type or a sync adapter there is no write.`,
+        detail: `writes content through "${OBJECTS_INTEGRATION_ROAD}" (${method} at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced. Registering an object type or a sync adapter there is no write.`,
       };
-      if (i < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
+      if (method === "saveObject" && saves++ < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
       else out.findings.push(finding);
-    });
+    }
   }
   for (const [floorKey, recorded] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
     if (!floorKey.startsWith(`${pkg.name}:`)) continue;
     const file = floorKey.slice(pkg.name.length + 1);
-    const count = live.get(file)?.length ?? 0;
+    const count = (live.get(file) ?? []).filter(({ method }) => method === "saveObject").length;
     if (count >= recorded) continue;
     out.stale.push({
       rule: "border.connector-floor-stale",

@@ -1185,8 +1185,9 @@ in each connector's repository and over the materialized tree on the
 application's pull requests.
 
 **The object write rule** (`border.connector-writes-object`, cinatra#4529)
-refuses a connector that writes an object through the provider the host serves
-as `@cinatra-ai/host:objects-integration`.
+refuses a connector that writes content through the provider the host serves
+as `@cinatra-ai/host:objects-integration`: an object row (`saveObject`) or a
+text in the organization's knowledge graph (`addGraphitiEpisodeForObject`).
 
 - *Which packages.* A package of kind connector whose published source names the
   provider: the capability id, the SDK constant `objectsIntegration`, the type
@@ -1195,20 +1196,20 @@ as `@cinatra-ai/host:objects-integration`.
 - *Which files.* Every published source file of that package that the other
   source rules of the checker read, also one that does not name the provider
   itself.
-- *Which positions.* `saveObject` taken off a value: a member access (plain,
-  optional or with a quoted name), called or not, and a destructured name, in a
-  declaration, a parameter or an assignment.
-- *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
-  on `this` or `super`; and a call whose request is an object literal, in place
-  or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
-  has a method of that name).
+- *Which positions.* One of the two methods taken off a value: a member access
+  (plain, optional or with a quoted name), called or not, and a destructured
+  name, in a declaration, a parameter or an assignment.
+- *What passes.* `registerObjectType` and `registerSyncAdapter`; either method
+  on `this` or `super`; and a `saveObject` call whose request is an object
+  literal, in place or a `const` of the same file that gets none later, without
+  `typeHint` (the connector's own client has a method of that name).
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
-  per file and only shrinks. Its one entry is the CRM connector's pointer write:
-  the type, external id and name of an outside system's record, not authored
-  content.
+  with `saveObject` per file and only shrinks; a knowledge-graph write is never
+  recorded. Its one entry is the CRM connector's pointer write: the type,
+  external id and name of an outside system's record, not authored content.
 - *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; the provider's
-  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.

@@ -481,12 +481,18 @@ export const CONNECTOR_ARTIFACT_BORDER_FLOOR = Object.freeze({
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 
-/** The method of the objects provider that writes an object row. `registerObjectType` and `registerSyncAdapter` write none. */
-export const OBJECTS_PROVIDER_WRITE_METHOD = "saveObject";
+/**
+ * The methods of the objects provider that write content: `saveObject` writes an
+ * object row, `addGraphitiEpisodeForObject` writes a text the caller composes
+ * into the organization's knowledge graph. `registerObjectType` and
+ * `registerSyncAdapter` write none.
+ */
+export const OBJECTS_PROVIDER_WRITE_METHODS = Object.freeze(["saveObject", "addGraphitiEpisodeForObject"]);
 
 /**
  * The recorded object writes of connectors (cinatra#4529): `"<packageName>:<posix-relative-path>"`
- * to the number of `saveObject` uses the file has today. The list ONLY SHRINKS:
+ * to the number of `saveObject` uses the file has today; a use of the provider's
+ * other writing method is never recorded and always fails. The list ONLY SHRINKS:
  * a use above the recorded number fails, a write in any other file fails, and a
  * number above the live one is stale (a note in the single-package run, a
  * failure in the fleet reading), as for CONNECTOR_ARTIFACT_BORDER_FLOOR.
@@ -1580,19 +1586,21 @@ export function namesObjectsProvider(text) {
 }
 
 /**
- * The lines on which the code file `rel` takes `saveObject` off a value: a
- * member access (`provider.saveObject`, `provider?.saveObject`,
- * `provider["saveObject"]`), called or not, and a destructured `saveObject`, in
- * a declaration, a parameter or an assignment.
+ * The places (`{ method, line }`) where the code file `rel` takes a method of
+ * OBJECTS_PROVIDER_WRITE_METHODS off a value: a member access
+ * (`provider.saveObject`, `provider?.saveObject`, `provider["saveObject"]`),
+ * called or not, and a destructured name, in a declaration, a parameter or an
+ * assignment.
  *
  * Two uses are the connector's own method of that name, not the provider's: one
- * on `this` or `super`, and a call whose request is an object literal (in place,
- * or a `const` of the same file that gets no `typeHint` later) without
- * `typeHint`, which the provider's request always carries.
+ * on `this` or `super`, and a `saveObject` call whose request is an object
+ * literal (in place, or a `const` of the same file that gets no `typeHint`
+ * later) without `typeHint`, which the provider's `saveObject` request always
+ * carries.
  */
-export function objectWriteLines(rel, text, label = rel) {
-  // The parser is loaded only for a file that spells the method.
-  if (!text.includes(OBJECTS_PROVIDER_WRITE_METHOD)) return [];
+export function objectWrites(rel, text, label = rel) {
+  // The parser is loaded only for a file that spells one of the methods.
+  if (!OBJECTS_PROVIDER_WRITE_METHODS.some((method) => text.includes(method))) return [];
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
   const unwrap = (node) => {
@@ -1674,34 +1682,37 @@ export function objectWriteLines(rel, text, label = rel) {
       return name !== null && name !== "typeHint";
     });
   };
-  const lines = [];
-  const add = (node) => lines.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
+  const writes = [];
+  const add = (method, node) => writes.push({ method, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
+  const isWriteMethod = (name) => OBJECTS_PROVIDER_WRITE_METHODS.includes(name);
   const visit = (node) => {
     const member = ts.isPropertyAccessExpression(node)
       ? node.name
       : ts.isElementAccessExpression(node)
         ? unwrap(node.argumentExpression)
         : null;
-    if (member && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(member)) && member.text === OBJECTS_PROVIDER_WRITE_METHOD) {
+    const destructured = ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) ? nameOf(node.propertyName ?? node.name) : null;
+    if (member && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(member)) && isWriteMethod(member.text)) {
       const receiver = unwrap(node.expression);
       const own = receiver.kind === ts.SyntaxKind.ThisKeyword || receiver.kind === ts.SyntaxKind.SuperKeyword;
       let outer = node;
       while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
       const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
-      if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
-    } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
-      add(node);
+      const ownRequest = member.text === "saveObject" && call && carriesNoTypeHint(call.arguments[0]);
+      if (!own && !ownRequest) add(member.text, member);
+    } else if (isWriteMethod(destructured)) {
+      add(destructured, node);
     } else if (
       (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) &&
-      nameOf(node.name) === OBJECTS_PROVIDER_WRITE_METHOD &&
+      isWriteMethod(nameOf(node.name)) &&
       isAssignmentTarget(node.parent)
     ) {
-      add(node);
+      add(nameOf(node.name), node);
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return lines;
+  return writes;
 }
 
 /**
