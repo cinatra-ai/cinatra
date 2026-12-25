@@ -461,6 +461,7 @@ export {
   type ResolvedAgentEnvironment,
 } from "./execution-config";
 export { writeAgentExecutionConfig } from "./execution-config-store";
+export { readAgentRunInput } from "./agent-run-input";
 export {
   createAgentRunPendingInput,
   updateAgentRunInputParams,
