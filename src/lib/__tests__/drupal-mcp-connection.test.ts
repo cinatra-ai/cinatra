@@ -23,11 +23,22 @@ vi.mock("@/lib/nango-system", () => ({
   buildBearerAuthHeaderFromNango: vi.fn(),
 }));
 
-// cinatra#967: the owner-aware instance-gating seam. `null` (default) means
-// "no identity resolved/seeded" — the probe falls through to the pre-#967
-// ungated Bearer resolution, same as every other test in this file.
+// cinatra#967: the owner-aware instance-gating seam; it allows the use unless a
+// test says otherwise.
 vi.mock("@/lib/instance-connection-actor", () => ({
-  enforceInstanceConnectionUse: vi.fn(async () => null),
+  enforceInstanceConnectionUse: vi.fn(async () => ({})),
+}));
+// Read only by the test that runs the real gate: no call, no recorded owner.
+vi.mock("@/lib/auth-session", () => ({ getActorContext: async () => undefined }));
+vi.mock("@/lib/content-editor-run-identity", () => ({
+  resolveSingleTenantContentEditorIdentity: async () => null,
+}));
+vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  readNangoConnectionByNaturalKey: async () => null,
+}));
+vi.mock("@/lib/authz/audit", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  logDeniedAuditEventStrictWithCooldown: async () => undefined,
 }));
 
 import { buildBearerAuthHeaderFromNango } from "@/lib/nango-system";
@@ -121,7 +132,7 @@ describe("getDrupalMcpInstanceStatuses — Nango-backed probe", () => {
     const callOrder: string[] = [];
     vi.mocked(enforceInstanceConnectionUse).mockImplementationOnce(async () => {
       callOrder.push("gate");
-      return null;
+      return {} as never;
     });
     vi.mocked(buildBearerAuthHeaderFromNango).mockImplementationOnce(async () => {
       callOrder.push("readback");
@@ -150,7 +161,7 @@ describe("getDrupalMcpInstanceStatuses — Nango-backed probe", () => {
       .mockRejectedValueOnce(
         new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: "denied" }),
       )
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce({} as never);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const statuses = await getDrupalMcpInstanceStatuses();
@@ -159,6 +170,23 @@ describe("getDrupalMcpInstanceStatuses — Nango-backed probe", () => {
     expect(statuses.find((s) => s.id === "denied-instance")?.status).toBe("auth_error");
     expect(statuses.find((s) => s.id === "ok-instance")?.status).toBe("registered");
     expect(warn).toHaveBeenCalled();
+  });
+
+  it("reads no key for a call without a person or an organization (cinatra#7169)", async () => {
+    listDrupalInstancesMock.mockReturnValue([
+      inst("status-no-call", "https://status-no-call.example.com"),
+    ]);
+    const real = await vi.importActual<typeof import("@/lib/instance-connection-actor")>(
+      "@/lib/instance-connection-actor",
+    );
+    vi.mocked(enforceInstanceConnectionUse).mockImplementationOnce(real.enforceInstanceConnectionUse);
+    vi.mocked(buildBearerAuthHeaderFromNango).mockClear();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const statuses = await getDrupalMcpInstanceStatuses();
+
+    expect(statuses[0].status).toBe("auth_error");
+    expect(buildBearerAuthHeaderFromNango).not.toHaveBeenCalled();
   });
 
   it("cinatra#967: a NON-deny error (e.g. a DB/identity-seeding failure) stays LOUD — rethrown, never swallowed into a status code", async () => {
