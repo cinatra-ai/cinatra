@@ -10,9 +10,11 @@
  *
  * Rule:
  *   For the `cinatra/oas.json` of every pinned agent whose
- *   top-level `metadata.cinatra.llm` is set, every `ApiNode` (top-level and
- *   nested-Flow `$referenced_components`) targeting `/api/llm-bridge` MUST
- *   carry `data.cinatra_llm` matching the top-level declaration.
+ *   top-level `metadata.cinatra.llm` is set, every model step (an `ApiNode`
+ *   that targets `/api/llm-bridge`) MUST carry `data.cinatra_llm` matching the
+ *   top-level declaration. The steps are the ones the run reads
+ *   (`forEachRunStep`): nested flows and a parallel node's inline subflows
+ *   included, a node's payload not.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/source-oas-cinatra-llm-injection.test.ts
  */
@@ -20,6 +22,7 @@ import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
 
+import { forEachRunStep, isModelBridgeApiNode } from "../validate-oas-runtime-invariants";
 import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
@@ -50,36 +53,33 @@ function listAgents(): AgentRow[] {
   return rows;
 }
 
-function isBridgeApiNode(node: Record<string, unknown>): boolean {
-  return (
-    node.component_type === "ApiNode" &&
-    typeof node.url === "string" &&
-    (node.url as string).includes("/api/llm-bridge")
-  );
-}
-
-function collectBridgeNodes(
-  oas: Record<string, unknown>,
-): Array<{ id: string; data: Record<string, unknown> }> {
-  const out: Array<{ id: string; data: Record<string, unknown> }> = [];
-  function visit(container: Record<string, unknown> | undefined, depth: number) {
-    if (!container || depth > 8) return;
-    for (const [id, entry] of Object.entries(container)) {
-      if (!entry || typeof entry !== "object") continue;
-      const node = entry as Record<string, unknown>;
-      if (isBridgeApiNode(node)) {
-        const data = (node.data ?? {}) as Record<string, unknown>;
-        out.push({ id, data });
-        continue;
-      }
-      if (node.component_type === "Flow") {
-        const nested = node.$referenced_components as Record<string, unknown> | undefined;
-        if (nested) visit(nested, depth + 1);
+/** What is wrong with the model statements of one flow, one line each; empty when nothing is. */
+function llmStatementFaults(oas: Record<string, unknown>, topLevelLlm: CinatraLlm): string[] {
+  const faults: string[] = [];
+  let bridges = 0;
+  forEachRunStep(oas, ({ node, path: at }) => {
+    if (!isModelBridgeApiNode(node)) return;
+    bridges += 1;
+    const nodeLlm = (node.data as { cinatra_llm?: CinatraLlm } | undefined)?.cinatra_llm;
+    if (nodeLlm === undefined || nodeLlm === null) {
+      faults.push(
+        `${at} is missing data.cinatra_llm: WayFlow loads source, so cinatra_llm must live in source to reach the ` +
+          `bridge (packages/agents/src/oas-compiler.ts injectCinatraLlmIntoApiNodes has the expected shape)`,
+      );
+      return;
+    }
+    // Each present field must match the top-level (per-node overrides are
+    // allowed in principle but currently no agent uses them; if a future
+    // agent does override, this comparison is the place to document the
+    // exception).
+    for (const field of ["preferredProvider", "preferredModel", "capabilityRequired"] as const) {
+      if (topLevelLlm[field] !== undefined && nodeLlm[field] !== topLevelLlm[field]) {
+        faults.push(`${at} ${field} is ${JSON.stringify(nodeLlm[field])}, the top level says ${JSON.stringify(topLevelLlm[field])}`);
       }
     }
-  }
-  visit(oas.$referenced_components as Record<string, unknown> | undefined, 0);
-  return out;
+  });
+  if (bridges === 0) faults.push("declares metadata.cinatra.llm but has no /api/llm-bridge ApiNode (orphan declaration)");
+  return faults;
 }
 
 describe("source OAS: cinatra_llm runtime correctness across all bridge-using agents", () => {
@@ -91,42 +91,43 @@ describe("source OAS: cinatra_llm runtime correctness across all bridge-using ag
 
   it.each(agents)(
     "$packageName: every /api/llm-bridge ApiNode carries data.cinatra_llm matching the top-level",
-    ({ packageName, oas, topLevelLlm }) => {
-      const bridges = collectBridgeNodes(oas);
-      expect(
-        bridges.length,
-        `${packageName}: declares metadata.cinatra.llm but has no /api/llm-bridge ApiNode (orphan declaration)`,
-      ).toBeGreaterThan(0);
-
-      for (const { id, data } of bridges) {
-        const nodeLlm = data.cinatra_llm as CinatraLlm | undefined;
-        expect(
-          nodeLlm,
-          `${packageName}: ApiNode "${id}" missing data.cinatra_llm — WayFlow loads source, so cinatra_llm must live in source to reach the bridge. See packages/agents/src/oas-compiler.ts injectCinatraLlmIntoApiNodes for the expected shape.`,
-        ).toBeDefined();
-        // Each present field must match the top-level (per-node overrides are
-        // allowed in principle but currently no agent uses them; if a future
-        // agent does override, this assertion is the place to document the
-        // exception).
-        if (topLevelLlm.preferredProvider !== undefined) {
-          expect(
-            nodeLlm!.preferredProvider,
-            `${packageName} "${id}" preferredProvider must match top-level`,
-          ).toBe(topLevelLlm.preferredProvider);
-        }
-        if (topLevelLlm.preferredModel !== undefined) {
-          expect(
-            nodeLlm!.preferredModel,
-            `${packageName} "${id}" preferredModel must match top-level`,
-          ).toBe(topLevelLlm.preferredModel);
-        }
-        if (topLevelLlm.capabilityRequired !== undefined) {
-          expect(
-            nodeLlm!.capabilityRequired,
-            `${packageName} "${id}" capabilityRequired must match top-level`,
-          ).toBe(topLevelLlm.capabilityRequired);
-        }
-      }
+    ({ oas, topLevelLlm }) => {
+      expect(llmStatementFaults(oas, topLevelLlm)).toEqual([]);
     },
   );
+
+  describe("the comparison reads the steps the run reads", () => {
+    const LLM: CinatraLlm = { preferredProvider: "made-up-provider", preferredModel: "made-up-model" };
+    const modelStep = (id: string, llm: CinatraLlm) => ({
+      component_type: "ApiNode",
+      id,
+      url: "{{CINATRA_BASE_URL}}/api/llm-bridge",
+      data: { cinatra_llm: llm },
+    });
+    /** A flow with one right model step at the top and `inline` in a parallel node's inline subflow. */
+    const flowWithInline = (inline: Record<string, unknown>) => ({
+      component_type: "Flow",
+      $referenced_components: {
+        top: modelStep("top", LLM),
+        both: {
+          component_type: "ParallelFlowNode",
+          id: "both",
+          subflows: [{ component_type: "Flow", $referenced_components: { inner: inline } }],
+        },
+      },
+    });
+
+    it("refuses another model in a parallel node's inline subflow", () => {
+      const faults = llmStatementFaults(flowWithInline(modelStep("inner", { ...LLM, preferredModel: "another-model" })), LLM);
+      expect(faults).toEqual([
+        '$.$referenced_components.both.subflows[0].$referenced_components.inner preferredModel is "another-model", the top level says "made-up-model"',
+      ]);
+    });
+
+    it("accepts the same model there, and a payload that only looks like a model step", () => {
+      const inner = modelStep("inner", LLM);
+      const withPayload = { ...inner, data: { ...inner.data, example: modelStep("shown", { preferredModel: "another-model" }) } };
+      expect(llmStatementFaults(flowWithInline(withPayload), LLM)).toEqual([]);
+    });
+  });
 });

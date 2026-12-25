@@ -256,6 +256,9 @@ function findingsFor(packageName: string, oas: unknown): Finding[] {
     );
   };
 
+  // The loader's own walk (`_walk` of `_derive_bridge_output_schemas`): the
+  // whole document, not only the steps `forEachRunStep` reads, because the
+  // loader gives EVERY such node an output schema, wherever it is written.
   const walk = (node: unknown): void => {
     if (Array.isArray(node)) {
       for (const child of node) walk(child);
@@ -312,6 +315,29 @@ describe("cinatra#2959 — every bridge output declares the members it reaches",
       return { notRead: [] };
     });
     expect(allFindings(read).map((f) => `${f.packageName} ${f.node}/${f.path}`)).toEqual(["@example-org/made-up-agent ask/result"]);
+  });
+
+  it("an output in a parallel node's inline subflow is read; a text that names the route is no step", () => {
+    const flowWithInline = (output: Record<string, unknown>) => ({
+      $referenced_components: {
+        both: {
+          component_type: "ParallelFlowNode",
+          id: "both",
+          description: LLM_BRIDGE_PATH,
+          subflows: [
+            {
+              $referenced_components: {
+                ask: { component_type: "ApiNode", id: "ask", url: `{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`, data: {}, outputs: [output] },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const pathsOf = (output: Record<string, unknown>) =>
+      findingsFor("@example-org/made-up-agent", flowWithInline(output)).map((f) => `${f.node}/${f.path}`);
+    expect(pathsOf({ title: "result", type: "object" })).toEqual(["ask/result"]);
+    expect(pathsOf({ title: "result", type: "object", properties: { text: { type: "string" } } })).toEqual([]);
   });
 
   it("no bridge output reaches an object level with no declared members", () => {
