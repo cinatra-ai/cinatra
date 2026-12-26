@@ -2091,28 +2091,21 @@ export async function bulkStopAgentRuns(
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
-    .where(inArray(agentRuns.id, runIds));
+    // Bind one array so large batches stay below PostgreSQL's 65,535 parameter limit.
+    .where(sql`${agentRuns.id} = any(${sql.param(runIds)}::text[])`);
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
   const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
   for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
   return { ...counts, total: rows.length };
 }
 
-/**
- * Stop all active runs for a template (same canonical-transition rewrite as
- * bulkStopAgentRuns; the SQL pre-filters to the stoppable set). cinatra#1940 P1.
- */
-export async function bulkStopAgentRunsByTemplate(
-  templateId: string,
-  authority: OrgWriteAuthority | undefined,
-): Promise<BulkStopResult> {
+/** Select active runs for the caller's per-run access check. */
+export async function readStoppableRunIdsByTemplate(templateId: string): Promise<string[]> {
   const rows = await db
-    .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
+    .select({ id: agentRuns.id })
     .from(agentRuns)
     .where(and(eq(agentRuns.templateId, templateId), inArray(agentRuns.status, BULK_STOPPABLE_STATUSES)));
-  const counts = { stopped: 0, alreadyTerminal: 0, resuming: 0 };
-  for (const row of rows) counts[await stopRunOrSwallowStale(row, authority)] += 1;
-  return { ...counts, total: rows.length };
+  return rows.map((row) => row.id);
 }
 
 /**
