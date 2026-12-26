@@ -650,6 +650,9 @@ const RUN_GATES = [
     run: (root) => {
       // `force: false` keeps the floor file the fixture committed.
       cpSync(SCRIPTS, join(root, "scripts"), { recursive: true, force: false, filter: (src) => !src.endsWith("__tests__") });
+      // The scripts read the extension rules from their package; a tree from before it holds none.
+      const rules = join(SCRIPTS, "..", "packages", "extensions", "check", "src");
+      if (existsSync(rules)) cpSync(rules, join(root, "packages", "extensions", "check", "src"), { recursive: true });
       symlinkSync(join(SCRIPTS, "..", "node_modules"), join(root, "node_modules"), "dir");
       return [join(root, "scripts", "audit", "artifact-ui-boundary-gate.mjs")];
     },
