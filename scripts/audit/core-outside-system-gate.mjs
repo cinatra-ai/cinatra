@@ -4,22 +4,8 @@
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
 // stage 3). Connected systems' paths belong to their connectors.
 //
-// THE ADDRESS RULE. The check has a fixed list of saved address names:
-// instanceUrl, serverUrl and siteUrl. It misses new address fields with
-// other names. Read a matching identifier or property access such as
-// x.siteUrl, x?.serverUrl or x["instanceUrl"]. Allow replace, replaceAll, trim
-// or trimEnd chains. Read untagged templates and left-spine + chains starting
-// with that address and a slash path. In new URL(path, address), resolve
-// strings, templates and + chains against a fixed origin. Keep same-origin
-// results. Use the URL parser to normalize paths. An expression
-// after a slash marks one segment. Otherwise stop at the expression.
-// In const objects, including nested ones, read literal absolute paths
-// of two or more normalized segments under path or keys ending in Path. Any key
-// counts if all direct string literals qualify. Then skip each path served by a src/app
-// page or route. Placeholders require dynamic segments. Exempt first-party
-// endpoint files. Do not trace variables, calls, containers, fallbacks or
-// parsed URLs. Skip pathname and origin comparisons. Only a base missing
-// the address key can seed its list.
+// The connected-address-path rule uses the saved address names instanceUrl,
+// serverUrl and siteUrl. See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check

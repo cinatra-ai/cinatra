@@ -142,44 +142,48 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 
 ## Connected system addresses (`connected-address-path`)
 
-The host scan skips client files and first-party endpoint files for this rule.
-The check has a fixed list of saved address names: `instanceUrl`, `serverUrl`
-and `siteUrl`. It misses new address fields with other names, so
-`row.kiteUrl + "/kites/view"` passes even if a record or table declares `kiteUrl`.
-The examples assume core serves `/api/a2a` and no route matches `/kites/view`
-or `/kites/${}`.
+The rule scans host files except client files and first-party endpoint files.
+The listed names are `instanceUrl`, `serverUrl` and `siteUrl`.
 
-| Form | Refused | Accepted |
-|---|---|---|
-| A. An untagged template has an empty head and a saved address as its first substitution. Read what follows. | `` `${instanceUrl}/kites/view` `` | `` `${instanceUrl}/api/a2a` `` |
-| B. A `+` chain has a saved address as its first operand. Read the remaining operands. | `instanceUrl + "/kites/" + id` | `instanceUrl + "/api/" + "a2a"` |
-| C. In `new URL(first, savedAddress)`, read a string literal, template or `+` chain from the start. A leading expression gives no path. | `new URL("/kites/" + id, instanceUrl)` | `new URL("/api/./a2a", instanceUrl)` |
-| D. In a const object, read slash-prefixed literals with at least two normalized segments under `path` or keys ending in `Path`. Any key counts if every direct string literal qualifies. Check nested objects separately. | `const routes = { home: "/kites/view" }` | `const routes = { path: "/kites" }` |
+- **Text** is a string literal or a template without substitutions.
+- **Address** is an identifier with a listed name, a property read with a listed
+  name, or a call of `replace`, `replaceAll`, `trim` or `trimEnd` on an address.
+  Property and method names can be plain, quoted or computed from text.
 
-A saved address can be an identifier or a property read with a listed name,
-such as `siteUrl`, `row.serverUrl`, `row?.instanceUrl` or `row["siteUrl"]`.
-It can include chained calls to `replace`, `replaceAll`, `trim` or `trimEnd`.
-For table keys, saved addresses and method calls, the rule reads a plain name,
-a quoted name or computed text. Computed text is a string literal or a template
-without substitutions, even inside parentheses or type wrappers.
+Parentheses and type wrappers (`as`, `satisfies`, angle-bracket assertions and
+non-null assertions) around an expression do not change it.
+The examples assume core serves only `/api/a2a`.
 
-Read each template and addition independently, counting a chain's left spine
-once through parentheses and type wrappers. Expand template operands into
-text and substitutions. A substitution or right-hand addition is one expression.
-After a slash an expression stands for one segment, otherwise reading stops
-and retains the prefix.
+| Position | What the rule reads | Refused | Accepted |
+|---|---|---|---|
+| A | In an untagged template with no text before its first substitution, read what follows if that substitution is an address. | `` `${instanceUrl}/kites/view` `` | `` `${instanceUrl}/api/a2a` `` |
+| B | If the first operand on a `+` chain’s left spine is an address, read later text, split untagged templates into text and substitutions, and count each other operand as one expression. | `serverUrl + "/kites/" + id` | `serverUrl + "/api/" + "a2a"` |
+| C | In `new URL(first, address)` with identifier `URL`, read a text, an untagged template or a left-spine `+` chain starting with text and continuing as in B. | `new URL("/kites/" + id, siteUrl)` | `new URL("/api/./a2a", siteUrl)` |
+| D | Read `key: value` properties with text values in the whole object literal initializer of a `const` bound to one name and recursively in object literals used as property values. | `const r = { path: "/kites/view" }` | `const r = { path: "/kites" }` |
 
-A and B require a leading slash and take the pathname of `http://core.invalid`
-plus the text, while C and D resolve against `http://core.invalid/` and keep
-only same-origin results. The platform URL parser normalizes the path with
-dynamic segments marked as placeholders (displayed as `${}`), and the gate
-reports only paths with a first segment that does not start with a placeholder
-and no matching `src/app` page or route. A placeholder matches only a dynamic
-route segment.
+In D, a text qualifies if it starts with `/` and its normalized same-origin path
+has at least two nonempty segments. Count a qualifying text if its key is
+`path` or ends in `Path` (plain, quoted or computed text), or if every direct
+text value among that object's `key: value` properties qualifies.
 
-Each record holds `{ file, name, path, issue }`. The file, the enclosing function
-or table name and the path are its key. A new finding and a stale record both
-fail.
+Every template is checked independently against A, even at the start of an excluded chain.
+B checks each left spine once. In A–C, an expression after a slash contributes
+one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
+
+The URL class normalizes the pathname. A and B require a leading `/` and append
+the prefix to `http://core.invalid`. C and D resolve against `http://core.invalid/`
+and keep only same-origin results. A–C require a first nonempty segment that
+does not start with the marker.
+
+Skip paths matched by a `src/app` page or route file (`.ts`, `.tsx`, `.js`,
+`.jsx`), client pages included. Ignore empty path segments, route groups and parallel slots. Static
+segments must match exactly and cannot match a segment containing `${}`.
+Dynamic segments match one segment, catch-alls require at least one remaining
+segment and optional catch-alls allow none.
+
+The record key is file, name and pathname. D uses the constant's name.
+A–C use `enclosingName`, which falls back to `(module)`. A new finding or
+a stale record fails the gate.
 
 ### Limit
 
@@ -187,20 +191,21 @@ The check treats a page or route file inside a Next.js private folder (a folder
 whose name starts with an underscore) as a served route. This can exempt a path
 that core does not serve.
 
-The constructor is read where it is written as `URL`, also in parentheses or a
-type wrapper. `new globalThis.URL(path, siteUrl)` is not read.
+### Not read, next stage
 
-### Next stage
-
-- Derive the names from the record types and tables.
-- Read a right-side addition (an inner join) as part of the outer path in
-  `instanceUrl + ("/kites/" + id)`.
-- Read a template as the first operand of a chain in `` `${instanceUrl}` + "/kites/view" ``.
-- Read a path table passed directly as a call argument in `register({ path: "/kites/view" })`.
-- Follow a saved address normalized by a helper in `trim(instanceUrl) + "/kites/view"`.
-- Follow local variables, parameters, returns, lists and renamed values across
-  files. Read pathname and origin comparisons, parsed URL origins as bases
-  and model provider clients' `baseUrl`.
+- Tagged templates.
+- A `+` chain beginning with a template with substitutions, in any position.
+- A right-side addition or the inside of a substitution as part of the outer path.
+- `new globalThis.URL` or any constructor expression other than the identifier
+  `URL`, and any first argument outside C's forms.
+- In D, `let`, `var`, destructured bindings and objects outside the whole
+  initializer and its nested property values, including objects passed to
+  or wrapped in a call, in an array or exported directly as default.
+- In D, shorthand, spread and method properties and non-text path values.
+- Indirect values reached through variables, parameters, returns, lists,
+  fallbacks or parsed URLs.
+- Pathname and origin comparisons.
+- Other address field names, to be derived from record types and tables.
 
 These paths remain in core. This stage does not find them.
 

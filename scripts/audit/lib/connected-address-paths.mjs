@@ -84,6 +84,8 @@ function operands(e, unwrap, leftSpine) {
     e = unwrap(e.left);
     if (addition(e)) leftSpine.add(e);
   }
+  // A standalone template still belongs to the URL reader and gets its own visit.
+  if (parts.length && ts.isTemplateExpression(e)) return [];
   parts.push(e);
   return parts.reverse();
 }

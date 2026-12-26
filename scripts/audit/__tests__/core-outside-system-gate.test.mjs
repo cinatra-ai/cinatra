@@ -448,6 +448,15 @@ describe("connected-address-path", () => {
 
   const local = { more: { "src/app/api/a2a/route.ts": "" } };
   it.each([
+    ["Text without substitutions", 'const r = { path: `/kites/view` }', 'const r = { path: `/kites/${id}` }'],
+    ["Wrapped expression", '((siteUrl! as string) satisfies string) + "/kites/view"', '((root! as string) satisfies string) + "/kites/view"'],
+    ["Type assertion", '(<string>siteUrl) + "/kites/view"', '(<string>root) + "/kites/view"'],
+    ["Empty template head", '`${siteUrl}/kites/view`', '`x${siteUrl}/kites/view`'],
+    ["Later template", 'serverUrl + `/kites/view${suffix}`', 'serverUrl + `/api/a2a${suffix}`'],
+    ["Text first in URL chain", 'new URL(`/kites/` + "view", siteUrl)', 'new URL(`/api/` + "a2a", siteUrl)'],
+    ["Standalone URL template", 'new URL(`/kites/view${suffix}`, siteUrl)', 'new URL(`/api/a2a${suffix}`, siteUrl)'],
+    ["One const name", 'const r = { path: "/kites/view" }', 'const { path } = { path: "/kites/view" }'],
+    ["Direct texts only", 'const r = { home: "/kites/view", other: id }', 'const r = { home: "/kites/view", other: `open` }'],
     ["Identifier", 'instanceUrl + "/kites/view"', 'root + "/kites/view"'],
     ["Property", 'row.instanceUrl + "/kites/view"', 'row.root + "/kites/view"'],
     ["Optional property", 'row?.instanceUrl + "/kites/view"', 'row?.root + "/kites/view"'],
@@ -494,6 +503,103 @@ describe("connected-address-path", () => {
     rejects('new URL(instanceUrl + "/kites/view", instanceUrl)');
     rejects('new URL(`${instanceUrl}/kites/view`, instanceUrl)');
     passes('new URL(prefix + "/kites/view", instanceUrl)');
+  });
+  it("checks A independently even when the template starts an excluded chain", () => {
+    rejects('`${siteUrl}/kites/view` + "/more"');
+    rejects('new URL(`${siteUrl}/kites/view` + "/more", serverUrl)');
+  });
+
+  it.each([
+    '`/kites/${id}` + "/view"',
+    '(`/kites/${id}` as string) + "/view" + "/more"',
+    'tag`/kites/${id}`',
+    '`/${"/kites/view"}`',
+    'getPath("/kites/view")',
+    'new URL("/kites/view").pathname',
+    '["/kites/view"][0]',
+    '(input ?? "/kites/view")',
+    '(input || "/kites/view")',
+    '(input ? "/kites/view" : "/other/path")',
+    '({ path: "/kites/view" }).path',
+    '(raw.pathname === "/kites/view")',
+    '(raw.origin === "/kites/view")',
+  ])("does not expand %s into an outer path", (value) => {
+    passes(value);
+    passes("`${siteUrl}${" + value + "}`");
+    passes("siteUrl + (" + value + ")");
+    passes("new URL(" + value + ", siteUrl)");
+    passes('new URL("" + (' + value + '), siteUrl)');
+    passes("const r = { path: " + value + " }");
+  });
+
+  it.each([
+    ["const base = row.siteUrl", "base"],
+    ["function base() { return row.siteUrl }", "base()"],
+    ["const list = [row.siteUrl]", "list[0]"],
+    ["", "(row.siteUrl ?? root)"],
+    ["", "(row.siteUrl || root)"],
+    ["", "new URL(row.siteUrl).origin"],
+    ["", "new URL(row.siteUrl).pathname"],
+    ["", "trim(row.siteUrl)"],
+    ["", "row.kiteUrl"],
+    ["", "baseUrl"],
+    ["", "tag`prefix${row.siteUrl}`"],
+    ["", '(`prefix${siteUrl}` + "/view")'],
+    ["", "row[key]"],
+    ["", "row.siteUrl[method]()"],
+    ["", '(raw.origin === row.siteUrl)'],
+    ["", '(raw.pathname === row.siteUrl)'],
+  ])("does not infer an address from %s / %s", (setup, base) => {
+    passes(setup + "; `${" + base + "}/kites/view`");
+    passes(setup + "; " + base + ' + "/kites/view"');
+    passes(setup + '; new URL("/kites/view", ' + base + ')');
+  });
+
+  it.each([
+    "const p = '/kites/view'",
+    "function get() { return '/kites/view' } const p = get()",
+  ])("does not follow a path binding in %s", (setup) => {
+    passes(setup + '; `${siteUrl}${p}`; siteUrl + p; new URL(p, siteUrl); const r = { path: p }');
+  });
+
+  it("does not follow address or path parameters", () => {
+    passes(`
+      function open(base, p) {
+        \`\${base}/kites/view\`; base + "/kites/view"; new URL("/kites/view", base);
+        \`\${siteUrl}\${p}\`; siteUrl + p; new URL(p, siteUrl); const r = { path: p };
+      }
+      open(siteUrl, "/kites/view");
+    `);
+  });
+
+  it.each([
+    'new globalThis.URL("/kites/view", siteUrl)',
+    'new (getConstructor())("/kites/view", siteUrl)',
+    'new URL(path, siteUrl)',
+    'new URL(`/${"kites/" + id}`, siteUrl)',
+    'siteUrl + `/${"kites/" + id}`',
+    'const r = { path: `/${"kites/" + id}` }',
+    'const r = { path: "/" + ("kites/" + id) }',
+    'new URL("/" + ("kites/" + id), siteUrl)',
+    'siteUrl + "/" + ("kites/" + id)',
+    '`${siteUrl}/${"kites/" + id}`',
+    'tag`${siteUrl}/kites/view`',
+    'let r = { path: "/kites/view" }',
+    'var r = { path: "/kites/view" }',
+    'const { path: p } = { path: "/kites/view" }',
+    'const [r] = [{ path: "/kites/view" }]',
+    'const r = register({ path: "/kites/view" })',
+    'const r = [{ path: "/kites/view" }]',
+    'export default { path: "/kites/view" }',
+    'const r = { nested: register({ path: "/kites/view" }) }',
+    'const r = { nested: [{ path: "/kites/view" }] }',
+    'const path = "/kites/view"; const r = { path }',
+    'const r = { ...{ path: "/kites/view" } }',
+    'const r = { path() { return "/kites/view" } }',
+    'const r = { path: "/kites/" + "view" }',
+    'new URL(siteUrl).origin === "/kites/view"',
+  ])("leaves excluded syntax unread in %s", (source) => {
+    passes(source);
   });
   it("checks an independent join inside a served path's query", () => {
     rejects('instanceUrl + "/api/a2a?next=" + (serverUrl + "/kites/view")', entry.path, local);
