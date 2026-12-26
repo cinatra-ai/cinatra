@@ -3681,7 +3681,6 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(`the role "${ROLE}" resolves to: ${claimant ?? "none"}`, `the role "${ROLE}" resolves to: ${ARTIFACT}`);
   },
 
-  // red-first-pin: agent.saves-a-list-from-a-list — passes
   "agent.saves-a-list-from-a-list": async () => {
     const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
     const store = await import("@/lib/objects-store");
