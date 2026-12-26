@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  resetIndexer, resolve, refresh, raise, surface, rows, write, handoff, committed, selection, key, row, answers,
+  resetIndexer, resolve, refresh, raise, surface, connected, rows, write, handoff, committed, selection, key, row, answers,
 } from "./indexer-key-fixture";
 import {
   armKnowledgeGraphKeyRefresh as arm,
@@ -335,6 +335,31 @@ it("repeats a failed clear before reading the replacement", async () => {
   expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(1);
   expect(resolve().key).toBe("replacement");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(["look", "start"])("treats no key as unreadable while the connection is saved, at a %s", async (event) => {
+  vi.useFakeTimers();
+  rows.set(committed, '"first"');
+  connected.add("first");
+  const start = arm(refresh, raise);
+  await start();
+  surface.mockReturnValue(answers(null));
+  if (event === "look") await withProviderChange(async () => {});
+  else await start();
+  await vi.advanceTimersByTimeAsync(0);
+  // Nothing changed at a start, so the earlier key stays.
+  expect(resolve().key).toBe(event === "look" ? null : key);
+  surface.mockReturnValue(answers(key));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(resolve().key).toBe(key);
+  expect(vi.getTimerCount()).toBe(0);
+
+  connected.clear();
+  surface.mockReturnValue(answers(null));
+  request();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(row().state).toBe("absent");
   expect(vi.getTimerCount()).toBe(0);
 });
 

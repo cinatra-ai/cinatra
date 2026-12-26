@@ -8,7 +8,7 @@ import {
   writeMetadataValueInternal,
 } from "@/lib/database-metadata";
 import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
-import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
+import { getLlmProviderSurface, getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 import {
   INDEXER_KEY,
   type IndexerKeyRow,
@@ -40,6 +40,19 @@ async function answered<T>(answer: Promise<T>): Promise<T> {
   }
 }
 
+// A connector can answer null for a key it could not read. The saved connection tells
+// the difference: a disconnect removes it.
+async function hasSavedConnection(provider: string): Promise<boolean> {
+  const packageName = getLlmProviderSurfacePackageName(provider);
+  if (!packageName) return false;
+  const { declaredConnectionKeys, readInstalledConnector } = await import("@/lib/static-bundle-lifecycle");
+  const keys = (await readInstalledConnector(packageName)).flatMap(declaredConnectionKeys);
+  if (!keys.length) return false;
+  const { requireNangoSystem } = await import("@/lib/nango-system");
+  const gateway = requireNangoSystem();
+  return keys.some((key) => gateway.listSavedNangoConnections(key, { scope: "app" }).length > 0);
+}
+
 async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promise<{
   row: IndexerKeyValue | null;
   retry?: boolean;
@@ -53,6 +66,7 @@ async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promi
       const surface = getLlmProviderSurface(provider);
       if (!surface?.getConfiguredAPIKey) throw new TypeError();
       key = (await answered(surface.getConfiguredAPIKey()))?.trim();
+      if (!key && await hasSavedConnection(provider)) throw new Error("no answer");
     } catch {
       if (prior?.state === "configured" && prior.provider === provider) {
         return { row: null, retry: true };

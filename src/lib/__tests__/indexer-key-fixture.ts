@@ -6,7 +6,20 @@ import * as indexer from "@/lib/knowledge-graph-indexer-key";
 vi.mock("server-only", () => ({}));
 vi.mock("../../../docker/graphiti/extraction-providers.json", () => ({ default: ["first", "second"] }));
 const surface = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/llm-provider-surfaces", () => ({ getLlmProviderSurface: surface }));
+vi.mock("@/lib/llm-provider-surfaces", () => ({
+  getLlmProviderSurface: surface, getLlmProviderSurfacePackageName: (id: string) => id,
+}));
+const connected = new Set<string>();
+vi.mock("@/lib/static-bundle-lifecycle", async (original) => ({
+  ...(await original<object>()),
+  readInstalledConnector: async (id: string) => [id], declaredConnectionKeys: (id: string) => [id + "-key"],
+}));
+vi.mock("@/lib/nango-system", async (original) => ({
+  ...(await original<object>()),
+  requireNangoSystem: () => ({
+    listSavedNangoConnections: (key: string) => connected.has(key.replace("-key", "")) ? [{}] : [],
+  }),
+}));
 const rows = new Map<string, string>();
 const write = vi.fn((id: string, value: unknown) => rows.set(id, JSON.stringify(value)));
 vi.mock("@/lib/database-metadata", () => ({
@@ -34,12 +47,13 @@ const resolve = () => indexing.resolveKnowledgeGraphProviderKey();
 const refresh = (startup?: boolean) => indexer.refreshKnowledgeGraphIndexerKey(startup);
 const raise = () => indexer.raiseKnowledgeGraphIndexerKey();
 
-export { resolve, refresh, raise, surface, rows, write, handoff, committed, selection, key, row, answers };
+export { resolve, refresh, raise, surface, connected, rows, write, handoff, committed, selection, key, row, answers };
 
 export function resetIndexer() {
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ac".repeat(32));
   Reflect.deleteProperty(globalThis, Symbol.for("cinatra.knowledge-graph-key-refresh"));
   rows.clear();
+  connected.clear();
   write.mockClear();
   surface.mockReset().mockReturnValue(answers(key));
 }
