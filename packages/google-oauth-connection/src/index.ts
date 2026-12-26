@@ -274,9 +274,12 @@ export function clearGoogleOAuthNangoSyncMarker(): void {
   deleteConnectorConfig(NANGO_SYNC_MARKER_KEY);
 }
 
-/** INTERNAL (shared with ./disconnect): single-sourced writer for the stored
- * `google_oauth` settings row — not part of the public facade. */
-export function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
+/** INTERNAL (for ./disconnect): forget the stored client. */
+export function deleteStoredGoogleOAuthSettings(): void {
+  deleteConnectorConfig("google_oauth");
+}
+
+function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
   writeConnectorConfigToDatabase("google_oauth", value);
 }
 
@@ -479,8 +482,8 @@ export async function saveGoogleOAuthSettings(input: {
  *
  * The credential row IS the version: a save that no longer owns it is stale and
  * says nothing. This also stops an in-flight save from resurrecting a marker
- * that `clearGoogleOAuthConnection` just cleared, because disconnect rewrites
- * the row too.
+ * that `clearGoogleOAuthConnection` just cleared, because disconnect removes
+ * the row.
  *
  * Residual: this is a read-then-write, so a cross-process interleave can still
  * leave a marker stale or absent. Neither loses credentials, and a stale marker
@@ -644,6 +647,7 @@ export async function refreshGoogleOAuthAccessTokenIfNeeded(input?: { userId?: s
  * limits its own work in time can cancel it (cinatra#5169). An already aborted
  * signal starts neither the token refresh nor the request. Without a signal the
  * request is unchanged.
+ * A non-OK response throws an error with the numeric HTTP status in `status`.
  */
 export async function googleApiFetch<T>(input: {
   url: string;
@@ -666,7 +670,8 @@ export async function googleApiFetch<T>(input: {
   // An abort while the body was being read must not look like an empty answer.
   options?.signal?.throwIfAborted();
   if (!response.ok) {
-    throw new Error(payload?.error?.message ?? "Google API request failed.");
+    const error = new Error(payload?.error?.message ?? "Google API request failed.");
+    throw Object.assign(error, { status: response.status });
   }
   return payload;
 }

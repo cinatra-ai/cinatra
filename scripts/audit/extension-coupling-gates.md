@@ -1073,7 +1073,19 @@ module that faces connectors to a module that creates an artifact.
 - A creating module calls a builder of `src/lib/artifacts/artifact-writer-witness.ts`
   (the witness every host writer that mints an artifact emits), also through a
   module that re-exports it, or passes a claimed type id as the value of a
-  `typeHint` property.
+  `typeHint` property. The gate reads a string literal, a same-file `const`
+  bound to a string literal (also shorthand), or a member (property access)
+  of a same-file `const` bound to an object literal whose member value is a
+  string literal. An object literal is read when nothing after the member can
+  replace it, that is no spread and no computed key after it; with one of them
+  the member is not read. The gate looks through parentheses, `as`, `satisfies`,
+  type assertions and non-null assertions on the value, the object before
+  the property access, the `const` initializer and the member value.
+  Optional property access reads like plain access. The gate reads only an
+  object that supplies values, not a destructuring assignment target (left
+  of `=`, `for ... of` or `for ... in` target, nested patterns included).
+  A member assigned to after the object literal is still
+  read as the literal writes it.
 - The reach follows value-import edges only (static imports and re-exports,
   side-effect imports, literal dynamic `import()`, `require()`; `import type`
   and `export type` are skipped), resolved through `@/`, relative paths and
@@ -1207,11 +1219,20 @@ as `@cinatra-ai/host:objects-integration`.
   the type, external id and name of an outside system's record, not authored
   content.
 - *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; the provider's
-  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.
+
+The same rule refuses a text the connector writes into the organization's
+knowledge graph through that provider, in the same packages and files.
+
+- *Which positions.* A call written as `<value>.addGraphitiEpisodeForObject(...)`
+  or `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the
+  value is not `this` or `super`. Such a call is never recorded.
+- *Next stage.* The name in quotes, and the method cast, assigned or
+  destructured.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
@@ -2534,9 +2555,12 @@ The rules the helper holds for every gate:
 
 - **Where the base comes from**, in this order: the gate's own variable when
   the workflow sets one (a git revision: the remote base branch on a pull
-  request, the previous tip on a push); else the platform's variable for a pull
-  request's base branch (`GITHUB_BASE_REF`), read as the remote branch of that
-  name (`origin/main` for `main`). A job whose checkout holds the base branch
+  request, the previous tip on a push); else, on a merge queue group's run, the
+  commit the group is built on (`merge_group.base_sha` of the event file
+  `GITHUB_EVENT_PATH`), never a branch, because main can move while a group
+  runs; else the platform's variable for a pull request's base branch
+  (`GITHUB_BASE_REF`), read as the remote branch of that name (`origin/main`
+  for `main`). A job whose checkout holds the base branch
   (`fetch-depth: 0`) reads it there, and nothing is fetched.
 - **A checkout of one commit**: when the base comes from the pull request's
   base branch and is not in the checkout, the helper fetches that branch
@@ -2556,14 +2580,18 @@ The rules the helper holds for every gate:
   job token that a checkout stored as a header is never sent. A remote address that holds a user part is never printed; the
   remote is then named by its name only. A fetch that fails fails the gate with
   its reason. A base named by the gate's own variable is a revision the
-  workflow chose, and it is never fetched. `FLOOR_BASE_FETCH=0` switches the
+  workflow chose, and it is never fetched. The base
+  commit of a merge group that is not in the checkout is fetched the same way,
+  by its object name (`git fetch --depth=1 --no-tags origin <base_sha>`), with
+  no reference written. `FLOOR_BASE_FETCH=0` switches the
   fetch off, so a missing base fails closed without it; the tests that run a
   gate in the real checkout set it, so they never reach the network.
-- **No pull request, no base**: on a run that is no pull request (a push to the
-  default branch, a local run) and no base is named, the guard says so in one
+- **No pull request, no base**: on a run that is neither a pull request nor a
+  merge queue group (a push to the default branch, a local run) and no base is named, the guard says so in one
   line and passes; the gate's own check against the tree still runs.
-- **Fail closed**: on a pull request's run a base that cannot be read fails the
-  gate with a line that names the reason — a flag-like or malformed reference,
+- **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
+  gate with a line that names the reason — a flag-like or malformed reference, a merge
+  group's event file that is unreadable or names no base commit,
   a reference that does not resolve, a floor file that is not on the base, a
   base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
@@ -2646,7 +2674,7 @@ defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
 Each finding names the pinned package(s) whose words it carries
-(`gmail-sender (@cinatra-ai/gmail-connector)`), so the ledger keeps such a
+(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
 pack in the universe after it leaves the locks and the row stays until the
 kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
 gate's ledger, each naming the issue that removes it; the ledger's `rules`
@@ -2661,7 +2689,7 @@ retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`, `send-confirmation`) is not seen.
+words match no pack (`final-list-review`) is not seen.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity

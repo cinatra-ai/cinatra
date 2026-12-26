@@ -48,12 +48,20 @@ export async function isTriggerReleased(runId: string): Promise<boolean> {
 }
 
 /**
+ * The fast half of the gate alone, for a "start now" whose row is written only after the
+ * start was accepted (cinatra#6981). `clearTriggerReleased` takes it back.
+ */
+export async function openTriggerGateFlag(runId: string): Promise<void> {
+  const redis = await getRedisConnection();
+  await redis.set(REDIS_KEY(runId), "1", "EX", TTL_SECONDS);
+}
+
+/**
  * Marks the trigger gate released. Writes Redis flag + DB releasedAt
  * (both idempotent; safe to retry).
  */
 export async function markTriggerReleased(runId: string): Promise<void> {
-  const redis = await getRedisConnection();
-  await redis.set(REDIS_KEY(runId), "1", "EX", TTL_SECONDS);
+  await openTriggerGateFlag(runId);
   await markTriggerReleasedInDb(runId);
 }
 

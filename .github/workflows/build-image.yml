@@ -116,6 +116,10 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 
 jobs:
@@ -646,6 +650,11 @@ jobs:
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
+          elif [ -n "${{ github.event.merge_group.base_sha }}" ]; then
+            # A merge group's baseline is the event's own base_sha, not the
+            # branch ref: origin/main can move under a queued group, which
+            # would make the touched-path set over- or under-report.
+            base="${{ github.event.merge_group.base_sha }}"
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
             base="${{ github.event.before }}"
           else
@@ -1866,6 +1875,11 @@ jobs:
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
+          elif [ -n "${{ github.event.merge_group.base_sha }}" ]; then
+            # A merge group's baseline is the event's own base_sha, not the
+            # branch ref: origin/main can move under a queued group, which
+            # would make the touched-path set over- or under-report.
+            base="${{ github.event.merge_group.base_sha }}"
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
             base="${{ github.event.before }}"
           else

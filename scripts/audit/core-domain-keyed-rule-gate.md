@@ -54,11 +54,10 @@ local const that reads it, or a same-file function that reads it). A `&&` chain
 requires the id when one of its parts does.
 
 An item records `readsFieldName`, the sorted `literals` it compares with and the
-number of `comparisons`. On main there is none: all six conditions read are
+number of `comparisons`. On main there is none: all five conditions read are
 strict-id (`conditionFor`, the fallback registration,
-`isGroupedSetupFormField`, `isPersonalSkillField`, `isSkillSelectorField` and
-`makeGmailSenderCondition`, which also needs a connected provider with
-addresses).
+`isGroupedSetupFormField`, `isPersonalSkillField` and
+`isSkillSelectorField`).
 
 Caught: a new registration whose condition reads the field name or compares with
 a literal; a new condition module of that kind; widening a listed condition (a

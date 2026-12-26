@@ -1,0 +1,105 @@
+// ---------------------------------------------------------------------------
+// POST /api/cli/extensions/submit — `cinatra extensions submit` through the
+// instance (cinatra#6600).
+//
+// The CLI reads the tarball, derives the namespace / name / version and the
+// digest, and posts the same arguments the marketplace ability
+// `extension_submit_for_review` takes. This route sends them to the marketplace
+// with the instance's OWN marketplace login (the approvals' instance token, the
+// same credential as My extension submissions and withdraw):
+// `MARKETPLACE_INSTANCE_TOKEN` when set, else the stored login of an attached
+// instance — never the legacy registry slot. So an attached instance submits
+// without a marketplace token in the operator's shell.
+//
+// The login never leaves the instance: the response carries only the
+// documented fields of the marketplace's answer, and a failure carries only
+// its HTTP status, never remote text (which may echo a request header). The
+// body is read with a byte limit enforced while reading. The marketplace client
+// comes from the one shared factory, so this route adds no import of the
+// vendored client.
+//
+// AUTH: PLATFORM-ADMIN ONLY via `authorizeCliRequest` — a submission acts as
+// the instance's vendor identity, not an org's. Scope `cli:extensions:write`,
+// the scope the CLI already requests for the other extension writes.
+// ---------------------------------------------------------------------------
+
+import { NextResponse } from "next/server";
+
+import { authorizeCliRequest } from "@/lib/cli-api/route-guard";
+import {
+  MARKETPLACE_LOGIN_MISSING_CODE,
+  MAX_SUBMIT_BODY_BYTES,
+  describeSubmitFailure,
+  parseSubmitBody,
+  projectSubmitResult,
+  readBodyWithinLimit,
+} from "@/lib/cli-api/extension-submit";
+import {
+  createMarketplaceClient,
+  resolveInstanceToken,
+} from "@/lib/approvals/sources/marketplace-shared";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function POST(request: Request): Promise<Response> {
+  const guard = await authorizeCliRequest(request, {
+    minTier: "platform-admin",
+    requiredScope: "cli:extensions:write",
+  });
+  if (!guard.ok) {
+    return NextResponse.json({ error: guard.error }, { status: guard.status });
+  }
+
+  let parsed: unknown;
+  try {
+    const bytes = await readBodyWithinLimit(request, MAX_SUBMIT_BODY_BYTES);
+    if (bytes === null) {
+      return NextResponse.json({ error: "Upload too large." }, { status: 413 });
+    }
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+  const body = parseSubmitBody(parsed);
+  if (!body.ok) {
+    return NextResponse.json({ error: body.error }, { status: 400 });
+  }
+
+  // Never throws: an absent, corrupted or unreadable login reads as none.
+  const token = resolveInstanceToken();
+  if (!token) {
+    return NextResponse.json(
+      {
+        error:
+          "This instance holds no marketplace login: attach it to the marketplace, or set MARKETPLACE_INSTANCE_TOKEN on the instance.",
+        code: MARKETPLACE_LOGIN_MISSING_CODE,
+      },
+      { status: 409 },
+    );
+  }
+
+  let raw: unknown;
+  try {
+    raw = await createMarketplaceClient(token).extensionSubmitForReview(body.input);
+  } catch (error) {
+    const failure = describeSubmitFailure(error);
+    console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
+    return NextResponse.json(
+      {
+        error:
+          failure.status === null
+            ? "The marketplace submit failed."
+            : `The marketplace refused the submission (HTTP ${failure.status}).`,
+      },
+      { status: 502 },
+    );
+  }
+
+  const result = projectSubmitResult(raw);
+  if (!result) {
+    console.error("[cli-api/extensions/submit] the marketplace answer was malformed");
+    return NextResponse.json({ error: "The marketplace answer was malformed." }, { status: 502 });
+  }
+  return NextResponse.json(result, { status: 200, headers: { "Cache-Control": "no-store" } });
+}

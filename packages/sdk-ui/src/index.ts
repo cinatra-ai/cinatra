@@ -38,7 +38,6 @@ export type {
   FieldRendererProps,
   FieldRendererContext,
   RendererMode,
-  GmailSendAsAliasOption,
 } from "./field-renderer-props";
 
 // Connector/dialog UI primitives + notification context (consumed by extension

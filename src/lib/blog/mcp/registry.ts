@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { createBlogContentPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
@@ -21,11 +21,12 @@ function buildActorFromRequestCtx(): Record<string, unknown> {
   return actor;
 }
 
-const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
+const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
   "blog_post_update": {
     description:
       "Update a blog post: EITHER raw { title, excerpt, content } (re-materialized) OR artifact refs { postArtifactId, postRepresentationRevisionId, imageArtifactId?, imageRepresentationRevisionId? } to swap (refs-only, no re-materialization). The two shapes are mutually exclusive.",
     inputSchema: schemas.blogPostUpdateToolSchema,
+    annotations: { title: "Update a blog post", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
 };
 
@@ -38,8 +39,7 @@ export function registerBlogContentPrimitives(server: McpRuntimeToolServer) {
       name,
       {
         title: name,
-        description: meta.description,
-        inputSchema: meta.inputSchema,
+        ...meta,
       },
       (async (input: unknown) => {
         const result = await handler({
