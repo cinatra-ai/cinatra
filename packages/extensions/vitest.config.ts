@@ -44,6 +44,7 @@ export default defineConfig({
       // destination-resolver + license-detection sub-path aliases
       "@cinatra-ai/extensions/destination-resolver": path.join(__dirname, "src/destination-resolver.ts"),
       "@cinatra-ai/extensions/license-detection": path.join(__dirname, "src/license-detection.ts"),
+      "@cinatra-ai/extensions/license-files": path.join(__dirname, "src/license-files.ts"),
       // @/ alias resolution for fixture and deployment-registry-config imports
       "@/lib/__fixtures__/deployment-registry-config.fixture": path.join(
         __dirname,
