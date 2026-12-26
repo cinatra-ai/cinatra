@@ -25,7 +25,7 @@ vi.mock("@/lib/marketplace-credentials", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/marketplace-credentials")>();
   return {
     ...actual,
-    resolveConsumerOrVendorMarketplaceToken: (identity: unknown) => mocks.resolveToken(identity),
+    resolveConsumerOrVendorMarketplaceTokenOrUndefined: (identity: unknown) => mocks.resolveToken(identity),
   };
 });
 vi.mock("@/components/layout/main", () => ({ Main: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
@@ -84,7 +84,7 @@ beforeEach(async () => {
   );
   mocks.identity = null;
   mocks.resolveToken.mockImplementation((identity) =>
-    actual.resolveConsumerOrVendorMarketplaceToken(identity as never),
+    actual.resolveConsumerOrVendorMarketplaceTokenOrUndefined(identity as never),
   );
   process.env.MARKETPLACE_INSTANCE_TOKEN = "stub-instance";
 });
