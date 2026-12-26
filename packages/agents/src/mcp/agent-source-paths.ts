@@ -6,12 +6,14 @@ import "server-only";
 // path-safety guard CALLS live both here (helper definitions) and at every
 // join site in handlers.ts; only the definitions moved.
 
+import { lstatSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 import { findAgentDefinition } from "../agent-definition-order";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
   isSafePathSegment,
+  parsePackageId,
   assertSafePathSegment,
   InstanceNamespaceNotConfiguredError,
   type VerdaccioConfig,
@@ -117,6 +119,30 @@ export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | 
     vendors: safeVendorSegmentsForRead(),
     slug: packageSlug,
   });
+  return agentOasRead(found);
+}
+
+/**
+ * The definition of exactly this package: `<root>/<vendor>/<name>` only, never
+ * another vendor's directory. A package.json there must name the package too.
+ */
+export function resolveAgentOasPathForPackage(packageName: string): AgentOasRead | { error: string } | null {
+  const id = parsePackageId(packageName);
+  if (!id?.vendor) return null;
+  const root = resolveDevExtensionSourceRoot();
+  const resolved = agentOasRead(findAgentDefinition({ root, vendors: [id.vendor], slug: id.name }));
+  if (!resolved || "error" in resolved) return resolved;
+  try {
+    const manifest = join(/* turbopackIgnore: true */ resolved.rootDir, "package.json");
+    if (!lstatSync(manifest, { throwIfNoEntry: false })) return resolved;
+    if (JSON.parse(readFileSync(manifest, "utf8"))?.name !== packageName) return null;
+  } catch {
+    return null;
+  }
+  return resolved;
+}
+
+function agentOasRead(found: ReturnType<typeof findAgentDefinition>): AgentOasRead | { error: string } | null {
   if (!found) return null;
   if (found.kind === "old") return { error: found.message };
   return { path: found.path, relPath: relative(process.cwd(), found.path), rootDir: found.rootDir };

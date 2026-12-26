@@ -1455,7 +1455,7 @@ async function authorizeAgentTemplate(
   isAdmin: boolean,
   operation: "read" | "update" | "rollback",
 ): Promise<TemplateAccess> {
-  function denied() {
+  function denied(error = `Template not found: ${templateId}`) {
     void logAuditEvent({
       actorPrincipalId: actor?.userId,
       actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
@@ -1467,7 +1467,7 @@ async function authorizeAgentTemplate(
       deniedCooldown: "record_every",
       policyVersion: POLICY_VERSION,
     });
-    return { error: `Template not found: ${templateId}` };
+    return { error };
   }
   if (!organizationId && !isAdmin) return { error: "Active organization required." };
   // Dynamic import avoids a static cycle with ./store, which also imports this module.
@@ -1487,10 +1487,17 @@ async function authorizeAgentTemplate(
 
   const kind = "agent_template";
   const permissions = await import("@cinatra-ai/extensions/permissions-store");
-  const policy = (await permissions.readExtensionAccessPolicy(kind, templateId)) ?? template.agentAuthPolicy;
-  if (operation === "read" && policy === null) return template;
+  const stored = await permissions.readStoredExtensionAccess(kind, templateId);
+  const policy = stored.state === "set" ? stored.policy : template.agentAuthPolicy;
+  let unreadable = stored.state === "unreadable";
+  if (stored.state === "none" && policy === null) {
+    const { agentTemplateHasPolicyText } = await import("./store-template-versions");
+    unreadable = await agentTemplateHasPolicyText(templateId);
+    if (!unreadable && operation === "read") return template;
+  }
   if (!actor?.userId || !organizationId) return denied();
   if (!(await listAccessibleOrgIdsForUser(actor.userId)).includes(organizationId)) return denied();
+  if (unreadable) return denied("The access setting of this agent cannot be read.");
 
   const hints = await resolveStartProbeRoleHints({ ...actor, platformRole: "member" }, organizationId);
   const human = { ...actor, actorType: "human", platformRole: "member" } as const;

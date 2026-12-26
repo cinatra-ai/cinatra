@@ -39,6 +39,7 @@ import * as path from "node:path";
 
 const state = vi.hoisted(() => ({
   installDir: "",
+  vendor: null as string | null,
   templatesById: new Map<string, Record<string, unknown>>(),
   templatesByPackageName: new Map<string, Record<string, unknown>>(),
   createCalls: [] as Array<Record<string, unknown>>,
@@ -135,7 +136,7 @@ vi.mock("@cinatra-ai/extensions/destination-resolver", () => ({
   resolvePublishDestination: vi.fn(async () => ({ registryUrl: "http://unused" })),
 }));
 vi.mock("@/lib/instance-identity-store", () => ({
-  readInstanceIdentity: () => null,
+  readInstanceIdentity: () => state.vendor ? { vendorName: state.vendor } : null,
 }));
 vi.mock("@cinatra-ai/objects/registry", () => ({
   objectTypeRegistry: { resolve: () => null },
@@ -170,7 +171,10 @@ vi.mock("@cinatra-ai/skills", () => ({
   parseFrontmatter: vi.fn(),
   readLocalPackageSkillContent: vi.fn(),
 }));
-vi.mock("@cinatra-ai/registries", () => ({ isSafePathSegment: (s: unknown): boolean => typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s), assertSafePathSegment: (s: unknown, label = "path segment"): void => { const ok = typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s); if (!ok) throw new Error("unsafe " + label + ": " + JSON.stringify(s)); }, listAgentPackages: vi.fn() }));
+vi.mock("@cinatra-ai/registries", async (original) => {
+  const { parsePackageId, isSafePathSegment, assertSafePathSegment } = await original<typeof import("@cinatra-ai/registries")>();
+  return { parsePackageId, isSafePathSegment, assertSafePathSegment, listAgentPackages: vi.fn() };
+});
 vi.mock("@cinatra-ai/objects", () => ({
   createDeterministicObjectsClient: vi.fn(() => ({})),
 }));
@@ -308,7 +312,7 @@ function buildOasFlow(): Record<string, unknown> {
 
 /** Stage the canonical on-disk source package under the tmp install root. */
 function stageCanonicalPackage(): void {
-  const rootDir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+  const rootDir = path.join(state.installDir, "cinatra-test", PACKAGE_SLUG);
   mkdirSync(path.join(rootDir, "cinatra"), { recursive: true });
   writeFileSync(
     path.join(rootDir, "cinatra", "oas.json"),
@@ -375,6 +379,7 @@ async function runImport(zipBase64: string): Promise<Record<string, unknown>> {
 
 beforeEach(() => {
   __resetRegistryCacheForTests();
+  state.vendor = null;
   state.installDir = mkdtempSync(path.join(tmpdir(), "agent-export-roundtrip-"));
   state.templatesById.clear();
   state.templatesByPackageName.clear();
@@ -591,7 +596,7 @@ function buildDefectiveWayflowFlow(): Record<string, unknown> {
 }
 
 function stageWayflowStylePackage(): void {
-  const rootDir = path.join(state.installDir, "cinatra-ai", WAYFLOW_PACKAGE_SLUG);
+  const rootDir = path.join(state.installDir, "cinatra-test", WAYFLOW_PACKAGE_SLUG);
   mkdirSync(path.join(rootDir, "cinatra"), { recursive: true });
   writeFileSync(
     path.join(rootDir, "cinatra", "oas.json"),
@@ -701,7 +706,7 @@ describe("agent_export fail-explicit fallback (no DB-derived shell)", () => {
     seedTemplate();
     // Stage oas.json as a DIRECTORY: path resolution succeeds, readFile fails.
     mkdirSync(
-      path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG, "cinatra", "oas.json"),
+      path.join(state.installDir, "cinatra-test", PACKAGE_SLUG, "cinatra", "oas.json"),
       { recursive: true },
     );
 
@@ -742,7 +747,8 @@ describe("the license entry at import and at publishing", () => {
 
   const publishWith = async (license: unknown) => {
     stageCanonicalPackage();
-    const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+    state.vendor = "cinatra-test";
+    const dir = path.join(state.installDir, state.vendor, PACKAGE_SLUG);
     writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }));
     const publish = vi.mocked(publishAgentPackageFromGitDir);
     publish.mockReset();

@@ -116,7 +116,10 @@ vi.mock("@cinatra-ai/skills", () => ({
   parseFrontmatter: vi.fn(),
   readLocalPackageSkillContent: vi.fn(),
 }));
-vi.mock("@cinatra-ai/registries", () => ({ isSafePathSegment: (s: unknown): boolean => typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s), assertSafePathSegment: (s: unknown, label = "path segment"): void => { const ok = typeof s === "string" && s !== "." && s !== ".." && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9-])?$/.test(s); if (!ok) throw new Error("unsafe " + label + ": " + JSON.stringify(s)); }, listAgentPackages: vi.fn() }));
+vi.mock("@cinatra-ai/registries", async (original) => {
+  const { parsePackageId, isSafePathSegment, assertSafePathSegment } = await original<typeof import("@cinatra-ai/registries")>();
+  return { parsePackageId, isSafePathSegment, assertSafePathSegment, listAgentPackages: vi.fn() };
+});
 vi.mock("@cinatra-ai/objects", () => ({
   createDeterministicObjectsClient: vi.fn(() => ({})),
 }));
@@ -362,6 +365,10 @@ const HANDLERS: Handler[] = [
   },
 ];
 
+function exportFrom(vendor: string) {
+  mockReadAgentTemplateById.mockResolvedValue({ id: "template-1", name: "Export Agent", packageName: `@${vendor}/${SLUG}` });
+}
+
 const message = (found: string, dir: string, required: string) =>
   `Agent definition is in the old layout: found ${found} in ${dir}, which is no longer read. ` +
   `The definition must be at ${required}; move it there.`;
@@ -391,11 +398,27 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
     mockCreateZipBuffer.mockReset();
     mockCreateZipBuffer.mockReturnValue(Buffer.from("zip"));
     mockReadAgentTemplateById.mockReset();
-    mockReadAgentTemplateById.mockResolvedValue({ id: "template-1", name: "Export Agent", packageName: `@x/${SLUG}` });
+    exportFrom(FIRST_PARTY);
   });
   afterEach(async () => {
     process.chdir(originalCwd);
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it("agent_export reads the named package when both vendors have a definition", async () => {
+    identity.vendor = OPERATOR;
+    await putCanonical(OPERATOR);
+    const canon = await putCanonical(FIRST_PARTY);
+    const h = HANDLERS.find(({ name }) => name === "agent_export")!;
+    h.processed(await run(h.name, h.input), canon);
+  });
+
+  it("agent_export reports a missing package when only the other vendor has a definition", async () => {
+    identity.vendor = OPERATOR;
+    await putCanonical(OPERATOR);
+    expect(await run("agent_export", { templateId: "template-1" })).toEqual({
+      error: expect.stringMatching(/^Export unavailable: no on-disk OAS definition found/),
+    });
   });
 
   for (const h of HANDLERS) {
@@ -439,6 +462,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         });
 
         it("operator old-layout + first-party canonical: the operator's migration error", async () => {
+          if (h.name === "agent_export") exportFrom(OPERATOR);
           await put(`${OPERATOR}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           await putCanonical(FIRST_PARTY);
           const result = await run(h.name, h.input);
@@ -451,6 +475,7 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
         });
 
         it("operator canonical + first-party old-layout: the operator's canonical file", async () => {
+          if (h.name === "agent_export") exportFrom(OPERATOR);
           const canon = await putCanonical(OPERATOR);
           await put(`${FIRST_PARTY}/${SLUG}/cinatra/agent.json`, OLD_ONLY);
           const result = await run(h.name, h.input);

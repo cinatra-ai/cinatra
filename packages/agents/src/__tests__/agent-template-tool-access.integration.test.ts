@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgentAuthPolicySchema } from "../auth-policy-types";
+import { readZipFiles } from "../zip-helpers";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -219,6 +224,118 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       })).rejects.toThrow(new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found`));
       expect(await store.readAgentTemplateById(templateId)).toEqual(before);
       expect(await versionHistory(templateId)).toEqual(history);
+    }
+  }, 90_000);
+
+  const invalid = {
+    runListVisibility: "unknown-word", runDataVisibility: "owner", runExecuteVisibility: "owner", allowRunSharing: false,
+  };
+  for (const [label, value] of [
+    ["invalid visibility", invalid], ["invalid text", "not json"], ["JSON null", null],
+  ] as const) {
+    for (const copy of ["unset", "organization"] as const) {
+      it(`refuses stored ${label} with copy ${copy}`, async () => {
+        expect(AgentAuthPolicySchema.safeParse(value).success).toBe(false);
+        const ids = await seedAgent("organization", users.creator, { stored: "organization", copy });
+        await admin.query(
+          `UPDATE "${schema}".extension_access_policy SET policy = $2::jsonb
+           WHERE resource_kind = 'agent_template' AND resource_id = $1`,
+          [ids.templateId, JSON.stringify(value)],
+        );
+        await expectUnreadable(ids);
+      }, 90_000);
+    }
+  }
+
+  it("refuses unreadable policy text on the template when no setting is stored", async () => {
+    const ids = await seedAgent("unset");
+    await admin.query(`UPDATE "${schema}".agent_templates SET agent_auth_policy = 'not json' WHERE id = $1`,
+      [ids.templateId]);
+    await expectUnreadable(ids);
+  }, 90_000);
+
+  async function expectUnreadable(ids: Awaited<ReturnType<typeof seedAgent>>) {
+    const { templateId, fromVersionId } = ids;
+    const templateRow = async () => (await admin.query(
+      `SELECT * FROM "${schema}".agent_templates WHERE id = $1`, [templateId],
+    )).rows[0];
+    const before = await templateRow();
+    const history = await versionHistory(templateId);
+    for (const person of ["creator", "member", "former"] as const) {
+      const actor = actorFor(person);
+      const call = (primitiveName: string, input: Record<string, unknown>) =>
+        handlers[primitiveName]({ primitiveName, input, actor, mode: "deterministic" });
+      const refused = {
+        error: person === "former" ? `Template not found: ${templateId}` : "The access setting of this agent cannot be read.",
+      };
+      expect(await call("agent_get", { templateId })).toEqual(refused);
+      expect(await call("agent_export", { templateId })).toEqual(refused);
+      expect(await call("agent_version_list", { templateId })).toEqual(refused);
+      await expect(call("agent_version_get", { versionId: fromVersionId })).rejects.toThrow(
+        new Error(`agent_version_get: version ${fromVersionId} not found`),
+      );
+      expect(await call("agent_version_diff", ids)).toEqual(refused);
+      expect(await call("agent_update", { templateId, name: "third" })).toEqual(refused);
+      expect(await call("agent_version_rollback", { templateId, targetVersionId: fromVersionId })).toEqual(refused);
+      expect(await templateRow()).toEqual(before);
+      expect(await versionHistory(templateId)).toEqual(history);
+    }
+    expect(await handlers.agent_get({
+      primitiveName: "agent_get", input: { templateId }, actor: actorFor("platformAdmin"), mode: "deterministic",
+    })).toMatchObject({ id: templateId, name: "second" });
+  }
+
+  it("exports only the authorized package when two vendors share a short name", async () => {
+    const mount = await import("../agent-runtime-mount");
+    const identity = await import("@/lib/instance-identity-store");
+    const root = await mkdtemp(join(tmpdir(), "agent-source-"));
+    const source = vi.spyOn(mount, "resolveDevExtensionSourceRoot").mockReturnValue(root);
+    const instance = vi.spyOn(identity, "readInstanceIdentity").mockReturnValue({
+      instanceNamespace: "vendor-one", instanceDisplayName: "First", firstPublishedAt: null, createdAt: new Date().toISOString(),
+    });
+    async function stage(vendor: string, setting: Setting) {
+      const { templateId } = await seedAgent(setting);
+      const name = `@${vendor}/shared`;
+      await admin.query(`UPDATE "${schema}".agent_templates SET package_name = $2 WHERE id = $1`, [templateId, name]);
+      const dir = join(root, vendor, "shared");
+      const definition = JSON.stringify({ component_type: "Flow", name, metadata: { cinatra: { type: "flow" } } });
+      const manifest = JSON.stringify({ name });
+      const license = `License for ${name}`;
+      await mkdir(join(dir, "cinatra"), { recursive: true });
+      await writeFile(join(dir, "cinatra", "oas.json"), definition);
+      await writeFile(join(dir, "package.json"), manifest);
+      await writeFile(join(dir, "LICENSE"), license);
+      return { templateId, name, dir, definition, manifest, license };
+    }
+    const exportAgent = (templateId: string) => handlers.agent_export({
+      primitiveName: "agent_export", input: { templateId }, actor: actorFor("member"), mode: "deterministic",
+    });
+    try {
+      const first = await stage("vendor-one", "team");
+      const second = await stage("vendor-two", "organization");
+      expect(await exportAgent(first.templateId)).toEqual({ error: `Template not found: ${first.templateId}` });
+      const result = await exportAgent(second.templateId) as { zipBase64: string };
+      expect(result).toMatchObject({ templateId: second.templateId, zipBase64: expect.any(String) });
+      const files = Object.fromEntries(readZipFiles(Buffer.from(result.zipBase64, "base64")));
+      expect(files).toEqual({
+        "cinatra/oas.json": second.definition, "package.json": second.manifest,
+        LICENSE: second.license, "manifest.json": expect.any(String),
+      });
+      expect(JSON.stringify(files)).not.toContain(first.name);
+
+      const missing = { error: expect.stringContaining(`no on-disk OAS definition found for package ${second.name}.`) };
+      await rm(second.dir, { recursive: true });
+      expect(await exportAgent(second.templateId)).toEqual(missing);
+      await mkdir(join(second.dir, "cinatra"), { recursive: true });
+      await writeFile(join(second.dir, "cinatra", "oas.json"), second.definition);
+      for (const manifest of [first.manifest, "not json"]) {
+        await writeFile(join(second.dir, "package.json"), manifest);
+        expect(await exportAgent(second.templateId)).toEqual(missing);
+      }
+    } finally {
+      instance.mockRestore();
+      source.mockRestore();
+      await rm(root, { recursive: true, force: true });
     }
   }, 90_000);
 

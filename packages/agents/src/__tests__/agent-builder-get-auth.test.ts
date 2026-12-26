@@ -72,11 +72,14 @@ vi.mock("@/lib/better-auth-db", () => ({
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionAccessPolicy: vi.fn().mockResolvedValue(null),
+  readStoredExtensionAccess: vi.fn().mockResolvedValue({ state: "none" }),
   readExtensionInstalledBy: async () => "owner",
   readExtensionCoOwners: async () => [],
 }));
-vi.mock("@cinatra-ai/extensions/permissions-edit-gate", () => ({ canEditExtension: async () => false }));
-vi.mock("../mcp/agent-creation-update", () => ({ mayEditInstalledAgent: async () => false }));
+vi.mock("@cinatra-ai/extensions/permissions-edit-gate", () => ({ canEditExtension: vi.fn().mockResolvedValue(false) }));
+vi.mock("../mcp/agent-creation-update", () => ({ mayEditInstalledAgent: vi.fn().mockResolvedValue(false) }));
+
+vi.mock("../store-template-versions", () => ({ agentTemplateHasPolicyText: vi.fn().mockResolvedValue(false) }));
 
 // Stub all other heavy deps that get pulled in via the handler module.
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {} }));
@@ -181,31 +184,60 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
 
   it("applies the stored owner-only setting when the template copy is empty", async () => {
     const { readAgentTemplateById } = await import("../store");
-    const { readExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+    const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
     vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
-    vi.mocked(readExtensionAccessPolicy).mockResolvedValueOnce(VICTIM_TEMPLATE.agentAuthPolicy);
+    vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "set", policy: VICTIM_TEMPLATE.agentAuthPolicy });
     const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
       actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
     }));
-    expect(readExtensionAccessPolicy).toHaveBeenCalledWith("agent_template", VICTIM_TEMPLATE.id);
+    expect(readStoredExtensionAccess).toHaveBeenCalledWith("agent_template", VICTIM_TEMPLATE.id);
     expect(result).toEqual({ error: "Template not found: tpl-victim" });
   });
 
   it("returns only an error when the stored setting cannot be read", async () => {
     const { readAgentTemplateById } = await import("../store");
-    const { readExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+    const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
     vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
-    vi.mocked(readExtensionAccessPolicy).mockRejectedValueOnce(new Error("Policy lookup failed"));
+    vi.mocked(readStoredExtensionAccess).mockRejectedValueOnce(new Error("Policy lookup failed"));
     const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
       actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
     }));
     expect(result).toEqual({ error: "Get failed: Policy lookup failed" });
   });
 
+  it.each([
+    { source: "stored", member: true },
+    { source: "stored", member: false },
+    { source: "copy", member: true },
+  ])("refuses an unreadable $source setting (current member: $member)", async ({ source, member }) => {
+    const { readAgentTemplateById } = await import("../store");
+    const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
+    const { agentTemplateHasPolicyText } = await import("../store-template-versions");
+    const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+    const { logAuditEvent } = await import("@/lib/authz");
+    const { canEditExtension } = await import("@cinatra-ai/extensions/permissions-edit-gate");
+    const { mayEditInstalledAgent } = await import("../mcp/agent-creation-update");
+    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    if (source === "stored") vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "unreadable" });
+    else vi.mocked(agentTemplateHasPolicyText).mockResolvedValueOnce(true);
+    if (!member) vi.mocked(listAccessibleOrgIdsForUser).mockResolvedValueOnce([]);
+
+    expect(await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
+      actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
+    }))).toEqual({ error: member ? "The access setting of this agent cannot be read." : "Template not found: tpl-victim" });
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      resourceId: VICTIM_TEMPLATE.id, operation: "read", decision: "denied", deniedCooldown: "record_every",
+    }));
+    expect(canEditExtension).not.toHaveBeenCalled();
+    expect(mayEditInstalledAgent).not.toHaveBeenCalled();
+  });
+
   it("reports a failed membership read for a stored policy", async () => {
     const { readAgentTemplateById } = await import("../store");
     const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
+    const { readStoredExtensionAccess } = await import("@cinatra-ai/extensions/permissions-store");
+    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readStoredExtensionAccess).mockResolvedValueOnce({ state: "set", policy: VICTIM_TEMPLATE.agentAuthPolicy });
     const failure = new Error("Membership lookup failed");
     vi.mocked(listAccessibleOrgIdsForUser).mockRejectedValueOnce(failure);
     await expect(handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
