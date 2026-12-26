@@ -104,7 +104,6 @@ vi.mock("@/lib/agent-run-skills-used", async (orig) => ({
 }));
 vi.mock("@/lib/run-selected-skill-revisions", async (orig) => ({
   ...(await orig<typeof import("@/lib/run-selected-skill-revisions")>()),
-  readRunSkillChoice: () => ({ kind: "unanswered" }),
   readRunSelectedSkillRevisions: vi.fn(() => []),
 }));
 // Every case below stops at the per-field setup gate (the required `brief` is

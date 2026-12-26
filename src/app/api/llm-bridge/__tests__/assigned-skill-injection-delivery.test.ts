@@ -17,10 +17,7 @@
  * assignment store, and the S1 I/O seam. Everything between the row and the
  * model is production code.
  *
- * It also asserts the SELECTED-REVISION parity the issue requires be asserted
- * rather than changed (scope item 5): an authoritative per-run selection —
- * explicit, or written by the headless auto-apply policy — bypasses assigned and
- * automatically matched skills ALIKE.
+ * Explicit and headless selections both exclude unchosen assignments and matches.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
@@ -635,8 +632,11 @@ describe("cap pressure at the REAL bridge — the union order survives to the mo
   });
 });
 
-describe("selected-revision parity — ASSERTED, not changed (scope item 5)", () => {
-  it("an EXPLICIT selected set bypasses the assignment exactly as it bypasses auto-matches", async () => {
+describe("selected-revision parity", () => {
+  const chosen = ASSIGNED_EXTRA[0]!;
+
+  it("an explicit choice excludes the other assignment and the auto-match", async () => {
+    assignmentRows.push({ skillId: chosen });
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
@@ -648,7 +648,7 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
       {
         id: "sel-1",
         runId: VERIFIED_RUN.id,
-        skillId: "explicitly-selected-skill",
+        skillId: chosen,
         skillRevisionId: "rev-1",
         selectionSource: SELECTION_SOURCES.userForced,
         selectedAt: "2026-08-03T00:00:00.000Z",
@@ -660,12 +660,13 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
     );
 
     const ids = deliveredCatalogIds();
-    expect(ids).toEqual(["explicitly-selected-skill"]);
+    expect(ids).toEqual([chosen]);
     expect(ids).not.toContain(ASSIGNED);
     expect(ids).not.toContain(AUTO_ONLY);
   });
 
-  it("a HEADLESS-AUTO selected set bypasses it too — same seam, same parity", async () => {
+  it("a headless choice excludes the other assignment and the auto-match", async () => {
+    assignmentRows.push({ skillId: chosen });
     // The selection is produced by the REAL headless policy (the same function
     // the worker's auto-apply calls), not hand-written, so this arm cannot drift
     // from what the headless path actually persists.
@@ -674,7 +675,7 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
       humanPresent: false,
       recommendations: [
         {
-          skillId: "headless-picked-skill",
+          skillId: chosen,
           skillRevisionId: "rev-9",
           // The catalog name (an extension skill's slug) and the label a surface
           // prints are separate fields (cinatra#2841); delivery keys on neither,
@@ -714,15 +715,12 @@ describe("selected-revision parity — ASSERTED, not changed (scope item 5)", ()
     );
 
     const ids = deliveredCatalogIds();
-    expect(ids).toEqual(["headless-picked-skill"]);
+    expect(ids).toEqual([chosen]);
     expect(ids).not.toContain(ASSIGNED);
     expect(ids).not.toContain(AUTO_ONLY);
   });
 
-  it("BASELINE — with NO selected set the SAME fixture delivers both the assignment AND the auto-match", async () => {
-    // The mutation guard for the two bypass arms above: without a selected set
-    // both tiers are demonstrably deliverable in this exact fixture, so their
-    // absence there is the bypass and nothing else.
+  it("without a choice the assignment and the auto-match both reach the model", async () => {
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);

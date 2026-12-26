@@ -1626,6 +1626,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   });
 
   it.each(ROADS)("$road: a skill chosen at run start reaches the model at its pinned revision, in place of the assignment", async ({ url, call }) => {
+    skillReads.assigned.mockResolvedValue([ASSIGNED, CHOSEN]);
     skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
     const res = await post(url);
     expect(res.status).toBe(200);

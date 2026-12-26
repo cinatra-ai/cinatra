@@ -1,10 +1,3 @@
-// red-first-pin: A confirm with no skill leaves the step with no skills -7455
-// red-first-pin: With recommendations required, a repeated schedule's run keeps the person's answer -7455
-// red-first-pin: Clearing every box leaves the step with no skills -7455
-// red-first-pin: The second copy gets only the newly kept skill at its pinned revision -7455
-// red-first-pin: The second copy gets no skills after every box is cleared -7455
-// red-first-pin: The step rejects a failed selection read -7455
-// red-first-pin: The step rejects a failed skip read -7455
 //
 // Real Postgres, recommendation hold and skip, recurring release and model step resolver.
 // We supply the assignments and double dispatch, the queue and its Redis flag.
@@ -127,10 +120,16 @@ async function clearEveryBox(runId: string) {
   expect(choices.readRunSelectedSkillRevisions(runId)).toEqual([]);
 }
 
-function step(runId: string) {
+function pins(runId: string) {
+  return choices.readRunSelectedSkillRevisions(runId).map(({ skillId, skillRevisionId }) => ({
+    skillId, skillRevisionId,
+  }));
+}
+
+function step(runId: string, permitted = assigned) {
   const run: VettedRunHandle = { id: runId, runBy: userId, orgId, assignmentScopeSnapshot: null };
   const ports = bridge.buildAgentRunInjectionPorts({
-    run, agentId, declaredDependencySkillIds: [], resolveAssignedSkillIds: async () => assigned,
+    run, agentId, declaredDependencySkillIds: [], resolveAssignedSkillIds: async () => permitted,
   });
   return resolveInjectedSkillSet({ kind: "agent-run", agentId, runId, userId }, ports);
 }
@@ -272,7 +271,36 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
   it("The second copy gets all three skills when every box stays checked -7455", async () => {
     const id = await newRun();
     keep(id, assigned);
-    expect(injectedCatalogSkillIds(await secondCopy(id))).toEqual(assigned);
+    const copy = await secondCopyId(id);
+    expect(injectedCatalogSkillIds(await step(copy))).toEqual(assigned);
+    expect(pins(copy)).toEqual(assigned.map((skillId) => ({ skillId, skillRevisionId: revision(skillId) })));
+  });
+
+  it("The second copy gets exactly the two checked skills and keeps their revisions -7455", async () => {
+    const id = await newRun();
+    keep(id, [alpha, gamma]);
+    const source = pins(id);
+    const copy = await secondCopyId(id);
+    expect(injectedCatalogSkillIds(await step(copy))).toEqual([alpha, gamma]);
+    expect(pins(copy)).toEqual(source);
+  });
+
+  it("A repeated run receives only the skills it is permitted -7455", async () => {
+    const id = await newRun();
+    keep(id, [alpha, beta]);
+    const copy = await secondCopyId(id);
+    const set = await step(copy, [beta, gamma]);
+    expect(injectedCatalogSkillIds(set)).toEqual([beta]);
+    expect(injectedSkillMembers(set)).toMatchObject([{ skillId: beta, revisionId: revision(beta) }]);
+    expect(pins(copy)).toEqual([alpha, beta].map((skillId) => ({ skillId, skillRevisionId: revision(skillId) })));
+  });
+
+  it("A choice that names no permitted skill gives no skill -7455", async () => {
+    const id = await newRun();
+    keep(id, [alpha]);
+    const copy = await secondCopyId(id);
+    expect(injectedSkillMembers(await step(copy, [beta, gamma]))).toEqual([]);
+    expect(choices.hasRunRecommendationSkip(copy)).toBe(false);
   });
 
   it("The second copy gets all assigned skills without an answer -7455", async () => {

@@ -495,10 +495,12 @@ describe("an unverified source is offered no action, but every host-side skill s
   });
 
   it("a skill the person chose at run start", async () => {
+    assignmentRows = [{ skillId: ASSIGNED, scopeKind: "team", scopeId: "team-1" }];
     readRunSelectedSkillRevisionsMock.mockReturnValue([
-      { id: "sel-1", runId: VERIFIED_RUN.id, skillId: "selected-at-start-skill", skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
+      { id: "sel-1", runId: VERIFIED_RUN.id, skillId: ASSIGNED, skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
     ]);
     await unverifiedCall();
-    expectDelivered("selected-at-start-skill");
+    expectDelivered(ASSIGNED);
+    expect(injectedSkillMembers(deliveredSet())[0]?.revisionId).toBe("rev-1");
   });
 });

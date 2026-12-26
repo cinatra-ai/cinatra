@@ -106,7 +106,6 @@ vi.mock("@/lib/agent-run-skills-used", () => ({
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
   clearRunSelectedSkillRevisionsBeforeStart: vi.fn(() => 0),
   replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
-  readRunSkillChoice: () => ({ kind: "unanswered" }),
   readRunSelectedSkillRevisions: vi.fn(() => []),
 }));
 vi.mock("../recommendation-interception", async (orig) => ({

@@ -63,6 +63,7 @@ import { OrgWriteRefusedError, type OrgWriteAuthority } from "@cinatra-ai/org-wr
 import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { resolveRunSkillDelivery } from "@cinatra-ai/skills/recommendation";
+import { resolveRecommendationCandidateSkillIds } from "./recommendation-hold";
 import {
   autoApplyHeadlessRecommendation,
   parseLifecycleConfig,
@@ -4648,11 +4649,8 @@ async function runAgentBuilderExecutionJobInner(
   // sites, so the ledger never populated and the run's Skills tab was always
   // empty (#848).
   //
-  // Resolve the skill set exactly as the llm-bridge does at each LLM step —
-  // `getAssignedSkillIdsForAgent(packageName)` with NO actor — so the ledger
-  // reflects the same matched catalog skills the run's LLM steps actually
-  // receive (custom/personal assignments are actor-scoped and are not delivered
-  // to sessionless bridge callers, so they are intentionally excluded here).
+  // A copied choice can outlive its original permissions. Check selected
+  // skills against this run's actor and frozen assignment scope.
   // These are installed catalog skills, hence skillKind "installed".
   //
   // This is the single per-run seam: every producer (LangGraph/MCP `agent_run`,
@@ -4669,7 +4667,7 @@ async function runAgentBuilderExecutionJobInner(
     // it BOUNDS the headless auto-apply (a selection can never introduce a skill
     // the agent could not already deliver — no archived/excluded/unsynced skill
     // is auto-applied, which would otherwise fail delivery), AND it is the
-    // computed fallback the snapshot uses when no authoritative set exists.
+    // computed fallback the snapshot uses for an unanswered run.
     let assignedSkillIds: string[] = [];
     try {
       assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName);
@@ -4713,9 +4711,13 @@ async function runAgentBuilderExecutionJobInner(
         choice,
         computedAssignedIds: assignedSkillIds,
       });
+      const permitted = choice.kind === "selected"
+        ? new Set(await resolveRecommendationCandidateSkillIds({ run, packageName: template.packageName }))
+        : null;
+      const recorded = permitted ? skillIds.filter((id) => permitted.has(id)) : skillIds;
       await snapshotSkillsAtRunStart({
         runId,
-        skills: skillIds.map((skillId) => ({
+        skills: recorded.map((skillId) => ({
           skillId,
           skillKind: "installed" as const,
         })),

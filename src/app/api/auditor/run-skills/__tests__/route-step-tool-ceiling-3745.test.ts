@@ -18,6 +18,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   isBridge: false,
+  selected: vi.fn((): { skillId: string; skillRevisionId: string }[] => []),
+  used: vi.fn((): { skillId: string }[] => []),
   llmCalls: [] as Array<Record<string, unknown>>,
 }));
 
@@ -55,10 +57,10 @@ vi.mock("@cinatra-ai/skills/injection", () => ({
   resolveInjectedSkillSet: vi.fn(async () => ({ members: [] })),
 }));
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: vi.fn(() => []),
+  readRunSelectedSkillRevisions: h.selected,
 }));
 vi.mock("@/lib/agent-run-skills-used", () => ({
-  listSkillsUsedForRun: vi.fn(() => []),
+  listSkillsUsedForRun: h.used,
 }));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: vi.fn(async () => ({
@@ -77,7 +79,7 @@ vi.mock("@cinatra-ai/skills/mcp-handlers", () => ({
   createSkillsPrimitiveHandlers: vi.fn(() => ({})),
 }));
 
-import { POST } from "../route";
+import { buildAuditorInjectionPorts, POST } from "../route";
 
 function runPhaseRequest(): Request {
   return new Request("http://localhost/api/auditor/run-skills", {
@@ -95,6 +97,18 @@ function runPhaseRequest(): Request {
 beforeEach(() => {
   h.llmCalls.length = 0;
   h.isBridge = false;
+});
+
+it("audits only selected skills recorded for the run at their pinned revisions", async () => {
+  h.selected.mockReturnValueOnce([
+    { skillId: "alpha", skillRevisionId: "alpha@7" },
+    { skillId: "beta", skillRevisionId: "beta@7" },
+  ]);
+  h.used.mockReturnValueOnce([{ skillId: "beta" }, { skillId: "gamma" }]);
+  const ports = buildAuditorInjectionPorts({ run: { id: "run-1" } });
+  expect(await ports.resolveRecordedRunSkills!({ runId: "run-1" })).toEqual([
+    { skillId: "beta", revisionId: "beta@7" },
+  ]);
 });
 
 describe("the auditor's run-bound model call gets a fixed skill-only tool ceiling", () => {

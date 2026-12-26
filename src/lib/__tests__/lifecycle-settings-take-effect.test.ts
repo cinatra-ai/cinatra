@@ -583,17 +583,17 @@ function chosenSelectionRows() {
 
 async function chosenInjectedSet(cleared = false) {
   const rows = cleared ? [] : chosenSelectionRows();
-  const { skillIds } = resolveRunSkillDelivery({
-    choice: cleared ? { kind: "none" } : { kind: "selected", selections: rows },
-    computedAssignedIds: assignedSkillIds(),
-  });
-  const pins = new Map(rows.map((row) => [row.skillId, row.skillRevisionId]));
+  // The bridge's port (src/app/api/llm-bridge/route.ts, `runSelectedSkills`): each chosen row with its pinned revision.
+  const selected = [...new Map(rows.map((r) => [r.skillId, { skillId: r.skillId, revisionId: r.skillRevisionId }])).values()];
+  const chosen = cleared
+    ? resolveRunSkillDelivery({ choice: { kind: "none" }, computedAssignedIds: assignedSkillIds() }).skillIds.map((skillId) => ({ skillId }))
+    : selected;
   return resolveInjectedSkillSet(
     { kind: "agent-run", agentId: "made-up-agent", runId: "run-1", userId: USER },
     {
       authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
       resolveDeclaredDependencySkills: async () => [{ skillId: DEPENDENCY }],
-      resolveRunRecommendedSkills: async () => skillIds.map((skillId) => ({ skillId, revisionId: pins.get(skillId) })),
+      resolveRunRecommendedSkills: async () => chosen,
       resolvePersonalDelta: async () => null,
     } as never,
   );
@@ -1299,6 +1299,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
   }, 60_000);
 
+  // red-first-expect: Cannot read properties of undefined
   it("(c) every box cleared: no offered skill reaches the step", async () => {
     const set = await chosenInjectedSet(true);
     expect(injectedSkillMembers(set).map((member) => member.skillId)).toEqual([DEPENDENCY]);

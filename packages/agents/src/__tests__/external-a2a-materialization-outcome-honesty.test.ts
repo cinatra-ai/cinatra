@@ -154,7 +154,6 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
   // one guarded write. `true` = it applied, which is what a pre-start run gives.
   replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
-  readRunSkillChoice: () => ({ kind: "unanswered" }),
   readRunSelectedSkillRevisions: vi.fn(() => null),
 }));
 vi.mock("@cinatra-ai/skills/recommendation", () => ({

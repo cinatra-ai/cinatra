@@ -268,13 +268,14 @@ describe("the keep writes the CONFIRMATION'S selection, not the submitted ids", 
 
   it("keeps nothing at all when the confirmation selected nothing", async () => {
     confirmRunSkillSelection.mockResolvedValue({
-      ok: false,
-      refusal: { reason: "offered_set_stale", staleSkillIds: ["skill-a"] },
+      ok: true,
+      written: 0,
+      selection: [],
+      efficacy: { accepted: [], rejected: ["skill-a"] },
     });
     const result = await confirm();
-    expect(result).toMatchObject({ ok: false, refusalCode: "recommendation_offer_stale" });
     expect(insertAssignedSkill).not.toHaveBeenCalled();
-    expect(result.kept).toBeUndefined();
+    expect(result.kept).toMatchObject({ ok: true, written: 0, skipped: ["skill-a"] });
   });
 
   it("never keeps a selected skill the run's scopes do not allow", async () => {

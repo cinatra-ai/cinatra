@@ -60,6 +60,7 @@ const {
   ),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 
 vi.mock("@cinatra-ai/llm", () => ({

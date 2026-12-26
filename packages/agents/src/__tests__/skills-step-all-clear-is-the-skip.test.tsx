@@ -173,7 +173,9 @@ describe("clearing every box and pressing Continue", () => {
 
     fireEvent.click(continueButton(container)!);
     await waitFor(() => expect(skipRunRecommendationAction).toHaveBeenCalledTimes(1));
-    // The skip is bound to this hold.
+    // The SKIP path, bound to this hold — every recommendation recorded as
+    // skipped by the one write that path makes, and NO confirm: an empty
+    // selection is not an empty confirm, which would read back as no decision.
     expect(skipRunRecommendationAction.mock.calls[0]![0]).toEqual({
       runId: RUN_ID,
       holdRef: HOLD_REF,

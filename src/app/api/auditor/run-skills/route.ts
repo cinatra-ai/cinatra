@@ -213,23 +213,14 @@ export function buildAuditorInjectionPorts(
       return { ok: true, runOwnerUserId: null };
     },
     /**
-     * The RECORDED set of the audited run — never a caller-supplied list. The
-     * authoritative per-run selection wins; with no selection the exposure
-     * ledger's own rows for that run reproduce what the run actually saw.
+     * The RECORDED set of the audited run — never a caller-supplied list. With a
+     * per-run selection: its skills at their pinned revisions, as far as the
+     * exposure ledger holds them. Without one: the ledger's own rows.
      */
     async resolveRecordedRunSkills({ runId }) {
+      let selected: ReturnType<typeof readRunSelectedSkillRevisions> = [];
       try {
-        const selected = readRunSelectedSkillRevisions(runId);
-        if (selected.length > 0) {
-          const seen = new Set<string>();
-          const refs: InjectionSkillRef[] = [];
-          for (const row of selected) {
-            if (seen.has(row.skillId)) continue;
-            seen.add(row.skillId);
-            refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
-          }
-          return refs;
-        }
+        selected = readRunSelectedSkillRevisions(runId);
       } catch (err) {
         console.warn(
           `[skill-injection] audited-run selection read failed for ${runId}:`,
@@ -238,6 +229,17 @@ export function buildAuditorInjectionPorts(
       }
       try {
         const used = listSkillsUsedForRun({ runId });
+        // A copied choice can include skills the audited run was never permitted to use.
+        if (selected.length) {
+          const recorded = new Set(used.map((row) => row.skillId));
+          const refs: InjectionSkillRef[] = [];
+          for (const row of selected) {
+            if (recorded.delete(row.skillId)) {
+              refs.push({ skillId: row.skillId, revisionId: row.skillRevisionId });
+            }
+          }
+          return refs;
+        }
         const seen = new Set<string>();
         const refs: InjectionSkillRef[] = [];
         for (const row of used) {
@@ -324,9 +326,9 @@ export async function POST(request: Request): Promise<Response> {
   //
   // cinatra#2091 S4 — the RUN phase no longer injects a caller-supplied list.
   // It declares the `auditor-run-skills` PURPOSE and the resolver reproduces the
-  // AUDITED RUN'S RECORDED SET (its authoritative per-run selection, else the
-  // exposure ledger's own rows for that run). The body's `skillIds` remain the
-  // HITL-confirmed answer of the "resolve" phase above — a resolution result,
+  // AUDITED RUN'S RECORDED SET (limited to the pinned selection when present).
+  // The body's `skillIds` remain the HITL-confirmed answer of the "resolve"
+  // phase above — a resolution result,
   // not an injection channel — so an auditor can no longer be pointed at skills
   // the audited run never saw. Authorization binds to the run this request
   // already resolved AND ownership-checked above.

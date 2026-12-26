@@ -197,9 +197,9 @@ const MEDIA_CALLS = [
 
 const SCOPE_IDS = { project: "project-1", user: "user-1", team: "team-1", organization: "org-1", workspace: "" } as const;
 const ASSIGNED = Object.keys(SCOPE_IDS).map((scope) => `@example/made-up-skill-pack:assigned-at-${scope}`);
-const CHOSEN = ["chosen-first", "chosen-second"].map((slug) => `@example/made-up-skill-pack:${slug}`);
+const CHOSEN = ASSIGNED.slice(0, 2);
 /** Every text a made-up skill can arrive as. */
-const BODIES = [...ASSIGNED, ...CHOSEN].flatMap((id) => [world.liveBody(id), world.pinnedBody(id)]);
+const BODIES = ASSIGNED.flatMap((id) => [world.liveBody(id), world.pinnedBody(id)]);
 /** The made-up texts in an instruction text, one entry for each occurrence, by name. */
 const received = (text: string) =>
   BODIES.flatMap((body) => Array.from({ length: text.split(body).length - 1 }, () => body))
@@ -217,7 +217,7 @@ const ASSIGNED_SETTING: Setting = {
 const CHOSEN_SETTING: Setting = {
   label: "with skills chosen at run start",
   selected: CHOSEN.map((skillId) => ({ skillId, skillRevisionId: world.pinOf(skillId) })),
-  receives: "chosen-first at its pin, chosen-second at its pin",
+  receives: "assigned-at-project at its pin, assigned-at-user at its pin",
 };
 
 type StepData = Record<string, unknown>;

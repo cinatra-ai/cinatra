@@ -289,6 +289,7 @@ describe("deriveSelectionFromOfferedSet (cinatra#2906)", () => {
 });
 
 describe("resolveRunSkillDelivery (AC-2)", () => {
+  // red-first-expect: Cannot read properties of undefined
   it("a non-empty selected set WINS over the computed assignment (dedup, first-seen order)", () => {
     const out = resolveRunSkillDelivery({
       choice: {
@@ -300,12 +301,14 @@ describe("resolveRunSkillDelivery (AC-2)", () => {
     expect(out.source).toBe("selected_set");
     expect(out.skillIds).toEqual(["sel1", "sel2"]);
   });
+  // red-first-expect: Cannot read properties of undefined
   it("clearing every box delivers no assigned skills", () => {
     expect(resolveRunSkillDelivery({
       choice: { kind: "none" },
       computedAssignedIds: ["comp1"],
     })).toEqual({ skillIds: [], source: "none" });
   });
+  // red-first-expect: Cannot read properties of undefined
   it("an unanswered choice falls back to the computed assignment", () => {
     const out = resolveRunSkillDelivery({ choice: { kind: "unanswered" }, computedAssignedIds: ["comp1", "comp2"] });
     expect(out.source).toBe("computed_fallback");

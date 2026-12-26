@@ -24,6 +24,10 @@ const skillLedgerMock = vi.hoisted(() => ({
   getAssignedSkillIdsForAgent: vi.fn(async () => [] as string[]),
   snapshotSkillsAtRunStart: vi.fn(),
   readRunSkillChoice: vi.fn(),
+  resolveRecommendationCandidateSkillIds: vi.fn(),
+}));
+vi.mock("../recommendation-hold", () => ({
+  resolveRecommendationCandidateSkillIds: skillLedgerMock.resolveRecommendationCandidateSkillIds,
 }));
 vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: skillLedgerMock.getAssignedSkillIdsForAgent,
@@ -192,6 +196,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "unanswered" });
+    skillLedgerMock.resolveRecommendationCandidateSkillIds.mockResolvedValue(["leaf", "twig"]);
     skillLedgerMock.getAssignedSkillIdsForAgent.mockResolvedValue([]);
     storeMock.transitionRunStatus.mockResolvedValue(undefined);
   });
@@ -253,6 +258,18 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
       runId: "run-ledger-1",
       skills: [{ skillId: "leaf", skillKind: "installed" }],
+    });
+  });
+
+  it("snapshots only the permitted part of the selected skills", async () => {
+    skillLedgerMock.readRunSkillChoice.mockReturnValue({
+      kind: "selected", selections: [{ skillId: "leaf" }, { skillId: "branch" }],
+    });
+    skillLedgerMock.resolveRecommendationCandidateSkillIds.mockResolvedValue(["branch", "twig"]);
+    await startWithSkills();
+    expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
+      runId: "run-ledger-1",
+      skills: [{ skillId: "branch", skillKind: "installed" }],
     });
   });
 

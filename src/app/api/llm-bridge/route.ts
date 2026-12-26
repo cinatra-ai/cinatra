@@ -804,7 +804,7 @@ async function declaredDependencySkills(
   }
 }
 
-/** Only null permits assigned skills. An empty list is an explicit choice. */
+/** Only null falls back to all assignments. An empty list is an explicit choice. */
 function runSelectedSkills(input: { runId?: string }): InjectionSkillRef[] | null {
   if (!input.runId) return null;
   const choice = readRunSkillChoice(input.runId);
@@ -910,11 +910,23 @@ export function buildAgentRunInjectionPorts(
 
     async resolveRunRecommendedSkills({ runId, actorUserId }) {
       const selected = runSelectedSkills({ runId });
-      if (selected !== null) return withoutExcluded(selected);
-      const assigned = await input.resolveAssignedSkillIds(
-        actorUserId ?? null,
-      );
-      return withoutExcluded(assigned.map((skillId) => ({ skillId })));
+      if (selected?.length === 0) return [];
+      const assigned = await input.resolveAssignedSkillIds(actorUserId ?? null);
+      if (selected === null) return withoutExcluded(assigned.map((skillId) => ({ skillId })));
+
+      const permitted = new Set(assigned);
+      const omitted: string[] = [];
+      const kept = selected.filter(({ skillId }) => {
+        if (permitted.has(skillId)) return true;
+        omitted.push(skillId);
+        return false;
+      });
+      if (omitted.length) {
+        console.warn(
+          `[skill-injection] run ${runId} omitted skills outside its assignment scope: ${omitted.join(", ")}`,
+        );
+      }
+      return withoutExcluded(kept);
     },
 
     async resolvePersonalDelta({ agentId, userId }) {

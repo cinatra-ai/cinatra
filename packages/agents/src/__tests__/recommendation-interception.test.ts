@@ -76,11 +76,11 @@ describe("parseLifecycleConfig", () => {
 describe("autoApplyHeadlessRecommendation (AC-3)", () => {
   const input = { runId: "run1", orgId: "org1", agentId: "@x/a", intent: {} };
 
-  // red-first-pin: A required recommendation adds nothing to a person's answer -7455
+  // red-first-expect: Cannot read properties of undefined
   it.each([
-    { kind: "selected", selections: [{ skillId: "leaf" }] },
-    { kind: "none" },
-  ])("A required recommendation adds nothing to a person's answer -7455 ($kind)", async (choice) => {
+    ["selected", { kind: "selected", selections: [{ skillId: "leaf" }] }],
+    ["none", { kind: "none" }],
+  ])("A required recommendation adds nothing to a person's answer -7455 (%s)", async (_, choice) => {
     resolveOrgPolicyRule.mockResolvedValue({ bound: "required" });
     readRunSkillChoice.mockReturnValue(choice);
     expect(await autoApplyHeadlessRecommendation(input)).toMatchObject({
