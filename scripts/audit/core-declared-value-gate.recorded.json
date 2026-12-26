@@ -1,0 +1,26 @@
+{
+  "note": "Extension model ids and tool registrations with extension prefixes found in core on main when the check landed (cinatra#7327). Remove entries and lower counts as places go away. See core-declared-value-gate.md.",
+  "entries": [
+    {"kind": "model id", "file": "packages/agents/src/llm-provider-policy.ts", "value": "gpt-5.5", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "packages/metric-cost-api/src/pricing/index.ts", "value": "gpt-4o", "count": 1, "issue": "cinatra#5066"},
+    {"kind": "model id", "file": "packages/metric-cost-api/src/pricing/index.ts", "value": "gpt-4o-mini", "count": 1, "issue": "cinatra#5066"},
+    {"kind": "model id", "file": "packages/metric-cost-api/src/pricing/index.ts", "value": "gpt-5", "count": 1, "issue": "cinatra#5066"},
+    {"kind": "model id", "file": "packages/metric-cost-api/src/pricing/index.ts", "value": "gpt-5.5", "count": 1, "issue": "cinatra#5066"},
+    {"kind": "model id", "file": "packages/skills/src/llm-matching/constants.ts", "value": "gpt-4o-mini", "count": 1, "issue": "cinatra#5066"},
+    {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-4o", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-4o-mini", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-5.4", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-5.4-mini", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/api/llm-bridge/route.ts", "value": "gpt-5.5", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/campaigns/actions.ts", "value": "gpt-5", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/campaigns/actions.ts", "value": "gpt-5-mini", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/campaigns/actions.ts", "value": "gpt-5.4", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/campaigns/actions.ts", "value": "gpt-5.4-mini", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/campaigns/actions.ts", "value": "gpt-5.5", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/configuration/llm/apis-page.tsx", "value": "gpt-5", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/configuration/llm/apis-page.tsx", "value": "gpt-5-mini", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/configuration/llm/apis-page.tsx", "value": "gpt-5.4", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/configuration/llm/apis-page.tsx", "value": "gpt-5.4-mini", "count": 1, "issue": "cinatra#5115"},
+    {"kind": "model id", "file": "src/app/configuration/llm/apis-page.tsx", "value": "gpt-5.5", "count": 1, "issue": "cinatra#5115"}
+  ]
+}
