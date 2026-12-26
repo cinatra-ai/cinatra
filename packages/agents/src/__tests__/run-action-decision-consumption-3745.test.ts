@@ -235,7 +235,9 @@ function tableName(table: unknown): string {
 
 // The module came with cinatra#3745. It is loaded inside each test, not at the top of the file: on a tree without it
 // the file still loads and each test fails on the missing module.
-const loadModule = () => import("../run-action-decision-consumption");
+// Keep the store bound to the same table objects as h.tables across module resets.
+let storeModule: Promise<typeof import("../run-action-decision-consumption")> | undefined;
+const loadModule = () => storeModule ??= import("../run-action-decision-consumption");
 async function consume(input: unknown) {
   const { consumeRunActionDecision } = await loadModule();
   return consumeRunActionDecision(input as Parameters<typeof consumeRunActionDecision>[0]);
@@ -1271,6 +1273,45 @@ describe("the values a bound outward call takes from the released decision (cina
       }
     }
 
+    async function reloadOutcomes() {
+      await loadModule();
+      const first = await import("@/lib/outward-call-outcome");
+      vi.resetModules();
+      const second = await import("@/lib/outward-call-outcome");
+      expect(second).not.toBe(first);
+      expect(second.observeOutwardCall).not.toBe(first.observeOutwardCall);
+      return { first, second };
+    }
+
+    it("keeps a sent item used when another module copy marked the peer error", async () => {
+      const { first } = await reloadOutcomes();
+      const failure = Object.assign(new Error("refused"), { code: "tool_error" });
+      await expect(publish(() => { throw first.markPeerError(failure); })).rejects.toBe(failure);
+      expect(consumptions()[0]!.outcome ?? null).toBeNull();
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
+
+    it("leaves a returned peer error unanswered across module copies", async () => {
+      const { first, second } = await reloadOutcomes();
+      const release = await consume(itemInput());
+      const failure = first.markPeerError(new Error("refused"));
+      await second.observeOutwardCall(() => release.recordOutcome)(() => ({ structuredContent: failure }));
+      expect(consumptions()[0]!.outcome ?? null).toBeNull();
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
+
+    it("reopens the item when another module copy refuses registration", async () => {
+      const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+      const { second } = await reloadOutcomes();
+      const release = await consume(itemInput());
+      await expect(second.observeOutwardCall(() => release.recordOutcome, true)(() =>
+        dispatchAuthorizedExtensionPrimitive({
+          kind: "extension-default", name: BOUND_TOOL, packageName: boundAction.packageName, version: "1",
+        }, ITEM))).rejects.toThrow("no authorized registration");
+      expect(consumptions()[0]!.outcome).toBe("error");
+      expect(await codeOf(itemInput(restart()))).toBeNull();
+    });
+
     it.each([true, false])("keeps the sent item used when a nested call refuses (own release: %s)", async (released) => {
       const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
       const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
@@ -1340,6 +1381,35 @@ describe("the values a bound outward call takes from the released decision (cina
         const inner = await prepare(b);
         await expect(outer(() => inner(refuse))).rejects.toBe(failure);
         await checkRelease(null, "error");
+      });
+
+      it("reopens only the nested item when the callers use separate module copies", async () => {
+        const outer = await prepare(a);
+        await reloadOutcomes();
+        const inner = await prepare(b);
+        await expect(outer(() => inner(refuse))).rejects.toBe(failure);
+        await checkRelease(null, "error");
+      });
+
+      it("passes a late refusal past a finished caller to the still-running outer call", async () => {
+        const outer = await prepare(a);
+        const middle = await prepare(b);
+        const inner = await prepare(c);
+        let started!: () => void;
+        const running = new Promise<void>((resolve) => { started = resolve; });
+        let resume!: () => void;
+        const gate = new Promise<void>((resolve) => { resume = resolve; });
+        let pending!: Promise<unknown>;
+        await expect(outer(async () => {
+          await middle(async () => {
+            pending = inner(async () => { started(); await gate; refuse(); });
+            await Promise.race([running, pending]);
+            return { ok: true };
+          });
+          resume();
+          return pending;
+        })).rejects.toBe(failure);
+        await checkRelease(null, "success", "error");
       });
 
       it("keeps the caller used when it catches the refusal and throws the same object itself", async () => {

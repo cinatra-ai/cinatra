@@ -16,7 +16,17 @@ function record(value: unknown): Record<string, unknown> {
 // Only the host's registration checks have this scope. Close it before
 // entering extension code so a nested dispatch cannot reopen its caller.
 type Registration = { writer?: () => OutcomeWriter | undefined; refusal?: Error };
-const registration = new AsyncLocalStorage<Registration | undefined>();
+type Frame = { nested: WeakSet<object>; readonly parent: Frame | undefined; finished: boolean };
+
+// Boot and route bundles have separate module caches in the same process.
+const registrationKey = Symbol.for("@cinatra-ai/host:outward-registration-als/v1");
+const callsKey = Symbol.for("@cinatra-ai/host:outward-calls-als/v1");
+const shared = globalThis as typeof globalThis & {
+  [registrationKey]?: AsyncLocalStorage<Registration | undefined>;
+  [callsKey]?: AsyncLocalStorage<Frame>;
+};
+const registration = shared[registrationKey] ??= new AsyncLocalStorage<Registration | undefined>();
+const calls = shared[callsKey] ??= new AsyncLocalStorage<Frame>();
 
 export function refuseRegistration(error: Error): never {
   const check = registration.getStore();
@@ -31,18 +41,17 @@ export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T
   return observeOutwardCall(writer)(invoke);
 }
 
-type Frame = { nested: WeakSet<object>; parent: Frame | undefined; finished: boolean };
-const calls = new AsyncLocalStorage<Frame>();
-
 function passTo(parent: Frame | undefined, error: unknown) {
-  if (parent && !parent.finished && isObject(error)) parent.nested.add(error);
+  // An unawaited call may outlive several intermediate callers.
+  while (parent?.finished) parent = parent.parent;
+  if (parent && isObject(error)) parent.nested.add(error);
 }
 
 // The transport makes a new error object for every failure, so its mark may stay
 // on the object. A peer failure never opens an item.
-const peerErrors = new WeakSet<object>();
+const peerErrorKey = Symbol.for("@cinatra-ai/host:outward-peer-error/v1");
 export function markPeerError(error: Error): Error {
-  peerErrors.add(error);
+  Object.defineProperty(error, peerErrorKey, { value: true, enumerable: false });
   return error;
 }
 
@@ -60,7 +69,7 @@ function classifyAnswer(value: unknown): "success" | null {
   }
   // Returned data can signal uncertainty, but can never reopen an item.
   return fields.some((part) =>
-    peerErrors.has(part) || part.isError === true || part.ok === false || part.success === false || part.error
+    Object.hasOwn(part, peerErrorKey) || part.isError === true || part.ok === false || part.success === false || part.error
   ) ? null : "success";
 }
 
@@ -108,14 +117,13 @@ export function observeOutwardCall(
       await settle(writer, () => classifyAnswer(answer));
       return answer;
     } catch (error) {
-      if (isObject(error) && !frame.nested.has(error) && !peerErrors.has(error)) {
+      if (isObject(error) && !frame.nested.has(error) && !Object.hasOwn(error, peerErrorKey)) {
         await settle(writer, () => Object.hasOwn(error, "code") && record(error).code === "tool_error" ? "error" : null);
       }
       passTo(frame.parent, error);
       throw error;
     } finally {
       frame.finished = true;
-      frame.parent = undefined;
     }
   };
 }
