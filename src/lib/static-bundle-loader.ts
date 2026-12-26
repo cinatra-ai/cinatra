@@ -346,7 +346,7 @@ function staticActivationOptions(
           envOverrides: record.envOverrides,
           resolution: record.resolution,
         },
-        { loadedIdentity: stampIdentity(packageName) },
+        { loadedIdentity: stampIdentity(packageName), imageCode: true },
       ),
     // ABI verdict: does the frozen host SDK ABI satisfy the record's declared
     // sdkAbiRange? Unpinned ranges permit; a declared-but-incompatible range

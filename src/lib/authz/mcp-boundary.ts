@@ -156,13 +156,6 @@ export function oboCeilingNonOrgTiers(
 export const RECORDED_DECISION_REQUIRED_REASON = "outward_effect_requires_recorded_decision";
 
 export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
-  // Messages: campaign sends and follow-ups (every trigger-email-send tool
-  // whose metadata marks a state change).
-  "email_outreach_send_test_start",
-  "email_outreach_send_initial_start",
-  "email_outreach_send_initial_cancel",
-  "email_outreach_system_jobs_initial_send_run",
-  "email_outreach_system_process_due_follow_ups",
   // Messages: a mail through a connected mailbox, an invitation.
   "email_send",
   "gmail_email_send",
@@ -198,9 +191,6 @@ const NEVER_ADMITTED_ON_RUN_FRAME: ReadonlySet<string> = new Set([
   "agent_creation_request_decide",
   // Grants membership and a role to any address.
   "permissions_members_invite",
-  // Organization-wide system jobs, not tied to any item.
-  "email_outreach_system_jobs_initial_send_run",
-  "email_outreach_system_process_due_follow_ups",
 ]);
 
 /**
