@@ -81,13 +81,35 @@ async function loadGate(): Promise<Gate> {
   }
 }
 
+/** Keep only what readMarkings reads, before a module reuses the config or its annotations. */
+function snapshotMarkings(config: unknown): unknown {
+  try {
+    if (config === null || typeof config !== "object" || Array.isArray(config)) return config;
+    const annotations = (config as { annotations?: unknown }).annotations;
+    if (annotations === undefined) return {};
+    if (annotations === null || typeof annotations !== "object" || Array.isArray(annotations)) return { annotations };
+    const copy: Record<string, unknown> = {};
+    for (const key of ["title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+      try {
+        const value = (annotations as Record<string, unknown>)[key];
+        if (value !== undefined) copy[key] = value;
+      } catch {
+        // Like readMarkings, treat an unreadable marking as missing.
+      }
+    }
+    return { annotations: copy };
+  } catch {
+    return {};
+  }
+}
+
 /** A server that records each `registerTool(name, config, ...)` call and accepts every other call. */
 function recordingServer(onTool: (name: string, config: unknown) => void): never {
   return new Proxy(
     {},
     {
       get: (_t, prop) => {
-        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, config);
+        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, snapshotMarkings(config));
         if (prop === "then") return undefined;
         return () => undefined;
       },
@@ -315,6 +337,25 @@ describe("the rule on made-up tools", () => {
     const result = gate.judge(tools, emptyList);
     expect(result.ok).toBe(false);
     expect(result.fresh).toEqual([`${PKG}: example_org_signed_in_only`]);
+  });
+
+  it.each(["replaces", "mutates"])("keeps each registration's markings when a made-up module %s a shared config's annotations", async (mode) => {
+    const gate = await loadGate();
+    const config = { annotations: { ...writes } };
+    const factory: ModuleFactory = (host) => ({
+      registerCapabilities: async (server: never) => {
+        const s = server as { registerTool: (n: string, c: unknown, h: unknown) => void };
+        const markings = (await host.resolveActor()).userId ? reads : writes;
+        if (mode === "replaces") config.annotations = { ...markings };
+        else Object.assign(config.annotations, markings);
+        s.registerTool("example_org_shared", config, async () => ({}));
+      },
+    });
+    const tools = await readModuleToolsAcrossActors(PKG, factory);
+    expect(tools.map((t) => t.config)).toEqual(CONDITIONS.map(({ actor }) => ({ annotations: actor?.userId ? reads : writes })));
+    const result = gate.judge(tools, emptyList);
+    expect(result.ok).toBe(false);
+    expect(result.varies).toEqual([`${PKG}: example_org_shared`]);
   });
 
   it("fails a made-up tool whose markings differ between actor conditions, even when each registration declares all five", async () => {
