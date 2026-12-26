@@ -479,11 +479,33 @@ describe("acceptance 2 — the curator's two approval steps", () => {
     expect(a.declaredPauses).not.toContain("@cinatra-ai/list-curator-agent:final-list-review");
   });
 
-  // The flow still has two approval steps, and the manifest claims a gate.
-  it("the curator's two reviews are approval steps in its flow, and its gate claim is true", () => {
+  it("the curator claims a gate and lists exactly two reachable reviews, schema_gate and list_gate", () => {
     const a = agent("list-curator-agent");
-    expect(a.approvalNodes).toBe(2);
     expect(a.gateClaim).toBe(true);
+
+    type Ref = { $component_ref: string };
+    const flow = readJson(path.join(extensionsRoot, a.slug, "cinatra", "oas.json")) as {
+      start_node: Ref;
+      nodes: Ref[];
+      control_flow_connections: { from_node: Ref; to_node: Ref }[];
+      $referenced_components: Record<string, unknown>;
+    };
+    const listed = flow.nodes.map((node) => node.$component_ref);
+    const reachable = new Set([flow.start_node.$component_ref]);
+    // Set iteration visits newly added nodes once, even in cycles.
+    for (const key of reachable) {
+      for (const { from_node, to_node } of flow.control_flow_connections) {
+        if (from_node.$component_ref === key) reachable.add(to_node.$component_ref);
+      }
+    }
+
+    const reviews = ["schema_gate", "list_gate"];
+    expect(a.approvalNodes).toBe(reviews.length);
+    for (const id of reviews) {
+      expect(flow.$referenced_components[id]).toMatchObject({ component_type: "InputMessageNode", id });
+      expect(listed).toContain(id);
+      expect(reachable).toContain(id);
+    }
   });
 });
 
