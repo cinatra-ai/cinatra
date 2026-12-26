@@ -1,3 +1,4 @@
+// red-first-expect: passthrough_step_argument_not_shown
 /**
  * Passthrough-route dispatch for the deterministic `artifact_materialize`
  * tool (cinatra#925): allowlist entry, generic-shaper 400 contract, the
@@ -77,6 +78,7 @@ vi.mock("@/lib/org-write/run-authority-mint", async (importOriginal) => ({
   mintRunWriteAuthorityForMcp: async () => ({ authority: "run-authority-under-test" }),
 }));
 
+import { reviewedStepArguments } from "../../packages/agents/src/run-action-decision-consumption";
 import { POST } from "../app/api/agents/passthrough/route";
 
 const EXT = "@cinatra-ai/blog-post-artifact";
@@ -323,6 +325,50 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
     { text: "# Two", heading: "Second" },
     { text: "# Three", heading: "Third" },
   ];
+
+  it.each([1, 2, 0])("checks the filing output for %i review targets", async (count) => {
+    let n = 0;
+    materializeToolArtifactMock.mockImplementation(async () => {
+      n += 1;
+      return { ok: true, artifactId: `art-${n}`, representationRevisionId: `rep-${n}`, deduped: false };
+    });
+    const body = count === 0 ? materializeBody() : listBody(ITEMS.slice(0, count));
+    const res = await POST(post(body));
+    expect(res.status).toBe(200);
+    const answer = await res.json();
+    const outputs = Object.keys(answer);
+    if (count === 0) expect(answer).not.toHaveProperty("reviewTargets");
+    const output = outputs.find((key) => key === (count === 0 ? "artifactId" : "reviewTargets"));
+    expect(output).toBeDefined();
+    const targets = count === 0 ? [] : JSON.parse(answer[output!]);
+    expect(targets).toHaveLength(count);
+
+    const ref = (id: string) => ({ $component_ref: id });
+    const edge = (from: string, key: string, to: string, input: string) => ({
+      source_node: ref(from), source_output: key, destination_node: ref(to), destination_input: input,
+    });
+    const url = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+    const nodes = {
+      make: { id: "make", component_type: "PluginExtractNode" },
+      persist_draft: { id: "persist_draft", component_type: "ApiNode", url,
+        data: { ...body, input: { ...(body.input as object), content: "{{ draft | tojson }}" } } },
+      review: { id: "review", component_type: "InputMessageNode",
+        metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } },
+      write: { id: "write", component_type: "ApiNode", url, data: { tool: "write", input: { text: "{{ text }}" } } },
+    };
+    const source = JSON.stringify({ component_type: "Flow", nodes: Object.keys(nodes).map(ref),
+      $referenced_components: nodes, data_flow_connections: [
+        edge("make", "draft", "persist_draft", "draft"),
+        edge("persist_draft", output!, "review", "items"),
+        edge("make", "text", "write", "text"),
+      ] });
+    const sent = { text: ITEMS[0]!.text };
+    const publish = () => reviewedStepArguments({ source, stepId: "write", toolName: "write", sent,
+      declared: [{ kind: "artifacts", input: "items", label: "Items" }],
+      surfaced: { ...sent, items: targets }, shownItems: targets.length });
+    if (count === 1) expect(publish()).toEqual(sent);
+    else expect(publish).toThrow("passthrough_step_argument_not_shown");
+  });
 
   it("files each member through the single filing, in order, and answers the targets for the review", async () => {
     let n = 0;

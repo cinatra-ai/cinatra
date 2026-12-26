@@ -282,6 +282,36 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     }
   });
 
+  it("serves the extract value once for one shown item and refuses two without using the release", async () => {
+    const nodes = {
+      start: NODES.start, read_page: NODES.read_page, write_page: NODES.write_page, end: NODES.end,
+      make: { id: "make", name: "make", component_type: "PluginExtractNode" },
+      file: step("file", "artifact_materialize", { content: "{{ drafts | tojson }}",
+        memberContentField: "body", memberTitleField: "title" }),
+      review: { id: "review", name: "review", component_type: "InputMessageNode",
+        metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } },
+    };
+    const flow = JSON.stringify({ ...JSON.parse(FLOW), nodes: Object.keys(nodes).map((id) => ({ $component_ref: id })),
+      $referenced_components: nodes, data_flow_connections: [
+        edge("read_page", "site", "write_page", "site"), edge("read_page", "page", "write_page", "page"),
+        edge("make", "drafts", "file", "drafts"), edge("file", "reviewTargets", "review", "items"),
+        edge("file", "reviewTargets", "write_page", "snapshot"), edge("make", "fields", "write_page", "fields"),
+      ] });
+    const stepCall = { flow, step: "write_page", tool: "example_page_write" };
+    const run = await seedRun(flow);
+    const decision = await card(run, stepCall.step);
+    expect((await call(run, { ...stepCall, decision })).status).toBe(200);
+    expect((await call(run, { ...stepCall, decision })).body.code).toBe("action_person_decision_already_consumed");
+    expect(h.calls).toEqual([{ tool: stepCall.tool, input: REACHED }]);
+    expect(await uses(run.id)).toHaveLength(1);
+
+    h.calls.length = 0;
+    const pair = await seedRun(flow);
+    const snapshot = [...await seedItem(pair.id), ...await seedItem(pair.id)];
+    const two = await card(pair, stepCall.step, { surfaced: { snapshot } });
+    await expectRefused(pair, await call(pair, { ...stepCall, decision: two }), "passthrough_step_argument_not_shown");
+  });
+
   it("two calls at once under one release: one runs", async () => {
     const run = await seedRun();
     const decision = await card(run, "write_page");

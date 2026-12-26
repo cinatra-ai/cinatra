@@ -80,7 +80,7 @@ import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep }
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
-import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
+import { normalizeReviewTargets, reviewTargetKey } from "@/lib/artifacts/artifact-review-target";
 
 /** The tool that would act and the loaded extension version that owns it (the loaded identity's fields). */
 export type RunActionToolIdentity = {
@@ -668,6 +668,7 @@ function inputSource(flow: Json, step: string, input: string, output?: string): 
     const from = refOf(edge.source_node);
     if (!to || !from || typeof edge.destination_input !== "string" || !edge.destination_input) return null;
     if (to !== step || edge.destination_input !== input) continue;
+    if (typeof edge.source_output !== "string" || !edge.source_output) return null;
     if ((source !== null && source !== from) || (output !== undefined && edge.source_output !== output)) return null;
     source = from;
   }
@@ -713,7 +714,8 @@ function comesFromReviewedExtract(flow: Json, stepId: string, input: string): bo
   const reviewKey = top.get(review.node);
   const data = filing.data;
   if (!fileKey || !reviewKey || !isRecord(data) || data.tool !== ARTIFACT_MATERIALIZE_TOOL ||
-      !isRecord(data.input) || typeof data.input.content !== "string") return false;
+      !isRecord(data.input) || typeof data.input.memberContentField !== "string" || !data.input.memberContentField.trim() ||
+      typeof data.input.content !== "string") return false;
   const content = data.input.content.replace(/^(?:\{#[\s\S]*?#\})+/, "");
   const name = /^\{\{\s*([A-Za-z_]\w*)\s*\|\s*tojson\s*\}\}$/.exec(content)?.[1];
   return !!name && inputSource(flow, fileKey, name) === source &&
@@ -768,13 +770,14 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
 
 /**
  * The arguments of a publishing call, built by the host from the bound flow's written step and the released decision's
- * frozen values (see the module note). `itemsShown`: the card shows every stored item it releases, at least one.
+ * frozen values (see the module note).
+ * `shownItems` counts distinct artifact revisions on the card. It is zero unless all are shown.
  * Refuses with `passthrough_step_argument_unreadable` (a form this cannot read), `passthrough_step_argument_not_released`
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
-  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; itemsShown: boolean }): Json {
-  const { stepId, declared, surfaced, itemsShown } = input;
+  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; shownItems: number }): Json {
+  const { stepId, declared, surfaced, shownItems } = input;
   const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
   if (!isRecord(data.input)) return refuse("passthrough_step_argument_unreadable");
   return reviewedValue(data.input, input.sent, (name) => {
@@ -782,7 +785,8 @@ export function reviewedStepArguments(input: { source: string; stepId: string; t
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !(itemsShown && (comesFromCodeSteps(flow, stepId, name) || comesFromReviewedExtract(flow, stepId, name)))) {
+    if (!drawn && !(shownItems > 0 && comesFromCodeSteps(flow, stepId, name)) &&
+        !(shownItems === 1 && comesFromReviewedExtract(flow, stepId, name))) {
       refuse("passthrough_step_argument_not_shown");
     }
     return value;
@@ -812,10 +816,19 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
-      // At least one row of stored items, and every one of them drawn (the card's and the release's one answer).
-      const itemsShown = declared.some((row) => publishRowKind(row) === "artifacts" && ownValue(surfaced, row.input) !== undefined) &&
-        (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown;
-      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, itemsShown });
+      const rows = declared.filter((row) => publishRowKind(row) === "artifacts" && ownValue(surfaced, row.input) !== undefined);
+      const targets = new Set<string>();
+      if (rows.length && (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown) {
+        for (const row of rows) {
+          const list = normalizeReviewTargets(surfaced[row.input]);
+          if (!list.ok) {
+            targets.clear();
+            break;
+          }
+          for (const target of list.targets) targets.add(reviewTargetKey(target));
+        }
+      }
+      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, shownItems: targets.size });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;

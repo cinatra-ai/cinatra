@@ -82,7 +82,7 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     assertPassthroughStepTool: real.assertPassthroughStepTool,
     readReviewedStepArguments: async (i: { proof: { stepId: string }; toolName: string; sent: unknown }) =>
       real.reviewedStepArguments({ source: FLOW, stepId: i.proof.stepId, toolName: i.toolName, sent: i.sent,
-        declared: [{ label: "Proposal", input: "draft" }], surfaced: { draft: h.released }, itemsShown: false }),
+        declared: [{ label: "Proposal", input: "draft" }], surfaced: { draft: h.released }, shownItems: 0 }),
     consumeRunActionDecision: async (i: { publishDecisionId: string }) => {
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
       h.used.add(i.publishDecisionId);
