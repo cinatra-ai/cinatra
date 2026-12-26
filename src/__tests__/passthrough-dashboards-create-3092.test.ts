@@ -16,6 +16,11 @@
  *   npx vitest run src/__tests__/passthrough-dashboards-create-3092.test.ts
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 
 const {
   isAuthorizedMock,

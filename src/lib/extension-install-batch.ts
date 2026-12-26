@@ -2393,3 +2393,318 @@ export async function gcOrphanedSideBySideCapsules(depsOverride?: {
   }
   return { cleared };
 }
+
+// ---------------------------------------------------------------------------
+// cinatra#6310 — the private test install of an agent proposal (maintainer
+// decision of 2026-12-18).
+//
+// When a proposal is published to the local registry as a version
+// (cinatra#6332), that exact version is installed for its creator and the
+// administrators only, so both can run it before the decision:
+//
+//   - through the shared install road (`installExtensionWithDependencies`):
+//     the install row, the stored payload and every install gate, as every
+//     package; the pipeline admits exactly the recorded bytes for this one call
+//     (`withProposalTestInstallAdmission`) and nothing is written to the publish
+//     record, so the version stays out of every listing and every other install;
+//   - personal to the creator (row and template owner level `user`): the run
+//     scope admits the creator, and a platform administrator through the record
+//     of this test install (`proposalTestInstallAdmitsAdministrators`); the
+//     template is a draft (the member agent list shows none) and its access
+//     policy is the owner-only default of the agent kind (installer: the creator);
+//   - an edit replaces it with the new version (an update of the same install);
+//     a rejection removes it, and so does the approval before it installs the
+//     approved version at the scope the administrator chose.
+//
+// A run of it is an ordinary run: its outward writes wait at the publish card
+// like in every run.
+// ---------------------------------------------------------------------------
+
+export type ProposalTestInstallInput = {
+  requestId: string;
+  orgId: string;
+  creatorId: string;
+  packageName: string;
+  packageVersion: string;
+  integrity: string;
+  /** Whether the proposal is still waiting for its decision (read under the lock, before the install). */
+  stillPending?: () => boolean;
+  /** Record the test install on the proposal; false when the proposal was decided meanwhile. */
+  keepOnProposal?: () => boolean;
+};
+
+export type ProposalTestInstallResult =
+  | { ok: true; templateId: string; packageVersion: string }
+  /** `recorded`: the install is in place and recorded (a later step failed), so
+   *  a rejection or an approval still removes it. */
+  | { ok: false; error: string; recorded?: true };
+
+type ProposalTestInstallDeps = {
+  install: (input: Parameters<typeof installExtensionWithDependencies>[0]) => Promise<unknown>;
+  liveRows: (packageName: string) => Promise<
+    Array<{ status: string; ownerLevel?: string | null; ownerId?: string | null; organizationId?: string | null; version?: string }>
+  >;
+  readTemplate: (packageName: string) => Promise<{ id: string; orgId: string | null } | null>;
+  markDraft: (templateId: string, creatorId: string, orgId: string) => Promise<void>;
+  setOwnerAccess: (templateId: string, creatorId: string) => Promise<void>;
+  forceDelete: (packageName: string, version: string, actor: Record<string, unknown>, reason?: string) => Promise<void>;
+  /** The package's install lock (re-entrant), held over the check and the removal. */
+  lock: <T>(packageName: string, fn: () => Promise<T>) => Promise<T>;
+};
+
+const defaultProposalTestInstallDeps: ProposalTestInstallDeps = {
+  install: async (input) => {
+    await import("@cinatra-ai/extensions/handler-bootstrap");
+    return installExtensionWithDependencies(input);
+  },
+  liveRows: async (packageName) => {
+    const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+    return readInstalledExtensionsByPackageName(packageName);
+  },
+  readTemplate: async (packageName) => {
+    const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents/store");
+    const t = await readAgentTemplateByPackageName(packageName);
+    return t ? { id: t.id, orgId: t.orgId ?? null } : null;
+  },
+  markDraft: async (templateId, creatorId, orgId) => {
+    const { updateAgentTemplate } = await import("@cinatra-ai/agents/store");
+    const { claimOfAuthorizedTemplate } = await import("@cinatra-ai/agents/agent-template-identity");
+    await updateAgentTemplate(templateId, { creatorId, status: "draft" }, claimOfAuthorizedTemplate({ orgId }));
+  },
+  setOwnerAccess: async (templateId, creatorId) => {
+    const { setExtensionInstallAccess, defaultAccessPolicyForKind } = await import(
+      "@cinatra-ai/extensions/install-access-contract"
+    );
+    await setExtensionInstallAccess({
+      kind: "agent_template",
+      resourceId: templateId,
+      policy: defaultAccessPolicyForKind("agent_template"),
+      installedByUserId: creatorId,
+    });
+  },
+  forceDelete: async (packageName, version, actor, reason) => {
+    await import("@cinatra-ai/extensions/handler-bootstrap");
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    await extensionRegistry.forceDelete(
+      "agent",
+      { registryUrl: "", packageName, version },
+      actor as never,
+      `the private test install of an agent proposal is removed${reason ? ` (${reason})` : ""}`,
+    );
+  },
+  lock: async (packageName, fn) => {
+    const { withInstallLock } = await import("@cinatra-ai/agents");
+    return withInstallLock(packageName, fn);
+  },
+};
+
+const liveTestInstallRow = (row: { status: string }) => row.status === "active" || row.status === "locked";
+
+/**
+ * Install the proposal's published version privately for its creator (and the
+ * administrators). An install of this request already in place is updated to
+ * the new version. Refused when the package name is installed otherwise.
+ */
+export async function installProposalTestCopy(
+  input: ProposalTestInstallInput,
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<ProposalTestInstallResult> {
+  // The whole test install, from the proposal's state to its record on the
+  // proposal, runs under the package's install lock, which the approval holds
+  // too while it removes the test install and installs the approved version:
+  // a decision made meanwhile is seen here (nothing is installed, or what was
+  // installed is removed again before the lock is released), and the approval
+  // never installs over a test install that is still being made.
+  return deps.lock(input.packageName, async () => {
+    if (input.stillPending && !input.stillPending()) {
+      return { ok: false, error: "The proposal was decided before its test install was made, so none was made." };
+    }
+    const result = await installProposalTestCopyLocked(input, deps);
+    if ((result.ok || result.recorded) && input.keepOnProposal && !input.keepOnProposal()) {
+      const undone = await removeProposalTestCopy(
+        {
+          requestId: input.requestId, packageName: input.packageName, orgId: input.orgId, adminUserId: input.creatorId,
+          reason: "the proposal was decided while its test install was made; removed by the platform for the creator",
+        },
+        deps,
+      );
+      const error = undone.ok
+        ? "The proposal was decided while its test install was made, so the test install was removed again."
+        : `The proposal was decided while its test install was made, and it could not be removed: ${undone.error}`;
+      return { ok: false, error };
+    }
+    return result;
+  });
+}
+
+async function installProposalTestCopyLocked(
+  input: ProposalTestInstallInput,
+  deps: ProposalTestInstallDeps,
+): Promise<ProposalTestInstallResult> {
+  const { requestId, orgId, creatorId, packageName, packageVersion, integrity } = input;
+  const what = `${packageName}@${packageVersion}`;
+  let recorded = false;
+  try {
+    const { readProposalTestInstall, withProposalTestInstallAdmission, writeProposalTestInstall, clearProposalTestInstall } =
+      await import("@/lib/extension-trust-config");
+    const record = await readProposalTestInstall(packageName);
+    if (record && record.requestId !== requestId) {
+      return { ok: false, error: `${packageName} is already installed for testing another proposal.` };
+    }
+    const rows = (await deps.liveRows(packageName)).filter(liveTestInstallRow);
+    const ours = rows.length > 0 && !!record && rows.every((r) => r.ownerLevel === "user" && r.ownerId === creatorId);
+    if (rows.length > 0 && !ours) {
+      return { ok: false, error: `${packageName} is already installed, so it cannot be installed for a test.` };
+    }
+    // Recorded BEFORE the install (the template is not known yet): whatever
+    // fails after the install, a rejection, an approval or the compensation
+    // below finds exactly this install and removes it.
+    const pending = {
+      requestId,
+      orgId,
+      creatorId,
+      packageName,
+      packageVersion,
+      templateId: ours && record ? record.templateId : "",
+      installedAt: new Date().toISOString(),
+    };
+    await writeProposalTestInstall(pending);
+    recorded = true;
+    try {
+      await withProposalTestInstallAdmission({ packageName, version: packageVersion, integrity }, () =>
+        deps.install({
+          packageName,
+          version: packageVersion,
+          ...(ours ? { rootAction: "update" as const } : {}),
+          actor: { actorType: "human", source: "ui", userId: creatorId, orgId },
+          rowOwnership: { ownerLevel: "user", ownerId: creatorId, organizationId: orgId },
+          allowedRootKinds: ["agent"],
+          // cinatra#6407 — installs no other agent.
+          agentDependencies: "refuse",
+        }),
+      );
+    } catch (err) {
+      // The install road rolled its own work back: the earlier record (an
+      // update) or none (a fresh install) describes what is in place.
+      if (ours && record) await writeProposalTestInstall(record);
+      else await clearProposalTestInstall(packageName);
+      recorded = false;
+      throw err;
+    }
+    let template: { id: string; orgId: string | null } | null = null;
+    try {
+      template = await deps.readTemplate(packageName);
+    } catch {
+      template = null;
+    }
+    if (!template || template.orgId !== orgId) {
+      // Compensated: the install that cannot be described is removed again (by
+      // its creator, whose personal install it is; checked to be exactly it).
+      const undone = await removeProposalTestCopy(
+        { requestId, packageName, orgId, adminUserId: creatorId, reason: "its agent could not be read after the install; removed by the platform for the creator" },
+        deps,
+      );
+      const error = `${what} was installed, but its agent could not be read.`;
+      return undone.ok && undone.removed ? { ok: false, error } : { ok: false, error, recorded: true };
+    }
+    await writeProposalTestInstall({ ...pending, templateId: template.id });
+    try {
+      await deps.markDraft(template.id, creatorId, orgId);
+      await deps.setOwnerAccess(template.id, creatorId);
+    } catch (err) {
+      return {
+        ok: false,
+        recorded: true,
+        error: `${what} is installed for a test, but its access could not be set: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return { ok: true, templateId: template.id, packageVersion };
+  } catch (err) {
+    const error = `${what} could not be installed for a test: ${err instanceof Error ? err.message : String(err)}`;
+    // A record written before the failure stays, so the decision removes the install.
+    return recorded ? { ok: false, error, recorded: true } : { ok: false, error };
+  }
+}
+
+/**
+ * Remove the private test install of this request, if one is in place. The
+ * remover is the administrator who decides (or, to compensate an install that
+ * cannot be kept, its creator); the removal is the full one (the install was
+ * never open to anyone else), test runs included. The full removal is
+ * package-wide, so under the package's install lock it first checks that every
+ * live row is exactly this test install (personal to its creator in its
+ * organization, at its version, its template): otherwise it removes nothing,
+ * clears the record (it no longer describes what is installed) and says why.
+ */
+export async function removeProposalTestCopy(
+  input: { requestId: string; packageName: string; orgId: string; adminUserId: string; reason?: string },
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<{ ok: true; removed: boolean; reason?: string } | { ok: false; error: string }> {
+  const { readProposalTestInstall, clearProposalTestInstall } = await import("@/lib/extension-trust-config");
+  const record = await readProposalTestInstall(input.packageName);
+  if (!record || record.requestId !== input.requestId || record.orgId !== input.orgId) {
+    return { ok: true, removed: false };
+  }
+  try {
+    return await deps.lock(input.packageName, async () => {
+      const rows = (await deps.liveRows(input.packageName)).filter(liveTestInstallRow);
+      if (rows.length > 0) {
+        const template = await deps.readTemplate(input.packageName);
+        const exactly =
+          rows.every(
+            (r) =>
+              r.ownerLevel === "user" &&
+              r.ownerId === record.creatorId &&
+              r.organizationId === record.orgId &&
+              r.version === record.packageVersion,
+          ) && (!record.templateId || !template || template.id === record.templateId);
+        if (!exactly) {
+          const reason =
+            `${input.packageName} is installed otherwise than as the test install of request '${input.requestId}' ` +
+            "(another owner, version or agent), so nothing was removed.";
+          console.warn(`[proposal-test-install] ${reason}`);
+          await clearProposalTestInstall(input.packageName);
+          return { ok: true as const, removed: false, reason };
+        }
+        await deps.forceDelete(input.packageName, record.packageVersion, {
+          actorType: "human",
+          source: "ui",
+          userId: input.adminUserId,
+          orgId: input.orgId,
+          platformRole: "platform_admin",
+        }, input.reason);
+      }
+      await clearProposalTestInstall(input.packageName);
+      return { ok: true as const, removed: true };
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: `The test install of ${input.packageName} could not be removed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * Whether the package name is held only by this request's own test install
+ * (its record, live rows personal to its creator, its template): the approval
+ * then does not read the name as taken; it removes the test install and installs.
+ */
+export async function proposalTestCopyHoldsName(
+  input: { requestId: string; packageName: string; orgId: string },
+  deps: ProposalTestInstallDeps = defaultProposalTestInstallDeps,
+): Promise<boolean> {
+  try {
+    const { readProposalTestInstall } = await import("@/lib/extension-trust-config");
+    const record = await readProposalTestInstall(input.packageName);
+    if (!record || record.requestId !== input.requestId || record.orgId !== input.orgId) return false;
+    const rows = (await deps.liveRows(input.packageName)).filter(liveTestInstallRow);
+    const template = await deps.readTemplate(input.packageName);
+    return (
+      rows.every((r) => r.ownerLevel === "user" && r.ownerId === record.creatorId) &&
+      (!template || template.id === record.templateId)
+    );
+  } catch {
+    return false;
+  }
+}

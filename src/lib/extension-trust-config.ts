@@ -38,6 +38,8 @@
 
 import "server-only";
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
 
 /**
@@ -404,4 +406,203 @@ function registryHostOf(registryUrl: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6310 — the private test install of an agent proposal (maintainer
+// decision of 2026-12-18).
+//
+// When a proposal is published to the local registry (cinatra#6332), that exact
+// version is installed for its creator and the administrators only, so they can
+// run it before the decision. Two facts live here, in a module with no heavy
+// imports so the registry admission, the install pipeline and the run-scope
+// guard can read them:
+//
+// 1. THE ADMISSION OF THE ONE INSTALL. A proposal's version carries no
+//    instance-local publish record until it is approved (cinatra#6332), so the
+//    registry listing hides it and the install pipeline refuses it for any
+//    install. The test install is admitted for exactly one call: inside
+//    `withProposalTestInstallAdmission`, and only for the package name, version
+//    and sha512 integrity the proposal recorded. Nothing is written to the
+//    publish record, so the version stays hidden from every listing and refused
+//    for every other install (a member's personal install from the registry
+//    included) before and after.
+//
+// 2. THE RECORD OF THE TEST INSTALL. One metadata value per package name names
+//    the request, its creator, the organization, the version and the template
+//    the install wrote. The run-scope guard admits a platform administrator to
+//    a run of exactly that template (the install itself is personal to the
+//    creator); nothing else reads it as a grant.
+// ---------------------------------------------------------------------------
+
+/** The exact bytes one test install may take: name, version and sha512 SRI. */
+export type ProposalTestInstallProbe = {
+  packageName: string;
+  version: string;
+  integrity: string;
+};
+
+const admission = new AsyncLocalStorage<ProposalTestInstallProbe>();
+
+/** Run `fn` with the test install of exactly this package version admitted. */
+export function withProposalTestInstallAdmission<T>(
+  probe: ProposalTestInstallProbe,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return admission.run(Object.freeze({ ...probe }), fn);
+}
+
+/** Whether the running test install admits this version (name, version and the
+ *  same sha512 token as the proposal recorded). False outside one. */
+export async function proposalTestInstallAdmits(version: {
+  packageName: string;
+  version: string;
+  integrity: string | null;
+}): Promise<boolean> {
+  const probe = admission.getStore();
+  if (!probe || probe.packageName !== version.packageName || probe.version !== version.version) return false;
+  const { sha512SriMatchesRecord } = await import("@cinatra-ai/registries");
+  return sha512SriMatchesRecord(probe.integrity, version.integrity);
+}
+
+type VersionAdmission = (v: { packageName: string; version: string; integrity: string | null }) => Promise<boolean>;
+
+/**
+ * The registry admission with the running test install added: the version the
+ * test install takes is admitted besides what `base` admits. Outside a test
+ * install, and for a registry with no admission of its own (`null`), `base` is
+ * returned as it is.
+ */
+export function withProposalTestInstallVersion(base: VersionAdmission | null): VersionAdmission | null {
+  if (!base || !admission.getStore()) return base;
+  return async (v) => (await proposalTestInstallAdmits(v)) || base(v);
+}
+
+/**
+ * The install pipeline's reading of the instance's own registry, with the
+ * running test install added: the version the test install takes reads as
+ * published by this instance. Every other answer is returned unchanged (no
+ * local registry, another scope, another version or other bytes).
+ */
+export async function withProposalTestInstallTrust<T extends { scope: string; publishedByThisInstance: boolean }>(
+  local: T | null,
+  probe: { packageName: string; version: string; integrity: string },
+): Promise<T | null> {
+  if (!local || local.publishedByThisInstance) return local;
+  if (!probe.packageName.startsWith(`${local.scope}/`)) return local;
+  return (await proposalTestInstallAdmits(probe)) ? { ...local, publishedByThisInstance: true } : local;
+}
+
+/** `instanceLocalRegistry` (the install pipeline's trust reading) through
+ *  `withProposalTestInstallTrust`: unchanged outside a private test install. */
+export async function instanceLocalRegistryWithProposalTest(probe: ProposalTestInstallProbe) {
+  return withProposalTestInstallTrust(await instanceLocalRegistry(probe), probe);
+}
+
+// ---------------------------------------------------------------------------
+// The record of a test install.
+// ---------------------------------------------------------------------------
+
+export type ProposalTestInstallRecord = {
+  requestId: string;
+  orgId: string;
+  creatorId: string;
+  packageName: string;
+  packageVersion: string;
+  templateId: string;
+  installedAt: string;
+};
+
+function recordKey(packageName: string): string {
+  return `agent_creation_test_install:${packageName}`;
+}
+
+function isRecord(value: unknown): value is ProposalTestInstallRecord {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  // `templateId` is "" while the install runs (the record is written before it).
+  return (
+    ["requestId", "orgId", "creatorId", "packageName", "packageVersion", "installedAt"].every(
+      (k) => typeof v[k] === "string" && (v[k] as string).length > 0,
+    ) && typeof v.templateId === "string"
+  );
+}
+
+/** The test install recorded for this package name, or null. */
+export async function readProposalTestInstall(packageName: string): Promise<ProposalTestInstallRecord | null> {
+  const { readMetadataValueFromDatabase } = await import("@/lib/database");
+  const value = readMetadataValueFromDatabase<unknown>(recordKey(packageName), null);
+  return isRecord(value) && value.packageName === packageName ? value : null;
+}
+
+export async function writeProposalTestInstall(record: ProposalTestInstallRecord): Promise<void> {
+  const { writeMetadataValueToDatabase } = await import("@/lib/database");
+  writeMetadataValueToDatabase(recordKey(record.packageName), record);
+}
+
+export async function clearProposalTestInstall(packageName: string): Promise<void> {
+  const { writeMetadataValueToDatabase } = await import("@/lib/database");
+  writeMetadataValueToDatabase(recordKey(packageName), null);
+}
+
+/**
+ * Whether a run of this template is admitted for a platform administrator
+ * although the template is personal to another user: true only for the private
+ * test install of a proposal, read from its record (same template, same
+ * organization, owned by the proposal's creator). Fail-closed: an unreadable
+ * record admits nothing.
+ */
+export async function proposalTestInstallAdmitsAdministrators(template: {
+  id: string;
+  packageName: string | null;
+  orgId: string | null;
+  ownerLevel: string | null;
+  ownerId: string | null;
+}): Promise<boolean> {
+  if (!template.packageName || template.ownerLevel !== "user" || !template.ownerId || !template.orgId) return false;
+  try {
+    const record = await readProposalTestInstall(template.packageName);
+    return (
+      !!record &&
+      record.templateId === template.id &&
+      record.orgId === template.orgId &&
+      record.creatorId === template.ownerId
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6310 — a run of a private test install may only read (maintainer
+// decision of 2026-12-18: a test on real data sends or publishes nothing
+// without a click). On every road a run's tool call takes (the MCP boundary,
+// which every model step, sub-agent step and chat tool call of the run passes,
+// and the passthrough route of flow steps), only a tool marked read-only in the
+// inventory is served; every other tool, core's own included, is refused unless
+// a person released the call on the publish card. A standing "do not confirm"
+// or "do not ask me again" consent never applies to such a run: whoever reads
+// such a consent asks `runIsProposalTestInstall` first and refuses instead.
+// ---------------------------------------------------------------------------
+
+/** The code and the plain sentence a refused call of a test-install run is answered with. */
+export const PROPOSAL_TEST_INSTALL_REFUSED = "proposal_test_install_refused";
+export const PROPOSAL_TEST_INSTALL_REFUSED_SENTENCE =
+  "This agent is a proposal installed only for a test, so in its runs it may only read; " +
+  "any other call waits until a person releases it on the publish card.";
+
+/**
+ * Whether the run runs the private test install of a proposal (its template is
+ * the one the record of a test install names). Throws when the run or its
+ * template cannot be read: the callers refuse then (fail-closed).
+ */
+export async function runIsProposalTestInstall(runId: string): Promise<boolean> {
+  const { readRunScopeRef, readAgentTemplateById } = await import("@cinatra-ai/agents/store");
+  const ref = await readRunScopeRef(runId);
+  if (!ref) return false;
+  const template = await readAgentTemplateById(ref.templateId);
+  if (!template?.packageName) return false;
+  const record = await readProposalTestInstall(template.packageName);
+  // A record still without its template (the install is in flight) counts too (fail-closed).
+  return !!record && (record.templateId === template.id || record.templateId === "");
 }

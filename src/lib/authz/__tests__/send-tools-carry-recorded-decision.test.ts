@@ -49,6 +49,12 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 import { z } from "zod";
 
 import { readDeclaredOutward } from "@cinatra-ai/mcp-server/capability-plan";
@@ -209,6 +215,7 @@ describe("outward-effect tools on an agent run's frame", () => {
     classificationOverride = undefined;
     const realLookup = augmentModule.lookupPrimitiveClassification;
     auditSpy = vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    
     classificationSpy = vi
       .spyOn(augmentModule, "lookupPrimitiveClassification")
       .mockImplementation((name: string) => {

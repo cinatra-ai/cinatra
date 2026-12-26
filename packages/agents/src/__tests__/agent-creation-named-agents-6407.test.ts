@@ -401,6 +401,15 @@ beforeEach(() => {
   agentTrustMock.states.set(MARKET_AGENT, { state: "installed-trusted", version: "1.1.0", tier: "trusted-signed" });
 });
 
+// cinatra#6310 — the rejection, the edit and the approval look up a private
+// test install by its stored record on the install road; this file has none.
+vi.hoisted(() => {
+  Object.assign(pipelineMock, {
+    removeProposalTestCopy: vi.fn(async () => ({ ok: true, removed: false })),
+    proposalTestCopyHoldsName: vi.fn(async () => false),
+  });
+});
+
 describe("a proposal names only installed, approved agents (cinatra#6407)", () => {
   it("an agent installed from the local registry passes", async () => {
     const out = await propose(proposal({ subflows: [LOCAL_AGENT], agentDeps: [LOCAL_AGENT] }));

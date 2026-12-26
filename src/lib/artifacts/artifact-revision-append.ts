@@ -127,6 +127,26 @@ async function sql(text: string, values: unknown[]): Promise<Record<string, unkn
 }
 
 /**
+ * cinatra#6310: whether this run wrote every revision of the artifact (and at
+ * least one): the artifact is the run's own output. A run of the private test
+ * install of a proposal may append only to such an artifact.
+ */
+export async function artifactWrittenOnlyByRun(input: {
+  orgId: string;
+  artifactId: string;
+  runId: string;
+}): Promise<boolean> {
+  ensurePostgresSchema();
+  const row = await sql(
+    `SELECT count(*)::int AS total, count(*) FILTER (WHERE created_by_run_id = $3)::int AS own
+       FROM "${schemaId()}"."representation" WHERE org_id = $1 AND artifact_id = $2`,
+    [input.orgId, input.artifactId, input.runId],
+  );
+  const total = Number(row?.total ?? 0);
+  return total > 0 && Number(row?.own ?? -1) === total;
+}
+
+/**
  * cinatra#4762 — THE ONE RESULT of an append that hands back a revision it did not
  * write (a finalized ledger hit at entry, or the winner of a concurrent drive of
  * the same claim). Every such return goes through here, so none can skip the

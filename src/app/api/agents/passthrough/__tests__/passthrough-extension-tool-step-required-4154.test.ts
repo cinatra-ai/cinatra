@@ -16,6 +16,11 @@
  *   npx vitest run src/app/api/agents/passthrough/__tests__/passthrough-extension-tool-step-required-4154.test.ts
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 import { createHmac } from "node:crypto";
 
 const h = vi.hoisted(() => ({

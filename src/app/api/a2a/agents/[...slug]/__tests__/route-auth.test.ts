@@ -15,6 +15,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// cinatra#6310: the flow runtime sends the calling task's context id; it names
+// an ordinary run here (not the private test install of a proposal).
+vi.mock("@cinatra-ai/agents", () => ({ readAgentRunByContextId: async () => ({ id: "run-1" }) }));
+vi.mock("@/lib/extension-trust-config", () => ({ runIsProposalTestInstall: async () => false }));
+
 const undiciFetchMock = vi.fn();
 
 vi.mock("undici", () => ({
@@ -53,7 +58,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
       "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "secret-token-32chars-XYZXYZXYZXYZ" },
+        headers: { "x-cinatra-bridge-token": "secret-token-32chars-XYZXYZXYZXYZ", "x-cinatra-a2a-context-id": "ctx-run-1" },
         body: "{}",
       },
     );
@@ -69,7 +74,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
       "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "wrong-token-32chars-AAAAAAAAAAAAA" },
+        headers: { "x-cinatra-bridge-token": "wrong-token-32chars-AAAAAAAAAAAAA", "x-cinatra-a2a-context-id": "ctx-run-1" },
         body: "{}",
       },
     );
@@ -109,7 +114,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
       "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
       {
         method: "POST",
-        headers: { "x-cinatra-bridge-token": "short" },
+        headers: { "x-cinatra-bridge-token": "short", "x-cinatra-a2a-context-id": "ctx-run-1" },
         body: "{}",
       },
     );

@@ -1655,6 +1655,8 @@ export async function SetupScreen({
     const template = await readAgentTemplateBySlug(agentId, {
       actorUserId,
       includeNonPublished: true,
+      // cinatra#6310: a platform administrator reads a draft template too (the private test install of a proposal).
+      ...(isPlatformAdmin(session) ? { actorPlatformRole: "platform_admin" as const } : {}),
     });
     if (!template) notFound();
     // STAMPED FROM THE EXACT LAUNCH ROUTE (cinatra#2809): the vantage this
@@ -1731,6 +1733,8 @@ export async function SetupScreen({
   const template = await readAgentTemplateBySlug(agentId, {
     actorUserId,
     includeNonPublished: true,
+    // cinatra#6310: a platform administrator reads a draft template too (the private test install of a proposal).
+    ...(isPlatformAdmin(session) ? { actorPlatformRole: "platform_admin" as const } : {}),
   });
   if (!template) notFound();
 
@@ -3985,6 +3989,8 @@ export async function TriggerScreen({
   const template = await readAgentTemplateBySlug(agentId, {
     actorUserId,
     includeNonPublished: true,
+    // cinatra#6310: a platform administrator reads a draft template too (the private test install of a proposal).
+    ...(isPlatformAdmin(session) ? { actorPlatformRole: "platform_admin" as const } : {}),
   });
   if (!template) notFound();
   const extensionHeaderLink = buildExtensionHeaderLink(

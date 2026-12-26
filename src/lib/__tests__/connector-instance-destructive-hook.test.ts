@@ -312,6 +312,8 @@ describe("park verdict + pending_call_parked audit (§7.3)", () => {
   it("stashes {runId, clientId} forensics + catalogRevision into the park-row context", async () => {
     const { hook, park } = makeHook({
       getForensicsContext: () => ({ runId: "run-42", clientId: "client-7" }),
+      // cinatra#6310: run-42 is not the private test install of a proposal.
+      isProposalTestInstallRun: async () => false,
     });
     await hook.fire(fireInput());
     expect(park.mock.calls[0][0]).toMatchObject({

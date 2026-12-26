@@ -143,6 +143,14 @@ vi.mock("../store", () => storeReadMock);
 // install pipeline; its entry and the trust check's publish record stand in.
 const pipelineMock = vi.hoisted(() => ({ installExtensionWithDependencies: vi.fn(async () => ({})) }));
 vi.mock("@/lib/extension-install-batch", () => pipelineMock);
+// cinatra#6310 — the rejection, the edit and the approval look up a private
+// test install by its stored record on the install road; this file has none.
+vi.hoisted(() => {
+  Object.assign(pipelineMock, {
+    removeProposalTestCopy: vi.fn(async () => ({ ok: true, removed: false })),
+    proposalTestCopyHoldsName: vi.fn(async () => false),
+  });
+});
 const trustMock = vi.hoisted(() => ({ recordInstanceLocalPublish: vi.fn(async () => undefined), isMarketplaceRegistryHost: vi.fn(() => false) }));
 vi.mock("@/lib/extension-trust-config", () => trustMock);
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: vi.fn(async () => []) }));

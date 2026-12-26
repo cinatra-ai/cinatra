@@ -345,6 +345,30 @@ async function proposalFolders(): Promise<string[]> {
   return (await readdir(tmpdir())).filter((n) => n.startsWith("cinatra-proposal-"));
 }
 
+// Other test files build proposals at the same time in their own processes,
+// under the shared temp folder, and remove their folders while this file runs:
+// this file builds and reads its proposal folders in a temp folder of its own.
+const sharedTmpdir = process.env.TMPDIR;
+let ownTmpdir = "";
+beforeAll(async () => {
+  ownTmpdir = await mkdtemp(path.join(tmpdir(), "proposal-6332-"));
+  process.env.TMPDIR = ownTmpdir;
+});
+afterAll(async () => {
+  if (sharedTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = sharedTmpdir;
+  await rm(ownTmpdir, { recursive: true, force: true });
+});
+
+// cinatra#6310 — the rejection, the edit and the approval look up a private
+// test install by its stored record on the install road; this file has none.
+vi.hoisted(() => {
+  Object.assign(pipelineMock, {
+    removeProposalTestCopy: vi.fn(async () => ({ ok: true, removed: false })),
+    proposalTestCopyHoldsName: vi.fn(async () => false),
+  });
+});
+
 describe("agent creation: built in a private folder, published under `proposed`, the approval installs that version (cinatra#6332)", () => {
   let author: Record<string, unknown>;
   let admin: Record<string, unknown>;

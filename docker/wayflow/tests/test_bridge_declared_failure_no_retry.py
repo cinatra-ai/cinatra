@@ -1571,3 +1571,73 @@ def test_a_map_calls_passthrough_once_per_row_and_collects_each_answer(
 
     # ApiNode's http_response is the complete response text for one call.
     assert [json.loads(value) for value in _end_outputs(run.result)["answers"]] == answers
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6310 — an A2AAgent step's call to the host's A2A proxy carries the
+# calling task's context id beside the bridge token, from the same httpx send
+# patch (A2AAgent's discovery and send_message calls go through
+# httpx.AsyncClient.send and bypass ApiCallStep). The proxy reads it to know
+# which run calls, and refuses a run of a private test install (and a call that
+# carries none). Only that path gets it; another host path, another host, and a
+# task with no context id get no context id from this patch.
+# ---------------------------------------------------------------------------
+
+A2A_CONTEXT_ID = "a2a-proxy-ctx-6310"
+A2A_PROXY_URL = APP_BASE_URL + "/api/a2a/agents/fixture-vendor/child-agent"
+
+
+def _a2a_post(url: str, context_id: Optional[str]) -> None:
+    """Send one A2A JSON-RPC post the way A2AAgent does (an httpx.AsyncClient),
+    inside a task whose context id is `context_id` (or none)."""
+    import agent_loader
+
+    async def call() -> None:
+        async with httpx.AsyncClient() as client:
+            await client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {}})
+
+    mark = agent_loader._WAYFLOW_CONTEXT_ID.set(context_id or "")
+    try:
+        asyncio.run(call())
+    finally:
+        agent_loader._WAYFLOW_CONTEXT_ID.reset(mark)
+
+
+def test_an_a2a_proxy_call_carries_the_bridge_token_and_the_callers_context_id(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    _patch_both(monkeypatch)
+
+    _a2a_post(A2A_PROXY_URL, A2A_CONTEXT_ID)
+
+    assert len(bridge.requests) == 1
+    sent = bridge.requests[0]
+    assert sent.headers.get("X-Cinatra-Bridge-Token") == BRIDGE_TOKEN
+    assert sent.headers.get("X-Cinatra-A2A-Context-Id") == A2A_CONTEXT_ID
+
+
+@pytest.mark.parametrize(
+    ("url", "context_id", "expected"),
+    [
+        # Another path of the host: the bridge token only.
+        (APP_BASE_URL + "/api/oas-lint/scan-all", A2A_CONTEXT_ID, ["x-cinatra-bridge-token"]),
+        # The proxy path on another host: nothing.
+        (OTHER_BASE_URL + "/api/a2a/agents/fixture-vendor/child-agent", A2A_CONTEXT_ID, []),
+        # A task with no context id: the bridge token only (the proxy refuses it).
+        (A2A_PROXY_URL, None, ["x-cinatra-bridge-token"]),
+    ],
+    ids=["another host path", "another host", "no context id"],
+)
+def test_only_an_a2a_proxy_call_of_a_task_with_a_context_id_gets_it(
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: _CountingBridge,
+    url: str,
+    context_id: Optional[str],
+    expected: List[str],
+) -> None:
+    _patch_both(monkeypatch)
+
+    _a2a_post(url, context_id)
+
+    assert len(bridge.requests) == 1
+    assert _cinatra_headers(bridge.requests[0]) == expected

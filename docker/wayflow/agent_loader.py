@@ -2054,6 +2054,11 @@ def _patch_a2a_storage_scrub_run_token() -> None:
     )
 
 
+#: cinatra#6310: the path prefix of the host's A2A proxy (lower case), on whose
+#: calls the patch below also sends the calling task's context id.
+A2A_PROXY_PATH_PREFIX = "/api/a2a/agents/"
+
+
 def _patch_a2a_agent_bridge_token() -> None:
     """Inject X-Cinatra-Bridge-Token on A2AAgent outbound A2A protocol calls.
 
@@ -2099,6 +2104,15 @@ def _patch_a2a_agent_bridge_token() -> None:
             and not _WAYFLOW_BRIDGE_TOKEN_WITHHELD.get()
         ):
             request.headers["X-Cinatra-Bridge-Token"] = token
+            # cinatra#6310: a call to the host's A2A proxy (an A2AAgent step
+            # calling another agent) carries the calling task's context id, so
+            # the proxy knows which run calls and refuses a run of a private
+            # test install (and a call it cannot place). Set from the per-task
+            # ContextVar, never from the flow author's text.
+            if (request.url.path or "").lower().startswith(A2A_PROXY_PATH_PREFIX):
+                _ctx_id = _WAYFLOW_CONTEXT_ID.get()
+                if _ctx_id:
+                    request.headers["X-Cinatra-A2A-Context-Id"] = _ctx_id
         return await _orig_send(self, request, **kwargs)
 
     _patched_send.__cinatra_patched__ = True  # type: ignore[attr-defined]

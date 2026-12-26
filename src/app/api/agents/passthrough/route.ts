@@ -443,6 +443,26 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: the publish check holds no release for this call, so no publishing step governs it.
     return stepRefused("passthrough_step_not_publishing");
   }
+  // cinatra#6310: a run of the private test install of a proposal may only read,
+  // on this road too: a call that is not released on the publish card is served
+  // only for a tool marked read-only in the inventory, or one of the run's own
+  // writes (`allowedInTestInstallRun`).
+  // Fail-closed: an unreadable run refuses.
+  if (!publishCallClaim) {
+    const { lookupPrimitiveClassification } = await import("@/lib/authz/inventory-augment");
+    const { allowedInTestInstallRun } = await import("@/lib/authz/mcp-boundary");
+    const classification = declaredStep === null ? lookupPrimitiveClassification(tool) : undefined;
+    if (declaredStep !== null || !allowedInTestInstallRun(tool, classification)) {
+      const trust = await import("@/lib/extension-trust-config");
+      const testRun = await trust.runIsProposalTestInstall(run.id).catch(() => true);
+      if (testRun) {
+        return NextResponse.json(
+          { error: trust.PROPOSAL_TEST_INSTALL_REFUSED_SENTENCE, code: trust.PROPOSAL_TEST_INSTALL_REFUSED },
+          { status: 403 },
+        );
+      }
+    }
+  }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
   try {
@@ -653,6 +673,28 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         // DIRECT caller in this route — the create path takes the same
         // authorization inside materializeToolArtifact and need not reach for
         // this export at all.
+        // cinatra#6310: a run of the private test install of a proposal appends
+        // only to its own output, an artifact whose every revision this run
+        // wrote; any other artifact (another member's included) is refused.
+        // Fail-closed: a run or an artifact that cannot be read refuses.
+        {
+          const trust = await import("@/lib/extension-trust-config");
+          if (await trust.runIsProposalTestInstall(run.id).catch(() => true)) {
+            const { artifactWrittenOnlyByRun } = await import("@/lib/artifacts/artifact-revision-append");
+            const own = await artifactWrittenOnlyByRun({ orgId: run.orgId, artifactId: shaped.artifactId, runId: run.id })
+              .catch(() => false);
+            if (!own) {
+              return NextResponse.json(
+                {
+                  error:
+                    "This agent is a proposal installed only for a test, so it may add a revision only to an artifact its own run made.",
+                  code: "proposal_test_install_artifact_not_its_own",
+                },
+                { status: 403 },
+              );
+            }
+          }
+        }
         const { authorizeToolMaterializeWrite } = await import(
           "@/lib/artifacts/run-artifact-materializer"
         );

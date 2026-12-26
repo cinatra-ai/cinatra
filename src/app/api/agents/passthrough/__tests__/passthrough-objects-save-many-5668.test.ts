@@ -21,6 +21,11 @@
  *   pnpm exec vitest run src/app/api/agents/passthrough/__tests__/passthrough-objects-save-many-5668.test.ts
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+// cinatra#6310: these runs are not the private test install of a proposal.
+vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runIsProposalTestInstall: async () => false,
+}));
 import { createHmac } from "node:crypto";
 
 const AGENT = "@example-org/example-agent";
