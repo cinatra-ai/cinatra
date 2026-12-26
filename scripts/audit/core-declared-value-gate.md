@@ -1,6 +1,6 @@
-# Extension model ids and tool prefixes in core
+# Extension model ids, skill names and tool prefixes in core
 
-Core must not repeat a model id declared by an extension. It must not
+Core must not repeat an extension model id or skill name. It must not
 register a tool whose name starts with an extension's prefix.
 The root test suite runs this check (cinatra#7327).
 
@@ -20,9 +20,9 @@ invalid lock or manifest fails.
 
 The check presumes a checkout whose files and folders can be read.
 
-A pack can declare model ids, tool prefixes, both or neither. The check also
-passes when no pack declares any. It rejects declarations that break these
-rules.
+A pack can declare any combination of model ids, skill names and tool
+prefixes. The check passes even when no pack declares any. It rejects a
+pack that breaks these rules.
 
 - Every pack must have a `cinatra` object. If present, `cinatra.llmProvider`
   and its `models` field must also be objects.
@@ -40,6 +40,12 @@ The shared prefix reader checks these fields in `cinatra` when present.
 The product's own checks cover other rules, such as a missing `default`,
 an empty `allowed` or a `default` outside `allowed`.
 
+Only packs with a truthy `cinatra.kind` supply skill names.
+The check reads `cinatra.capabilities` only if it is an object.
+It skips arrays. Only nonempty string values count.
+Each `skills/<name>/SKILL.md` also supplies the folder name. A linked
+`SKILL.md` counts.
+
 The literal scan reads regular files under `src/` and `packages/` with the
 extensions `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`.
 It does not open excluded files. It skips these folders and files.
@@ -56,8 +62,13 @@ It does not open excluded files. It skips these folders and files.
   `fixtures`, `conformance-fixtures` and `testing` are also excluded with
   any of the listed source extensions.
 
-A model id must match a whole string literal, a template
+A model id or skill name must match a whole string literal, a template
 without substitutions or a trimmed JSX text node. A quoted key counts.
+
+The check imports `src/lib/background-jobs-names.ts`. Only the values of
+`BACKGROUND_JOB_NAMES` count as jobs. A load error, a missing object or a
+value other than a string fails the check. Empty objects and blank strings
+are valid.
 
 The check reads core tool registrations separately from
 `src/lib/authz/__generated__/inventory.json`. It skips only rows marked `passthrough`.
@@ -69,30 +80,40 @@ The report gives the first matching literal's line or line 1.
 `core-declared-value-gate.recorded.json` records a count and an issue for
 each kind, file and value. For a tool, the value is its full name.
 
-The list may be empty. Every match needs an entry with the exact count.
+The list must say `"stage": 2`. It may be empty.
+Every match needs an entry with the exact count.
 Lower the count as matches disappear. Remove an entry only when its last
 match leaves the file. This holds even if the pack or declaration goes away.
+Remove a skill entry when its name becomes a core job.
 The check also looks for values dropped from the base list in current core.
 
 ## Base comparison
 
-The check uses `CORE_DECLARED_VALUE_BASE` first, then `origin/<branch>`
-from `GITHUB_BASE_REF`. Pull requests need a base. A merge group event
-alone supplies none. Other runs check the tree alone if no base is set.
+The check uses `CORE_DECLARED_VALUE_BASE` first. Next comes the merge
+group's base commit from the event file. A merge group event without a
+valid base commit fails at this step. Next comes `origin/<branch>` from
+`GITHUB_BASE_REF`. Pull requests need a base. Other runs check the tree
+alone if no base is set.
+
+A base list without a stage counts as stage 1. Stage 1 allows and compares
+only model ids and tool prefixes. Stage 2 compares all three kinds.
+Other stages fail.
 
 Git must confirm that both the gate and list were absent at introduction.
 If main moved and the branch left the list untouched, the check compares
 growth with the merge base.
 
-Higher counts and new tool entries fail. A new model entry needs all of
-the following.
+Higher counts and new tool entries fail. A new model entry or a new
+skill entry against stage 2 needs all of the following.
 
 - The base file and both base locks must parse.
 - The same file must hold at least the recorded number of whole matches
   at the base.
 - The check must read every pinned pack. It names unread packs.
-- At least one pack must declare the id. Each declaring pack must be new
+- At least one pack must declare the value. Each declaring pack must be new
   to both locks or have a different `resolvedSha` from the base.
+- For a skill, the base job module must load and the name must be absent
+  from its jobs.
 
 The repository test checks which development packs are missing.
 When `requiredOnlyTree()` marks a required-only run, the full tree handles
@@ -104,6 +125,11 @@ The literal scan excludes comments, unquoted property names, longer text
 and templates with substitutions. It does not evaluate expressions.
 The tool check covers only inventory registrations. A place can also
 appear in the border ledger.
+
+The check skips skill names made of letters and digits alone because they
+can be ordinary words. The job module must load on its own without imports
+from core. Recurring schedule ids are not job names. A skill name that
+matches a whole job name belongs to core.
 
 Once a declaration is gone, the check does not follow a recorded value
 to another file.
@@ -119,6 +145,3 @@ check therefore compares the two pins, not the two manifests.
 - Read model ids inside longer text such as SQL statements (cinatra#5066).
 - Check templates with substitutions.
 - Check core's JSON files.
-- Check skill names alongside core's own background job names. A skill can
-  share a name with a job. That name belongs to core. Read the job names
-  from the module's exports.
