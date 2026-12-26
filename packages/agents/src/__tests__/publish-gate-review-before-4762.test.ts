@@ -76,6 +76,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 
 const decisions = vi.hoisted(() => ({
   insertParkedDecision: vi.fn(),
+  publishRowItemsShown: async () => ({ shown: true }),
   // The rows of the plan the run's current attempt was dispatched with (agent_runs.dispatch_publish_rows), for a node.
   readDispatchedPublishRows: vi.fn(async (_runId: string, _nodeId: string) => null as unknown),
   decide: vi.fn(),

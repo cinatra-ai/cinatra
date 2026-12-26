@@ -1920,13 +1920,13 @@ export function collectPublishingSteps(
 // list of records, `field` naming a key of each record; or an ARTIFACTS row
 // (C1b), `{ kind: "artifacts", label, input }`, whose input holds the artifact
 // revisions the stop surfaced, drawn through the review-target island, which
-// reads them from the decision and proves the run made each one. No other kind compiles:
+// checks each revision against the run or its reviews. No other kind compiles:
 // a row the card cannot draw would leave a person deciding on content they
 // cannot see. The rows are read only; the card decides whether the change is
 // made, never what it holds. The key is valid only beside `publishes: true` on
 // a top-level node; anywhere else, and in any form but the ones above, it
-// refuses the compile. Errors name the field and the node id only, never a
-// label, an input or a field the pack wrote.
+// refuses the compile. Only the reserved input is named in errors.
+// No component may declare it, even without publish rows.
 export type { PublishRowDeclaration } from "./publish-decision-card";
 export type PublishRows = PublishRowsMap;
 const keysAre = (o: object, keys: string) => Object.keys(o).sort().join(",") === keys;
@@ -1965,11 +1965,20 @@ export function collectPublishRows(
       continue;
     }
     stack.push(...Object.values(value));
-    const declared = declaredRowsOf(value);
-    if (!declared.present) continue;
     const step = allowed.get(value);
     const id = (value as { id?: unknown }).id;
     const who = step !== undefined ? `node ${quoteNodeId(step)}` : typeof id === "string" ? `node ${quoteNodeId(id)}` : "a component";
+    const inputs = (value as { inputs?: unknown }).inputs;
+    const titles = new Set(
+      (Array.isArray(inputs) ? inputs : [])
+        .map((p) => (p && typeof p === "object" ? (p as { title?: unknown }).title : undefined))
+        .filter((t): t is string => typeof t === "string"),
+    );
+    if (titles.has(REVIEWED_ITEMS_INPUT)) {
+      return { ok: false, error: `PUBLISH_ROWS_RESERVED_INPUT: ${who} declares the input "${REVIEWED_ITEMS_INPUT}", which the application fills itself` };
+    }
+    const declared = declaredRowsOf(value);
+    if (!declared.present) continue;
     if (step === undefined) {
       return { ok: false, error: `PUBLISH_ROWS_MISPLACED: ${who} declares metadata.cinatra.publishRows, but only a top-level node that declares publishes: true can carry it` };
     }
@@ -1977,12 +1986,6 @@ export function collectPublishRows(
     if (!Array.isArray(list) || list.length < 1 || list.length > PUBLISH_ROWS_MAX) {
       return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${who} declares metadata.cinatra.publishRows that is not a list of 1 to ${PUBLISH_ROWS_MAX} rows` };
     }
-    const inputs = (value as { inputs?: unknown }).inputs;
-    const titles = new Set(
-      (Array.isArray(inputs) ? inputs : [])
-        .map((p) => (p && typeof p === "object" ? (p as { title?: unknown }).title : undefined))
-        .filter((t): t is string => typeof t === "string"),
-    );
     const out: PublishRowDeclaration[] = [];
     for (const [index, row] of list.entries()) {
       const where = `${who} metadata.cinatra.publishRows[${index}]`;
@@ -2008,7 +2011,7 @@ export function collectPublishRows(
       if (!isPublishRowLabel(label)) {
         return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.label must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space` };
       }
-      if (typeof input !== "string" || input === REVIEWED_ITEMS_INPUT || !titles.has(input)) {
+      if (typeof input !== "string" || !titles.has(input)) {
         return { ok: false, error: `PUBLISH_ROWS_UNKNOWN_INPUT: ${where}.input does not name an input of the node` };
       }
       // The decision store freezes no declaration whose input is empty or longer, so such a row would compile and then

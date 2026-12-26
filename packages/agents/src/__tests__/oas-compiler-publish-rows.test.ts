@@ -7,7 +7,7 @@
  * The compiler reads the key into `publishRows`, keyed by node id. The key is
  * valid only beside `publishes: true` on a top-level node; any other place or
  * form refuses the compile, and the error names the field and the node id
- * only, never a label or an input the pack wrote.
+ * unless the node declares the reserved input.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/oas-compiler-publish-rows.test.ts
  */
@@ -260,10 +260,29 @@ describe("cinatra#4150 W4 — four rows, the text kind and the list row", () => 
         flowWith({ publish: publishNode({ publishes: true, publishRows: [row] }, { inputs: [...INPUTS, { title, type: "array" }] }) }),
         ["publish"],
       );
-    it("reserves the reviewed items input even when the node declares it", () => {
-      const input = "cinatra_reviewed_items";
-      expect(withInput(input, { ...ARTIFACTS, input }).ok).toBe(false);
-      expect(withInput(input, { label: "Title", input }).ok).toBe(false);
+    const input = "cinatra_reviewed_items";
+    const inputs = [{ title: input, type: "array" }];
+    const reserved = (id: string) => ({
+      ok: false,
+      error: `PUBLISH_ROWS_RESERVED_INPUT: node "${id}" declares the input "${input}", which the application fills itself`,
+    });
+    it("reserves the reviewed items input for both row kinds", () => {
+      expect(withInput(input, { ...ARTIFACTS, input })).toEqual(reserved("publish"));
+      expect(withInput(input, { label: "Title", input })).toEqual(reserved("publish"));
+    });
+
+    it("reserves the input on a publishing node without rows", () => {
+      expect(collect(flowWith({ publish: publishNode({ publishes: true }, { inputs }) }), ["publish"])).toEqual(reserved("publish"));
+    });
+
+    it("reserves the input on another node", () => {
+      const flow = flowWith({ publish: publishNode({ publishes: true }), draft: publishNode({}, { id: "draft", inputs }) });
+      expect(collect(flow, ["publish"])).toEqual(reserved("draft"));
+    });
+
+    it("reserves the input inside a nested flow", () => {
+      const subflow = flowWith({ inner: publishNode({}, { id: "inner", inputs }) });
+      expect(collect(flowWith({ sub: { component_type: "FlowNode", subflow } }), [])).toEqual(reserved("inner"));
     });
 
     const TOO_LONG = /^PUBLISH_ROWS_MALFORMED: node "publish" metadata\.cinatra\.publishRows\[0\]\.input of an artifacts row must name an input of at most 128 characters \(128 bytes\)$/;

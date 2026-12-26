@@ -18,15 +18,17 @@ type Gate = {
 
 const fake = vi.hoisted(() => {
   const gates: Gate[] = [];
+  const made: { id: string; artifactId: string }[] = [];
   const queries: string[] = [];
   /** `<user>/<artifactId>` pairs a person may read. */
   const readable = new Set<string>();
   const db = {
-    select() {
+    select(fields: Record<string, unknown>) {
       return {
         from() {
           return {
             async where(cond: SQL) {
+              if ("artifactId" in fields) return made;
               queries.push(new PgDialect().sqlToQuery(cond).sql);
               return gates.map((g) => ({ ...g }));
             },
@@ -35,7 +37,7 @@ const fake = vi.hoisted(() => {
       };
     },
   };
-  return { gates, queries, readable, db };
+  return { made, gates, queries, readable, db };
 });
 
 vi.mock("../db", () => ({ db: fake.db }));
@@ -63,7 +65,7 @@ const decisions = vi.hoisted(() => ({
   endPublishCall: vi.fn(async () => undefined),
   publishCardRowsOf: (decision: { declaredRows: unknown }) => decision.declaredRows ?? [],
 }));
-vi.mock("../publish-decision-store", () => decisions);
+vi.mock("../publish-decision-store", async (orig) => ({ ...await orig<typeof import("../publish-decision-store")>(), ...decisions }));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: vi.fn(async (run: { runBy: string; orgId: string }) => ({ principalId: run.runBy, organizationId: run.orgId })),
 }));
@@ -88,7 +90,7 @@ const A2 = { artifactId: "art-2", representationRevisionId: "rev-2a" };
 const ROWS = [{ kind: "artifacts", label: "Emails", input: "bodies" }];
 
 type OwnReview = {
-  id: string; status: string; disposition: string | null; runGeneration: number | null; fingerprint?: string | null; resolvedBy?: string | null;
+  id: string; orgId?: string; status: string; disposition: string | null; runGeneration: number | null; fingerprint?: string | null; resolvedBy?: string | null;
   reviewTaskId?: string; createdAt?: Date; createdAtMicros?: string; targets?: typeof A1[]; successorGateId?: string; reproducedGeneration?: number;
 };
 const own = { reviews: [] as OwnReview[] };
@@ -241,6 +243,10 @@ const statusMoves = () => storeMock.transitionRunStatus.mock.calls.map((c) => [c
 
 describe("cinatra#5649 — the park and the call read the card", () => {
   beforeEach(() => {
+    fake.made.length = 0;
+    fake.made.push(...[A1, A2, { ...A1, representationRevisionId: "new" }].map(
+      ({ artifactId, representationRevisionId }) => ({ artifactId, id: representationRevisionId }),
+    ));
     process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
     storeMock.readAgentTemplateById.mockResolvedValue(template);
     decisions.readDispatchedPublishRows.mockResolvedValue(ROWS);
@@ -248,7 +254,7 @@ describe("cinatra#5649 — the park and the call read the card", () => {
   });
 
   const gate = (id: string, reviewTaskId: string, targets: typeof A1[], time = 1) => ({
-    id, reviewTaskId, targets, createdAt: new Date(time), runGeneration: 0,
+    id, orgId: ORG, reviewTaskId, targets, createdAt: new Date(time), runGeneration: 0,
     status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-a",
   });
   const row = { kind: "artifacts", input: "cinatra_reviewed_items" };
@@ -294,24 +300,82 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     expect(await park({})).toMatchObject({ declaredRows: [row], surfacedValues: { cinatra_reviewed_items: [A2] } });
   });
 
-  it.each([
-    [gate("a", "one", [A1]), gate("b", "two", [A2])],
-    [gate("a", "one", [])],
-    [gate("a", "one", [{ ...A1, artifactId: "" }])],
-    [gate("a", "one#1", Array.from({ length: 50 }, (_, i) => ({ ...A1, artifactId: String(i) }))), gate("b", "one#2", [A2])],
-  ].map((reviews) => ({ reviews })))("stops without a decision for an unreadable step %#", async ({ reviews }) => {
+  const unread = "publish_review_unread: the review before the publish could not be read";
+  const both = [A1, A2];
+  const fifty = Array.from({ length: 50 }, (_, i) => ({ ...A1, artifactId: String(i) }));
+  const cases: {
+    name: string; values: Record<string, unknown>; reviews?: OwnReview[]; noRow?: boolean;
+    drawn?: unknown[]; covered?: boolean; error?: string;
+  }[] = [
+    { name: "missing value", values: {}, drawn: [both] },
+    { name: "null", values: { bodies: null }, drawn: [both, null] },
+    { name: "text", values: { bodies: "draft" }, drawn: [both, "draft"] },
+    { name: "empty list", values: { bodies: [] }, drawn: [both, []] },
+    { name: "malformed list", values: { bodies: [A1, "bad"] }, drawn: [both, [A1, "bad"]] },
+    { name: "one item", values: { bodies: [A1] }, drawn: [[A2], [A1]] },
+    { name: "all items", covered: true, values: { bodies: both }, drawn: [both] },
+    { name: "no agent row", noRow: true, values: {}, drawn: [both] },
+    { name: "unapproved revision", values: { bodies: [{ ...A1, representationRevisionId: "other" }] }, error: REASON },
+    { name: "empty review", values: {}, reviews: [gate("a", "one", [])], error: unread },
+    { name: "unreadable review", values: {}, reviews: [gate("a", "one", [{ ...A1, artifactId: "" }])], error: unread },
+    { name: "too many", values: { bodies: [A2] }, reviews: [gate("a", "one#1", fifty), gate("b", "one#2", [A2])], error: unread },
+    { name: "unknown order", values: { bodies: both }, reviews: [gate("a", "one", [A1]), gate("b", "two", [A2])], error: unread },
+  ];
+  it.each(cases)("parks the reviewed items: $name", async ({ values, reviews, noRow, drawn, covered, error }) => {
+    const declared = noRow ? [] : ROWS;
+    decisions.readDispatchedPublishRows.mockResolvedValue(declared);
+    own.reviews = reviews ?? [gate("a", "one", both)];
+    const decision = await park(values);
+    if (error) {
+      expect(statusMoves()).toEqual([["failed", error]]);
+      expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+      return;
+    }
+    expect(statusMoves()).toEqual([["pending_approval", null]]);
+    expect(decision.declaredRows).toEqual(covered ? declared : [row, ...declared]);
+    // The card passes malformed values to the renderer so it can hold Allow.
+    const raw: unknown[] = [];
+    publishDecisionCardRows(decision.declaredRows, decision.surfacedValues, (itemRow, value) => {
+      raw.push(value);
+      return { kind: "artifacts", label: itemRow.label ?? null, ref: null, islandSrc: null };
+    });
+    expect(raw).toEqual(drawn);
+  });
+
+  it.each([false, true])("checks a carried approval when the run made the item: %s", async (made) => {
     decisions.readDispatchedPublishRows.mockResolvedValue([]);
-    own.reviews = reviews;
+    own.reviews = [{ ...gate("a", "one", [A1]), reproducedGeneration: 1 }];
+    fake.gates.push(approved(A1, { runId: RUN }));
+    if (!made) fake.made.length = 0;
+    const decision = await park({}, 1);
+    if (made) {
+      expect(decision).toMatchObject({ declaredRows: [row], surfacedValues: { cinatra_reviewed_items: [A1] } });
+      expect(statusMoves()).toEqual([["pending_approval", null]]);
+    } else {
+      expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+      expect(statusMoves()).toEqual([["failed", unread]]);
+    }
+  });
+
+  it("shows an item made elsewhere when this attempt approved it", async () => {
+    decisions.readDispatchedPublishRows.mockResolvedValue([]);
+    own.reviews = [gate("a", "one", [A1])];
+    fake.gates.push(approved(A1, { runId: RUN }));
+    fake.made.length = 0;
+    expect(await park({})).toMatchObject({ declaredRows: [row], surfacedValues: { cinatra_reviewed_items: [A1] } });
+  });
+
+  it("stops without an approved review", async () => {
     await park({});
     expect(statusMoves()).toEqual([["stopped", REASON]]);
     expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 
-  it.each([[A2, A1], [A1], ["unreadable"]].map((bodies) => ({ bodies })))("keeps the agent row for $bodies", async ({ bodies }) => {
+  it("keeps earlier approved items and adds only the missing last item", async () => {
     own.reviews = [gate("a", "one", [A1]), gate("b", "two", [A2], 2)];
-    const decision = await park({ bodies, cinatra_reviewed_items: [A2] });
-    expect(decision.declaredRows).toEqual(ROWS);
-    expect(decision.surfacedValues).toEqual({ bodies });
+    const decision = await park({ bodies: [A1], cinatra_reviewed_items: [A1] });
+    expect(decision.declaredRows).toEqual([row, ...ROWS]);
+    expect(decision.surfacedValues).toEqual({ bodies: [A1], cinatra_reviewed_items: [A2] });
   });
 
   it("shows the approved items once when an email step's own row already holds them", async () => {
@@ -333,10 +397,10 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     expect(decision.surfacedValues).not.toHaveProperty("cinatra_reviewed_items");
   });
 
-  it.each([A2, { ...A1, representationRevisionId: "other" }])("stops an unapproved revision %j", async (item) => {
+  it.each([A2, { ...A1, representationRevisionId: "other" }])("fails on an unapproved revision %j", async (item) => {
     own.reviews = [gate("a", "one", [A1])];
     await park({ bodies: [A1, item] });
-    expect(statusMoves()).toEqual([["stopped", REASON]]);
+    expect(statusMoves()).toEqual([["failed", REASON]]);
     expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 

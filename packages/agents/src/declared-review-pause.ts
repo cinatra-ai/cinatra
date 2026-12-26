@@ -111,7 +111,7 @@ export function laterDeclaredPause(gates: readonly GateTime[], reviewTaskId: str
 }
 
 // ---------------------------------------------------------------------------
-// The card, Allow and the call check items the run did not make through cardItemsAdmittedByEarlierReviews.
+// The park, card, Allow and call check items the run did not make through cardItemsAdmittedByEarlierReviews.
 // An earlier run's approval counts only when the attempt has no reviews of its own (cinatra#5649, cinatra#4893).
 //
 // The run's reviews and the reviews of the items are read through the boot-bound gate seam
@@ -185,17 +185,12 @@ function approvedSuccessor(g: ReviewOfRun, byId: Map<string, ReviewOfRun>): Revi
   return null;
 }
 
-/**
- * cinatra#7458: the items the publish card shows for a run with an approved review of its own: every approved item of the
- * LAST review step of the attempt, in the order of its gates (the seam returns gates in creation order). A gate settled
- * changes requested stands for the items of its approved successor, in its own place. An empty list when the step declares
- * an items row of its own and every readable item of it was approved in the attempt. Null (no card opens) when an item was
- * not approved, a target list or the order of the steps cannot be read, or there are too many items.
- */
+/** Keep the last step in gate order. A repair takes the original gate's place.
+ *  Only readable agent rows can cover items from that step. */
 export function reviewedPublishItems(rows: ReviewOfRun[], generation: number, declared: readonly PublishRowDeclaration[],
-  surfaced: Record<string, unknown>): ArtifactReviewTarget[] | null {
+  surfaced: Record<string, unknown>): ArtifactReviewTarget[] | "unapproved" | "unreadable" {
   const reviews = attemptReviews(rows, generation);
-  if (!approvedSet(reviews)) return null;
+  if (!approvedSet(reviews)) return "unreadable";
   const byId = new Map(reviews.map((g) => [g.id, g]));
   const successors = new Set(reviews.filter((g) => g.disposition === "changes_requested").map((g) => g.successorGateId));
   type Step = { time: string | null; items: Map<string, ArtifactReviewTarget> };
@@ -206,9 +201,9 @@ export function reviewedPublishItems(rows: ReviewOfRun[], generation: number, de
     const end = approvedSuccessor(gate, byId);
     if (!end) continue;
     const read = normalizeReviewTargets(end.targets);
-    if (!read.ok || typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId) return null;
+    if (!read.ok || typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId) return "unreadable";
     const base = baseReviewTaskId(gate.reviewTaskId);
-    if (!base) return null;
+    if (!base) return "unreadable";
     const time = timeKey(gate);
     const step = steps.get(base) ?? { time, items: new Map<string, ArtifactReviewTarget>() };
     if (time === null || step.time === null) step.time = null;
@@ -221,23 +216,25 @@ export function reviewedPublishItems(rows: ReviewOfRun[], generation: number, de
     steps.set(base, step);
   }
 
-  if (!approved.size) return null;
-  const ownRows = declared.filter(isArtifactsRow);
-  if (ownRows.length) {
-    for (const row of ownRows) {
-      const read = normalizeReviewTargets(surfaced[row.input]);
-      if (read.ok && read.targets.some((target) => !approved.has(reviewTargetKey(target)))) return null;
-    }
-    return [];
-  }
   const times = new Set<string>();
   let last: Step | undefined;
   for (const step of steps.values()) {
-    if (steps.size > 1 && (!step.time || times.has(step.time))) return null;
+    if (steps.size > 1 && (!step.time || times.has(step.time))) return "unreadable";
     if (step.time) times.add(step.time);
     if (!last || (step.time && last.time && step.time > last.time)) last = step;
   }
-  return last && last.items.size <= MAX_REVIEW_TARGETS ? [...last.items.values()] : null;
+  if (!last || last.items.size > MAX_REVIEW_TARGETS) return "unreadable";
+  for (const row of declared) {
+    if (!isArtifactsRow(row) || !Object.prototype.hasOwnProperty.call(surfaced, row.input)) continue;
+    const read = normalizeReviewTargets(surfaced[row.input]);
+    if (!read.ok) continue;
+    for (const target of read.targets) {
+      const key = reviewTargetKey(target);
+      if (!approved.has(key)) return "unapproved";
+      last.items.delete(key);
+    }
+  }
+  return [...last.items.values()];
 }
 
 /** The publish card a reading is asked about, and who answers it. */
@@ -335,7 +332,7 @@ function approvedInThisAttempt(reviews: ReviewOfRun[], orgId: string, targets: A
   });
 }
 
-/** Items the run did not make, checked afresh at the card, Allow and the call. A caller may restrict
+/** Items the run did not make, checked at the park, card, Allow and call. A caller may restrict
  *  admission to one review basis. An invalid attempt or a failed read admits nothing. */
 export async function cardItemsAdmittedByEarlierReviews(input: {
   runId: string; orgId: string; generation: number | null; executor?: unknown; items: CardItems;

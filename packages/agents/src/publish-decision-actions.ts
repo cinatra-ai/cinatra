@@ -20,6 +20,7 @@ import {
   listSettledWithWaitingRun,
   publishCardRowsOf,
   publishDecisionItemsShown,
+  publishRowItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
   readLatestDecisionForRun,
@@ -278,10 +279,8 @@ export async function reviewFenceBasis(input: {
  *   - a verified `cinatra_publish_gate__<node>` claim (the prefix wins over the template's
  *     list): the row is written FIRST (a failure ends the run failed), then the run moves to
  *     pending_approval; a lost move closes the row run_ended;
- *   - before the park, the review fence must hold for the attempt that reached the gate (reviewFenceBasis: an approved
- *     review, and no output of the attempt still waiting for the review orchestration): else the run ends stopped with
- *     PUBLISH_REVIEW_MISSING_REASON, no row is written, and the stop closes run_ended any row of the attempt still
- *     parked (cinatra#4762);
+ *   - if the review fence does not hold, the run stops. If an approved review cannot form a card,
+ *     the run fails. Both close any parked decisions of this attempt.
  *   - every move of the run here carries the reset generation of the attempt that reached the gate (attemptGeneration):
  *     a callback of an attempt a retry's reset ended moves nothing on the next attempt's row (cinatra#4762);
  *   - a missing or unverified claim on a template that lists publishing steps, or an unverified publish-gate claim
@@ -324,11 +323,8 @@ export async function holdRunAtPublishGate(args: {
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
   const nodeId = verified.slice(PUBLISH_GATE_NODE_PREFIX.length);
 
-  // cinatra#4762: no publish card opens without an approved review earlier in this attempt. The run ends stopped with
-  // the reason, no decision row is written and nothing is sent, so the write never happens. An unreadable review ends
-  // the run failed, as an unrecorded decision does. Either move closes, in its own guarded transaction, every decision
-  // of this attempt still parked (a gate redelivered after its row parked, before this rule): no parked row outlives
-  // the attempt the move ends.
+  // A missing review stops the run. A card we cannot build after approval fails it.
+  // Both moves close any parked decisions of this attempt.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
   const surfacedValues = surfacedValuesOf(task);
   delete surfacedValues[REVIEWED_ITEMS_INPUT];
@@ -338,7 +334,9 @@ export async function holdRunAtPublishGate(args: {
     const declared = declaredRows ?? declaredPublishRowsFor((await readAgentTemplateById(run.templateId))?.publishRows, nodeId);
     return { declared, surfacedValues };
   };
-  let reviewed: boolean;
+  const unread = "publish_review_unread: the review before the publish could not be read";
+  let failure: string | undefined;
+  let reviewed = false;
   try {
     // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
     // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
@@ -347,25 +345,36 @@ export async function holdRunAtPublishGate(args: {
       items: { releaser: CARD_NOT_ANSWERED, card: readCard },
     });
     reviewed = basis !== null;
-    // cinatra#7458: the card shows what the person approved. The items of the last approved review step stand first; a
-    // step that declares an items row of its own keeps it, and every item of it must be approved in this attempt.
+    // Put the approved items that the agent rows do not cover first.
     if (basis === "own_review") {
       const { declared } = await readCard();
-      const items = reviewedPublishItems(await reviewSeam().listReviews(run.id), attempt.attemptGeneration, declared, surfacedValues);
-      reviewed = items !== null;
+      const generation = attempt.attemptGeneration;
+      const items = reviewedPublishItems(await reviewSeam().listReviews(run.id), generation, declared, surfacedValues);
       declaredRows = declared;
-      if (items?.length) {
+      if (typeof items === "string") {
+        failure = items === "unapproved" ? PUBLISH_REVIEW_MISSING_REASON : unread;
+      } else if (items.length) {
         surfacedValues[REVIEWED_ITEMS_INPUT] = items;
-        declaredRows = [{ kind: "artifacts", input: REVIEWED_ITEMS_INPUT }, ...declared];
+        const rows: PublishRowDeclaration[] = [{ kind: "artifacts", input: REVIEWED_ITEMS_INPUT }, ...declared];
+        declaredRows = rows;
+        const shown = await publishRowItemsShown({
+          run, decision: { orgId: run.orgId, surfacedValues }, declared: rows, input: REVIEWED_ITEMS_INPUT,
+          elsewhere: () => cardItemsAdmittedByEarlierReviews({
+            runId: run.id, orgId: run.orgId, generation, requiredReview: "own_review",
+            items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared: rows, surfacedValues }) },
+          }),
+        });
+        if (!shown.shown) failure = unread;
       }
     }
   } catch (err) {
     console.warn(`[publish-decision] the review before a publish could not be read: ${nameOf(err)}`);
-    await moveRun(run.id, fromStatus, "failed", { error: "publish_review_unread: the review before the publish could not be read", completedAt: new Date(), ...endAttempt }, authority);
-    return true;
+    failure = unread;
   }
-  if (!reviewed) {
-    await moveRun(run.id, fromStatus, "stopped", { error: PUBLISH_REVIEW_MISSING_REASON, completedAt: new Date(), ...endAttempt }, authority);
+  if (failure || !reviewed) {
+    await moveRun(run.id, fromStatus, failure ? "failed" : "stopped", {
+      error: failure ?? PUBLISH_REVIEW_MISSING_REASON, completedAt: new Date(), ...endAttempt,
+    }, authority);
     return true;
   }
 
