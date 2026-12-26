@@ -157,18 +157,18 @@ test.each([
   ["dependencies", "dependencies"],
   ["devDependencies", "devDependencies"],
   ["optionalPeerDependencies", "peerDependencies"],
-])("an upgrade only excuses %s already declared in the same manifest", (kind, section) => {
+])("an upgrade only excuses %s declared in an unchanged manifest", (kind, section) => {
   const manifest = "packages/example/package.json";
   const declaration = JSON.stringify({ [section]: { example: "1" } });
   const edits = { ...upgrade, [manifest]: declaration };
   const doc = list([kind, manifest, "example"]);
   const findings = report({ file: manifest, [kind]: [{ name: "example" }] });
-  for (const original of [inputs, { ...inputs, [manifest]: "{}", "package.json": declaration }]) {
-    expect(check(doc, findings, compare(edits, original)).errors)
-      .toEqual([expect.stringMatching(/example.*Remove it or use it/)]);
-  }
-  const base = compare(edits, { ...inputs, [manifest]: declaration.replace("1", "0") });
-  expect(check(doc, findings, base).errors).toEqual([]);
+  const errors = (changes, original) => check(doc, findings, compare(changes, original)).errors;
+  const rejected = [expect.stringMatching(/example.*Remove it or use it/)];
+  expect(errors(edits, inputs)).toEqual(rejected);
+  expect(errors(edits, { ...inputs, [manifest]: declaration.replace("1", "0") })).toEqual(rejected);
+  expect(errors(upgrade, { ...inputs, [manifest]: "{}", "package.json": declaration })).toEqual(rejected);
+  expect(errors(upgrade, { ...inputs, [manifest]: declaration })).toEqual([]);
 });
 
 test("a listed export replaced under the same name and path keeps its identity", () => {

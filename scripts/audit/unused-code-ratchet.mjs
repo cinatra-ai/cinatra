@@ -106,9 +106,8 @@ export function readBase(ref, git = (args) => execFileSync("git", args, options)
   const manifests = new Map();
   function canAdd(key) {
     const [kind, file, name] = JSON.parse(key);
-    if (!["dependencies", "devDependencies", "optionalPeerDependencies"].includes(kind)) {
-      return !touched.has(file);
-    }
+    if (touched.has(file)) return false;
+    if (!["dependencies", "devDependencies", "optionalPeerDependencies"].includes(kind)) return true;
     if (!manifests.has(file)) manifests.set(file, exists(file) ? JSON.parse(show(file)) : {});
     const manifest = manifests.get(file);
     return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
