@@ -2457,6 +2457,43 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
+## An agent's confirmation rows do not repeat the approved artifact (cinatra#7511, check 1, stage A)
+
+Core puts the approved artifact on the confirmation card. When an agent has
+its own artifact review, a text or list row that repeats artifact content
+fails `scripts/audit/card-content-row-gate.mjs`. There are no exceptions or
+recorded findings.
+
+- **What it reads.** `forEachPinnedAgentFlow` reads each pinned agent's
+  `cinatra/oas.json` at its locked commit. An InputMessageNode for which
+  `readArtifactReviewTargetsInput` returns a value anywhere in the root or
+  embedded flows brings the whole agent into scope. The check reads
+  `metadata.cinatra.publishRows` on nodes declaring `publishes: true`.
+  It follows each row's named input backwards along `data_flow_connections`,
+  matching names across starts and ends of subflows, parallel flows and
+  catch-exception flows.
+- **What fails.** A row classified as CONTENT fails. This includes outputs
+  of ApiNodes calling `artifact_content_read` or `artifacts_get` and all
+  outputs of a step feeding `artifact_materialize`, except starts and input
+  steps. Root start values, review answers and cycles are NEUTRAL. Other
+  answers from people, publishing results, other tool results and models
+  without data inputs are OTHER. When combining inputs, ignore NEUTRAL.
+  An empty combination is NEUTRAL, like values keep their classification,
+  and different values give MIXED. For alternative edges into one input or
+  alternative ends, any CONTENT wins before combining.
+- **Stated limits.** Only declared text (including omitted kind) and list
+  rows count. Artifacts rows, agents without their own review and MIXED
+  values are not judged. The check follows model inputs without judging
+  what a model writes. It reports the agents judged and the rows read,
+  naming the pack, file, publishing step path and input for each finding.
+- **An absent pack.** A missing required pack is a scanner error. A missing
+  development-only pack is named and skipped. With all packs present the
+  check fails if it judged no agent.
+- **Where it runs.** The root vitest suite (`pnpm test:root`) runs the test
+  of record in `scripts/audit/__tests__/card-content-row-gate.test.mjs`.
+  Run it alone with
+  `pnpm exec vitest run scripts/audit/__tests__/card-content-row-gate.test.mjs`.
+
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
 
 Core's MCP server stops every write of an agent run to an outside system, and
