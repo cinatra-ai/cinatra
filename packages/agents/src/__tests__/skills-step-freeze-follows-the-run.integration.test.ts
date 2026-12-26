@@ -966,6 +966,24 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
     expect(await skipMarkers(runId)).toBe(1);
   }, 120_000);
 
+  it("a skip clears an earlier skill outside the offer and fresh scores", async () => {
+    const runId = await decidedButNotStarted();
+    selectionStore.writeRunSelectedSkillRevisions({
+      runId,
+      selections: [{
+        skillId: "@test/earlier",
+        skillRevisionId: "@test/earlier@1",
+        selectionSource: "recommended_confirmed",
+      }],
+    });
+    expect(selectionOf(runId)).toContain("@test/earlier");
+
+    const out = await core.skipRecommendationForActor({ runId, who: WHO });
+    expect(out.ok).toBe(true);
+    expect(selectionOf(runId)).toEqual([]);
+    expect(selectionStore.readRunSkillChoice(runId)).toEqual({ kind: "none" });
+  }, 120_000);
+
   // THE PER-SKILL ROWS ON THE GUARDED WRITE. The core arms above reach the
   // store with whatever the scorer returns, and a test process has no installed
   // catalog, so they never hand the guarded write a per-skill row. These two
@@ -994,7 +1012,7 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
       skippedBy: USER_ID,
       candidateCount: guardedRows.length,
       rejected: guardedRows,
-      beforeStart: { clearSkillIds: ["skill-kept", "skill-cleared"] },
+      beforeStart: true,
     });
     expect(out).toEqual({ outcome: "recorded" });
     expect(selectionStore.readRunRejectedRecommendations(runId)).toEqual([
@@ -1024,7 +1042,7 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
       skippedBy: USER_ID,
       candidateCount: guardedRows.length,
       rejected: guardedRows,
-      beforeStart: { clearSkillIds: ["skill-kept", "skill-cleared"] },
+      beforeStart: true,
     });
     expect(out).toEqual({ outcome: selectionStore.RECOMMENDATION_SKIP_RUN_STARTED });
     expect(selectionStore.readRunRejectedRecommendations(runId)).toEqual(rejectedBefore);
@@ -1077,7 +1095,7 @@ describe.skipIf(!HAS_DB)("cinatra#3062 — an all-clear Continue in the queued w
         runId,
         skippedBy: USER_ID,
         candidateCount: 0,
-        beforeStart: { clearSkillIds: ["skill-kept", "skill-cleared"] },
+        beforeStart: true,
       });
     } finally {
       await held.catch(() => {});

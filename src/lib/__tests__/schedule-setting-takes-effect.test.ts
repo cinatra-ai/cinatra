@@ -132,7 +132,7 @@ vi.mock("../../../packages/agents/src/store", async () => {
         throw new Error(state.testStop);
       }
     },
-    createAgentRunPendingInput: async (input: Partial<RunRow>) => {
+    createAgentRunPendingInput: async ({ withinCreateTx: _hook, ...input }: Partial<RunRow> & { withinCreateTx?: unknown }) => {
       const row = { ...structuredClone(input), id: `copy-${++state.copies}`, status: "pending_input" } as RunRow;
       rows.set(row.id, row);
       return structuredClone(row);
@@ -268,6 +268,8 @@ vi.mock("@/lib/agent-run-skills-used", () => ({ snapshotSkillsAtRunStart: async 
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
   clearRunSelectedSkillRevisionsBeforeStart: () => 0,
   replaceRunSelectedSkillRevisionsBeforeStart: () => true,
+  copyRunSkillChoice: async () => undefined,
+  readRunSkillChoice: () => ({ kind: "unanswered" }),
   readRunSelectedSkillRevisions: () => [],
 }));
 vi.mock("../../../packages/agents/src/recommendation-interception", async (orig) => ({

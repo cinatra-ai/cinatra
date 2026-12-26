@@ -2,6 +2,7 @@ import "server-only";
 import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
+import { copyRunSkillChoice } from "@/lib/run-selected-skill-revisions";
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { readRunTriggerPmState } from "@/lib/pm-integration-providers";
 import {
@@ -299,6 +300,8 @@ export async function runAgentRunTriggerReleaseJob(
               orgId: sourceRun.orgId,
               inputParams: source.inputParams ?? {},
               projectId: sourceRun.projectId,
+              // Create each copy with the schedule's skill choice.
+              withinCreateTx: (tx, run) => copyRunSkillChoice(tx, sourceRun.id, run.id),
             },
           },
           dispatch: {

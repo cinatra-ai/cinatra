@@ -54,6 +54,9 @@ export default defineConfig({
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
+      // cinatra#7455 — the same tier: which skills reach the model step for the
+      // answer a person gave at the Skills step, also in a repeated schedule's run.
+      "src/lib/__tests__/the-skill-choice-reaches-the-step-7455.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

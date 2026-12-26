@@ -89,6 +89,7 @@ const {
   issueAgentRunMcpActorTokenMock: vi.fn(() => "obo-token"),
 }));
 
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
 // The content-editor agents are optional extensions, so the generated maps of an
 // installation with only the required ones hold none, and the content-editor pin

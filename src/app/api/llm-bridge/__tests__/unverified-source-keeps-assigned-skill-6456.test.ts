@@ -59,6 +59,10 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The fixture template has no packaged or pinned execution environment.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
+  resolveRunEnvironmentSources: async () => ({}),
+}));
 
 const AGENT_PKG = "@example/made-up-agent";
 const AGENT_SLUG = "made-up-agent";
@@ -182,7 +186,10 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
   // The pre-start selection REPLACE (cinatra#3047) — the hold-bound confirm's
   // one guarded write. `true` = it applied, which is what a pre-start run gives.
   replaceRunSelectedSkillRevisionsBeforeStart: vi.fn(() => true),
-  readRunSelectedSkillRevisions: readRunSelectedSkillRevisionsMock,
+  readRunSkillChoice: () => {
+    const selections = readRunSelectedSkillRevisionsMock();
+    return selections.length ? { kind: "selected", selections } : { kind: "unanswered" };
+  },
 }));
 
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
@@ -221,6 +228,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
     readAgentRunTokenHashById: readAgentRunTokenHashByIdMock,
     readAgentTemplateById: readAgentTemplateByIdMock,
+    resolveRunExecutionEnvironment: () => ({ kind: "none" }),
     // The run-environment seam narrows on this class; without it the mocked
     // barrel throws before the LLM adapter is reached.
     PinnedRunSnapshotUnreachableError: class PinnedRunSnapshotUnreachableError extends Error {},
@@ -492,10 +500,13 @@ describe("an unverified source is offered no action, but every host-side skill s
   });
 
   it("a skill the person chose at run start", async () => {
+    assignmentRows = [{ skillId: ASSIGNED, scopeKind: "team", scopeId: "team-1" }];
     readRunSelectedSkillRevisionsMock.mockReturnValue([
-      { id: "sel-1", runId: VERIFIED_RUN.id, skillId: "selected-at-start-skill", skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
+      { id: "sel-1", runId: VERIFIED_RUN.id, skillId: ASSIGNED, skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
     ]);
-    await unverifiedCall();
-    expectDelivered("selected-at-start-skill");
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
+    await unverifiedCall({ ...SNAPSHOT_RUN, templateId: "template-1" });
+    expectDelivered(ASSIGNED);
+    expect(injectedSkillMembers(deliveredSet())[0]?.revisionId).toBe("rev-1");
   });
 });

@@ -865,6 +865,10 @@ export async function confirmRecommendationForActor(input: {
   holdRef?: string;
   dispatch?: RecommendationDispatch;
 }): Promise<RunRecommendationDecisionResult> {
+  if (input.confirmedSkillIds.length === 0) {
+    const { runId, who, holdRef, dispatch } = input;
+    return skipRecommendationForActor({ runId, who, holdRef, dispatch });
+  }
   if (!input.who.actor.userId) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
   if (!input.runId) return { ok: false, error: RECOMMENDATION_DECISION_REFUSAL };
 
@@ -917,8 +921,8 @@ export async function confirmRecommendationForActor(input: {
 /**
  * SKIP for one verified reader: persist durable skip evidence — the RUN-LEVEL
  * skip record plus one `user_skipped` rejected row per candidate the row
- * actually offered — write NO selection row (the run falls back to the computed
- * default set), then release the hold and dispatch.
+ * actually offered. The skip alone delivers no assigned skills. Release the
+ * hold and dispatch.
  *
  * BOTH ENTRIES REACH THIS. The rules below are therefore the widget's rules too:
  * the broker entry does not get a laxer skip than the cookie entry, because
@@ -1061,56 +1065,16 @@ export async function skipRecommendationForActor(input: {
     // outcome, `"recorded"` when it is durably there. A write that quietly did
     // nothing is therefore not mistaken for a decision on record: the release
     // below is gated on the verified fact, not on the absence of an exception.
-    // AN ALL-CLEAR ROW IS A SKIP, AND IT MUST READ BACK AS ONE (cinatra#3047,
-    // review point 2). With checkboxes there is no skip ACTION: clearing every
-    // box and pressing Continue is what skips, and on a run whose Skills step was
-    // already decided that means selection rows from the earlier answer are on
-    // file. Left there, the resolver's selection-first ladder would read the run
-    // back as CONFIRMED while every box on the reader's screen was clear.
-    //
-    // THE SCOPE IS THE HOLD'S OWN OFFER, NOT THE FRESH SCORING (convergence
-    // finding 4). `rejectedRows` is derived from a scoring taken NOW, and a skill
-    // that was selected earlier can be absent from it — unassigned since,
-    // uninstalled, or displaced past the candidate cap. Clearing only what the
-    // new scoring returned would leave that skill selected, and the
-    // reader would see an all-clear row read back as confirmed. The claimed
-    // offer is the durable record of what this hold asked about, so it is what
-    // the clear is bounded by; the scored ids are unioned in so a hold with no
-    // readable claim still clears what it can.
-    //
-    // The store's own guard is the other half, and it now covers the WHOLE skip
-    // (cinatra#3062). The clear rides the skip's own transaction, and that
-    // transaction first locks the run row by id, whatever its state, and reads
-    // the store's pre-start question from the locked row. A run that is `queued`,
-    // running, paused mid-flight or settled when the row is locked gets none of
-    // the writes: no clear, no per-skill row, no marker. The skip is then refused
-    // with the run-started sentence, as a confirm is. A writer of the run row
-    // that comes after the lock waits for this transaction's COMMIT.
-    //
-    // THE WINDOW THIS CLOSES. After a first Continue the run can sit `queued`
-    // with no start stamp, and the card offers its boxes and one Continue there.
-    // A reader who clears every box and presses Continue used to be answered
-    // ok:true: the clear deleted nothing (the store keeps `queued` out of its
-    // pre-start set), a skip marker and `user_skipped` rows landed beside the
-    // earlier selection, and the run went on with that selection. A skip sent
-    // after the run started was answered the same way. Both are refused now.
-    const clearedSkillIds = new Set(rejectedRows.map((r) => r.skillId));
-    if (bound.holdId) {
-      try {
-        for (const offer of await readRunRecommendationOfferedSet(bound.holdId)) {
-          clearedSkillIds.add(offer.skillId);
-        }
-      } catch {
-        /* an unreadable claim costs SCOPE, never the skip — the scored ids stand */
-      }
-    }
 
+    // Only the owner can skip. Both forms of confirmation save the Skills
+    // step's choice, and repeats copy it. Runs without a person have no
+    // Skills step. The worker chooses for them.
     const written = writeRunRecommendationSkip({
       runId: input.runId,
       skippedBy: userId,
       candidateCount: rejectedRows.length,
       rejected: rejectedRows,
-      beforeStart: { clearSkillIds: [...clearedSkillIds] },
+      beforeStart: true,
     });
     if (written.outcome === "run_started") {
       return {

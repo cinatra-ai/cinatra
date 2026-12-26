@@ -73,8 +73,8 @@
  *   (c) The SKILLS a person chooses at run start reach every model step on
  *       each delivery way, whatever the step's tool list. The person's choice
  *       on the offered chips becomes the run's selection rows through the real
- *       confirm derivation (`deriveSelectionFromOfferedSet`); the run's selected
- *       set replaces the computed assignment as the bridge's port reads it
+ *       confirm derivation (`deriveSelectionFromOfferedSet`); only an unanswered
+ *       run gets the assigned skills through the bridge's port
  *       (src/app/api/llm-bridge/route.ts, `runSelectedSkills`); the real
  *       resolver and the real model orchestration then deliver it, as in (a).
  *       Each chosen skill is revised after the choice, and each way must
@@ -218,6 +218,12 @@ const { installedGetMock, generateMock, revisionStore } = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// Loading the bridge route registers the host's connector services; no test here uses them.
+vi.mock("@/lib/register-host-connector-services", () => ({}));
+vi.mock("@/lib/run-selected-skill-revisions", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/run-selected-skill-revisions")>(),
+  readRunSkillChoice: vi.fn(),
+}));
 
 // --- the provider side: three made-up adapters, one per delivery way -------
 const WAYS = [
@@ -256,7 +262,8 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
     transport: { gemini: "system_prompt_inline", openai: "hosted_shell", anthropic: "provider_container" }[providerId],
   })),
 }));
-vi.mock("@/lib/database", () => ({
+vi.mock("@/lib/database", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/database")>()),
   readDefaultLlmProviderFromDatabase: vi.fn(() => "gemini"),
   readDefaultImageProviderFromDatabase: vi.fn(() => null),
   // (c) The lifecycle store's revision reads, over the revision table.
@@ -384,6 +391,8 @@ import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../s
 import { declaredDependencies, declaredPrefixes, judgeTool, readCoreMcpTools } from "../../../scripts/audit/step-tools-provided-gate.mjs";
 import { artifactFitsScopeProject } from "@/lib/scope-assignment/scope-assignment-reads.server";
 import { deriveSelectionFromOfferedSet, type OfferedSkill } from "@cinatra-ai/skills/recommendation";
+import { readRunSkillChoice } from "@/lib/run-selected-skill-revisions";
+import { buildAgentRunInjectionPorts } from "@/app/api/llm-bridge/route";
 import { POST as contextResolvePost } from "@/app/api/context-resolve/route";
 import { POST as contextFinalizePost } from "@/app/api/context-finalize/route";
 import { planReviewForEvent } from "@/lib/lifecycle/lifecycle-orchestration";
@@ -432,7 +441,8 @@ const ASSIGNED: Record<Scope, string> = Object.fromEntries(
 const DEPENDENCY = "@example/made-up-skill-pack:declared-dependency";
 /** (c) The skills a person chooses at run start: a recommended chip, a chip below the threshold, one settled through ADJUST. */
 const CHOSEN = ["chosen-recommended", "chosen-below-threshold", "chosen-adjusted"].map((s) => `@example/made-up-skill-pack:${s}`);
-const CATALOG = [...Object.values(ASSIGNED), DEPENDENCY, ...CHOSEN];
+const NOT_PERMITTED = "@example/made-up-skill-pack:outside-scope";
+const CATALOG = [...Object.values(ASSIGNED), DEPENDENCY, ...CHOSEN, NOT_PERMITTED];
 const OWN = "@example/made-up-agent-pack:own-skill";
 const slugOf = (id: string) => id.split(":")[1]!;
 const bodyOf = (id: string) => `BODY-OF-${slugOf(id)}`;
@@ -462,7 +472,7 @@ beforeEach(() => {
   revisionStore.active.clear();
   revisionStore.content.clear();
   revisionStore.mirror.clear();
-  for (const id of CHOSEN) {
+  for (const id of [...CHOSEN, NOT_PERMITTED]) {
     revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, `# ${slugOf(id)}\n${pinnedBodyOf(id)}\n`);
     revisionStore.content.set(`${id}@${laterRevOf(id)}`, `# ${slugOf(id)}\n${bodyOf(id)}\n`);
     revisionStore.active.set(id, laterRevOf(id));
@@ -581,19 +591,25 @@ function chosenSelectionRows() {
   return derived.selection;
 }
 
-async function chosenInjectedSet() {
-  const rows = chosenSelectionRows();
-  // The bridge's port (src/app/api/llm-bridge/route.ts, `runSelectedSkills`): a non-empty selected set
-  // replaces the computed assignment, each row with its pinned revision.
-  const selected = [...new Map(rows.map((r) => [r.skillId, { skillId: r.skillId, revisionId: r.skillRevisionId }])).values()];
+async function chosenInjectedSet(cleared = false) {
+  const runId = "run-1";
+  const agentId = "made-up-agent";
+  const rows = [
+    ...chosenSelectionRows(),
+    { skillId: NOT_PERMITTED, skillRevisionId: pinnedRevOf(NOT_PERMITTED), selectionSource: "recommended_confirmed" },
+  ];
+  vi.mocked(readRunSkillChoice).mockReturnValueOnce(cleared ? { kind: "none" } : {
+    kind: "selected",
+    selections: rows.map((row, i) => ({ ...row, id: `selection-${i}`, runId, selectedAt: "2026-12-20T00:00:00Z" })),
+  });
   return resolveInjectedSkillSet(
-    { kind: "agent-run", agentId: "made-up-agent", runId: "run-1", userId: USER },
-    {
-      authorizeAgentRun: async () => ({ ok: true, runOwnerUserId: USER }),
-      resolveDeclaredDependencySkills: async () => [{ skillId: DEPENDENCY }],
-      resolveRunRecommendedSkills: async () => (selected.length > 0 ? selected : assignedSkillIds().map((skillId) => ({ skillId }))),
-      resolvePersonalDelta: async () => null,
-    } as never,
+    { kind: "agent-run", agentId, runId, userId: USER },
+    buildAgentRunInjectionPorts({
+      run: { id: runId, runBy: USER, orgId: ORG, assignmentScopeSnapshot: SNAPSHOT },
+      agentId,
+      declaredDependencySkillIds: [DEPENDENCY],
+      resolveAssignedSkillIds: async () => [...assignedSkillIds(), ...CHOSEN],
+    }),
   );
 }
 
@@ -1287,6 +1303,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const set = await chosenSetPromise();
     const ids = JSON.stringify(set);
     for (const id of CHOSEN) expect(ids).toContain(id);
+    expect(ids).not.toContain(NOT_PERMITTED);
     for (const id of Object.values(ASSIGNED)) expect(ids).not.toContain(id);
     // Each chosen member carries the revision the person's choice pinned; every way delivers that revision's body.
     const members = injectedSkillMembers(set).filter((m) => CHOSEN.includes(m.skillId));
@@ -1297,6 +1314,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     ]);
   }, 60_000);
 
+  it("(c) every box cleared: no offered skill reaches the step", async () => {
+    const set = await chosenInjectedSet(true);
+    expect(injectedSkillMembers(set).map((member) => member.skillId)).toEqual([DEPENDENCY]);
+    for (const { provider, way } of WAYS) {
+      const call = await runChosen(provider, async () => set);
+      expect(call, way).toBeDefined();
+      for (const id of Object.values(ASSIGNED)) expect(await skillReached(call!, id), way).toBe(false);
+      for (const id of CHOSEN) {
+        expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), way).toBe(false);
+      }
+    }
+  });
+
   it("(c) a chosen skill revised after the run-start choice reaches the step with its pinned revision's body, on every way", async () => {
     // The choice pinned the revision offered then; the skill's head has since moved to a later revision.
     expect(chosenSelectionRows().map((r) => [r.skillId, r.skillRevisionId])).toEqual(CHOSEN.map((id) => [id, pinnedRevOf(id)]));
@@ -1304,6 +1334,8 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     for (const { provider, way } of WAYS) {
       const call = await runChosen(provider);
       expect(call, way).toBeDefined();
+      expect(await skillReached(call!, NOT_PERMITTED, pinnedBodyOf(NOT_PERMITTED)), way).toBe(false);
+      expect(await skillReached(call!, NOT_PERMITTED), way).toBe(false);
       for (const id of CHOSEN) {
         expect(await skillReached(call!, id, pinnedBodyOf(id), uploadOf(pinnedRevOf(id))), `${way}: ${slugOf(id)} at the pinned revision`).toBe(true);
         expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} at the later revision`).toBe(false);

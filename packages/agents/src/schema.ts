@@ -1136,7 +1136,7 @@ export const artifactVerificationRecords = cinatraSchema.table("artifact_verific
   gateIdx: index("artifact_verification_records_gate_idx").on(t.gateId),
 }));
 
-/** DECIDED SCHEMA (S3): the immutable per-run selected skill-revision set. */
+/** DECIDED SCHEMA (S3): selected revisions take precedence over a run-level skip. */
 export const runSelectedSkillRevisions = cinatraSchema.table("run_selected_skill_revisions", {
   id:              text("id").primaryKey(),
   runId:           text("run_id").notNull(),
@@ -1407,9 +1407,8 @@ export const runRejectedRecommendations = cinatraSchema.table("run_rejected_reco
  * (`__run_level_skip__`) that had to squat in run_rejected_recommendations
  * because that table is keyed (run_id, skill_id): skill ids are caller-provided
  * text, so the reserved id was collidable, and the efficacy reader's filter for
- * it silently dropped a genuine rejected skill. candidate_count carries the fact
- * the sentinel destroyed — how many per-skill efficacy rows rode with the skip
- * (0 = drift left nothing to name). FK-less, matching both siblings above. */
+ * it silently dropped a genuine rejected skill. A skip alone means no skills.
+ * Copies retain the original candidate count. FK-less, matching both siblings above. */
 export const runRecommendationSkips = cinatraSchema.table("run_recommendation_skips", {
   runId:          text("run_id").primaryKey(),
   skippedBy:      text("skipped_by").notNull(),
