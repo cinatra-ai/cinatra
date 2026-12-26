@@ -42,6 +42,7 @@ const authSession = vi.hoisted(() => ({
   requireActorContext: vi.fn(async () => ({ principalId: USER_ID })),
   isPlatformAdmin: vi.fn(() => false),
   resolveOrgRoleForSession: vi.fn(async () => "owner"),
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [] }),
 }));
 type ProducedRow = { id: string; type: string; data: unknown };
 type ObjectsFilter = {

@@ -1135,7 +1135,7 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     // refuses to generate without it; the gate must demand the same string, or
     // a package could pass publish and break the build.
     // The manifest rules live in the shared rules since cinatra#5421 (the install road runs them too).
-    const gateSrc = readFileSync(resolve(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
+    const gateSrc = readFileSync(resolve(REPO_ROOT, "packages/extensions/check/src/conformance-rules.mjs"), "utf8");
     const genSrc = readFileSync(
       resolve(REPO_ROOT, "scripts/extensions/generate-extension-manifest.mjs"),
       "utf8",
@@ -1151,7 +1151,7 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     expect(genBlock).toContain('const importSubpath = entryRel.replace(/\\.(ts|tsx)$/, "");');
     // ...and the generator's entry candidates, which the gate now mirrors.
     expect(genBlock).toContain('const candidates = [entryPath, `${entryPath}.ts`, `${entryPath}.tsx`];');
-    expect(gateSrc).toContain("function generatorResolvesEntryFile(pkgDir, entry)");
+    expect(gateSrc).toContain("function generatorResolvesEntryFile(tree, entry)");
     expect(gateSrc).toContain("function generatorExportsKeyForEntry(entry)");
     expect(gateSrc).toContain('return `./${rel.replace(/\\.(ts|tsx)$/, "")}`;');
   });
@@ -2155,7 +2155,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
       }
     };
     walk("scripts/extensions/conformance-gate.mjs");
-    expect(seen.has("scripts/audit/connector-access-config-gate.mjs")).toBe(true);
+    expect(seen.has("packages/extensions/check/src/assistant-declaration.mjs")).toBe(true);
     expect(missing).toEqual([]);
   });
 
@@ -2416,7 +2416,6 @@ describe("cinatra#3867 — the private-repository rule matches whole repository 
   });
 });
 
-// red-first-expect: expected { …(1) } to deeply equal {}
 // The test of record: the floor's exact lines. It only shrinks — a line is
 // removed by the change that cures its finding in the connector's repository.
 // It holds no line now.

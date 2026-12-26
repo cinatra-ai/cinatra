@@ -116,7 +116,10 @@ export default defineConfig({
     // Suite-wide explicit test-twin registration (cinatra#1894 B1b, delta D4):
     // the fail-closed twin seam requires every writer-driving test to register a
     // twin. This registers the NOOP twin per-test without weakening the seam.
-    setupFiles: [path.join(__dirname, "tests/setup-twin-writer.ts")],
+    setupFiles: [
+      path.join(__dirname, "tests/setup-twin-writer.ts"),
+      path.join(__dirname, "tests/setup-focus-scope-timer.ts"),
+    ],
     // `.tsx` covers the React component tests (per-file `@vitest-environment
     // jsdom` pragmas opt those into the DOM environment).
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],

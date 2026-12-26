@@ -36,6 +36,7 @@ import { LifecycleScheduleCardFixtures } from "./lifecycle-schedule-card-fixture
 import { RunStepRailConformanceFixture } from "./run-step-rail-conformance-fixtures";
 import { ToastConformanceFixture } from "./toast-fixture";
 import { ReviewGateStateConformanceFixtures } from "./review-gate-state-fixtures";
+import { InputStepFormFixture } from "./input-step-form-fixture";
 import { LifecycleResolveFixtures } from "./lifecycle-resolve-fixtures";
 import { LifecycleTierFloorFixture } from "./lifecycle-tier-fixture";
 import { LifecycleOneOffFixtures } from "./lifecycle-one-off-fixtures";
@@ -48,6 +49,10 @@ import { ScopeAssignmentSkillsConformanceFixture } from "./scope-assignment-skil
 import { ComponentSurfaceConformanceFixtures } from "./component-surface-fixtures";
 import { AgentCardAccentHoverFixture } from "./agent-card-accent-hover-fixture";
 import { VendorApplicationTraderFixture } from "./vendor-application-trader-fixture";
+import {
+  MarketplaceRegisterTraderFixture,
+  SetupNameTraderFixture,
+} from "./vendor-registration-trader-fixtures";
 import {
   CONFORMANCE_BUTTON_VARIANTS,
   CONFORMANCE_STATUS_PILL_STATUSES,
@@ -384,6 +389,15 @@ export default async function ConformanceHarnessPage({ searchParams }: {
 
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardHeader>
+            <CardTitle>Input step form (surface: hitl-screen-fields)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <InputStepFormFixture />
+          </CardContent>
+        </Card>
+
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
             <CardTitle>
               Lifecycle cards on the resolve seam (surfaces: verification-*, state-*,
               suggestion-floor)
@@ -507,6 +521,22 @@ export default async function ConformanceHarnessPage({ searchParams }: {
           </CardHeader>
           <CardContent>
             <VendorApplicationTraderFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Setup name step trader question (surface: setup-name-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <SetupNameTraderFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Marketplace registration trader question (surface: marketplace-register-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <MarketplaceRegisterTraderFixture />
           </CardContent>
         </Card>
       </PageContent>

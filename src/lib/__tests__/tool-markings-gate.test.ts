@@ -28,7 +28,9 @@
 // read; a pack of the required lock that is not on disk fails.
 // Alone: `pnpm exec vitest run --config vitest.config.ts src/lib/__tests__/tool-markings-gate.test.ts`.
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -62,6 +64,7 @@ type Judgement = {
 type Gate = {
   ISSUE: string;
   MARKINGS: readonly string[];
+  snapshotMarkings: (config: unknown) => unknown;
   readMarkings: (config: unknown) => { missing: string[]; readsAndWrites: boolean };
   parseList: (text: string) => MarkingsList;
   listGrowth: (base: MarkingsList, head: MarkingsList) => string[];
@@ -80,12 +83,12 @@ async function loadGate(): Promise<Gate> {
 }
 
 /** A server that records each `registerTool(name, config, ...)` call and accepts every other call. */
-function recordingServer(onTool: (name: string, config: unknown) => void): never {
+function recordingServer(snapshotMarkings: Gate["snapshotMarkings"], onTool: (name: string, config: unknown) => void): never {
   return new Proxy(
     {},
     {
       get: (_t, prop) => {
-        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, config);
+        if (prop === "registerTool") return (name: string, config: unknown) => void onTool(name, snapshotMarkings(config));
         if (prop === "then") return undefined;
         return () => undefined;
       },
@@ -96,7 +99,8 @@ function recordingServer(onTool: (name: string, config: unknown) => void): never
 /** The registrations one connector MCP module makes, owned by `owner`. */
 async function readModuleTools(owner: string, mod: { registerCapabilities: (server: never) => unknown }): Promise<ReadTool[]> {
   const tools: ReadTool[] = [];
-  await mod.registerCapabilities(recordingServer((name, config) => tools.push({ owner, name, config })));
+  const gate = await loadGate();
+  await mod.registerCapabilities(recordingServer(gate.snapshotMarkings, (name, config) => tools.push({ owner, name, config })));
   return tools;
 }
 
@@ -169,10 +173,11 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
   }
 
   const extensionNames = new Set(tools.map((t) => t.name));
+  const gate = await loadGate();
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
   let core = 0;
   await registerAllCapabilities(
-    recordingServer((name, config) => {
+    recordingServer(gate.snapshotMarkings, (name, config) => {
       if (extensionNames.has(name)) return;
       core += 1;
       tools.push({ owner: CORE_OWNER, name, config });
@@ -315,6 +320,26 @@ describe("the rule on made-up tools", () => {
     expect(result.fresh).toEqual([`${PKG}: example_org_signed_in_only`]);
   });
 
+  it.each(["replaces", "mutates"])("keeps each registration's markings when a made-up module %s a shared config's annotations", async (mode) => {
+    const gate = await loadGate();
+    expect(gate.snapshotMarkings, "the check must export snapshotMarkings").toBeTypeOf("function");
+    const config = { annotations: { ...writes } };
+    const factory: ModuleFactory = (host) => ({
+      registerCapabilities: async (server: never) => {
+        const s = server as { registerTool: (n: string, c: unknown, h: unknown) => void };
+        const markings = (await host.resolveActor()).userId ? reads : writes;
+        if (mode === "replaces") config.annotations = { ...markings };
+        else Object.assign(config.annotations, markings);
+        s.registerTool("example_org_shared", config, async () => ({}));
+      },
+    });
+    const tools = await readModuleToolsAcrossActors(PKG, factory);
+    expect(tools.map((t) => t.config)).toEqual(CONDITIONS.map(({ actor }) => ({ annotations: actor?.userId ? reads : writes })));
+    const result = gate.judge(tools, emptyList);
+    expect(result.ok).toBe(false);
+    expect(result.varies).toEqual([`${PKG}: example_org_shared`]);
+  });
+
   it("fails a made-up tool whose markings differ between actor conditions, even when each registration declares all five", async () => {
     const gate = await loadGate();
     const factory: ModuleFactory = (host) => ({
@@ -394,5 +419,173 @@ describe("the rule on made-up tools", () => {
     expect(gate.listGrowth(base, { items: ["@a/b: t1"] })).toEqual([]);
     expect(gate.listGrowth(base, { items: [] })).toEqual([]);
     expect(gate.listGrowth(base, { items: ["@a/b: t1", "@a/b: t2"] })).toEqual(["@a/b: t2 (the base does not hold it)"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The recorded values of the pinned connectors' tools (cinatra#7223).
+// ---------------------------------------------------------------------------
+
+type Values = { entries: Array<Record<string, unknown>> };
+type ValuesJudgement = { ok: boolean; lines: string[]; added: string[]; changed: string[]; gone: string[] };
+type ValuesGate = {
+  VALUES_REL: string;
+  parseValues: (text: string) => Values;
+  readValues: (repoRoot?: string) => Values;
+  judgeValues: (reading: readonly ReadTool[], values: Values, o: { coreOwner: string; notRead?: readonly string[] }) => ValuesJudgement;
+  loosenedWithoutReason: (base: Values, head: Values) => string[];
+  compareValuesWithBase: (o?: { repoRoot?: string; env?: Record<string, string> }) => { ok: boolean; lines: string[] };
+};
+/** The check with its recorded values, loaded inside each test, so a tree without them fails the test by an assertion. */
+async function loadValuesGate(): Promise<ValuesGate> {
+  const gate = (await loadGate()) as unknown as ValuesGate;
+  expect(typeof gate.judgeValues, "the tool-markings check compares the recorded values").toBe("function");
+  return gate;
+}
+
+describe("the recorded values of the pinned connectors' tools (cinatra#7223)", () => {
+  const PKG = "@example-org/values-connector";
+  const ITEM = `${PKG}: example_org_record`;
+  const core = { coreOwner: CORE_OWNER };
+  const write = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+  const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+  const reason = "The new version of this tool only lists stored records.";
+  const tool = (hints?: Record<string, unknown>, name = "example_org_record", owner = PKG): ReadTool => ({
+    owner,
+    name,
+    config: { description: name, ...(hints ? { annotations: { title: "Record", ...hints } } : {}) },
+  });
+  const list = (...entries: Array<Record<string, unknown>>): Values => ({ entries });
+
+  it("holds every pinned connector tool that declares markings, each with the values it declares", async () => {
+    const gate = await loadValuesGate();
+    const r = await reading();
+    const result = gate.judgeValues(r.tools, gate.readValues(REPO_ROOT), { ...core, notRead: PINS.missing });
+    expect(result.ok, result.lines.join("\n")).toBe(true);
+  }, 300_000);
+
+  it("has no value that turned less careful against the base branch without a reason", async () => {
+    const gate = await loadValuesGate();
+    const result = gate.compareValuesWithBase({ repoRoot: REPO_ROOT });
+    expect(result.ok, result.lines.join("\n")).toBe(true);
+  });
+
+  it("fails a made-up tool that changes from write to read, and passes the new value only with a reason", async () => {
+    const gate = await loadValuesGate();
+    const before = list({ item: ITEM, ...write });
+    const moved = gate.judgeValues([tool(read)], before, core);
+    expect(moved.ok).toBe(false);
+    expect(moved.changed).toEqual([ITEM]);
+    expect(moved.lines).toContain(`  ~ ${ITEM}: readOnlyHint was false, is true`);
+    expect(moved.lines).toContain(`  ~ ${ITEM}: destructiveHint was true, is false`);
+    // The line to paste asks for the reason: pasted as it is, the list does not parse.
+    const pasted = moved.lines.find((l) => l.includes('"item"')) ?? "";
+    expect(pasted).toContain('"reason":""');
+    expect(() => gate.parseValues(`{"values":[${pasted.trim().replace(/,$/, "")}]}`)).toThrow(/not a sentence/);
+
+    const after = list({ item: ITEM, ...read });
+    expect(gate.judgeValues([tool(read)], after, core).ok).toBe(true);
+    expect(gate.loosenedWithoutReason(before, after)).toEqual([`${ITEM}: readOnlyHint was false, is true; destructiveHint was true, is false`]);
+    expect(gate.loosenedWithoutReason(before, list({ item: ITEM, ...read, reason }))).toEqual([]);
+    // A reason carried over from the base is not a reason for this change, also with other blanks.
+    for (const carried of [reason, ` ${reason} `, reason.replace(" ", "  ")]) {
+      expect(gate.loosenedWithoutReason(list({ item: ITEM, ...write, reason }), list({ item: ITEM, ...read, reason: carried }))).toHaveLength(1);
+    }
+  });
+
+  it("asks a reason when an outside system becomes inside, and none for the careful direction or idempotentHint", async () => {
+    const gate = await loadValuesGate();
+    const inside = { ...write, openWorldHint: false };
+    expect(gate.loosenedWithoutReason(list({ item: ITEM, ...write }), list({ item: ITEM, ...inside }))).toEqual([`${ITEM}: openWorldHint was true, is false`]);
+    expect(gate.loosenedWithoutReason(list({ item: ITEM, ...inside }), list({ item: ITEM, ...write }))).toEqual([]);
+    expect(gate.loosenedWithoutReason(list({ item: ITEM, ...write }), list({ item: ITEM, ...write, idempotentHint: true }))).toEqual([]);
+    // An undeclared hint counts with the careful value.
+    expect(gate.loosenedWithoutReason(list({ item: ITEM, idempotentHint: true }), list({ item: ITEM, readOnlyHint: true }))).toEqual([`${ITEM}: readOnlyHint was not declared, is true`]);
+    expect(gate.loosenedWithoutReason(list({ item: ITEM, ...read }), list({ item: ITEM, readOnlyHint: true }))).toEqual([]);
+  });
+
+  it("fails a made-up tool that changes from read to write until the list holds the new value", async () => {
+    const gate = await loadValuesGate();
+    const before = list({ item: ITEM, ...read });
+    const moved = gate.judgeValues([tool(write)], before, core);
+    expect(moved.changed).toEqual([ITEM]);
+    expect(moved.lines.join("\n")).not.toContain('"reason"');
+    const after = list({ item: ITEM, ...write });
+    expect(gate.judgeValues([tool(write)], after, core).ok).toBe(true);
+    expect(gate.loosenedWithoutReason(before, after)).toEqual([]);
+  });
+
+  it("fails a tool that is not in the list, and an entry without a tool, and prints the line to paste", async () => {
+    const gate = await loadValuesGate();
+    const added = gate.judgeValues([tool(read)], list(), core);
+    expect(added.ok).toBe(false);
+    expect(added.added).toEqual([ITEM]);
+    expect(added.lines).toContain(`    ${JSON.stringify({ item: ITEM, ...read })},`);
+    for (const gone of [[], [tool()]]) {
+      const result = gate.judgeValues(gone, list({ item: ITEM, ...read }), core);
+      expect(result.ok).toBe(false);
+      expect(result.gone).toEqual([ITEM]);
+    }
+    // A pack that is not on disk is not judged; core's own tools and a tool without markings need no entry.
+    expect(gate.judgeValues([], list({ item: ITEM, ...read }), { ...core, notRead: [PKG] }).ok).toBe(true);
+    expect(gate.judgeValues([tool(write, "example_org_core", CORE_OWNER), tool()], list(), core).ok).toBe(true);
+    // Pins that drop the last tool with markings leave an empty list, which is a list.
+    expect(gate.parseValues(JSON.stringify({ values: [] })).entries).toEqual([]);
+    expect(gate.judgeValues([tool()], list(), core).ok).toBe(true);
+  });
+
+  it("holds a tool that declares only one hint, so that hint cannot change unseen", async () => {
+    const gate = await loadValuesGate();
+    expect(gate.judgeValues([tool({ readOnlyHint: false })], list(), core).added).toEqual([ITEM]);
+    const moved = gate.judgeValues([tool({ readOnlyHint: true })], list({ item: ITEM, readOnlyHint: false }), core);
+    expect(moved.changed).toEqual([ITEM]);
+  });
+
+  it("parses only a sorted list of distinct items with their hints and, where given, a reason that is a sentence", async () => {
+    const gate = await loadValuesGate();
+    const text = (values: unknown) => JSON.stringify({ values });
+    expect(gate.parseValues(text([{ item: "@a/b: t1", readOnlyHint: true, reason }])).entries).toHaveLength(1);
+    expect(() => gate.parseValues(text([{ item: "@a/b: t2", readOnlyHint: true }, { item: "@a/b: t1", readOnlyHint: true }]))).toThrow(/not sorted/);
+    expect(() => gate.parseValues(text([{ item: "@a/b: t1", readOnlyHint: true }, { item: "@a/b: t1", readOnlyHint: true }]))).toThrow(/twice/);
+    expect(() => gate.parseValues(text([{ item: "t1", readOnlyHint: true }]))).toThrow(/names no item/);
+    expect(() => gate.parseValues(text([{ item: "@a/b: t1" }]))).toThrow(/at least one/);
+    expect(() => gate.parseValues(text([{ item: "@a/b: t1", readOnlyHint: "true" }]))).toThrow(/true or false/);
+    expect(() => gate.parseValues(text([{ item: "@a/b: t1", readOnlyHint: true, readonlyHint: true }]))).toThrow(/unknown key/);
+    expect(() => gate.parseValues(text([{ item: "@a/b: t1", readOnlyHint: true, reason: "Fine." }]))).toThrow(/not a sentence/);
+    expect(() => gate.parseValues(JSON.stringify({ unmarked: [] }))).toThrow(/no array "values"/);
+  });
+
+  it("compares the list with the base's copy of it on a pull request's run", async () => {
+    const gate = await loadValuesGate();
+    const root = mkdtempSync(path.join(tmpdir(), "markings-values-"));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "pipe" });
+    const write_ = (value: Values) => {
+      mkdirSync(path.dirname(path.join(root, gate.VALUES_REL)), { recursive: true });
+      writeFileSync(path.join(root, gate.VALUES_REL), JSON.stringify({ values: value.entries }));
+    };
+    const compare = () => gate.compareValuesWithBase({ repoRoot: root, env: { TOOL_MARKINGS_BASE: "HEAD" } });
+    try {
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "before the list");
+      write_(list({ item: ITEM, ...write }));
+      expect(compare().ok, "the change that introduces the list").toBe(true);
+      git("add", "-A");
+      git("commit", "-q", "-m", "the list");
+      write_(list({ item: ITEM, ...read }));
+      const loosened = compare();
+      expect(loosened.ok).toBe(false);
+      expect(loosened.lines.join("\n")).toContain(`  + ${ITEM}: readOnlyHint was false, is true`);
+      write_(list({ item: ITEM, ...read, reason }));
+      expect(compare().ok).toBe(true);
+      // The base's tree holds the list but its content cannot be read: that is no first introduction.
+      // The list at head keeps its reason, so the unreadable base is the one cause.
+      const blob = String(git("rev-parse", `HEAD:${gate.VALUES_REL}`)).trim();
+      rmSync(path.join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+      const unreadable = compare();
+      expect(unreadable.ok, unreadable.lines.join("\n")).toBe(false);
+      expect(unreadable.lines.join("\n")).toContain(`${gate.VALUES_REL} cannot be compared with the base`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

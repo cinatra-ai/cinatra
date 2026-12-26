@@ -63,10 +63,6 @@ const CLASSIFICATION = {
   // stub fact).
   "packages/agents/src/email-outreach-stage-actions.ts::removeEmailOutreachRecipients":
     { status: "EXCLUDED", reason: "archived stub — email_outreach_recipients_clear returns {ok:true}, no object mutation" },
-  "packages/agents/src/email-outreach-stage-actions.ts::fetchInitialDrafts":
-    { status: "EXCLUDED", reason: "read-only" },
-  "packages/agents/src/email-outreach-stage-actions.ts::updateInitialDraft":
-    { status: "EXCLUDED", reason: "archived stub — email_outreach_initial_drafts_update returns {ok:true}, no object mutation" },
 
   // ── data-safety (already MutationResult — the object-history vertical slice) ──
   "src/components/data-safety/restore-object-version-action.ts::restoreObjectToVersionAction":

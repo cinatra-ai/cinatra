@@ -27,6 +27,14 @@
 // line the manifest already holds (see withGeneratedTsconfigPaths). It is a
 // committed file, so this generator still reads no extension tree.
 //
+// A second generated input works the same way (cinatra#5318): the committed
+// src/lib/generated/server-external-packages.json, the server-only
+// dependencies the installed connectors declare in
+// `cinatra.serverExternalPackages`. Its packages are appended to the
+// manifest's nextServerExternalPackages (see
+// withGeneratedServerExternalPackages), so the manifest names no package a
+// connector owns; a hand line that names a declared package is refused.
+//
 // The generator OWNS the formatting of the two regions it writes (it normalizes
 // the previously hand-aligned whitespace), exactly like
 // generate-extension-manifest.mjs / build-design-registry.mjs own their outputs.
@@ -47,6 +55,7 @@ const MANIFEST_PATH = join(REPO_ROOT, "config", "build-config.manifest.json");
 const TSCONFIG_PATH = join(REPO_ROOT, "tsconfig.json");
 const NEXT_CONFIG_PATH = join(REPO_ROOT, "next.config.ts");
 const GENERATED_PATHS_PATH = join(REPO_ROOT, "src", "lib", "generated", "artifact-renderer-aliases.json");
+const GENERATED_SERVER_EXTERNALS_PATH = join(REPO_ROOT, "src", "lib", "generated", "server-external-packages.json");
 
 // ---------------------------------------------------------------------------
 // Manifest loading + validation
@@ -238,6 +247,48 @@ function listedAliases(content) {
   return aliases;
 }
 
+/**
+ * Append the generated server externals (the packages the installed connectors
+ * declare) to the manifest's nextServerExternalPackages and validate the
+ * result. No manifest entry moves or changes; the generated packages follow
+ * them under one comment, in the order of the generated file. A package the
+ * manifest also names by hand is refused: the connector that depends on it
+ * owns that line. Pure; exported for unit testing.
+ */
+export function withGeneratedServerExternalPackages(manifest, generated) {
+  if (
+    generated === null ||
+    typeof generated !== "object" ||
+    !Array.isArray(generated.nextServerExternalPackages)
+  ) {
+    throw new Error("the generated server externals file must be an object with a nextServerExternalPackages array");
+  }
+  const handPackages = new Set(manifest.nextServerExternalPackages.filter((i) => i.package).map((i) => i.package));
+  const added = [];
+  for (const [i, entry] of generated.nextServerExternalPackages.entries()) {
+    if (entry === null || typeof entry !== "object" || typeof entry.package !== "string" || entry.package.length === 0) {
+      throw new Error(`the generated server externals file: entry ${i} must carry a non-empty package name`);
+    }
+    if (handPackages.has(entry.package)) {
+      throw new Error(
+        `config/build-config.manifest.json names ${entry.package} in nextServerExternalPackages, ` +
+          `which an installed connector declares in cinatra.serverExternalPackages: remove the hand line`,
+      );
+    }
+    added.push({ package: entry.package });
+  }
+  if (added.length === 0) return validateManifest(manifest);
+  return validateManifest({
+    ...manifest,
+    nextServerExternalPackages: [
+      ...manifest.nextServerExternalPackages,
+      { comment: "Server-only dependencies the installed connectors declare (cinatra.serverExternalPackages)," },
+      { comment: "generated into src/lib/generated/server-external-packages.json: never add one by hand." },
+      ...added,
+    ],
+  });
+}
+
 function readJson(path, label) {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -248,9 +299,12 @@ function readJson(path, label) {
 
 function loadManifest() {
   const manifest = validateManifest(readJson(MANIFEST_PATH, "config/build-config.manifest.json"));
-  return withGeneratedTsconfigPaths(
-    manifest,
-    readJson(GENERATED_PATHS_PATH, "src/lib/generated/artifact-renderer-aliases.json"),
+  return withGeneratedServerExternalPackages(
+    withGeneratedTsconfigPaths(
+      manifest,
+      readJson(GENERATED_PATHS_PATH, "src/lib/generated/artifact-renderer-aliases.json"),
+    ),
+    readJson(GENERATED_SERVER_EXTERNALS_PATH, "src/lib/generated/server-external-packages.json"),
   );
 }
 

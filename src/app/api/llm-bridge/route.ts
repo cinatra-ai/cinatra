@@ -92,6 +92,7 @@ import {
 // attachments degrade to the Decision-A manifest (turn proceeds).
 import { buildBridgeAttachmentResolverPorts } from "./attachment-resolver-ports";
 import { parseUserEnvelope, UserEnvelopeParseError } from "./user-envelope";
+import { isPlainSchema, readOpenOutputs, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
 import {
@@ -208,6 +209,9 @@ const RequestSchema = z.object({
   toolbox_ids: z.array(z.string()).optional(),
   // Structured output schema — passed through to the orchestration layer.
   output_schema: z.record(z.string(), z.unknown()).optional(),
+  // The same for a step with an output whose fields it does not name: described
+  // and checked here, enforced by no provider (_open-outputs.ts, cinatra#7092).
+  open_output_schema: z.record(z.string(), z.unknown()).optional(),
   // The error codes that still end this step as COMPLETED. A step answers a
   // failure with a non-empty top-level `error.code`; the bridge ends the step
   // failed on such an answer (422 STEP_DECLARED_FAILURE, see
@@ -2176,6 +2180,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // durable run-token-keyed binding below is now the only run-context channel
   // the bridge writes; the per-run OBO token is the other (verified) channel.
   const durableBindingKeys: string[] = [];
+  // The model answered: it may have acted through its tools, so nothing that
+  // goes wrong from here on may have the runtime ask it again (cinatra#7092).
+  let answered = false;
 
   try {
     // Typed injection contract (cinatra#2091, epic #2086 S4). The bridge no
@@ -2233,6 +2240,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       dispatch.kind === "dispatch"
         ? dispatch.effectiveProvider
         : resolvedRuntimeProvider;
+    // A schema the step wrote itself wins, as in the flow loader.
+    const openOutputSchema =
+      !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
     let result;
     try {
       // Partition the caller's `toolbox_ids` into MCP IDs vs built-in
@@ -2653,6 +2663,16 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // cinatra#6956: switched off for this agent, the model call is offered no
         // sandbox. Switched on, or without a setting, the call is unchanged.
         ...(agentExecutionOff ? { executionAvailability: "disabled" as const } : {}),
+        // cinatra#7092: no provider gets the schema of a step with an open output;
+        // only the scripted test runtime, which is none, shapes its answer from
+        // it. Like every step with declared outputs it is offered no sandbox.
+        ...(openOutputSchema
+          ? {
+              system: systemWithOpenOutputs(body.system, openOutputSchema),
+              outputSchema: telemetryEffectiveProvider === null ? openOutputSchema : undefined,
+              executionAvailability: "disabled" as const,
+            }
+          : {}),
         // exec-plane S3 A2 (cinatra#1708): supply the broker executor + opaque
         // mount ONLY when a declared environment resolved to a signed layer; the
         // broker re-verifies the signed provenance fail-closed before every
@@ -2685,7 +2705,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       throw err;
     }
 
-    const text = result.text ?? "";
+    answered = true;
+    const openOutputs = openOutputSchema ? readOpenOutputs(result.text ?? "", openOutputSchema) : null;
+    const text = openOutputs?.text ?? result.text ?? "";
 
     recordBridgeSkillUse({
       run: runForPorts,
@@ -2710,11 +2732,28 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
 
     const declaredFailure = declaredStepFailureBody(
-      text,
+      openOutputs?.said ?? text,
       body.completed_error_codes,
       body.agent_id ?? "wayflow",
     );
     if (declaredFailure) return NextResponse.json(declaredFailure, { status: 422 });
+    if (openOutputs?.removed.length) {
+      console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(openOutputs.removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
+    }
+    if (openOutputs?.mismatch) {
+      console.warn(
+        `[llm-bridge] ${openOutputs.mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
+          `(422 ${STEP_OUTPUT_MISMATCH})`,
+      );
+      return NextResponse.json(
+        {
+          error: "The step's answer does not hold its declared outputs",
+          code: STEP_OUTPUT_MISMATCH,
+          message: openOutputs.mismatch,
+        },
+        { status: 422 },
+      );
+    }
 
     try {
       const parsed = JSON.parse(text);
@@ -2734,6 +2773,17 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;
     console.error("[llm-bridge] LLM task failed:", message, stack);
+    if (answered) {
+      // The runtime tries a 500 three times; this answer stops the step at once.
+      return NextResponse.json(
+        {
+          error: "The step's answer could not be handed on",
+          code: STEP_OUTPUT_MISMATCH,
+          message: "The step stopped: its answer could not be handed on.",
+        },
+        { status: 422 },
+      );
+    }
     return NextResponse.json({ error: "Internal server error", detail: message }, { status: 500 });
   } finally {
     // #1195 — clear exactly the durable bindings this request wrote (keys are
