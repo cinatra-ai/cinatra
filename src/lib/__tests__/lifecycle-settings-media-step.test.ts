@@ -60,7 +60,7 @@ const world = vi.hoisted(() => ({
     orgId: "org-1",
     runBy: "user-1",
     sourceType: null,
-    templateId: null,
+    templateId: "template-1",
     projectId: "project-1",
     dependentInstallId: null,
     assignmentScopeSnapshot: { v: 1 as const, orgId: "org-1", projectId: "project-1", teamIds: ["team-1"], originatingHumanUserId: "user-1" },
@@ -122,7 +122,7 @@ vi.mock("@cinatra-ai/agents", async () => ({
   readAgentRunById: async () => world.run,
   readAgentRunByTokenHash: async () => ({ id: world.run.id, orgId: world.run.orgId, runBy: world.run.runBy }),
   readAgentRunTokenHashById: async () => null,
-  readAgentTemplateById: async () => null,
+  readAgentTemplateById: async () => ({ packageName: world.named }),
 }));
 vi.mock("@/lib/a2a-auth", () => ({ verifyLangGraphBridgeToken: async () => ({ ok: false, response: new Response("forbidden", { status: 403 }) }) }));
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({

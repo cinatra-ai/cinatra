@@ -228,7 +228,7 @@ export function buildAuditorInjectionPorts(
         );
       }
       try {
-        const used = listSkillsUsedForRun({ runId });
+        const used = listSkillsUsedForRun({ runId }).filter((row) => row.injectionDropReason == null);
         // A copied choice can include skills the audited run was never permitted to use.
         if (selected.length) {
           const recorded = new Set(used.map((row) => row.skillId));

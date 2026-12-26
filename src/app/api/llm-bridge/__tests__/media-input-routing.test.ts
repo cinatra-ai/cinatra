@@ -154,6 +154,10 @@ const {
 // ---------------------------------------------------------------------------
 
 vi.mock("server-only", () => ({}));
+// The fixture template has no packaged or pinned execution environment.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
+  resolveRunEnvironmentSources: async () => ({}),
+}));
 
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask: runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -266,7 +270,9 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByContextId: vi.fn(async () => null),
     readAgentRunByTokenHash: skillReads.runByTokenHash,
     readAgentRunById: skillReads.runById,
-    readAgentTemplateById: vi.fn(async () => null),
+    resolveRunExecutionEnvironment: () => ({ kind: "none" }),
+    readAgentTemplateById: vi.fn(async (id: string) =>
+      id === "template-media" ? { packageName: "@example/run-agent" } : null),
     // Capability-matrix helpers consumed by _llm-dispatch.ts (engineering#417).
     // Pure mirrors of llm-provider-policy.ts so the dispatch capability gate +
     // actionable 503 message resolve without the heavy real barrel.
@@ -1551,7 +1557,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     orgId: "org-1",
     runBy: "user-1",
     sourceType: null,
-    templateId: null,
+    templateId: "template-media",
     projectId: null,
     assignmentScopeSnapshot: { scopes: ["made-up-scope"] },
   };
@@ -1625,6 +1631,53 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     });
   });
 
+  it("media without agent_id keeps the run's chosen revision", async () => {
+    skillReads.assigned.mockImplementation(async (id) => id === "@example/run-agent" ? [CHOSEN] : []);
+    skillReads.chosen.mockReturnValue([
+      { skillId: CHOSEN, skillRevisionId: "rev-7" },
+      { skillId: OWN, skillRevisionId: "rev-denied" },
+    ]);
+    const res = await post(ROADS[0]!.url, { agent_id: undefined, skill_source_path: SKILL_FIXTURE_PATH });
+    expect(res.status).toBe(200);
+    const system = systemOf(adapterMock.generate);
+    expect(system).toContain(`SKILL-TEXT(${CHOSEN}@rev-7)`);
+    expect(system).not.toContain("rev-denied");
+  });
+
+  describe("text road: a step that names a child agent, or none", () => {
+    const CHILD_ONLY = "@example-org/made-up-skill:child-only";
+    async function delivered(agentId: string | undefined) {
+      skillReads.assigned.mockImplementation(async (id) =>
+        id === "@example/run-agent" ? [CHOSEN, ASSIGNED] : [CHILD_ONLY]);
+      const req = makeReq({ user: "write", agent_id: agentId });
+      req.headers.set("x-cinatra-run-token", "raw-run-token");
+      expect((await POST(req)).status).toBe(200);
+      const { injectedSkills } = runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls.at(-1)![0] as {
+        injectedSkills: Parameters<typeof injectedSkillMembers>[0];
+      };
+      return injectedSkillMembers(injectedSkills).map((m) => m.skillId);
+    }
+    const choose = () =>
+      skillReads.chosen.mockReturnValue([
+        { skillId: CHOSEN, skillRevisionId: "rev-7" },
+        { skillId: CHILD_ONLY, skillRevisionId: "rev-8" },
+      ]);
+
+    it("a child agent's step with a choice gets the chosen skills the run's own agent permits", async () => {
+      choose();
+      expect(await delivered("child-agent")).toEqual([CHOSEN]);
+    });
+
+    it("a child agent's step without a choice keeps the child agent's assigned skills", async () => {
+      expect(await delivered("child-agent")).toEqual([CHILD_ONLY]);
+    });
+
+    it("a step that names no agent keeps the choice", async () => {
+      choose();
+      expect(await delivered(undefined)).toEqual([CHOSEN]);
+    });
+  });
+
   it.each(ROADS)("$road: a skill chosen at run start reaches the model at its pinned revision, in place of the assignment", async ({ url, call }) => {
     skillReads.assigned.mockResolvedValue([ASSIGNED, CHOSEN]);
     skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
@@ -1684,6 +1737,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     skillReads.catalog.mockResolvedValue({ skills: [{ id: CATALOG_ID, sourcePath: SKILL_FIXTURE_PATH }] });
 
   it.each(ROADS)("$road: the revision the run chose of the agent's own skill is what arrives, once", async ({ url, call }) => {
+    skillReads.assigned.mockResolvedValue([OWN]);
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
     const res = await post(url, { skill_source_path: SKILL_FIXTURE_PATH });
     expect(res.status).toBe(200);
@@ -1693,6 +1747,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   });
 
   it.each(ROADS)("$road: a chosen revision of the own skill that cannot be read fails the step before the provider", async ({ url, call }) => {
+    skillReads.assigned.mockResolvedValue([OWN]);
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-gone" }]);
     skillReads.revision.mockReturnValueOnce(null);
     const res = await post(url, { skill_source_path: SKILL_FIXTURE_PATH });
@@ -1747,6 +1802,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   }
 
   it("text road: the own skill is mounted at the revision the run chose", async () => {
+    skillReads.assigned.mockResolvedValue([OWN]);
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
     const { mounted, injected } = await textStep();
     expect(mounted).toMatchObject({ id: OWN, pinnedBody: `SKILL-TEXT(${OWN}@rev-3)` });

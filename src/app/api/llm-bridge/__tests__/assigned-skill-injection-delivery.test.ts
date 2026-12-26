@@ -61,6 +61,10 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The fixture template has no packaged or pinned execution environment.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
+  resolveRunEnvironmentSources: async () => ({}),
+}));
 
 const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
 const AGENT_SLUG = "web-scrape-agent";
@@ -224,6 +228,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
     readAgentRunTokenHashById: readAgentRunTokenHashByIdMock,
     readAgentTemplateById: readAgentTemplateByIdMock,
+    resolveRunExecutionEnvironment: () => ({ kind: "none" }),
     // The run-environment seam narrows on this class; without it the mocked
     // barrel throws before the LLM adapter is reached.
     PinnedRunSnapshotUnreachableError: class PinnedRunSnapshotUnreachableError extends Error {},
@@ -639,7 +644,8 @@ describe("selected-revision parity", () => {
     assignmentRows.push({ skillId: chosen });
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
-    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
     // A scope-aware actor, so the workspace-level automatic match WOULD be
     // deliverable on the fallback path — otherwise "the auto-match is bypassed"
     // would be true for the wrong reason.
@@ -697,7 +703,8 @@ describe("selected-revision parity", () => {
     }
     matchRows = [{ skillId: AUTO_ONLY, matched: true, status: "ok" }];
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
-    readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
+    readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
     resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
     readRunSelectedSkillRevisionsMock.mockReturnValue(
       continuation.selection.map((s, i) => ({

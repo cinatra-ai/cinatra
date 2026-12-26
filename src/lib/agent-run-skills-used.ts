@@ -54,6 +54,7 @@ export type AgentRunSkillUsed = {
   skillKind: SkillKind;
   firstInvokedAt: string;
   invocationCount: number;
+  injectionDropReason: string | null;
 };
 
 export function snapshotSkillsAtRunStart(input: {
@@ -365,7 +366,7 @@ export function listSkillsUsedForRun(input: { runId: string }): AgentRunSkillUse
     connectionString,
     queries: [
       {
-        text: `SELECT id, run_id, skill_id, skill_kind, first_invoked_at, invocation_count
+        text: `SELECT id, run_id, skill_id, skill_kind, first_invoked_at, invocation_count, injection_drop_reason
                FROM "${schema.replaceAll('"', '""')}"."agent_run_skills_used"
                WHERE run_id = $1
                ORDER BY invocation_count DESC, first_invoked_at ASC`,
@@ -381,6 +382,7 @@ export function listSkillsUsedForRun(input: { runId: string }): AgentRunSkillUse
     skillKind: String(r.skill_kind) as SkillKind,
     firstInvokedAt: String(r.first_invoked_at),
     invocationCount: Number(r.invocation_count ?? 0),
+    injectionDropReason: r.injection_drop_reason == null ? null : String(r.injection_drop_reason),
   }));
 }
 

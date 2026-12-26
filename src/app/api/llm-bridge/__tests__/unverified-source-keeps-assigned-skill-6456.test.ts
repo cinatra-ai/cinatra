@@ -59,6 +59,10 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The fixture template has no packaged or pinned execution environment.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
+  resolveRunEnvironmentSources: async () => ({}),
+}));
 
 const AGENT_PKG = "@example/made-up-agent";
 const AGENT_SLUG = "made-up-agent";
@@ -224,6 +228,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
     readAgentRunTokenHashById: readAgentRunTokenHashByIdMock,
     readAgentTemplateById: readAgentTemplateByIdMock,
+    resolveRunExecutionEnvironment: () => ({ kind: "none" }),
     // The run-environment seam narrows on this class; without it the mocked
     // barrel throws before the LLM adapter is reached.
     PinnedRunSnapshotUnreachableError: class PinnedRunSnapshotUnreachableError extends Error {},
@@ -499,7 +504,8 @@ describe("an unverified source is offered no action, but every host-side skill s
     readRunSelectedSkillRevisionsMock.mockReturnValue([
       { id: "sel-1", runId: VERIFIED_RUN.id, skillId: ASSIGNED, skillRevisionId: "rev-1", selectionSource: SELECTION_SOURCES.userForced, selectedAt: "2026-12-20T00:00:00.000Z" },
     ]);
-    await unverifiedCall();
+    readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
+    await unverifiedCall({ ...SNAPSHOT_RUN, templateId: "template-1" });
     expectDelivered(ASSIGNED);
     expect(injectedSkillMembers(deliveredSet())[0]?.revisionId).toBe("rev-1");
   });

@@ -8,6 +8,7 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import type { VettedRunHandle } from "@/app/api/llm-bridge/route";
 import {
   injectedCatalogSkillIds,
+  injectedSkillDrops,
   injectedSkillMembers,
   resolveInjectedSkillSet,
 } from "@cinatra-ai/skills/injection";
@@ -346,6 +347,47 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       score.mockRestore();
       await policy.deleteLifecyclePolicyRule(rule);
     }
+  });
+
+  it.each([true, false])("the audit omits the ninth skill and includes a dropped skill delivered later (chosen=%s)", async (chosen) => {
+    const ledger = await import("@/lib/agent-run-skills-used");
+    const { buildAuditorInjectionPorts } = await import("@/app/api/auditor/run-skills/route");
+    const runId = await newRun();
+    const ids = Array.from({ length: 9 }, (_, i) => `@test/notes-skill:item-${i}`);
+    if (chosen) choices.writeRunSelectedSkillRevisions({
+      runId,
+      selections: ids.map((skillId) => ({
+        skillId, skillRevisionId: revision(skillId), selectionSource: "recommended_confirmed",
+      })),
+    });
+    const set = await step(runId, ids);
+    ledger.snapshotSkillsAtRunStart({ runId, skills: ids.map((skillId) => ({ skillId, skillKind: "installed" })) });
+    const deliver = (skills: readonly string[]) => ledger.recordSkillExposure({
+      runId,
+      exposures: skills.map((skillId) => ({
+        skillId, skillKind: "installed", deliveryMode: "hosted_shell", invocationAttributable: true,
+      })),
+    });
+    const kept = injectedCatalogSkillIds(set);
+    deliver(kept.slice(1));
+    ledger.recordSkillInjectionDrops({
+      runId,
+      drops: [
+        ...injectedSkillDrops(set).map(({ skillId, reason }) => ({ skillId, skillKind: "installed" as const, reason })),
+        { skillId: kept[0]!, skillKind: "installed", reason: "inline_budget_exhausted" },
+      ],
+    });
+    const ports = buildAuditorInjectionPorts({ run: { id: runId } });
+    const audited = async () => (await ports.resolveRecordedRunSkills!({ runId })).map((ref) => ref.skillId).sort();
+    expect(await audited()).toEqual(ids.slice(1, 8));
+
+    deliver([kept[0]!]);
+    expect(await audited()).toEqual(ids.slice(0, 8));
+    const auditSet = await resolveInjectedSkillSet(
+      { kind: "explicit-purpose", purpose: "auditor-run-skills", subject: { runId } },
+      ports,
+    );
+    expect(injectedCatalogSkillIds(auditSet).sort()).toEqual(ids.slice(0, 8));
   });
 
   it("The step rejects a failed selection read -7455", async () => {
