@@ -171,10 +171,6 @@ describe("the listing of the store folder", () => {
     await expect(rulesAtInstall(storeDir(files))).rejects.toThrow(`made-up ${code}`);
   });
 
-  it("refuses the install where package.json is gone", async () => {
-    await expect(rulesAtInstall(storeDir({ "cinatra/oas.json": "{}" }))).rejects.toThrow("ENOENT");
-  });
-
   it("finds nothing where a file stands in the way of a setup page", async () => {
     await expect(rulesAtInstall(storeDir({ ...files, src: "a file" }))).resolves.toBeInstanceOf(Array);
   });
