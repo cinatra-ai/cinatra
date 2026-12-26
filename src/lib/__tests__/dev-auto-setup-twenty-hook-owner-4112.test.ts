@@ -705,6 +705,22 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     expect(reads).not.toHaveBeenCalledWith("other");
   });
 
+  it("refuses the hook's own server when it is stored for one person", async () => {
+    // red-first-expect: Expected the hook to refuse a personal server
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+    existingConnection(ADMIN_ID, true);
+    Object.assign(twentyRow()!, { scope: "user", user_id: ADMIN_ID });
+    let answer: unknown;
+    h.inspect = async ({ capabilities }) => {
+      const [provider] = capabilities.resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+      const registry = provider.impl as Registry;
+      answer = await registry.resolveBearer(registry.getServerById("twenty-workspace")!).catch((error: Error) => error);
+    };
+    await boot();
+    expect(answer, "Expected the hook to refuse a personal server").toBeInstanceOf(Error);
+  });
+
   it("uses the connection stored for the hook's own server", async () => {
     // red-first-expect: Expected the stored connection
     h.publicBaseUrl.value = LANE_ADDRESS;
