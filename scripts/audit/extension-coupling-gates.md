@@ -1076,7 +1076,9 @@ module that faces connectors to a module that creates an artifact.
   `typeHint` property. The gate reads a string literal, a same-file `const`
   bound to a string literal (also shorthand), or a member (property access)
   of a same-file `const` bound to an object literal whose member value is a
-  string literal. The gate looks through parentheses, `as`, `satisfies`,
+  string literal. An object literal is read when nothing after the member can
+  replace it, that is no spread and no computed key after it; with one of them
+  the member is not read. The gate looks through parentheses, `as`, `satisfies`,
   type assertions and non-null assertions on the value, the object before
   the property access, the `const` initializer and the member value.
   Optional property access reads like plain access. The gate reads only an
