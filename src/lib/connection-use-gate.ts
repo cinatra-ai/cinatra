@@ -663,14 +663,14 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       const ownerPackageId = descriptor.packageId;
       let state: "present" | "absent";
       try {
-        const { resolveCapabilityProviders, readServingRecord } = await import("@/lib/extension-capabilities-registry");
+        const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
         const owners = resolveCapabilityProviders("connection-configuration-presence")
           .filter(provider => provider.packageName === ownerPackageId);
         if (owners.length === 0) {
-          // An installed owner may have failed to start before registering its reader.
+          // An active owner may have failed to start or omitted its reader.
           const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
           const statuses = await readEffectiveStatusByPackageNames([ownerPackageId]);
-          if (statuses.get(ownerPackageId) === "active" && readServingRecord(ownerPackageId) === null) {
+          if (statuses.get(ownerPackageId) === "active") {
             throw new ConnectionAvailabilityUnknownError();
           }
           return await missing();

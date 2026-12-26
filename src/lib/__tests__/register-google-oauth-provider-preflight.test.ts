@@ -4,8 +4,6 @@ import type { ActorContext } from "@/lib/authz";
 import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import {
   __resetCapabilityRegistry,
-  readServingRecord,
-  recordServingImplementation,
   registerCapabilityProvider,
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
@@ -113,7 +111,6 @@ describe("the host SDK binding", () => {
     await bind();
     const { listSignInMethods } = await import("@/lib/sign-in-clients");
     const packageName = archivedPackage;
-    recordServingImplementation({ packageName, origin: "install" });
     registerCapabilityProvider("sign-in-client", {
       packageName,
       impl: { signInId: "google", readClient: async () => storedClient },
@@ -128,7 +125,6 @@ describe("the host SDK binding", () => {
     const client = (remaining[0].impl as SignInClientProvider).readClient();
     expect(await client.catch((e: unknown) => e)).toEqual(storedClient);
 
-    expect(readServingRecord(packageName)).toBeNull();
     const { hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
     const actor = { principalType: "HumanUser", principalId: "user-1", organizationId: "org-1" } as ActorContext;
     const use = hasRequiredConnectorConnectionForUse({ packageId: packageName, actor });

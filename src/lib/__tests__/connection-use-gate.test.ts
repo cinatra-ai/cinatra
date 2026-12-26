@@ -421,11 +421,9 @@ const googlePresence = vi.fn();
 const configurationProviders = vi.fn();
 const externalRows = vi.fn();
 const listSavedNangoConnections = vi.fn();
-const readServingRecord = vi.fn();
 vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveCapabilityProviders: (...a: unknown[]) => configurationProviders(...a),
-  readServingRecord: (name: string) => readServingRecord(name),
 }));
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_BUILDER_EXECUTION: "AGENT_BUILDER_EXECUTION" },
@@ -524,7 +522,6 @@ describe("configuration-only preflight resolves the activated owner", () => {
   beforeEach(() => {
     configurationProviders.mockReset().mockReturnValue([]);
     readEffectiveStatusByPackageNames.mockReset().mockResolvedValue(new Map());
-    readServingRecord.mockReset().mockReturnValue(null);
     googlePresence.mockReset().mockResolvedValue({ state: "present" });
   });
 
@@ -540,13 +537,11 @@ describe("configuration-only preflight resolves the activated owner", () => {
   const start = () => runConnectorPreflight({ [packageId]: "*" }, actor, "use");
 
   describe.each([
-    { state: "no install row", status: null, serving: null },
-    { state: "archived", status: "archived", serving: null },
-    { state: "started without a reader", status: "active", serving: { origin: "install", version: null } },
-  ])("no owner reader, $state", ({ status, serving }) => {
+    { state: "no install row", status: null },
+    { state: "archived", status: "archived" },
+  ])("no owner reader, $state", ({ status }) => {
     beforeEach(() => {
       readEffectiveStatusByPackageNames.mockResolvedValue(new Map(status ? [[packageId, status]] : []));
-      readServingRecord.mockReturnValue(serving);
     });
 
     it("reports not configured when no configuration reader is registered", async () => {
@@ -561,7 +556,7 @@ describe("configuration-only preflight resolves the activated owner", () => {
     });
   });
 
-  describe("installed owner without a serving record or reader", () => {
+  describe("active owner without a reader", () => {
     beforeEach(() => {
       readEffectiveStatusByPackageNames.mockResolvedValue(new Map([[packageId, "active"]]));
     });
@@ -569,7 +564,6 @@ describe("configuration-only preflight resolves the activated owner", () => {
     it("reports unknown without auditing a missing connection", async () => {
       await expect(use()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
       expect(readEffectiveStatusByPackageNames).toHaveBeenCalledWith([packageId]);
-      expect(readServingRecord).toHaveBeenCalledWith(packageId);
       expect(logDeniedAuditEventStrictWithCooldown).not.toHaveBeenCalled();
       expect(logAuditEvent).not.toHaveBeenCalled();
     });
