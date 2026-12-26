@@ -64,10 +64,17 @@ test("a real registry 502 recovers on the second pull", (t) => {
   assert.ok(r.output.includes(fault));
 });
 
-test("retries transient Docker errors", (t) => {
+test("retries other Docker errors and reports the exit status", (t) => {
   for (const error of [
     'Error response from daemon: error from registry: failed to resolve reference "docker.io/library/redis:8": failed to authorize: failed to fetch oauth token: unexpected status from POST request to https://auth.docker.io/token: 429 Too Many Requests',
     fault,
+    "error from registry: You have reached your unauthenticated pull rate limit.",
+    "Error response from daemon: error from registry: You have reached your pull rate limit.",
+    "unknown failure",
+    "denied:latest: connection reset by peer",
+    'failed to resolve reference "docker.io/denied/redis:unauthorized": unexpected EOF',
+    "Get https://registry.example/v2/unauthorized/manifests/denied: EOF",
+    "bad digest for denied/http:502 sha256:aa502429bb",
     'Get "https://registry-1.docker.io/v2/": remote error: tls: handshake failure',
     'Get "https://registry-1.docker.io/v2/": remote error: tls: internal error',
     "failed to copy: local error: tls: bad record MAC",
@@ -87,6 +94,7 @@ test("retries transient Docker errors", (t) => {
   ]) {
     const r = fixture(t)({ MODE: "recover", FAULT: error }, "db");
     assert.equal(r.status, 0, r.output);
+    assert.match(r.output, /try 1 failed \(exit 1\)/);
     assert.deepEqual(r.calls, ["image inspect db", "pull db", "pull db"]);
   }
 });
@@ -103,7 +111,15 @@ test("permanent Docker errors take precedence over transient errors", (t) => {
     "Error response from daemon: manifest for redis:nope not found: manifest unknown: manifest unknown",
     "Error response from daemon: pull access denied for x, repository does not exist or may require 'docker login': denied: requested access to the resource is denied",
     "failed to register layer: write /var/lib/docker/x: no space left on device",
+    'Error response from daemon: Head "https://ghcr.io/v2/x/y/manifests/latest": unauthorized',
+    'Error response from daemon: Head "https://ghcr.io/v2/x/y/manifests/latest": denied',
+    'Error response from daemon: error from registry: failed to resolve reference "docker.io/library/redis:nope": docker.io/library/redis:nope: not found',
+    "unexpected status from HEAD request to https://ghcr.io/v2/x/y/manifests/latest: 401 Unauthorized",
+    "unexpected status from HEAD request to https://ghcr.io/v2/x/y/manifests/latest: 403 Forbidden",
     "unauthorized: authentication required",
+    "authentication required",
+    "manifest unknown",
+    "x509: certificate signed by unknown authority",
     "no matching manifest for linux/arm64/v8 in the manifest list entries",
     "tls: failed to verify certificate: x509: certificate signed by unknown authority",
     "invalid reference format",
@@ -117,24 +133,19 @@ test("permanent Docker errors take precedence over transient errors", (t) => {
   }
 });
 
-test("image names, tags and digests do not signal transient errors", (t) => {
-  const r = fixture(t)({ FAULT: "bad digest for timeout/http:502 sha256:aa502429bb" }, "db");
-  assert.equal(r.status, 1);
-  assert.deepEqual(r.calls, ["image inspect db", "pull db"]);
-});
-
 test("a cached image is skipped and the next image still gets checked", (t) => {
   const r = fixture(t)({ MODE: "recover" }, "cached", "db");
   assert.equal(r.status, 0, r.output);
   assert.deepEqual(r.calls, ["image inspect cached", "image inspect db", "pull db", "pull db"]);
 });
 
-test("an immediate SIGKILL or early exit 124 fails after one pull", (t) => {
+test("an immediate SIGKILL or early exit 124 is retried and reported by status", (t) => {
   for (const [MODE, code] of [["kill", 137], ["early", 124]]) {
     const r = fixture(t)({ MODE }, "db");
     assert.equal(r.status, 1, r.output);
-    assert.ok(r.output.includes(`unrecognised error (exit ${code})`), r.output);
-    assert.deepEqual(r.calls, ["image inspect db", "pull db"]);
+    assert.ok(r.output.includes(`(exit ${code})`), r.output);
+    assert.doesNotMatch(r.output, /timeout after/);
+    assert.deepEqual(r.calls, ["image inspect db", ...Array(4).fill("pull db")]);
   }
 });
 
@@ -163,50 +174,191 @@ test("an exhausted job budget also stops the next invocation", (t) => {
 
 const library = readFileSync(join(arms, "lib.sh"), "utf8");
 
-function beforeImageUse(source) {
-  const bodies = new Map();
-  // These scripts use one-line functions or a closing brace in column one.
-  const definition = /^([\w-]+)\(\)\s*\{(.*\}[ \t]*$|[\s\S]*?^\})/gm;
-  const top = source.replace(/^[ \t]*#.*$/gm, "")
-    .replace(definition, (_, name, body) => {
-      bodies.set(name, body);
-      return "";
-    });
-
-  const commands = ["docker\\s+(?:run|build)"];
-  for (;;) {
-    const use = new RegExp("(^|\\$\\(|[;&|])\\s*(?:" + commands.join("|") + ")\\b", "m");
-    const callers = [...bodies].filter(([, body]) => use.test(body));
-    if (!callers.length) {
-      const first = top.search(use);
-      return first === -1 ? null : top.slice(0, first);
+function commands(file, source, functions) {
+  const top = [];
+  let body = top;
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const where = `${file}:${i + 1}`;
+    let line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    while (line.endsWith("\\")) line = line.slice(0, -1) + lines[++i].trim();
+    const def = line.match(/^([\w-]+)\(\)\s*\{(.*)/);
+    if (def) {
+      body = [];
+      functions.set(def[1], body);
+      line = def[2].trim();
+      if (line.endsWith("}")) {
+        body.push({ line: line.slice(0, -1), where });
+        body = top;
+        continue;
+      }
     }
-    for (const [name] of callers) {
-      commands.push(name);
-      bodies.delete(name);
-    }
+    if (lines[i] === "}") body = top;
+    else if (line) body.push({ line, where });
   }
+  return top;
 }
 
-test("a nested call into lib.sh uses images at the top-level call site", () => {
+function words(line) {
+  return (line.match(/(?:[^"'\s]+|"[^"]*"|'[^']*')+/g) ?? [])
+    .map(word => word.replace(/["']/g, ""));
+}
+
+function expand(word, env) {
+  return word.replace(/\$\$|\$\{(\w+)\}|\$(\w+)/g, (token, braced, plain) =>
+    token === "$$" ? "<pid>" : env.get(braced ?? plain) ?? token);
+}
+
+function resolved(word, env, where) {
+  const value = expand(word ?? "", env);
+  assert.ok(value && !value.includes("$"), `${where}: unresolved image expression ${word} (${value})`);
+  return value;
+}
+
+function bases(context, args, where) {
+  const path = resolve(arms, "../../..", context, "Dockerfile");
+  const stages = new Set(["scratch"]);
+  const images = [];
+  for (const [i, line] of readFileSync(path, "utf8").split("\n").entries()) {
+    const arg = line.match(/^\s*ARG\s+(\w+)=(\S+)/i);
+    if (arg && !args.has(arg[1])) args.set(arg[1], arg[2]);
+    const from = line.match(/^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i);
+    if (!from) continue;
+    const image = resolved(from[1], args, `${path}:${i + 1}`);
+    if (!stages.has(image)) images.push(image);
+    if (from[2]) stages.add(from[2]);
+  }
+  assert.ok(images.length, `${where}: no base in ${path}`);
+  return images;
+}
+
+function checkImages(file, source, overrides = []) {
+  const functions = new Map();
+  const top = file.startsWith("../") ? [] : commands("lib.sh", library, functions);
+  top.push(...commands(file, source, functions));
+  const ready = new Set();
+
+  function walk(lines, env) {
+    for (let i = 0; i < lines.length; i++) {
+      const { line, where } = lines[i];
+      const image = word => resolved(word, env, where);
+      const requireImage = ref => assert.ok(ready.has(ref), `${file} (${where}): missing earlier pull for ${ref}`);
+
+      const guard = line.match(/^if \[ -z "\$(\w+)" \]; then$/);
+      if (guard && overrides.includes(guard[1])) {
+        while (lines[i]?.line !== "fi") {
+          assert.ok(++i < lines.length, where);
+        }
+        continue;
+      }
+      const loop = line.match(/^for (\w+) in (.+); do$/);
+      if (loop && !loop[2].includes("$(")) {
+        const end = lines.findIndex((row, j) => j > i && row.line === "done");
+        assert.ok(end > i, where);
+        for (const value of words(loop[2])) {
+          env.set(loop[1], expand(value, env));
+          walk(lines.slice(i + 1, end), env);
+        }
+        i = end;
+        continue;
+      }
+
+      const fields = words(line.split(";")[0]);
+      if (fields[0] === "local") fields.shift();
+      while (/^\w+=/.test(fields[0])) {
+        const [, name, value] = fields.shift().match(/^(\w+)=(.*)$/);
+        const fallback = value.match(/^\$\{(\w+):-\$\(base_image ([\w-]+)\)\}$/);
+        if (fallback) {
+          const [, variable, dir] = fallback;
+          assert.ok(functions.has("base_image") && env.has(variable), `${where}: unresolved ${value}`);
+          const base = bases("docker/" + dir, new Map(), where)[0];
+          env.set(name, overrides.includes(variable) ? image("$" + variable) : base);
+        } else if (value.startsWith("${" + name + ":-")) {
+          // Independently overridable tags can have the same default.
+          env.set(name, `<${name}>`);
+        } else {
+          env.set(name, expand(value, env));
+        }
+      }
+
+      const command = /(?:^|\$\(|[;&|])\s*(?:\w+="[^"]*"\s+)*([\w-]+)(?=\s|[);|&]|$)/g;
+      for (const match of line.matchAll(command)) {
+        const name = match[1];
+        if (!functions.has(name) && name !== "bash" && name !== "docker") continue;
+        const rest = line.slice(match.index + match[0].length).split(/[);|&]/)[0];
+        const args = words(rest);
+        if (functions.has(name)) {
+          const local = new Map(env);
+          for (const key of local.keys()) if (/^\d+$/.test(key)) local.delete(key);
+          args.forEach((arg, j) => local.set(String(j + 1), expand(arg, env)));
+          walk(functions.get(name), local);
+        } else if (name === "bash" && args[0]?.endsWith("/pull-images.sh")) {
+          for (const arg of args.slice(1)) ready.add(image(arg));
+        } else if (name === "docker" && args[0] === "run") {
+          args.shift();
+          while (args.length) {
+            if (["-d", "--rm", "$@", "${key_env[@]}", "${GENERATED_ENV_ARGS[@]}"].includes(args[0])) args.shift();
+            else if (["-v", "-p", "-e", "--name", "--network"].includes(args[0])) args.splice(0, 2);
+            else break;
+          }
+          requireImage(image(args[0]));
+        } else if (name === "docker" && args[0] === "build") {
+          const buildArgs = new Map();
+          let tag;
+          let context;
+          for (let j = 1; j < args.length; j++) {
+            if (args[j] === "--build-arg") {
+              const [key, value] = args[++j].split("=");
+              buildArgs.set(key, expand(value, env));
+            } else if (args[j] === "-t") tag = image(args[++j]);
+            else {
+              context = image(args[j].replace(/^\$\{REPO_ROOT\}\//, ""));
+              break;
+            }
+          }
+          assert.ok(context, `${where}: missing build context`);
+          for (const base of bases(context, buildArgs, where)) requireImage(base);
+          if (tag) ready.add(tag);
+        }
+      }
+    }
+  }
+  walk(top, new Map());
+}
+
+test("a nested library use needs its own earlier pull", () => {
   const source = [
-    library,
     'check_volume() { digest="$(wa_volume_digest "$1")"; }',
     'prepare() { check_volume "$1"; }',
-    'echo ready',
+    'bash ../lib/pull-images.sh redis',
     'prepare "$VOL1"',
     'bash ../lib/pull-images.sh alpine',
   ].join("\n");
-  assert.ok(beforeImageUse(source)?.trimEnd().endsWith("echo ready"));
+  assert.throws(() => checkImages("nested.sh", source), /lib\.sh:\d+.*alpine/);
 });
 
-test("every arm and boot script pulls images before running or building them", () => {
-  const scripts = readdirSync(arms).filter((file) => file.endsWith(".sh") && file !== "lib.sh");
+test("loop and function arguments must resolve at every use", () => {
+  const source = [
+    'boot() { local tag="$1"; docker run "redis:${tag}"; }',
+    'bash ../lib/pull-images.sh redis:7',
+    'for tag in 7 8; do',
+    '  boot "$tag"',
+    'done',
+  ].join("\n");
+  assert.throws(() => checkImages("loop.sh", source), /loop\.sh:1.*redis:8/);
+  assert.throws(() => checkImages("unknown.sh", 'docker run "$UNKNOWN"'), /unknown\.sh:1.*UNKNOWN/);
+});
+
+test("every arm and boot script pulls each image before running or building with it", () => {
+  const scripts = readdirSync(arms).filter(file => file.endsWith(".sh") && file !== "lib.sh");
   for (const file of [...scripts, "../prod-boot-e2e.sh"]) {
     const source = readFileSync(join(arms, file), "utf8");
-    const before = beforeImageUse(scripts.includes(file) ? library + "\n" + source : source);
-    if (before !== null) {
-      assert.match(before, /^\s*bash\s+[^\n]*\/pull-images\.sh["']?\s/m, file);
+    checkImages(file, source);
+    if (file === "graphiti.sh") {
+      checkImages(file, source, ["GRAPHITI_IMAGE"]);
+      checkImages(file, source, ["KG_EMBEDDER_IMAGE"]);
+      checkImages(file, source, ["GRAPHITI_IMAGE", "KG_EMBEDDER_IMAGE"]);
     }
   }
 });

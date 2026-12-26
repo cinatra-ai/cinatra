@@ -31,26 +31,15 @@ check_budget() {
   fi
 }
 
-pull() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout --kill-after=5s "$limit" docker pull "$1"
-  else
-    docker pull "$1"
-  fi
-}
+pull=(docker pull)
+if command -v timeout >/dev/null 2>&1; then
+  pull=(timeout --kill-after=5s "$limit" docker pull)
+fi
 
-# Docker can end a registry URL with a digest followed by ': 502'.
-# Require HTTP context or a status line, never digits within a layer ID.
-transient='(^|[[:space:]])(http(/[0-9.]+)?|status( code)?|response|unexpected status .*):? (5[0-9]{2}|429)([[:space:]]|$)
-(^|[[:space:]])(500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|429 Too Many Requests)
-(^|: )toomanyrequests(:|$)
-net/http: (TLS handshake timeout|timeout awaiting response headers)|Client\.Timeout exceeded while awaiting headers
-context deadline exceeded|i/o timeout|connection timed out
-connection reset by peer|broken pipe|unexpected EOF|(^|: )EOF$
-tls: (handshake failure|internal error|bad record MAC)|TLS handshake (failure|failed)
-stream error: stream ID [0-9]+; INTERNAL_ERROR; received from peer
-http2: server sent GOAWAY and closed the connection'
-permanent='not found|manifest unknown|denied|unauthorized|no matching manifest|no space left on device|failed to verify certificate|x509:|invalid reference format'
+# Match registry error fields, avoiding names like org/denied and tags like :unauthorized.
+permanent='(^|[[:space:]])(401 Unauthorized|403 Forbidden|not found|manifest unknown|no matching manifest|no space left on device|failed to verify certificate|invalid reference format|authentication required)([[:space:]:.]|$)
+(^|: )(denied|unauthorized|x509)(: |$)
+pull access denied|requested access to the resource is denied'
 
 for ref in "$@"; do
   if docker image inspect "$ref" >/dev/null 2>&1; then
@@ -62,7 +51,7 @@ for ref in "$@"; do
     check_budget
     echo "$ref: pull try $attempt/4"
     start=$SECONDS
-    output=$(pull "$ref" 2>&1)
+    output=$("${pull[@]}" "$ref" 2>&1)
     rc=$?
     elapsed=$((SECONDS - start))
     if (( rc == 0 )); then
@@ -72,16 +61,13 @@ for ref in "$@"; do
 
     printf '%s\n' "$output" >&2
     retry=yes
-    if grep -Eiq "$permanent" <<< "$output"; then
-      reason="permanent error"
-      retry=no
-    elif (( (rc == 124 || rc == 137) && elapsed >= limit )); then
+    if [[ ${pull[0]} == timeout ]] && (( (rc == 124 || rc == 137) && elapsed >= limit )); then
       reason="timeout after ${limit}s"
-    elif (( rc != 124 && rc != 137 )) && grep -Eiq "$transient" <<< "$output"; then
-      reason="registry or network error"
     else
-      reason="unrecognised error (exit $rc)"
-      retry=no
+      reason="exit $rc"
+      if grep -Eiq "$permanent" <<< "$output"; then
+        retry=no
+      fi
     fi
     echo "$ref: try $attempt failed ($reason)" >&2
     charge "$elapsed"
