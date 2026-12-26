@@ -17,7 +17,6 @@ afterEach(() => {
 const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const SCRIPT_RULE = "fixed-outside-host-in-script";
-const INSTALL_RULE = "network-call-in-install-command";
 const ALLOW = { categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {} };
 const dep = (name, manifest) => ({ name, manifest, issue: "cinatra#1" });
 const host = (name, file) => ({ name, file, issue: "cinatra#1" });
@@ -29,8 +28,8 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
  * host rule stage 3 unless it sets `[HOST_STAGE]` itself (`undefined` leaves the key out,
  * as on a base from before stage 2).
  */
-function treeFor(recorded, { hosts = true, tooling = [], scripts = {}, recordedScripts = [], recordedInstalls = [] } = {}) {
-  recorded = { [SCRIPT_RULE]: recordedScripts, [INSTALL_RULE]: recordedInstalls, ...recorded };
+function treeFor(recorded, { hosts = true, recordedScripts = [] } = {}) {
+  recorded = { [SCRIPT_RULE]: recordedScripts, ...recorded };
   recorded = hosts ? { [HOST_STAGE]: 3, [HOST_RULE]: [], ...recorded } : recorded;
   const code = {};
   for (const h of [...(recorded[HOST_RULE] ?? []), ...(recorded[SCRIPT_RULE] ?? [])]) {
@@ -42,9 +41,9 @@ function treeFor(recorded, { hosts = true, tooling = [], scripts = {}, recordedS
   }
   return {
     [GATE_REL]: "// the check\n",
-    [ALLOW_REL]: { ...ALLOW, "project-tooling-calls": tooling },
+    [ALLOW_REL]: { ...ALLOW, "project-tooling-calls": [], "install-scripts": [] },
     [RECORDED_REL]: recorded,
-    "package.json": { name: "core", dependencies: rootDeps, scripts },
+    "package.json": { name: "core", dependencies: rootDeps },
     ...code,
   };
 }
@@ -93,11 +92,9 @@ describe("recordedGrowth: the host rule", () => {
 });
 
 describe("the recorded list against the base", () => {
-  it.each([
-    [SCRIPT_RULE, { recordedScripts: [host("BASE", "scripts/get.mjs")] }],
-    [INSTALL_RULE, { scripts: { prepare: "curl x" },
-      recordedInstalls: [{ manifest: "package.json", command: "prepare", name: "curl", issue: "cinatra#1" }] }],
-  ])("rejects growth of %s after its introduction", (rule, options) => {
+  it("rejects growth of the script list after its introduction", () => {
+    const rule = SCRIPT_RULE;
+    const options = { recordedScripts: [host("BASE", "scripts/get.mjs")] };
     const grown = run(treeFor(BASE), treeFor(BASE, options));
     expect(grown.ok).toBe(false);
     expect(grown.lines.join("\n")).toContain(rule + " ");

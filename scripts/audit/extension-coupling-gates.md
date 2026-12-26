@@ -202,17 +202,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    depends on no vendor SDK.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list and checks fixed outside
-     URLs in core and repository scripts separately. It checks install commands
-     for direct downloads and network calls in files started by Node or tsx.
-     Allowed project tooling calls apply only to the script URL rule.
-     It runs as a unit test in the job
-     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
-     workflow step of its own. List:
-     `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
-     the issue that removes it, and the list is compared with the base.
-   - Next stages cover shell scripts under `scripts/`, files imported by install
-     scripts, `npx` and package-manager installs in lifecycle commands, and
-     environment defaults for URLs. See `scripts/audit/core-outside-system-gate.md`.
+     URLs in core and repository scripts separately.
+   - `fixed-outside-host-in-script` reads `.mjs`, `.cjs`, `.js`, `.ts` and `.mts`
+     under `scripts/`, excluding declarations, tests, fixtures, mocks and stubs.
+     A fixed outside URL in `fetch` fails. A caller's address passes.
+     Allowed project tooling calls apply only to this rule.
+   - `install-script-text` reads `preinstall`, `install`, `postinstall`, `preprepare`,
+     `prepare` and `postprepare` in the root and `packages/<name>/package.json`,
+     plus `pnpm:devPreinstall` at the root. Exact text in the allow file passes.
+     An extra space fails. Reviewers judge the command and supply `starts`.
+     Listed files must exist in the script scan, which reports only fixed outside
+     URLs: a started script that builds its address at run time is not reported.
+     Extension and dependency scripts and `.pnpmfile.cjs` are outside scope.
+   - The job "Perpetual core invariants (loops, ratchets, unit tiers)" runs the
+     check as a unit test. The three lists in
+     `scripts/audit/core-outside-system-gate.recorded.json` can only shrink
+     against the base. Each entry names the issue that removes it.
+   - The next stage covers shell scripts under `scripts/` and environment defaults
+     for URLs. See [the gate page](core-outside-system-gate.md).
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
