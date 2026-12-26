@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { generateGraphitiEnv, NO_EGRESS_LLM_API_URL } from "../../../scripts/gen-graphiti-env.mjs";
 import { encryptSecret } from "@/lib/instance-secrets";
 import {
   describeKnowledgeGraphIndexing as describeState,
@@ -42,7 +43,7 @@ it("gives first start instructions when there is no handoff", () => {
 
 it.each(["absent", "unsupported", "unreadable"])("reports %s without guessing another provider", (state) => {
   read.mockReturnValue(JSON.stringify({ provider: "demo", state }));
-  expect(resolve()).toMatchObject({ key: null, storedReadFailed: state === "unreadable" });
+  expect(resolve()).toMatchObject({ key: null, storedReadFailed: false });
   expect(probe()).toMatchObject({ providerKey: state === "unreadable" ? "unknown" : "absent", provider: "demo" });
   expect(describeState(probe())).toContain("demo");
   if (state === "unsupported") expect(probe().reason).toContain("unsupported");
@@ -63,4 +64,38 @@ it("does not open a seal for the probe, but refuses a moved seal for compose", (
   read.mockReturnValue(JSON.stringify({ state: "configured", provider: "demo", apiKey }));
   expect(probe().providerKey).toBe("configured");
   expect(resolve()).toMatchObject({ key: null, storedReadFailed: true });
+});
+
+async function applyRow() {
+  const run = vi.fn((_command: string, _args: string[], _env: Record<string, string>) => 0);
+  const warn = vi.fn();
+  const result = await generateGraphitiEnv({
+    resolveKey: async () => resolve(),
+    command: ["docker", "compose", "up", "-d", "graphiti"],
+    baseEnv: { NODE_ENV: "test", OPENAI_API_KEY: key },
+    sweepDir: "",
+    run, warn, log: vi.fn(),
+  });
+  return { status: result.status, run, warn };
+}
+
+it("starts locally when the newly selected provider supplied no readable key", async () => {
+  read.mockReturnValue(JSON.stringify({ provider: "anthropic", state: "unreadable" }));
+  const { status, run, warn } = await applyRow();
+  expect(status).toBe(0);
+  expect(run).toHaveBeenCalledOnce();
+  const env = run.mock.calls[0]![2];
+  expect(env.LLM__PROVIDERS__OPENAI__API_URL).toBe(NO_EGRESS_LLM_API_URL);
+  expect(Object.values(env).includes(key)).toBe(false);
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/anthropic.*retry with npm run kg:refresh/i));
+});
+
+it.each(["row", "seal"])("fails without replacing the container on a broken %s", async (failure) => {
+  if (failure === "row") read.mockImplementation(() => { throw new Error(key); });
+  else read.mockReturnValue(JSON.stringify({ provider: "openai", state: "configured", apiKey: {} }));
+  const { status, run, warn } = await applyRow();
+  expect(status).not.toBe(0);
+  expect(run).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(JSON.stringify(warn.mock.calls).includes(key)).toBe(false);
 });

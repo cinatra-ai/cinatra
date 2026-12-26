@@ -71,9 +71,12 @@ Consequences worth knowing before you are surprised by them:
 
 - A bare `docker compose up` can inherit provider variables from the shell.
   Use the generator to apply only the application's selection.
-- If the database, row or seal is unreadable, the generator leaves the running
-  container alone. A missing row, `absent` or `unsupported` starts it without
-  a credential so a disconnected key does not stay in use.
+- A missing row, `absent`, `unsupported` or `unreadable` starts the indexer
+  without a credential. An `unreadable` selection has no prior key of its own.
+  Retry with `npm run kg:refresh` after the app can read the provider.
+- If the database or row cannot be read, the seal cannot be opened, or the
+  key is refused for a control character, the generator exits non-zero.
+  It leaves the indexer unchanged, possibly still using an earlier key.
 - **A whole-stack `up` starts the indexer keyless on purpose.** A value-less
   variable is taken from the environment of the compose process, so every
   provider name is stripped before that `up` and handed over afterwards by
@@ -85,8 +88,8 @@ Consequences worth knowing before you are surprised by them:
   key the operator disconnected in the app. The window this leaves is worth
   knowing: the whole-stack `up` recreates the indexer keyless, and if the
   `kg:up` that follows cannot read the stored configuration (a database that did
-  not come up), it holds back and the indexer stays keyless until the next
-  `npm run kg:refresh`. It says so when that happens.
+  not come up), it exits non-zero and the indexer stays keyless until the next
+  successful `npm run kg:refresh`.
 - **The residual exposure is a credential in a process environment**, readable
   by the same user: this script, the `docker compose` child, and — because that
   is what handing a container a variable means — the container's own

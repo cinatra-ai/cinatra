@@ -1,6 +1,6 @@
 // npm run kg:up and kg:up:prod read the application's sealed indexer row.
 // Only the compose child receives the opened key. A failed read leaves the
-// container alone. A missing row or disconnected key starts it keyless.
+// container alone and exits non-zero. A missing row or unreadable provider starts it keyless.
 // Start the application once before running npm run kg:refresh on a new install.
 //
 // SECRETS: the resolved key is passed to ONE child process's environment and
@@ -70,8 +70,7 @@ export const GRAPHITI_KEY_NAMES = [
 // and put a credential on a wire that has no business seeing it.
 export const GRAPHITI_ANTHROPIC_KEY_NAME = "LLM__PROVIDERS__ANTHROPIC__API_KEY";
 
-/** Every variable that can carry a REAL credential, across both providers.
- *  `shouldPreserveExisting` scans this set. */
+// Check legacy files for credentials from either provider.
 export const GRAPHITI_ALL_KEY_NAMES = [...GRAPHITI_KEY_NAMES, GRAPHITI_ANTHROPIC_KEY_NAME];
 
 // ---------------------------------------------------------------------------
@@ -462,12 +461,8 @@ export function sweepLegacyEnvFiles({
     const carried = containsKeyShapedValue(contents) || carriesMaterializedKey(contents);
     try {
       rmSync(full, { force: true });
-    } catch (err) {
-      warn(
-        `[gen-graphiti-env] could not remove ${full} (${
-          err instanceof Error ? err.constructor.name : "unknown error"
-        }). Delete it by hand: nothing reads it any more.`,
-      );
+    } catch {
+      warn(`[gen-graphiti-env] Could not remove ${full}. Delete it by hand.`);
       continue;
     }
     removed.push(full);
@@ -508,29 +503,9 @@ export function composeChildEnv(env, baseEnv = process.env) {
   return child;
 }
 
-/**
- * Resolve the key through the app's own resolver.
- *
- * Imported LAZILY and tolerantly: the resolver is TypeScript that reaches the
- * database, so (a) the unit tests can import the pure helpers above without it,
- * and (b) a bring-up whose database is not up yet degrades to "could not ask"
- * instead of crashing the bring-up.
- */
 async function resolveKey() {
-  try {
-    const mod = await import("@/lib/knowledge-graph-indexing");
-    return mod.resolveKnowledgeGraphProviderKey();
-  } catch (err) {
-    // Class only — a resolver/DB error must never carry key material.
-    const cls = err instanceof Error ? err.constructor.name : "unknown error";
-    return {
-      key: null,
-      provider: null,
-      reason: `the app's provider-key resolver was not reachable (${cls})`,
-      // Could not ask — so the guard must leave the running container alone.
-      storedReadFailed: true,
-    };
-  }
+  const mod = await import("@/lib/knowledge-graph-indexing");
+  return mod.resolveKnowledgeGraphProviderKey();
 }
 
 /** Compose flags that take a VALUE, so the word after them is not the
@@ -615,7 +590,7 @@ export function assertRunnableCommand(command) {
  *  operator's output. */
 function runCommand(command, args, env) {
   const result = spawnSync(command, args, { stdio: "inherit", env });
-  if (result.error) throw result.error;
+  if (result.error) return 1;
   // A signalled child has a null status; report it as a failure, not a success.
   return typeof result.status === "number" ? result.status : 1;
 }
@@ -634,7 +609,7 @@ function runCommand(command, args, env) {
  *   log?: (msg: string) => void,
  *   warn?: (msg: string) => void,
  * }} options
- * @returns {Promise<{state: "configured"|"absent", embedder: "openai"|"local",
+ * @returns {Promise<{state: "configured"|"absent"|"unknown", embedder: "openai"|"local"|null,
  *                    keyCount: number, ran: boolean, status: number, wrote: boolean,
  *                    swept: string[], sweptKeyBearing: string[]}>}
  */
@@ -648,22 +623,6 @@ export async function generateGraphitiEnv({
   log = console.log,
   warn = console.warn,
 } = {}) {
-  const resolved = await resolve();
-  const { env, hasKey, embedder, rejected } = buildGraphitiEnv(
-    resolved.storedReadFailed ? null : resolved.key,
-    resolved.provider,
-  );
-
-  if (rejected === "control-character") {
-    warn(
-      "[gen-graphiti-env] REFUSED: the resolved provider key contains a control character " +
-        "(a newline or similar). Environment values are handed to the container one by one, " +
-        "but a value carrying a newline is corrupt on every road it could take — it would " +
-        "truncate the credential or inject an extra variable. Re-save the key in the app " +
-        "without stray whitespace.",
-    );
-  }
-
   // Always, before anything else: the old road's artifact does not get to
   // outlive this run.
   const { removed: swept, keyBearing: sweptKeyBearing } = sweepLegacyEnvFiles({
@@ -671,6 +630,26 @@ export async function generateGraphitiEnv({
     log,
     warn,
   });
+
+  let resolved;
+  let wiring;
+  try {
+    resolved = await resolve();
+    if (!resolved.storedReadFailed) wiring = buildGraphitiEnv(resolved.key, resolved.provider);
+  } catch {
+    // Resolver errors can contain credentials.
+  }
+  if (!wiring || wiring.rejected) {
+    const reason = wiring?.rejected
+      ? "the saved key contains a control character. Save it again in the app"
+      : "the application's handoff could not be read or opened";
+    warn(
+      "[gen-graphiti-env] The indexer was not changed and may still use an earlier key: " +
+        `${reason}, then retry npm run kg:refresh.`,
+    );
+    return { state: "unknown", embedder: null, keyCount: 0, ran: false, status: 1, wrote: false, swept, sweptKeyBearing };
+  }
+  const { env, hasKey, embedder } = wiring;
 
   // Opt-in, secret-free template for inspection. Both guards apply, and both
   // THROW: a refusal that only warned would leave the caller believing a file
@@ -711,21 +690,18 @@ export async function generateGraphitiEnv({
     );
   }
 
-  const holdBack = resolved.storedReadFailed === true || rejected !== null;
-
   let ran = false;
   let status = 0;
-  if (holdBack) {
-    warn(
-      "[gen-graphiti-env] NOT recreating the knowledge-graph indexer — " +
-        `${resolved.reason}. There is no key to put in its place. ` +
-        "Retry npm run kg:refresh when the handoff is readable.",
-    );
-  } else if (command && command.length > 0) {
+  if (command && command.length > 0) {
     assertRunnableCommand(command);
     const [bin, ...args] = command;
     status = run(bin, args, composeChildEnv(env, baseEnv));
     ran = true;
+  }
+
+  if (status !== 0) {
+    warn("[gen-graphiti-env] Compose failed and the indexer may still use an earlier key.");
+    return { state: "unknown", embedder: null, keyCount: 0, ran, status, wrote, swept, sweptKeyBearing };
   }
 
   if (hasKey) {
@@ -748,14 +724,13 @@ export async function generateGraphitiEnv({
       sweptKeyBearing,
     };
   }
-  if (!holdBack) {
-    warn(
-      `[gen-graphiti-env] knowledge-graph EXTRACTION is OFF — ${resolved.reason}. ` +
-        "Without a key, episodes are dropped before the graph write. Rows still use deterministic anchor nodes " +
-        "and the LOCAL embedder for ranking. Connect a supported provider in the app, " +
-        "then run npm run kg:refresh (npm run kg:up:prod in production).",
-    );
-  }
+  const outcome = ran ? "EXTRACTION is OFF" : "no extraction key to apply";
+  warn(
+    `[gen-graphiti-env] knowledge-graph ${outcome} — ${resolved.reason}. ` +
+      "Keyless episodes are dropped before the graph write. Rows still use deterministic anchor nodes " +
+      "and the LOCAL embedder for ranking. Connect a supported provider in the app, " +
+      "then retry with npm run kg:refresh (npm run kg:up:prod in production).",
+  );
   return {
     state: "absent",
     embedder,

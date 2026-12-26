@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
 import { getNangoSystem } from "@/lib/nango-system";
 import type { NangoConnectionSavedHook } from "@cinatra-ai/sdk-extensions";
 import { NANGO_CONNECTION_SAVED_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
@@ -157,5 +158,6 @@ export async function POST(request: Request) {
     }
   }
 
+  if (scope === "app" && result.body.success === true) requestKnowledgeGraphKeyRefresh();
   return NextResponse.json(result.body, result.status ? { status: result.status } : undefined);
 }

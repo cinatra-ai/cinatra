@@ -8,8 +8,7 @@ export type IndexerKeyRow =
   | { provider: string; state: "configured"; apiKey: { ciphertext: string; iv: string } }
   | { provider: string | null; state: "absent" | "unsupported" | "unreadable" };
 
-export function readIndexerKeyRow(): IndexerKeyRow | null {
-  const raw = readRawMetadataStringInternal(INDEXER_KEY);
+export function readIndexerKeyRow(raw = readRawMetadataStringInternal(INDEXER_KEY)): IndexerKeyRow | null {
   if (raw === null) return null;
   const row = JSON.parse(raw);
   if (!row || typeof row !== "object") throw new TypeError();
@@ -46,8 +45,10 @@ function stateOf(row: IndexerKeyRow | null): KnowledgeGraphProviderKeyState {
       return { providerKey: "absent", provider, reason: `the selected provider${name} is unsupported for extraction` };
     case "absent":
       return { providerKey: "absent", provider, reason: `no extraction key is configured${name}` };
+    case "unreadable":
+      return { providerKey: "unknown", provider, reason: `the provider${name} supplied no readable key` };
     default:
-      return { providerKey: "unknown", provider, reason: `the extraction key${name} could not be read` };
+      throw new TypeError();
   }
 }
 
@@ -57,7 +58,7 @@ const failed = { providerKey: "unknown", provider: null, reason: "the indexer ke
 export function resolveKnowledgeGraphProviderKey(): KnowledgeGraphKeyResolution {
   try {
     const row = readIndexerKeyRow();
-    const { provider, providerKey, reason } = stateOf(row);
+    const { provider, reason } = stateOf(row);
     if (row?.state === "configured") {
       if (provider) {
         try {
@@ -74,7 +75,7 @@ export function resolveKnowledgeGraphProviderKey(): KnowledgeGraphKeyResolution 
         storedReadFailed: true,
       };
     }
-    return { key: null, provider, reason, storedReadFailed: row !== null && providerKey === "unknown" };
+    return { key: null, provider, reason, storedReadFailed: false };
   } catch {
     return { key: null, provider: null, reason: failed.reason, storedReadFailed: true };
   }
@@ -108,5 +109,5 @@ export function describeKnowledgeGraphIndexing(state: KnowledgeGraphProviderKeyS
   if (state.providerKey === "absent") {
     return `knowledge-graph EXTRACTION OFF — ${state.reason}. Local ranking still works. Configure a supported provider in the app. ${refresh}`;
   }
-  return `knowledge-graph provider key UNKNOWN — ${state.reason}.`;
+  return `knowledge-graph provider key UNKNOWN — ${state.reason}. ${refresh}`;
 }

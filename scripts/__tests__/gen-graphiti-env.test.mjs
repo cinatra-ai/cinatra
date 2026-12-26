@@ -24,8 +24,7 @@
  * temp directory and an injected runner that records what it was handed.
  *
  * Also pinned: a keyless run WARNS instead of silently handing over "", a run
- * that cannot ASK does not recreate a container that may be running on a good
- * key (the cold-bring-up case, moved from the file to the container), the
+ * that cannot read the row fails without recreating the container, the
  * generator refuses to write anything key-shaped or anything at all under
  * `docker/`, and it deletes a pre-existing plaintext file and says that it did.
  */
@@ -41,6 +40,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { parse } from "yaml";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -242,14 +242,7 @@ describe("buildGraphitiEnv (pure)", () => {
     expect(carrying).toEqual([GRAPHITI_ANTHROPIC_KEY_NAME]);
   });
 
-  it("keeps an Anthropic file readable as KEYED by the cold-start guard", () => {
-    // The clobber guard scans for a materialized credential. An Anthropic file
-    // carries none of the three OpenAI names, so a guard that scanned only those
-    // would call it keyless and rewrite a real key away on a cold bring-up.
-    //
-    // Written out by hand rather than round-tripped through buildGraphitiEnv, so
-    // this asserts the GUARD and not the writer: the file below is what an
-    // Anthropic install materializes, and the pre-#2591 guard reads it as empty.
+  it("detects credentials in a legacy Anthropic file", () => {
     const anthropicFile = [
       `${GRAPHITI_ANTHROPIC_KEY_NAME}=${FAKE_ANTHROPIC_KEY}`,
       `OPENAI_API_KEY=${LOCAL_EMBEDDER_PLACEHOLDER_KEY}`,
@@ -284,10 +277,6 @@ describe("buildGraphitiEnv (pure)", () => {
   });
 
   it("does not let the sentinel or the local placeholder read as a materialized key", () => {
-    // The cold-start guard asks "is a key already materialized?" to decide
-    // preserve-vs-rewrite. If either non-credential answered yes, a keyless file
-    // would be preserved forever and a key the operator later configured would
-    // never reach the container.
     expect(carriesMaterializedKey(serializeDotenv(buildGraphitiEnv(null).env))).toBe(false);
     expect(carriesMaterializedKey(serializeDotenv(buildGraphitiEnv(FAKE_KEY).env))).toBe(true);
   });
@@ -439,6 +428,8 @@ describe("the materialization seam", () => {
       resolveKey: async () => ({ key: FAKE_KEY, reason: "stored config" }),
     });
     expect(result.status).toBe(17);
+    expect(warns.join(" ")).toContain("may still use an earlier key");
+    expect(logs.join(" ")).not.toContain("CONFIGURED");
   });
 
   it("WARNS an honest keyless state instead of handing over empty values", async () => {
@@ -466,56 +457,24 @@ describe("the materialization seam", () => {
     expect(warning).toContain("LOCAL embedder");
   });
 
-  it("does NOT recreate the container when it could not ASK", async () => {
-    // The cold-bring-up case, moved from the file to the container: the stored
-    // key is unreadable on this pass, and the container may well be running on
-    // a good one. Recreating it here would silently turn indexing off on a
-    // working install, so nothing is recreated and the reason is said out loud.
+  it("fails without changing the container or printing read details", async () => {
     const result = await generate({
       command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: null,
-        reason: "the app's provider-key resolver was not reachable (Error)",
-        storedReadFailed: true,
-      }),
+      resolveKey: async () => ({ key: FAKE_KEY, reason: FAKE_KEY, storedReadFailed: true }),
     });
-
-    expect(result.ran).toBe(false);
+    expect(result.status).not.toBe(0);
     expect(runs).toEqual([]);
-    expect(warns.join("\n")).toContain("NOT recreating");
-  });
-
-  it("never applies a key after a read failure", async () => {
-    const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({ key: FAKE_KEY, reason: "read failed", storedReadFailed: true }),
-    });
-    expect(result.ran).toBe(false);
-    expect(runs).toEqual([]);
-  });
-
-  it("holds back when it could not ask AND has nothing to offer", async () => {
-    // The other half of the same rule, kept whole: with no key to put in its
-    // place, recreating would start the container keyless and turn extraction
-    // off on an install that may be running perfectly well.
-    const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: null,
-        reason: "the app's provider-key resolver was not reachable (Error)",
-        storedReadFailed: true,
-      }),
-    });
-    expect(result.ran).toBe(false);
-    expect(warns.join("\n")).toContain("no key to put in its place");
+    expect(warns).toEqual([expect.stringContaining("indexer was not changed and may still use an earlier key")]);
+    expect([...logs, ...warns].join(" ")).not.toContain(FAKE_KEY);
   });
 
   it("starts keyless before the first handoff even with an inherited key", async () => {
-    await generate({
+    const result = await generate({
       command: ["docker", "compose", "up", "-d", "graphiti"],
       baseEnv: { OPENAI_API_KEY: FAKE_KEY },
       resolveKey: async () => ({ key: null, reason: "start the app once", storedReadFailed: false }),
     });
+    expect(result.status).toBe(0);
     expect(runs).toHaveLength(1);
     expect(lastEnv().OPENAI_API_KEY).toBeUndefined();
     expect(warns.join(" ")).toContain("Connect a supported provider");
@@ -524,8 +483,8 @@ describe("the materialization seam", () => {
   it("gives each image provider its own extraction arm and config block", () => {
     const dir = path.join(CHECKOUT_ROOT, "docker/graphiti");
     const providers = JSON.parse(readFileSync(path.join(dir, "extraction-providers.json"), "utf8"));
-    const llm = readFileSync(path.join(dir, "config.yaml"), "utf8").split(/^embedder:/m)[0];
-    const blocks = llm.split(/^ {2}providers:$/m)[1].match(/^ {4}[\w-]+(?=:$)/gm).map((name) => name.trim());
+    const config = parse(readFileSync(path.join(dir, "config.yaml"), "utf8"));
+    const blocks = Object.keys(config.llm.providers);
     expect([...providers].sort()).toEqual(blocks.sort());
     for (const id of providers) {
       const { env } = buildGraphitiEnv(FAKE_KEY, id);
@@ -578,7 +537,9 @@ describe("the materialization seam", () => {
     expect(result.ran).toBe(false);
     expect(runs).toEqual([]);
     const warning = warns.join("\n");
-    expect(warning).toContain("REFUSED");
+    expect(result.status).not.toBe(0);
+    expect(warns).toHaveLength(1);
+    expect(warning).toContain("indexer was not changed and may still use an earlier key");
     expect(warning).not.toContain("INJECTED");
   });
 

@@ -287,14 +287,14 @@ function recordEpisodeUsage(): void {
     }
     emitUsageEvent({
       source: "graphiti",
-      provider: state.provider ?? "unknown",
+      provider: state.providerKey === "unknown" ? "unknown" : state.provider ?? "unknown",
       operation: "episode",
       model: null,
       idempotencyKey: `graphiti:episode:${randomUUID()}`,
       occurredAt: new Date().toISOString(),
     });
-  } catch (err) {
-    console.warn("[graphiti] usage metering failed (episode still sent):", err);
+  } catch {
+    console.warn("[graphiti] Usage metering failed after sending the episode.");
   }
 }
 

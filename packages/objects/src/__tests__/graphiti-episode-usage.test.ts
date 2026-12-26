@@ -159,6 +159,13 @@ describe("a keyless install books no spend and says why — once", () => {
     warn.mockRestore();
   });
 
+  it("leaves usage unattributed when only the selection is known", async () => {
+    const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
+    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "unknown", provider: "demo", reason: "unreadable" }));
+    await addEpisode(EPISODE);
+    expect(emitUsageEvent).toHaveBeenCalledWith(expect.objectContaining({ provider: "unknown" }));
+  });
+
   it("fails OPEN for the ledger when no probe is bound", async () => {
     // An unbound probe means "the question was not answerable in this process",
     // not "there is no key". The defect being fixed is INVISIBLE spend, so an

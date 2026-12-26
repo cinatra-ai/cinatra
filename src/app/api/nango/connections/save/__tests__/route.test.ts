@@ -5,6 +5,8 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: refresh }));
 vi.mock("server-only", () => ({}));
 // The route now also gates app-scope on manage authority.
 // Mock the caller as a platform admin so the post-save-hook behaviour under
@@ -72,6 +74,7 @@ function registerHook(connectorKey: string, scope: "app" | "user" | undefined, r
 }
 
 beforeEach(() => {
+  refresh.mockClear();
   installed.keysOf = { "@made-up/mail-connector": ["gmail"], "@made-up/people-connector": ["apollo"] };
   __resetCapabilityRegistry();
   registerNangoSurface();
@@ -82,10 +85,19 @@ beforeEach(() => {
 });
 
 describe("nango connection-save route — registration-driven post-save hooks", () => {
+  it.each(["app", undefined])("refreshes after all hooks even on failure (%s)", async (scope) => {
+    const run = vi.fn(async () => { throw new Error(); });
+    registerHook("gmail", undefined, run);
+    await POST(saveRequest({ connectorKey: "gmail", scope }));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledBefore(refresh);
+  });
+
   it("runs the matching hook with the session user id", async () => {
     const run = vi.fn(async () => {});
     registerHook("gmail", "user", run);
     const res = await POST(saveRequest({ connectorKey: "gmail", scope: "user" }));
+    expect(refresh).not.toHaveBeenCalled();
     expect(res.status).toBe(200);
     expect(run).toHaveBeenCalledWith({ userId: "user-1" });
   });
@@ -120,8 +132,9 @@ describe("nango connection-save route — registration-driven post-save hooks", 
       status: 400,
     } as never);
     const run = vi.fn(async () => {});
-    registerHook("gmail", "user", run);
-    const res = await POST(saveRequest({ connectorKey: "gmail", scope: "user" }));
+    registerHook("gmail", "app", run);
+    const res = await POST(saveRequest({ connectorKey: "gmail", scope: "app" }));
+    expect(refresh).not.toHaveBeenCalled();
     expect(res.status).toBe(400);
     expect(run).not.toHaveBeenCalled();
   });

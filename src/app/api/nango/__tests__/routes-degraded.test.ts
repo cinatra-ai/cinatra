@@ -8,6 +8,8 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: refresh }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => null,
@@ -31,6 +33,7 @@ function jsonRequest(body: unknown): Request {
 }
 
 beforeEach(() => {
+  refresh.mockClear();
   __resetCapabilityRegistry();
 });
 
@@ -70,5 +73,6 @@ describe("resolved surface => routes delegate to the capability members", () => 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
     expect(handled).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledOnce();
   });
 });

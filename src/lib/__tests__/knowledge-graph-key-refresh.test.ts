@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { systemServicesPhases } from "@/lib/boot/phases/system-services";
 
@@ -23,6 +23,11 @@ const { armKnowledgeGraphKeyRefresh: arm, requestKnowledgeGraphKeyRefresh: reque
   await import("@/lib/knowledge-graph-key-refresh").catch(() => ({}) as never);
 const { writeDefaultLlmProvider } =
   await import("@/lib/default-llm-provider-write").catch(() => ({}) as never);
+
+beforeEach(() => {
+  Reflect.deleteProperty(globalThis, Symbol.for("cinatra.knowledge-graph-key-refresh"));
+  vi.clearAllMocks();
+});
 
 it("has a queue and a write that uses it", () => {
   expect([typeof arm, typeof request, typeof writeDefaultLlmProvider]).toEqual(["function", "function", "function"]);
@@ -62,7 +67,7 @@ it("arms at boot and waits for even a failed refresh before probing", async () =
 });
 
 it("follows a write of the default provider", async () => {
-  refresh.mockClear();
+  arm(refresh);
   writeDefault.mockImplementationOnce(() => { expect(refresh).not.toHaveBeenCalled(); });
   writeDefaultLlmProvider("demo");
   expect(writeDefault).toHaveBeenCalledWith("demo");
@@ -70,7 +75,7 @@ it("follows a write of the default provider", async () => {
 });
 
 it("follows the save action of the campaign pages, which ends with a redirect", async () => {
-  refresh.mockClear();
+  arm(refresh);
   const redirect = new Error("NEXT_REDIRECT");
   registerCapabilityProvider("llm-provider-surface", {
     packageName: "@v/demo-connector",

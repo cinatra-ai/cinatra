@@ -9,6 +9,14 @@ const rows = new Map<string, string>();
 const write = vi.fn((id: string, value: unknown) => rows.set(id, JSON.stringify(value)));
 vi.mock("@/lib/database-metadata", () => ({
   readRawMetadataStringInternal: (id: string) => rows.get(id) ?? null,
+  writeMetadataValueIfAbsentInternal: (id: string, value: unknown) => {
+    if (!rows.has(id)) write(id, value);
+  },
+  compareAndSwapMetadataValueInternal: (id: string, value: string, expected: string) => {
+    if (rows.get(id) !== expected) return false;
+    write(id, JSON.parse(value));
+    return true;
+  },
   writeMetadataValueInternal: (id: string, value: unknown) => write(id, value),
 }));
 
@@ -37,7 +45,7 @@ it("has a writer for the row", () => {
 it("uses the wizard until commit, seals by provider and skips unchanged writes", async () => {
   rows.set(selection, '"second"');
   await expect(refresh()).resolves.toBeUndefined();
-  expect(surface.mock.calls).toEqual([["second"]]);
+  expect(surface.mock.calls).toEqual([["second"], ["second"]]);
   expect(rows.get(handoff)).not.toContain(key);
   expect(resolve()).toMatchObject({ key, provider: "second" });
   await refresh();
@@ -52,9 +60,9 @@ it("uses the wizard until commit, seals by provider and skips unchanged writes",
 it.each([null, "   "])("clears a disconnected binding without trying another key (%s)", async (value) => {
   rows.set(committed, '"second"');
   await refresh();
-  surface.mockClear().mockReturnValueOnce(answers(value));
+  surface.mockClear().mockReturnValue(answers(value));
   await refresh();
-  expect(surface.mock.calls).toEqual([["second"]]);
+  expect(surface.mock.calls).toEqual([["second"], ["second"]]);
   expect(row()).toEqual({ provider: "second", state: "absent" });
 });
 
@@ -77,6 +85,7 @@ it.each([null, {}, { getConfiguredAPIKey: () => { throw new Error(key); } }])(
     surface.mockReturnValue(missing);
     await refresh();
     expect(write).toHaveBeenCalledTimes(1);
+    expect(logs[0]).toHaveBeenCalledWith(expect.stringContaining("previous key remains stored"));
     rows.set(committed, '"second"');
     await refresh();
     expect(row()).toEqual({ provider: "second", state: "unreadable" });
@@ -97,19 +106,19 @@ it("does nothing when either binding cannot be read", async () => {
 
 it("tries unbound providers in order and distinguishes missing keys from failed reads", async () => {
   await refresh();
-  expect(surface.mock.calls).toEqual([["first"]]);
+  expect(surface.mock.calls).toEqual([["first"], ["first"]]);
   surface.mockClear().mockReturnValueOnce(null);
   await refresh();
   expect(surface.mock.calls).toEqual([["first"]]);
   expect(resolve()).toMatchObject({ provider: "first", key });
-  surface.mockClear().mockReturnValueOnce(answers(null));
+  surface.mockClear().mockImplementation((id) => answers(id === "first" ? null : key));
   await refresh();
-  expect(surface.mock.calls).toEqual([["first"], ["second"]]);
+  expect(surface.mock.calls).toEqual([["first"], ["second"], ["first"], ["second"]]);
   expect(resolve()).toMatchObject({ provider: "second", key });
   surface.mockReturnValue(answers(null));
   await refresh();
   expect(row()).toEqual({ state: "absent", provider: null });
-  surface.mockReturnValueOnce({});
+  surface.mockImplementation((id) => id === "first" ? {} : answers(null));
   await refresh();
   expect(row()).toEqual({ state: "unreadable", provider: null });
 });
@@ -135,7 +144,8 @@ it("discards a late answer if the binding changed", async () => {
   rows.set(committed, '"second"');
   gate.resolve(key);
   await pending;
-  expect(write).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledOnce();
+  expect(row().provider).toBe("second");
 });
 
 it("removes the previous provider when a new key cannot be sealed", async () => {
@@ -152,10 +162,52 @@ it("counts a connector that never answers as unreadable", async () => {
     rows.set(committed, '"first"');
     surface.mockReturnValue({ getConfiguredAPIKey: () => new Promise(() => {}) });
     const pending = refresh();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     await pending;
     expect(row()).toEqual({ provider: "first", state: "unreadable" });
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each(["missing", "absent", "configured"])("a late key cannot undo a disconnect from %s", async (initial) => {
+  rows.set(committed, '"first"');
+  if (initial !== "missing") {
+    surface.mockReturnValue(answers(initial === "absent" ? null : key));
+    await refresh();
+  }
+  const gate = Promise.withResolvers<string>();
+  surface.mockReturnValueOnce({ getConfiguredAPIKey: () => gate.promise }).mockReturnValue(answers(null));
+  const pending = refresh();
+  await refresh();
+  write.mockClear();
+  gate.resolve("rotation");
+  await pending;
+  expect(row()).toEqual({ provider: "first", state: "absent" });
+  if (initial !== "absent") expect(write).not.toHaveBeenCalled();
+});
+
+it("a late disconnect cannot undo a reconnect", async () => {
+  rows.set(committed, '"first"');
+  await refresh();
+  const gate = Promise.withResolvers<null>();
+  surface.mockReturnValueOnce({ getConfiguredAPIKey: () => gate.promise }).mockReturnValue(answers("rotation"));
+  const pending = refresh();
+  await refresh();
+  gate.resolve(null);
+  await pending;
+  expect(resolve().key === "rotation").toBe(true);
+});
+
+it("rechecks the connector after losing a comparison", async () => {
+  rows.set(committed, '"first"');
+  await refresh();
+  const gate = Promise.withResolvers<string>();
+  surface.mockReturnValueOnce({ getConfiguredAPIKey: () => gate.promise }).mockReturnValue(answers("rotation"));
+  const pending = refresh();
+  await refresh();
+  surface.mockReturnValue(answers(null));
+  gate.resolve("rotation");
+  await pending;
+  expect(row()).toEqual({ provider: "first", state: "absent" });
 });

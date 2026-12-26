@@ -1,7 +1,11 @@
 import "server-only";
 
 import providers from "../../docker/graphiti/extraction-providers.json";
-import { readRawMetadataStringInternal, writeMetadataValueInternal } from "@/lib/database-metadata";
+import {
+  compareAndSwapMetadataValueInternal,
+  readRawMetadataStringInternal,
+  writeMetadataValueIfAbsentInternal,
+} from "@/lib/database-metadata";
 import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import {
@@ -36,6 +40,13 @@ async function answered<T>(answer: Promise<T>): Promise<T> {
   }
 }
 
+function keepPrior(prior: IndexerKeyRow): null {
+  if (prior.state === "configured") {
+    console.warn("[graphiti] Could not refresh the provider key. The previous key remains stored.");
+  }
+  return null;
+}
+
 async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promise<IndexerKeyRow | null> {
   if (bound && !providers.includes(bound)) return { provider: bound, state: "unsupported" };
 
@@ -48,7 +59,7 @@ async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promi
       key = (await answered(surface.getConfiguredAPIKey()))?.trim();
     } catch {
       // No answer is no disconnect, so this provider's row stays.
-      if (prior?.provider === provider) return null;
+      if (prior?.provider === provider) return keepPrior(prior);
       unreadable = true;
       continue;
     }
@@ -66,7 +77,7 @@ async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promi
       return { provider, state: "configured", apiKey: encryptSecret(key, aad) };
     } catch {
       // Never leave another provider's key in place if sealing fails.
-      return prior?.provider === provider ? null : { provider, state: "unreadable" };
+      return prior?.provider === provider ? keepPrior(prior) : { provider, state: "unreadable" };
     }
   }
 
@@ -75,16 +86,26 @@ async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promi
 
 export async function refreshKnowledgeGraphIndexerKey(): Promise<void> {
   try {
-    const bound = binding();
-    const prior = readIndexerKeyRow();
-    const next = await nextRow(bound, prior);
-    if (!next) return;
-    if (next.state !== "configured" && prior?.provider === next.provider && prior.state === next.state) return;
-    // A provider change can land while the connector is answering.
-    if (binding() !== bound) return;
-    writeMetadataValueInternal(INDEXER_KEY, next);
-    invalidateKnowledgeGraphIndexingCache();
+    // Recheck after every write or lost race. The last read sees earlier disconnects,
+    // even if their refresh wrote nothing. Later disconnects trigger their own refresh.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const bound = binding();
+      const raw = readRawMetadataStringInternal(INDEXER_KEY);
+      const prior = readIndexerKeyRow(raw);
+      const next = await nextRow(bound, prior);
+      if (binding() !== bound) continue;
+      if (!next) return;
+      if (next.state !== "configured" && prior?.provider === next.provider && prior.state === next.state) return;
+
+      if (raw === null) {
+        writeMetadataValueIfAbsentInternal(INDEXER_KEY, next);
+      } else {
+        compareAndSwapMetadataValueInternal(INDEXER_KEY, JSON.stringify(next), raw);
+      }
+      invalidateKnowledgeGraphIndexingCache();
+    }
   } catch {
-    // Metadata and secret errors may contain credentials. Retry on the next request.
+    // Never log metadata or connector errors.
   }
+  console.warn("[graphiti] Indexer key refresh did not finish. The stored key may be stale.");
 }

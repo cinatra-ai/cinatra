@@ -566,11 +566,12 @@ fi
 
 # ── Knowledge-graph provider key (cinatra#2582) ───────────────────────────────
 
-# Reuse an existing handoff. A fresh install needs the first app boot.
-# Keep stderr visible for warnings about credentials in leftover files.
-info "Checking the knowledge-graph indexer key..."
-npm run --silent kg:up >/dev/null \
-  || warn "Could not give the knowledge-graph indexer its provider key; run \`npm run kg:refresh\` once the stack is up."
+# setup:dev and setup:prod end with this step. Only a dev setup that stopped at
+# an advisory check may not have reached it, so repeat it here.
+if [ "$RESOLVED_MODE" != "production" ] && [ "$SETUP_DEV_STATUS" -ne 0 ]; then
+  npm run --silent kg:up >/dev/null \
+    || warn "Could not give the knowledge-graph indexer its provider key; run \`npm run kg:refresh\` once the stack is up."
+fi
 
 # ── Service check ─────────────────────────────────────────────────────────────
 

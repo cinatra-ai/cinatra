@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
 import { getNangoSystem } from "@/lib/nango-system";
 import "@/lib/register-connection-ownership-readers";
 
@@ -17,5 +18,9 @@ export async function POST(request: Request) {
     );
   }
   const result = await nango.handleNangoWebhookRequest(request);
-  return NextResponse.json(result.body, result.status ? { status: result.status } : undefined);
+  const status = result.status ?? 200;
+  if (status >= 200 && status < 300 && (result.body.ok === true || result.body.success === true)) {
+    requestKnowledgeGraphKeyRefresh();
+  }
+  return NextResponse.json(result.body, { status });
 }
