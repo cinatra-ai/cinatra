@@ -15,7 +15,7 @@
  *   - RETRY-ON-STALE: a stale CAS whose row RACED to ANOTHER live
  *     status (e.g. queued→running) is re-read and re-driven from the fresh
  *     status — the run is still stopped, not silently miscounted;
- *   - a non-stale error propagates.
+ *   - a failed transition is reported and the batch continues.
  *
  * `../db` is mocked to feed the bulk SELECT and the per-row re-read;
  * `../run-transition` is mocked so transitionRunStatus is a scriptable spy.
@@ -108,7 +108,7 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
 
   it("empty runIds is a no-op (no DB read, no transitions)", async () => {
     const res = await bulkStopAgentRuns([], AUTH);
-    expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
+    expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, failedRunIds: [], total: 0 });
     expect(shared.calls).toHaveLength(0);
   });
 
@@ -120,7 +120,7 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
     ];
     const res = await bulkStopAgentRuns(["r-queued", "r-running", "r-done"], AUTH);
 
-    expect(res).toEqual({ stopped: 2, alreadyTerminal: 1, resuming: 0, total: 3 });
+    expect(res).toEqual({ stopped: 2, alreadyTerminal: 1, resuming: 0, failedRunIds: [], total: 3 });
     expect(shared.calls).toEqual([
       { runId: "r-queued", from: "queued", to: "stopped", auth: AUTH },
       { runId: "r-running", from: "running", to: "stopped", auth: AUTH },
@@ -151,7 +151,7 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
     shared.behavior.set("r-2", "stale-terminal");
     shared.reread.set("r-2", "completed"); // re-read shows it really terminalized
     const res = await bulkStopAgentRuns(["r-1", "r-2", "r-3"], AUTH);
-    expect(res).toEqual({ stopped: 2, alreadyTerminal: 1, resuming: 0, total: 3 });
+    expect(res).toEqual({ stopped: 2, alreadyTerminal: 1, resuming: 0, failedRunIds: [], total: 3 });
   });
 
   it("RETRY-ON-STALE: a row that RACED to another live status is re-driven and stopped", async () => {
@@ -160,18 +160,23 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
     shared.reread.set("r-race", "running"); // raced queued→running, still stoppable
     const res = await bulkStopAgentRuns(["r-race"], AUTH);
     // The run is STOPPED (not silently miscounted as alreadyTerminal).
-    expect(res).toEqual({ stopped: 1, alreadyTerminal: 0, resuming: 0, total: 1 });
+    expect(res).toEqual({ stopped: 1, alreadyTerminal: 0, resuming: 0, failedRunIds: [], total: 1 });
     // Second drive came from the fresh live status.
     expect(shared.calls.map((c) => c.from)).toEqual(["queued", "running"]);
   });
 
-  it("a NON-stale transition error propagates (never silently dropped)", async () => {
-    shared.rows = [{ id: "r-x", status: "running", orgId: ORG }];
+  it("reports the failed run and stops the other runs", async () => {
+    const ids = ["r-a", "r-x", "r-b"];
+    shared.rows = ids.map(id => ({ id, status: "running", orgId: ORG }));
     shared.behavior.set("r-x", "throw");
-    await expect(bulkStopAgentRuns(["r-x"], AUTH)).rejects.toThrow(/boom for r-x/);
+    expect(await bulkStopAgentRuns(ids, AUTH)).toEqual({
+      stopped: 2, alreadyTerminal: 0, resuming: 0, total: 3,
+      failedRunIds: ["r-x"], firstFailureMessage: "boom for r-x",
+    });
+    expect(shared.calls.map(call => call.runId)).toEqual(ids);
   });
 
-  it("stopped + alreadyTerminal always sums to total", async () => {
+  it("counts stopped and already terminal runs in the total", async () => {
     shared.rows = [
       { id: "a", status: "running", orgId: ORG },
       { id: "b", status: "stopped", orgId: ORG }, // already terminal (filtered)
@@ -181,7 +186,7 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
     shared.reread.set("c", "failed");
     const res = await bulkStopAgentRuns(["a", "b", "c"], AUTH);
     expect(res.stopped + res.alreadyTerminal).toBe(res.total);
-    expect(res).toEqual({ stopped: 1, alreadyTerminal: 2, resuming: 0, total: 3 });
+    expect(res).toEqual({ stopped: 1, alreadyTerminal: 2, resuming: 0, failedRunIds: [], total: 3 });
   });
 });
 
@@ -196,7 +201,7 @@ describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
     expect(ids).toEqual(["t-1", "t-2"]);
     expect(shared.calls).toHaveLength(0);
     const res = await bulkStopAgentRuns(ids, AUTH);
-    expect(res).toEqual({ stopped: 2, alreadyTerminal: 0, resuming: 0, total: 2 });
+    expect(res).toEqual({ stopped: 2, alreadyTerminal: 0, resuming: 0, failedRunIds: [], total: 2 });
     expect(shared.calls).toEqual([
       { runId: "t-1", from: "running", to: "stopped", auth: AUTH },
       { runId: "t-2", from: "armed", to: "stopped", auth: AUTH },
@@ -208,7 +213,7 @@ describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
     shared.rows = [];
     const ids = await readStoppableRunIdsByTemplate("tmpl-empty");
     const res = await bulkStopAgentRuns(ids, AUTH);
-    expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
+    expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, failedRunIds: [], total: 0 });
     expect(shared.calls).toHaveLength(0);
   });
 
@@ -222,6 +227,6 @@ describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
     shared.reread.set("t-1", "completed");
     const ids = await readStoppableRunIdsByTemplate("tmpl-1");
     const res = await bulkStopAgentRuns(ids, AUTH);
-    expect(res).toEqual({ stopped: 1, alreadyTerminal: 1, resuming: 0, total: 2 });
+    expect(res).toEqual({ stopped: 1, alreadyTerminal: 1, resuming: 0, failedRunIds: [], total: 2 });
   });
 });

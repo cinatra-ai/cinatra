@@ -129,6 +129,7 @@ import { preflightAgentCreation, type AgentCreationPreflightResult } from "../pr
 import { refuseIfCreationPreflightFails } from "../run-start-creation-preflight";
 import { resolveStartProbeRoleHints, roleHintsFromActorEnvelope, type FrameRoleHintsEnvelope } from "../frame-role-hints";
 import { withRunAccess } from "../run-access";
+import { runAuthorityRefusal } from "../org-write-run-seam";
 import { readReadableRuns } from "../readable-run-ids";
 import { resolveRequiredCreationSkillIds } from "../resolve-required-creation-skill-ids";
 // packageName alias resolver for agent_run.
@@ -2070,68 +2071,87 @@ async function handleAgentBuilderRunResume(
 // agent_run_stop
 // ---------------------------------------------------------------------------
 
+function recordStop(actor: PrimitiveActorContext, event: AuditEventInput) {
+  void logAuditEvent({
+    actorPrincipalId: actor?.userId,
+    actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+    authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
+    resourceType: "agent_run",
+    policyVersion: POLICY_VERSION,
+    ...event,
+  }).catch(() => undefined);
+}
+
+function recordRunStop(actor: PrimitiveActorContext, runId: string, stopped?: boolean) {
+  recordStop(actor, {
+    operation: "stop", resourceId: runId, runId,
+    ...(stopped === undefined
+      ? { decision: "denied", deniedCooldown: "record_every" }
+      : { decision: "allowed", metadata: { stopped } }),
+  });
+}
+
+type StopActor = PrimitiveActorContext & { orgWriteAuthority?: OrgWriteAuthority };
+
+async function decideRunStop(
+  id: string,
+  actor: PrimitiveActorContext,
+  roles: ActorRoleHints | undefined,
+  authority: OrgWriteAuthority | undefined,
+) {
+  const run = await readAgentRunById(id);
+  if (!run) return null;
+  try {
+    // COOWNER_OPS in auth-policy.ts governs whether co-owners may cancel a run.
+    const access = await withRunAccess(run);
+    await enforceRunAccess(access, actor, "read", roles);
+    await enforceRunAccess(access, actor, "cancel", roles);
+    // §2e: buildActorFromMcpContext forwards a session authority for chat
+    // or a self-bound run authority for agent_run OBO. Stopping requires run.complete.
+    if (runAuthorityRefusal(authority, run.orgId, run.id) || !authority?.can("run.complete")) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
+    }
+    return run;
+  } catch (err) {
+    if (!(err instanceof AuthzError)) throw err;
+    recordRunStop(actor, run.id);
+    return err;
+  }
+}
+
 async function handleAgentBuilderRunStop(
   request: PrimitiveRequest<{ runId?: string }>,
 ): Promise<unknown> {
   const { runId } = request.input;
   if (!runId || typeof runId !== "string") return { error: "runId is required." };
   try {
-    const actor = request.actor as PrimitiveActorContext;
-    // resolve role hints from the Better Auth session
-    // and forward into the readAgentRunById + enforceRunAccess calls below
-    // so admin users can stop non-owned runs.
+    const actor = request.actor as StopActor;
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
-    const run = await readAgentRunById(runId, actor, roles);
+    const frameAuthority = actor?.orgWriteAuthority;
+    const run = await decideRunStop(runId, actor, roles, frameAuthority);
     if (!run) return { error: `Run not found: ${runId}` };
-    // Thread co-owners into the explicit gate so the
-    // co-owner branch of enforceRunAccess fires consistently with the read
-    // gate inside readAgentRunById. Whether co-owners can stop a run is
-    // governed by the COOWNER_OPS set in auth-policy.ts ("cancel" is IN —
-    // co-owner stop matches the existing behavior; if a future change narrows
-    // COOWNER_OPS to drop "cancel", this call site will respect that).
-    // explicit cancel-tier check before terminal-state shortcut.
-    await enforceRunAccess(await withRunAccess(run), actor, "cancel", roles);
+    if (run instanceof AuthzError) {
+      return { error: run.reason === "hidden" ? `Run not found: ${runId}` : "Run access denied." };
+    }
     if (["stopped", "completed", "failed"].includes(run.status)) {
       return { runId, status: run.status, message: `Run already in terminal state: ${run.status}` };
     }
-    // §2e: run_stop USES the forwarded frame authority (buildActorFromMcpContext
-    // forwards McpRequestContext.orgWriteAuthority). chat/session → a SESSION
-    // authority (run.complete = member); agent_run OBO → a RUN authority
-    // (run.complete only, self-bound via §1a) — so an OBO agent can stop/complete
-    // ITS OWN run but never another. →stopped is terminal ⇒ run.complete. Absent
-    // (e.g. public_site_widget, which does not call run_stop) ⇒ the seam
-    // fail-closes with AgentRunOrgWriteAuthorityError("missing").
-    const frameAuthority = (request.actor as { orgWriteAuthority?: OrgWriteAuthority }).orgWriteAuthority;
-    // cinatra#4245: a lost compare-and-set is not a stop; a live send refuses one.
-    const notStopped = await stopRunRespectingPauseClaim({
-      runId,
-      fromStatus: run.status as AgentRunStatus,
-      authority: frameAuthority,
-      readRun: () => readAgentRunById(runId, actor, roles),
-    });
-    if (notStopped) return notStopped;
-    void logAuditEvent({
-      actorPrincipalId: request.actor?.userId,
-      actorPrincipalType: (request.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (request.actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_run",
-      resourceId: runId,
-      operation: "stop",
-      decision: "allowed",
-      policyVersion: POLICY_VERSION,
-      runId: runId,
-    });
-    return { runId, status: "stopped", message: "Run marked stopped. The background job will halt after its current step." };
-  } catch (err) {
-    // collapse AuthzError 401/403/404 to spec'd messages.
-    if (err instanceof AuthzError) {
-      return {
-        error:
-          err.reason === "hidden"
-            ? `Run not found: ${runId}`
-            : "Run access denied.",
-      };
+    let stopped = false;
+    try {
+      // cinatra#4245: a lost compare-and-set is not a stop; a live send refuses one.
+      const notStopped = await stopRunRespectingPauseClaim({
+        runId,
+        fromStatus: run.status as AgentRunStatus,
+        authority: frameAuthority,
+        readRun: () => readAgentRunById(runId),
+      });
+      if (notStopped) return notStopped;
+      stopped = true;
+      return { runId, status: "stopped", message: "Run marked stopped. The background job will halt after its current step." };
+    } finally {
+      recordRunStop(actor, run.id, stopped);
     }
+  } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Stop failed: ${message}` };
   }
@@ -2157,12 +2177,11 @@ async function handleAgentBuilderRunsStop(
     if (!organizationId && !isAdmin) {
       return { error: "Active organization required." };
     }
-    const actor = request.actor as PrimitiveActorContext;
+    const actor = request.actor as StopActor;
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
-    // cinatra#1940 P1 (Decision 4): thread the MCP frame authority into the
-    // canonical transitionRunStatus primitive the bulk stop loops through. A
-    // frame lacking one fail-closes per run at the seam.
-    const frameAuthority = (request.actor as { orgWriteAuthority?: OrgWriteAuthority }).orgWriteAuthority;
+    // cinatra#1940 P1 (Decision 4): thread the same frame authority into
+    // each canonical transitionRunStatus in the bulk stop.
+    const frameAuthority = actor?.orgWriteAuthority;
 
     let candidates = runIds ?? [];
     if (!hasRunIds) {
@@ -2175,54 +2194,33 @@ async function handleAgentBuilderRunsStop(
 
     // One check for both inputs: each run's cancel access decides (cinatra#6971).
     const allowedIds: string[] = [];
-    for (const rid of candidates) {
-      try {
-        const run = await readAgentRunById(rid, actor, roles);
-        if (!run) continue;
-        await enforceRunAccess(await withRunAccess(run), actor, "cancel", roles);
-        allowedIds.push(rid);
-      } catch (rowErr) {
-        if (rowErr instanceof AuthzError) {
-          void logAuditEvent({
-            actorPrincipalId: actor.userId,
-            actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-            authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-            resourceType: "agent_run",
-            resourceId: rid,
-            operation: "stop",
-            decision: "denied",
-            deniedCooldown: "record_every",
-            policyVersion: POLICY_VERSION,
-            runId: rid,
-          });
-          continue;
-        }
-        throw rowErr;
-      }
+    for (const id of new Set(candidates)) {
+      const run = await decideRunStop(id, actor, roles, frameAuthority);
+      if (run && !(run instanceof AuthzError)) allowedIds.push(run.id);
     }
-    if (allowedIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
-    const result = await bulkStopAgentRuns(allowedIds, frameAuthority);
+    if (!allowedIds.length) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
 
-    void logAuditEvent({
-      actorPrincipalId: actor.userId,
-      actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_run",
-      resourceId: hasRunIds ? "run_ids" : templateId!,
-      // Keep the run IDs in metadata so the indexed resource ID stays short.
-      metadata: { runIds: allowedIds },
-      operation: "bulk_stop",
-      decision: "allowed",
-      policyVersion: POLICY_VERSION,
-    });
-    return {
-      stopped: result.stopped,
-      alreadyTerminal: result.alreadyTerminal,
-      resuming: result.resuming,
-      total: result.total,
-    };
+    let failedRunIds = allowedIds;
+    try {
+      const result = await bulkStopAgentRuns(allowedIds, frameAuthority);
+      failedRunIds = result.failedRunIds;
+      const { stopped, alreadyTerminal, resuming, total } = result;
+      const counts = { stopped, alreadyTerminal, resuming, total };
+      const failed = failedRunIds.length;
+      if (!failed) return counts;
+      return {
+        ...counts, failed,
+        error: `Bulk stop failed for ${failed} of ${total} runs: ${result.firstFailureMessage}`,
+      };
+    } finally {
+      recordStop(actor, {
+        operation: "bulk_stop", decision: "allowed",
+        resourceId: hasRunIds ? "run_ids" : templateId!,
+        // Keep the run IDs in metadata so the indexed resource ID stays short.
+        metadata: { runIds: allowedIds, ...(failedRunIds.length ? { failedRunIds } : {}) },
+      });
+    }
   } catch (err) {
-    if (err instanceof AuthzError) return authzErrorToResponse(err, "Bulk stop denied.");
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Bulk stop failed: ${message}` };
   }

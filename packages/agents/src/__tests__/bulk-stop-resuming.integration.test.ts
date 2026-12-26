@@ -57,17 +57,40 @@ afterAll(async () => {
   delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
 });
 
-async function stop(input: { templateId?: string; runIds?: string[] }) {
+async function stop(input: { templateId?: string; runIds?: string[] } | { runId: string }, boundId?: string) {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
-  return createAgentBuilderPrimitiveHandlers().agent_runs_stop({
-    primitiveName: "agent_runs_stop", mode: "deterministic", input,
+  const primitiveName = "runId" in input ? "agent_run_stop" : "agent_runs_stop";
+  return createAgentBuilderPrimitiveHandlers()[primitiveName]({
+    primitiveName, mode: "deterministic", input,
     actor: {
       actorType: "human", source: "ui", userId: "user-a", orgId: ORG,
       orgRole: "member", platformRole: "member",
-      teamIds: [], projectGrants: [], orgWriteAuthority: SESSION,
+      teamIds: [], projectGrants: [], orgWriteAuthority: { orgId: ORG, can: () => true, runId: boundId },
     },
   });
 }
+
+async function records(ids: string[]) {
+  const { rows } = await dbMod.agentBuilderPool.query(
+    `SELECT operation, decision, resource_id, run_id, metadata FROM "${TEST_SCHEMA}".audit_events
+     WHERE resource_type = 'agent_run' AND operation IN ('stop', 'bulk_stop')
+       AND (run_id = ANY($1::text[]) OR metadata::jsonb->'runIds' ?| $1::text[])`,
+    [ids],
+  );
+  return rows;
+}
+
+const singleRecord = (id: string, decision: string) => expect.objectContaining({
+  operation: "stop", decision, resource_id: id, run_id: id,
+  ...(decision === "allowed" ? { metadata: { stopped: true } } : {}),
+});
+const one = { stopped: 1, alreadyTerminal: 0, resuming: 0, total: 1 };
+const selections = ["templateId", "runIds"];
+const selectRuns = (selection: string, templateId: string, runIds: string[]) =>
+  selection === "templateId" ? { templateId } : { runIds };
+const stoppedAnswer = (runId: string) => ({
+  runId, status: "stopped", message: "Run marked stopped. The background job will halt after its current step.",
+});
 
 async function seed(status: string, templateId: string, runBy = "user-a") {
   const id = `run-bulk-${randomUUID()}`;
@@ -105,7 +128,7 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
     const ids = Array.from({ length: 69_999 }, (_, i) => `missing-${i}`);
     ids.push(live);
     const result = await store.bulkStopAgentRuns(ids, SESSION);
-    expect(result).toEqual({ stopped: 1, alreadyTerminal: 0, resuming: 0, total: 1 });
+    expect(result).toEqual({ failedRunIds: [], stopped: 1, alreadyTerminal: 0, resuming: 0, total: 1 });
     expect(await statusOf(live)).toBe("stopped");
   });
 
@@ -115,7 +138,7 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
     const other = await seed("running", t);
     const finished = await seed("completed", t);
     const result = await store.bulkStopAgentRuns([sending, other, finished], SESSION);
-    expect(result).toEqual({ stopped: 1, alreadyTerminal: 1, resuming: 1, total: 3 });
+    expect(result).toEqual({ failedRunIds: [], stopped: 1, alreadyTerminal: 1, resuming: 1, total: 3 });
     expect(await statusOf(sending)).toBe("running");
     expect(await statusOf(other)).toBe("stopped");
   });
@@ -129,7 +152,7 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
     const ids = await store.readStoppableRunIdsByTemplate(t);
     expect(ids.sort()).toEqual([sending, other].sort());
     const result = await store.bulkStopAgentRuns(ids, SESSION);
-    expect(result).toMatchObject({ stopped: 1, alreadyTerminal: 0, resuming: 1, total: 2 });
+    expect(result).toMatchObject({ failedRunIds: [], stopped: 1, alreadyTerminal: 0, resuming: 1, total: 2 });
     expect(await statusOf(sending)).toBe("running");
     expect(await statusOf(other)).toBe("stopped");
   });
@@ -191,13 +214,101 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
       const { rows } = await dbMod.agentBuilderPool.query(
         `SELECT metadata FROM "${q(TEST_SCHEMA)}"."audit_events"
          WHERE resource_type = 'agent_run' AND resource_id = 'run_ids'
-           AND operation = 'bulk_stop' AND decision = 'allowed'`,
+           AND operation = 'bulk_stop' AND decision = 'allowed' AND metadata::jsonb->'runIds' ? $1`,
+        [runIds[0]],
       );
       expect(rows).toEqual([{ metadata: { runIds } }]);
     }, { timeout: 5_000 });
   }, 120_000);
 
+  it.each(selections)("by %s, only the bound run stops and each other run has a denial", async selection => {
+    const t = await seedTemplate();
+    const ids = [await seed("running", t), await seed("running", t), await seed("running", t)];
+    const bound = ids[1]!;
+    expect(await stop(selectRuns(selection, t, ids), bound)).toEqual(one);
+    expect(await Promise.all(ids.map(statusOf))).toEqual(["running", "stopped", "running"]);
+    await vi.waitFor(async () => {
+      const rows = await records(ids);
+      expect(rows).toHaveLength(3);
+      expect(rows).toEqual(expect.arrayContaining([
+        singleRecord(ids[0]!, "denied"), singleRecord(ids[2]!, "denied"),
+        expect.objectContaining({
+          operation: "bulk_stop", decision: "allowed", resource_id: selection === "templateId" ? t : "run_ids",
+          metadata: { runIds: [bound] },
+        }),
+      ]));
+    }, { timeout: 5_000 });
+  });
+
+  it.each(selections)("by %s, a failed middle stop leaves the other two stopped", async selection => {
+    const t = await seedTemplate();
+    const ids = [await seed("running", t), await seed("running", t), await seed("running", t)];
+    const middle = ids[1]!;
+    const pool = dbMod.agentBuilderPool;
+    await pool.query(`
+      CREATE FUNCTION "${TEST_SCHEMA}".fail_stop() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'stop unavailable';
+      END; $$;
+      CREATE TRIGGER fail_stop BEFORE UPDATE OF status ON "${TEST_SCHEMA}".agent_runs
+        FOR EACH ROW WHEN (OLD.id = '${middle}' AND NEW.status = 'stopped')
+        EXECUTE FUNCTION "${TEST_SCHEMA}".fail_stop();
+    `);
+    try {
+      expect(await stop(selectRuns(selection, t, ids))).toEqual({
+        ...one, stopped: 2, total: 3, failed: 1, error: expect.stringMatching(/^Bulk stop failed for 1 of 3 runs: .+/),
+      });
+      expect(await Promise.all(ids.map(statusOf))).toEqual(["stopped", "running", "stopped"]);
+      await vi.waitFor(async () => {
+        const rows = await records(ids);
+        expect(rows).toMatchObject([{ operation: "bulk_stop", decision: "allowed", metadata: { failedRunIds: [middle] } }]);
+        expect(rows[0].metadata.runIds.sort()).toEqual([...ids].sort());
+      }, { timeout: 5_000 });
+    } finally {
+      await pool.query(`DROP TRIGGER fail_stop ON "${TEST_SCHEMA}".agent_runs;
+                        DROP FUNCTION "${TEST_SCHEMA}".fail_stop()`);
+    }
+  });
+
+  it.each(selections)("by %s, single and list stops keep their answers when records cannot be written", async selection => {
+    const t = await seedTemplate();
+    const single = await seed("running", t);
+    const list = await seed("running", t);
+    const other = await seed("running", t, "user-b");
+    const pool = dbMod.agentBuilderPool;
+    await pool.query(`ALTER TABLE "${TEST_SCHEMA}".audit_events RENAME TO saved_events`);
+    try {
+      expect(await stop({ runId: other })).toEqual({ error: "Run access denied." });
+      expect(await stop({ runId: single })).toEqual(stoppedAnswer(single));
+      expect(await stop(selectRuns(selection, t, [other, list]))).toEqual(one);
+      expect(await Promise.all([single, list, other].map(statusOf))).toEqual(["stopped", "stopped", "running"]);
+      await vi.waitFor(() => {
+        const audit = globalThis.__cinatraAuditPool!;
+        expect(audit.waitingCount).toBe(0);
+        expect(audit.idleCount).toBe(audit.totalCount);
+      }, { timeout: 5_000 });
+    } finally {
+      await pool.query(`ALTER TABLE "${TEST_SCHEMA}".saved_events RENAME TO audit_events`);
+    }
+    expect(await records([single, list, other])).toEqual([]);
+  });
+
+  it("single stops record a refusal and a successful stop", async () => {
+    const t = await seedTemplate();
+    const own = await seed("running", t);
+    const other = await seed("running", t, "user-b");
+    expect(await stop({ runId: other })).toEqual({ error: "Run access denied." });
+    expect(await stop({ runId: own })).toEqual(stoppedAnswer(own));
+    expect(await statusOf(other)).toBe("running");
+    expect(await statusOf(own)).toBe("stopped");
+    await vi.waitFor(async () => {
+      const rows = await records([own, other]);
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(expect.arrayContaining([singleRecord(other, "denied"), singleRecord(own, "allowed")]));
+    }, { timeout: 5_000 });
+  });
+
   it("no ids: the empty answer carries the new count", async () => {
-    expect(await store.bulkStopAgentRuns([], SESSION)).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
+    expect(await store.bulkStopAgentRuns([], SESSION)).toEqual({ failedRunIds: [], stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
   });
 });

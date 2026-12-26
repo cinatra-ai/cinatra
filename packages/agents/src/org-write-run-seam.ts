@@ -8,12 +8,6 @@ import "server-only";
  * runs, so the CAS + delegated meta write land as ONE guarded transaction with
  * the org-first lock order for free (mirrors the dashboards seam).
  *
- * DARK in this commit (per-writer ratchet, org-write-seam.ts precedent): no
- * production writer calls it yet. `transitionRunStatus` converts onto this seam
- * — together with all 43 callers threading their minted authority — as ONE
- * atomic commit, because the required-authority param would fail-closed every
- * call the instant the writer converts.
- *
  * Fail-closed by construction: no authority, an authority minted for a
  * DIFFERENT organization, or a run/OBO authority bound to a DIFFERENT run than
  * the one being transitioned, refuses before any transaction is opened.
@@ -84,6 +78,17 @@ export interface GuardedRunWriteOptions {
   readonly db?: OrgWriteDb<OrgWriteTx>;
 }
 
+export function runAuthorityRefusal(
+  authority: OrgWriteAuthority | undefined,
+  orgId: string,
+  runId: string,
+): AgentRunOrgWriteAuthorityError["reason"] | null {
+  if (!authority) return "missing";
+  if (authority.orgId !== orgId) return "org-mismatch";
+  if (authority.runId !== undefined && authority.runId !== runId) return "run-mismatch";
+  return null;
+}
+
 /**
  * Run one agent-run status write under the kernel guard: org locks → lifecycle
  * ruling for the per-transition capability → permit for exactly this
@@ -104,20 +109,15 @@ export async function guardedRunWrite<R>(
   opts: GuardedRunWriteOptions,
   fn: (tx: GuardedRunTx) => Promise<R>,
 ): Promise<R> {
-  if (!authority) throw new AgentRunOrgWriteAuthorityError("missing");
-  if (authority.orgId !== opts.orgId) {
-    throw new AgentRunOrgWriteAuthorityError("org-mismatch");
-  }
-  if (authority.runId !== undefined && authority.runId !== opts.runId) {
-    throw new AgentRunOrgWriteAuthorityError("run-mismatch");
-  }
+  const refusal = runAuthorityRefusal(authority, opts.orgId, opts.runId);
+  if (refusal) throw new AgentRunOrgWriteAuthorityError(refusal);
   const database = opts.db ?? (db as unknown as OrgWriteDb<OrgWriteTx>);
   return guardOrgMutation(
     database,
     {
       orgId: opts.orgId,
       capability: opts.capability,
-      authority,
+      authority: authority!,
       schema: orgWriteLeaseSchemaName(),
     },
     (tx) => fn(tx),

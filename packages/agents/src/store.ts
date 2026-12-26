@@ -2016,8 +2016,10 @@ export async function readAgentRuns(
 export type BulkStopResult = {
   stopped: number;
   alreadyTerminal: number;
-  /** cinatra#4245: runs not stopped because a live send holds them. `total` is the sum of the three. */
+  /** cinatra#4245: runs not stopped because a live send holds them. */
   resuming: number;
+  failedRunIds: string[];
+  firstFailureMessage?: string;
   total: number;
 };
 
@@ -2031,8 +2033,7 @@ const BULK_STOPPABLE_STATUSES: AgentRunStatus[] = [
 ];
 
 /** Terminalize one run to "stopped" through the canonical, kernel-guarded
- *  transition (cinatra#1940 P1 Decision 4 — no direct-UPDATE bypass). Returns
- *  true iff a guarded drive terminalized the run.
+ *  transition (cinatra#1940 P1 Decision 4 — no direct-UPDATE bypass).
  *
  *  A `stale_from_status` CAS means the row moved between our bulk read and the
  *  CAS. It does NOT necessarily mean the run terminalized — it may have raced to
@@ -2040,10 +2041,9 @@ const BULK_STOPPABLE_STATUSES: AgentRunStatus[] = [
  *  that as `alreadyTerminal` would let a "stop all" silently leave a running run
  *  going (a regression vs the old blanket UPDATE). So on stale we
  *  re-read the LIVE status and retry the guarded CAS from it while the row is
- *  still ours and stoppable; we return false (→ alreadyTerminal) ONLY once the
- *  row is genuinely terminal, gone, or another org's. Non-stale errors (illegal
- *  edge, authority refusal) propagate. Retries are bounded — bulk stop is a rare
- *  admin path and pathological churn gives up (reported alreadyTerminal). */
+ *  still ours and stoppable; we count a terminal, missing or different organization's row as
+ *  alreadyTerminal, as well as a row still changing after four attempts.
+ *  The batch records other errors against this run and continues. */
 async function stopRunOrSwallowStale(
   row: { id: string; status: string },
   authority: OrgWriteAuthority | undefined,
@@ -2077,7 +2077,7 @@ async function stopRunOrSwallowStale(
 }
 
 /**
- * Stop all active runs matching the given IDs (stopped/alreadyTerminal counts).
+ * Stop all active runs matching the given IDs.
  * cinatra#1940 P1 (Decision 4): per-run canonical transitions under the kernel
  * guard with the threaded frame `authority` — no direct `db.update(agentRuns)`
  * bypass; the terminal Redis-TTL hook fires POST-COMMIT inside the primitive
@@ -2087,16 +2087,25 @@ export async function bulkStopAgentRuns(
   runIds: string[],
   authority: OrgWriteAuthority | undefined,
 ): Promise<BulkStopResult> {
-  if (runIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
+  if (runIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, failedRunIds: [], total: 0 };
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
     // Bind one array so large batches stay below PostgreSQL's 65,535 parameter limit.
     .where(sql`${agentRuns.id} = any(${sql.param(runIds)}::text[])`);
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
-  const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
-  for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
-  return { ...counts, total: rows.length };
+  const result: BulkStopResult = {
+    stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0, failedRunIds: [], total: rows.length,
+  };
+  for (const row of toStop) {
+    try {
+      result[await stopRunOrSwallowStale(row, authority)] += 1;
+    } catch (err) {
+      result.failedRunIds.push(row.id);
+      result.firstFailureMessage ??= err instanceof Error ? err.message : String(err);
+    }
+  }
+  return result;
 }
 
 /** Select active runs for the caller's per-run access check. */

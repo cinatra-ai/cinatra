@@ -1,3 +1,5 @@
+import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
+import type { BulkStopResult } from "../store";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,13 +10,13 @@ const store = vi.hoisted(() => ({
   readAgentTemplateById: vi.fn(),
   readStoppableRunIdsByTemplate: vi.fn(),
   readAgentRunById: vi.fn(),
-  readRunCoOwners: vi.fn(async () => []),
-  bulkStopAgentRuns: vi.fn(async (ids: string[], _authority: unknown) => ({
-    stopped: ids.length, alreadyTerminal: 0, resuming: 0, total: ids.length,
+  readRunCoOwners: vi.fn(async (): Promise<{ userId: string }[]> => []),
+  bulkStopAgentRuns: vi.fn(async (ids: string[], _authority: unknown): Promise<BulkStopResult> => ({
+    stopped: ids.length, alreadyTerminal: 0, resuming: 0, total: ids.length, failedRunIds: [],
   })),
 }));
 vi.mock("../store", () => store);
-const stopRunRespectingPauseClaim = vi.hoisted(() => vi.fn(async () => null));
+const stopRunRespectingPauseClaim = vi.hoisted(() => vi.fn(async (): Promise<Record<string, unknown> | null> => null));
 vi.mock("../run-resume-under-claim", async (original) => ({
   ...(await original<typeof import("../run-resume-under-claim")>()),
   stopRunRespectingPauseClaim,
@@ -82,13 +84,25 @@ function seed(...runs: (typeof own | typeof team)[]) {
   });
 }
 
+type Overrides = {
+  orgId?: string;
+  teamIds?: string[];
+  orgRole?: "org_admin" | "member";
+  platformRole?: "platform_admin" | "member";
+  tokenScopes?: string[];
+  orgWriteAuthority?: OrgWriteAuthority;
+};
+
+const selections = ["templateId", "runIds"];
+const selectRuns = (selection: string, runIds: string[]) => selection === "templateId" ? { templateId } : { runIds };
+const denied = (id: string) => ({
+  resourceType: "agent_run", resourceId: id, runId: id, operation: "stop",
+  decision: "denied", deniedCooldown: "record_every",
+});
+const events = () => audit.mock.calls.map(([event]) => event);
+
 async function stop(
-  roles: {
-    teamIds?: string[];
-    orgRole?: "org_admin" | "member";
-    platformRole?: "platform_admin" | "member";
-    tokenScopes?: string[];
-  } = {},
+  roles: Overrides = {},
   input: { templateId?: string; runIds?: string[] } = { templateId },
 ) {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
@@ -98,10 +112,10 @@ async function stop(
   });
 }
 
-async function stopOne(scopes: { tokenScopes: string[] }) {
+async function stopOne(overrides: Overrides = {}, runId = own.id) {
   const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
   return createAgentBuilderPrimitiveHandlers().agent_run_stop({
-    primitiveName: "agent_run_stop", actor: { ...member, ...scopes }, input: { runId: own.id }, mode: "deterministic",
+    primitiveName: "agent_run_stop", actor: { ...member, ...overrides }, input: { runId }, mode: "deterministic",
   });
 }
 
@@ -143,14 +157,32 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     ]);
   });
 
-  it("the owner stops their own run by template", async () => {
-    seed(own);
-    expect(await stop()).toEqual(one);
-    expect(store.readStoppableRunIdsByTemplate).toHaveBeenCalledWith(templateId);
-    expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([own.id], authority);
+  it.each(selections)("by %s, each role stops only the runs it may cancel", async selection => {
+    for (const [roles, runs, allowed, coOwner] of [
+      [{}, [own], [own.id], false],
+      [{}, [other], [other.id], true],
+      [teamMember, [team], [team.id], false],
+      [{ platformRole: "platform_admin" }, [own, other, team], [own.id, other.id, team.id], false],
+      [{ orgRole: "org_admin" }, [other], [], false],
+    ] as const) {
+      vi.clearAllMocks();
+      seed(...runs);
+      if (coOwner) store.readRunCoOwners.mockResolvedValueOnce([{ userId: member.userId }]);
+      const ids = runs.map(run => run.id);
+      expect(await stop(roles, selectRuns(selection, ids))).toEqual({ ...zero, stopped: allowed.length, total: allowed.length });
+      expect(store.readAgentRunById.mock.calls).toEqual(ids.map(id => [id]));
+      if (selection === "templateId") expect(store.readStoppableRunIdsByTemplate).toHaveBeenCalledWith(templateId);
+      if (allowed.length) {
+        expect(store.bulkStopAgentRuns).toHaveBeenCalledWith(allowed, authority);
+        expect(events()).toMatchObject([{ operation: "bulk_stop", decision: "allowed", metadata: { runIds: allowed } }]);
+      } else {
+        expect(store.bulkStopAgentRuns).not.toHaveBeenCalled();
+        expect(events()).toMatchObject([denied(other.id)]);
+      }
+    }
   });
 
-  it.each(["templateId", "runIds"])("by %s, read and resume scopes deny each stop for the owner", async (selection) => {
+  it.each(selections)("by %s, read and resume scopes deny each stop for the owner", async (selection) => {
     const second = { ...own, id: "own-2" };
     seed(own, second);
     const input = selection === "templateId" ? { templateId } : { runIds: [own.id, second.id] };
@@ -181,22 +213,46 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     expect(store.bulkStopAgentRuns).not.toHaveBeenCalled();
   });
 
-  it("a team member stops a run open for execution to that team", async () => {
-    seed(team);
-    expect(await stop(teamMember)).toEqual(one);
-    expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([team.id], authority);
+  it.each(selections)("by %s, only the bound run stops in either order", async selection => {
+    const bound = { ...authority, runId: own.id };
+    const others = ["second", "third"].map(id => ({ ...own, id }));
+    for (const runs of [[own, ...others], [...others, own]]) {
+      vi.clearAllMocks();
+      seed(...runs);
+      const input = selectRuns(selection, runs.map(run => run.id));
+      expect(await stop({ orgWriteAuthority: bound }, input)).toEqual(one);
+      expect(store.bulkStopAgentRuns.mock.calls).toEqual([[[own.id], bound]]);
+      expect(events()).toMatchObject([
+        ...others.map(run => denied(run.id)),
+        { operation: "bulk_stop", decision: "allowed", metadata: { runIds: [own.id] } },
+      ]);
+      expect(audit.mock.invocationCallOrder[1]).toBeLessThan(store.bulkStopAgentRuns.mock.invocationCallOrder[0]!);
+    }
   });
 
-  it("an organization administrator cannot stop another owner's run without a setting", async () => {
-    seed(other);
-    expect(await stop({ orgRole: "org_admin" })).toEqual(zero);
-    expect(store.bulkStopAgentRuns).not.toHaveBeenCalled();
+  it.each(selections)("by %s, missing runs leave no record and repeated runs count once", async selection => {
+    seed(own);
+    const ids = ["missing", own.id, own.id];
+    store.readStoppableRunIdsByTemplate.mockResolvedValue(ids);
+    expect(await stop({}, selectRuns(selection, ids))).toEqual(one);
+    expect(store.readAgentRunById.mock.calls).toEqual([["missing"], [own.id]]);
+    expect(store.bulkStopAgentRuns.mock.calls).toEqual([[[own.id], authority]]);
+    expect(events()).toMatchObject([{ operation: "bulk_stop", decision: "allowed", metadata: { runIds: [own.id] } }]);
   });
 
-  it("a platform administrator stops all runs by template", async () => {
-    seed(own, other, team);
-    expect(await stop({ platformRole: "platform_admin" })).toEqual({ ...zero, stopped: 3, total: 3 });
-    expect(store.bulkStopAgentRuns).toHaveBeenCalledWith([own.id, other.id, team.id], authority);
+  it.each(selections)("by %s, the bulk record includes reported and thrown failures", async selection => {
+    const second = { ...own, id: "second" };
+    seed(own, second);
+    const runIds = [own.id, second.id];
+    const input = selectRuns(selection, runIds);
+    store.bulkStopAgentRuns.mockResolvedValueOnce({
+      ...one, total: 2, failedRunIds: [second.id], firstFailureMessage: "busy",
+    }).mockRejectedValueOnce(new Error("unavailable"));
+    expect(await stop({}, input)).toEqual({ ...one, total: 2, failed: 1, error: "Bulk stop failed for 1 of 2 runs: busy" });
+    expect(await stop({}, input)).toEqual({ error: "Bulk stop failed: unavailable" });
+    expect(events()).toMatchObject([[second.id], runIds].map(failedRunIds => ({
+      operation: "bulk_stop", decision: "allowed", metadata: { runIds, failedRunIds },
+    })));
   });
 
   it("a mixed set counts only allowed runs and records one denial per refused run", async () => {
@@ -218,7 +274,6 @@ describe("agent_runs_stop follows each run's cancel access", { timeout: 30000 },
     expect(await stop(teamMember)).toEqual(byIds);
   });
 
-  // red-first-pin: explicit runIds take precedence over templateId
   it("explicit runIds take precedence over templateId", async () => {
     seed(own, team);
     expect(await stop(teamMember, { templateId, runIds: [own.id] })).toEqual(one);
@@ -269,15 +324,87 @@ describe("agent_run_stop checks cancel access", { timeout: 30000 }, () => {
     seed(own);
   });
 
-  it("denies the owner with read and resume scopes", async () => {
-    expect(await stopOne(readResume)).toEqual({ error: "Run access denied." });
-    expect(stopRunRespectingPauseClaim).not.toHaveBeenCalled();
+  const allowed = (runId: string, stopped: boolean) => ({
+    operation: "stop", decision: "allowed", runId, resourceId: runId, metadata: { stopped },
   });
 
   it("stops the owner's run with read and cancel scopes", async () => {
     expect(await stopOne(readCancel)).toMatchObject({ runId: own.id, status: "stopped" });
+    expect(store.readAgentRunById.mock.calls).toEqual([[own.id]]);
+    expect(store.readRunCoOwners).toHaveBeenCalledTimes(1);
     expect(stopRunRespectingPauseClaim).toHaveBeenCalledWith(
       expect.objectContaining({ runId: own.id, fromStatus: "running", authority }),
     );
+    expect(events()).toMatchObject([allowed(own.id, true)]);
+  });
+
+  // red-first-pin: a co-owner stops the run
+  it("a co-owner stops the run", async () => {
+    seed(other);
+    store.readRunCoOwners.mockResolvedValueOnce([{ userId: member.userId }]);
+    expect(await stopOne({}, other.id)).toMatchObject({ runId: other.id, status: "stopped" });
+    expect(stopRunRespectingPauseClaim).toHaveBeenCalledTimes(1);
+  });
+
+  it("a platform administrator can stop another owner's run and an organization administrator needs access", async () => {
+    seed(other);
+    expect(await stopOne({ platformRole: "platform_admin" }, other.id)).toMatchObject({ status: "stopped" });
+    expect(await stopOne({ orgRole: "org_admin" }, other.id)).toEqual({ error: "Run access denied." });
+    expect(stopRunRespectingPauseClaim).toHaveBeenCalledTimes(1);
+    expect(events()).toMatchObject([allowed(other.id, true), denied(other.id)]);
+  });
+
+  it("records each refusal for read and resume scopes, a hidden run and a restricted run", async () => {
+    seed(own, other, team);
+    expect(await stopOne(readResume)).toEqual({ error: "Run access denied." });
+    expect(await stopOne({ orgId: "org-2" }, other.id)).toEqual({ error: "Run not found: other" });
+    expect(await stopOne({}, team.id)).toEqual({ error: "Run access denied." });
+    expect(events()).toMatchObject([denied(own.id), denied(other.id), denied(team.id)]);
+    expect(stopRunRespectingPauseClaim).not.toHaveBeenCalled();
+  });
+
+  it("refuses each stop without authority to complete this run", async () => {
+    const authorities: (OrgWriteAuthority | undefined)[] = [
+      { ...authority, runId: other.id }, { ...authority, orgId: "org-2" },
+      { orgId, can: capability => capability !== "run.complete" }, undefined,
+    ];
+    for (const orgWriteAuthority of authorities) {
+      audit.mockClear();
+      expect(await stopOne({ orgWriteAuthority })).toEqual({ error: "Run access denied." });
+      expect(events()).toMatchObject([denied(own.id)]);
+    }
+    expect(stopRunRespectingPauseClaim).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: authority bound to this run permits the stop
+  it("authority bound to this run permits the stop", async () => {
+    const bound = { ...authority, runId: own.id };
+    expect(await stopOne({ orgWriteAuthority: bound })).toMatchObject({ status: "stopped" });
+    expect(stopRunRespectingPauseClaim).toHaveBeenCalledWith(expect.objectContaining({ authority: bound }));
+  });
+
+  it("records an unsuccessful attempt when the stop throws or returns an explanation", async () => {
+    const answer = { runId: own.id, status: "running", error: "Already resuming" };
+    stopRunRespectingPauseClaim.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce(answer);
+    expect(await stopOne()).toEqual({ error: "Stop failed: busy" });
+    expect(await stopOne()).toEqual(answer);
+    expect(events()).toMatchObject([allowed(own.id, false), allowed(own.id, false)]);
+  });
+
+  // red-first-pin: a missing run leaves no record
+  it("a missing run leaves no record", async () => {
+    expect(await stopOne({}, "missing")).toEqual({ error: "Run not found: missing" });
+    expect(stopRunRespectingPauseClaim).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: an ended run returns its status and leaves no record
+  it("an ended run returns its status and leaves no record", async () => {
+    store.readAgentRunById.mockResolvedValueOnce({ ...own, orgId, templateId, status: "completed" });
+    expect(await stopOne()).toEqual({
+      runId: own.id, status: "completed", message: "Run already in terminal state: completed",
+    });
+    expect(stopRunRespectingPauseClaim).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
   });
 });
