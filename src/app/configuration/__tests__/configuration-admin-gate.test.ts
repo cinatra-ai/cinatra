@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 35 page routes and all 6 route-handler methods, named one by one.
+ * all 33 page routes and all 6 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,7 +70,7 @@ type RouteEntry = {
 };
 
 /**
- * All 35 page routes, keyed by their path under `src/app/configuration`.
+ * All 33 page routes, keyed by their path under `src/app/configuration`.
  * The entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
@@ -93,18 +93,10 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/agents/approvals/[id]/page.tsx",
     gate: "requireAdminSession",
   },
-  // SWEPT ×4 — the redirect shims had no gate of their own.
+  // SWEPT ×2 — the redirect shims had no gate of their own.
   "apps/page.tsx": { gateFile: "src/app/configuration/apps/page.tsx", gate: "requireAdminSession" },
-  "apps/gmail/page.tsx": {
-    gateFile: "src/app/configuration/apps/gmail/page.tsx",
-    gate: "requireAdminSession",
-  },
-  "apps/openai/page.tsx": {
-    gateFile: "src/app/configuration/apps/openai/page.tsx",
-    gate: "requireAdminSession",
-  },
-  "apps/openai-skills/page.tsx": {
-    gateFile: "src/app/configuration/apps/openai-skills/page.tsx",
+  "apps/[apiSlug]/page.tsx": {
+    gateFile: "src/app/configuration/apps/[apiSlug]/page.tsx",
     gate: "requireAdminSession",
   },
   "artifacts/page.tsx": {
@@ -329,8 +321,8 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 35 page routes and the 6 handler methods of the table", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
+  it("covers the 33 page routes and the 6 handler methods of the table", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(33);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,

@@ -1346,11 +1346,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/app/configuration/apps/openai-skills/page.tsx::openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The OpenAI skills page resolves the connector setup link by the connector's unscoped package name. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/app/configuration/development/tunnel-tab.tsx::tailscale-connector (@cinatra-ai/tailscale-connector)",
       "reason": "The tunnel tab names the tunnel connector by its unscoped package name. It stood in core when this rule landed. cinatra#4519 removes it."
     },
@@ -4133,16 +4128,6 @@
       "rule": "vendor-short-name-in-core-name",
       "key": "src/app/api/openai::route openai carries openai",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/openai-skills::route openai-skills carries openai",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/configuration/apps/openai::route openai carries openai",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",

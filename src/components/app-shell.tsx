@@ -126,18 +126,6 @@ const pageHeaders = [
       pathname === "/configuration/llm/initial-setup",
     title: "Setup",
   },
-  {
-    match: (pathname: string) =>
-      pathname === "/configuration/llm/openai-skills" ||
-      pathname === "/configuration/apps/openai-skills",
-    title: "OpenAI API Skills",
-  },
-  {
-    match: (pathname: string) =>
-      pathname === "/configuration/llm/gmail" ||
-      pathname === "/configuration/apps/gmail",
-    title: "Google OAuth",
-  },
 ];
 
 /**
@@ -549,8 +537,6 @@ export function AppShell({
     pathname === "/setup" ||
     pathname.startsWith("/setup/") ||
     pathname === "/configuration/llm/initial-setup" ||
-    pathname === "/configuration/llm/openai" ||
-    pathname === "/configuration/apps/openai" ||
     isMcpHandshakePath;
   // cinatra#2544 — the NAME says what this is: a snapshot-derived SUSPICION,
   // not a verdict. `connectionReady` is whatever the root layout resolved at
