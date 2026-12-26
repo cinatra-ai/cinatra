@@ -15,8 +15,8 @@ import * as path from "node:path";
 // stubbed one would agree with whatever the code said about it.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
-//   SUPABASE_DB_URL=<your scratch-database DSN> pnpm test:typed-schedule-adjust
+// includes exactly one file. Every run needs scratch Postgres and its own Redis.
+//   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<dedicated Redis URL> pnpm test:typed-schedule-adjust
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #3052 tier's shape and its reasoning.
 //

@@ -66,11 +66,13 @@ import {
 } from "@cinatra-ai/chat/renderer/ag-ui-reducer";
 import { createLifecycleCardSettleBus } from "@cinatra-ai/agents/lifecycle-card-runtime";
 import { X2853_SCHEMA } from "./typed-schedule-adjust-redraw.setup";
+import { ensureBackgroundJobRuntime } from "@/lib/background-jobs";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
-const describeDb = HAS_DB ? describe : describe.skip;
+const HAS_REDIS = Boolean(process.env.REDIS_URL?.trim());
+const describeDb = HAS_DB && HAS_REDIS ? describe : describe.skip;
 
 const IN_DEDICATED_LANE = process.env.CINATRA_TYPED_SCHEDULE_ADJUST_REALDB === "1";
 
@@ -80,6 +82,12 @@ if (IN_DEDICATED_LANE && !HAS_DB) {
       "connection string. Refusing to skip — a skipped proof of the defect proves nothing.",
   );
 }
+
+if (IN_DEDICATED_LANE && !HAS_REDIS) {
+  throw new Error("Set REDIS_URL to a dedicated Redis instance for typed-schedule-adjust.");
+}
+
+const confirmedRunIds = new Set<string>();
 
 const TEST_SCHEMA = X2853_SCHEMA;
 const q = (s: string) => s.replaceAll('"', '""');
@@ -248,6 +256,14 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
   }, 120_000);
 
   afterAll(async () => {
+    for (const runId of confirmedRunIds) {
+      try {
+        const { queue } = await ensureBackgroundJobRuntime();
+        await queue.removeJobScheduler(`trigger-release-${runId}`);
+      } catch (error) {
+        console.warn(`Could not remove trigger-release-${runId}`, error);
+      }
+    }
     if (!admin) return;
     await admin.query(`DELETE FROM public."member" WHERE id = $1`, ["mem-x2853"]);
     await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON_ID]);
@@ -424,6 +440,7 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
       role: null,
       access,
     });
+    if (confirmed.kind === "confirmed") confirmedRunIds.add(confirmed.runId);
     expect(confirmed.kind, JSON.stringify(confirmed)).toBe("confirmed");
     expect(await runsForTemplate()).toBe(1);
 
@@ -440,6 +457,7 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
     // the shared consume identity buys, and it is what makes the superseded
     // card's Confirm harmless even where a stale copy of it is still on screen.
     if (stalePress.kind === "confirmed") {
+      confirmedRunIds.add(stalePress.runId);
       expect(stalePress.runId).toBe((confirmed as { runId: string }).runId);
     }
     expect(await runsForTemplate(), "the superseded card armed a second run").toBe(1);

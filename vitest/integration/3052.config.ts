@@ -14,8 +14,8 @@ import * as path from "node:path";
 // refusing stage is a measurement rather than a hypothesis.
 //
 // The root config deliberately EXCLUDES `**/*.integration.test.ts`; this one
-// includes exactly one file. Point it at a scratch Postgres:
-//   SUPABASE_DB_URL=<your scratch-database DSN> pnpm test:widget-schedule-grant
+// includes exactly one file. Every run needs scratch Postgres and its own Redis.
+//   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<dedicated Redis URL> pnpm test:widget-schedule-grant
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip. Mirrors the #2935 tier's shape and reasoning.
 // The REPOSITORY ROOT. This config lives in `vitest/integration/`, so `__dirname`

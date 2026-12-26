@@ -93,11 +93,13 @@ import {
   resolveTriggerScheduleProposalCard,
 } from "@/lib/lifecycle/trigger-schedule-proposal-card";
 import { X3052_SCHEMA } from "./widget-schedule-grant.setup";
+import { ensureBackgroundJobRuntime } from "@/lib/background-jobs";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
-const describeDb = HAS_DB ? describe : describe.skip;
+const HAS_REDIS = Boolean(process.env.REDIS_URL?.trim());
+const describeDb = HAS_DB && HAS_REDIS ? describe : describe.skip;
 
 const IN_DEDICATED_LANE = process.env.CINATRA_WIDGET_SCHEDULE_GRANT_REALDB === "1";
 const ALLOW_SKIP = process.env.X3052_ALLOW_SKIP === "1";
@@ -109,6 +111,12 @@ if (IN_DEDICATED_LANE && !ALLOW_SKIP && !HAS_DB) {
       "which stage refuses measures nothing. Pass X3052_ALLOW_SKIP=1 to skip anyway.",
   );
 }
+
+if (IN_DEDICATED_LANE && !ALLOW_SKIP && !HAS_REDIS) {
+  throw new Error("Set REDIS_URL to a dedicated Redis instance for widget-schedule-grant.");
+}
+
+const confirmedRunIds = new Set<string>();
 
 // The tier's OWN schema, from the module that creates and drops it — never from
 // the environment, so the suite and its global setup can never name two
@@ -478,6 +486,15 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
   }, 300_000);
 
   afterAll(async () => {
+    for (const runId of confirmedRunIds) {
+      try {
+        const { queue } = await ensureBackgroundJobRuntime();
+        const job = await queue.getJob(`trigger-release-${runId}`);
+        await job?.remove();
+      } catch (error) {
+        console.warn(`Could not remove trigger-release-${runId}`, error);
+      }
+    }
     if (!admin) return;
     await admin.query(`DELETE FROM public."session" WHERE id = $1`, [SESSION_ID]);
     await admin.query(`DELETE FROM public."member" WHERE id = $1`, ["mem-x3052"]);
@@ -750,6 +767,7 @@ describeDb("the widget's stated schedule, from the authorisation to the card", (
       role: null,
       access: { actor: widgetActor.actorCtx.actor, roles: widgetActor.actorCtx.roleHints },
     });
+    if (outcome.kind === "confirmed") confirmedRunIds.add(outcome.runId);
     expect(outcome.kind, JSON.stringify(outcome)).toBe("confirmed");
     const confirmedRunId = (outcome as { runId: string }).runId;
 
