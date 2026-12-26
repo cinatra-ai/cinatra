@@ -292,6 +292,18 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 }
 
 beforeAll(async () => {
+  // Keep other test files' proposal folders out of our before and after listings.
+  const previousTmpdir = process.env.TMPDIR;
+  const privateTmpdir = await mkdtemp(path.join(tmpdir(), "cinatra-6332-"));
+  process.env.TMPDIR = privateTmpdir;
+  return async () => {
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+    await rm(privateTmpdir, { recursive: true, force: true });
+  };
+});
+
+beforeAll(async () => {
   registry.server = createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => registry.server!.listen(0, "127.0.0.1", resolve));
   state.registryUrl = `http://127.0.0.1:${(registry.server.address() as AddressInfo).port}`;
