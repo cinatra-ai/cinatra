@@ -9,8 +9,11 @@ import {
   type CompiledAgentOasStep,
 } from "../oas-compiler";
 import { fieldRendererRegistry } from "../field-renderer-registry";
-import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { EmailDraftsReviewRenderer } from "../email-drafts-review-renderer";
+import {
+  ensureDefaultFieldRenderersRegistered,
+  registerFieldRendererBindings,
+} from "../register-default-renderers";
+import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 
 // ---------------------------------------------------------------------------
@@ -32,10 +35,10 @@ import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-binding
 // the pre-#1959 RETIRED reviewer gate id, or (c) removes the
 // pack id from the generated component map, fails this test.
 //
-// RETIREMENT (cinatra#1796): the pre-#1959 reviewer gate id is RETIRED and
-// the host EmailDraftsReviewRenderer (it is NOT in the generated map). The
-// hybrid `email-drafts-review` kind is agent-namespaced-pack / reviewer-host by
-// design (cinatra#1959).
+// RETIREMENT (cinatra#1796): the pre-#1959 reviewer gate id is RETIRED (it is
+// NOT in the generated map). Core keeps no drafts screen and no
+// `email-drafts-review` kind (cinatra#4852): a stored gate of an older pack that
+// is installed at runtime is drawn by the plain schema form.
 //
 // RETIREMENT (cinatra#3828): at the email artifact package's pin of c41b8292 the
 // drafting and follow-up agents no longer have this gate. Their flows name no
@@ -177,12 +180,11 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
 
       // 2. That exact compiled key resolves to the PACK renderer (the
       //    ExtensionFieldRenderer wrapper that lazy-loads the email-artifacts
-      //    component), NOT the host EmailDraftsReviewRenderer.
+      //    component), not a host component.
       const entry = resolveRenderer(gate.xRenderer!);
       expect(entry, `no renderer resolved for ${packId}`).toBeTruthy();
       const resolved = entry!.renderer as ComponentType & { displayName?: string };
       expect(resolved.displayName).toBe(`${PACK_WRAPPER_PREFIX}${packId})`);
-      expect(resolved).not.toBe(EmailDraftsReviewRenderer);
       // The mid-run HITL flag is the one the binding declares in the manifest.
       expect(entry!.midRunHitl).toBe(BUNDLED_PACK_BINDING!.midRunHitl === true);
     },
@@ -201,11 +203,21 @@ describe("#1959 drafts-review approval-gate resolution (compile → resolve)", (
   });
 
   it("cinatra#1796: the RETIRED reviewer gate id resolves to NOTHING", () => {
-    // Before the retirement this id kept the host EmailDraftsReviewRenderer (the
-    // deliberate hybrid split, #1959). The reviewer package, its bindings and
+    // Before the retirement this id kept a host drafts screen (the deliberate
+    // hybrid split, #1959). The reviewer package, its bindings and
     // its kind are now gone, so a stale template still carrying the old id
     // resolves to NO renderer rather than silently rendering a review
     // surface no live flow produces. The pack id above is the only path.
     expect(resolveRenderer(RETIRED_GATE_ID)).toBeFalsy();
+  });
+
+  it("cinatra#4852: a compiled drafts gate of an older pack installed at runtime is drawn by the plain form, with its Continue", async () => {
+    const packageName = "@example-org/older-email-pack";
+    const id = `${packageName}:drafts-gate`;
+    const gate = await compileGateStep(packageName, id);
+    registerFieldRendererBindings([{ id, kind: "email-drafts-review", priority: 80, midRunHitl: true }]);
+    const entry = resolveRenderer(gate.xRenderer!);
+    expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(entry).toMatchObject({ drawsOwnSubmit: true, midRunHitl: true });
   });
 });

@@ -207,7 +207,7 @@ const ROADS: Road[] = [
     return surface.deleteNangoConnection(PROVIDER.chat, SAVED);
   } },
   { name: "connector setup page and server action (the connector's port)", connectors: COMPILED_IN, run: async (caller) => {
-    const ctx = createExtensionHostContext(caller, ["capabilities"]);
+    const ctx = createExtensionHostContext(caller, ["capabilities"], {}, { imageCode: true });
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as ReturnType<typeof oauthProviderDouble>;
     return surface.deleteNangoConnection(PROVIDER.chat, SAVED);
   } },
@@ -255,7 +255,7 @@ describe.each(ROADS)("$name", ({ connectors, run }) => {
 describe("the gateway's surface", () => {
   it("a connector never changes a connection under a key it does not own", async () => {
     arrange("one owner", COMPILED_IN[0], COMPILED_IN[1]);
-    const ctx = createExtensionHostContext(COMPILED_IN[1], ["capabilities"]);
+    const ctx = createExtensionHostContext(COMPILED_IN[1], ["capabilities"], {}, { imageCode: true });
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as ReturnType<typeof oauthProviderDouble>;
     expect(await outcome(() => surface.saveNangoConnectionRecord("chat", { connectionId: "c-2", providerConfigKey: PROVIDER.chat }))).toBe("refused");
     expect(world.gatewayCalls).toEqual([]);
