@@ -76,18 +76,48 @@ env:
 jobs:
   toast-banner-gate:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Checkout the calling repo
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        name: Checkout the calling repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           path: package-under-test
           # Full history: the baseline is compared with its copy at the event's base SHA.
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Checkout the cinatra toast-banner scanner (pinned)
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
+          path: package-under-test
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: checkout-gate
+        name: Checkout the cinatra toast-banner scanner (pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repository: cinatra-ai/cinatra
+          ref: ${{ inputs.ref }}
+          path: cinatra-toast-banner-gate
+          sparse-checkout: |
+            scripts/audit/toast-banner-scan.mjs
+            scripts/audit/lib/toast-banner-detect.mjs
+            scripts/audit/lib/strip-comments.mjs
+            scripts/audit/lib/floor-base-guard.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout-gate.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
         with:
           repository: cinatra-ai/cinatra
           ref: ${{ inputs.ref }}

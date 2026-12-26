@@ -1371,7 +1371,8 @@ describe("the workflow jobs", () => {
   it.each([
     [SHARDS[0], "", " --shard 1/2"],
     [SHARDS[1], "", " --shard 2/2"],
-    [ID, " --suite agents", ""],
+    [`${ID}-1`, " --suite agents", " --shard 1/2"],
+    [`${ID}-2`, " --suite agents", " --shard 2/2"],
     [PACKAGES, " --suite packages", ""],
   ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
     const block = job(id);
