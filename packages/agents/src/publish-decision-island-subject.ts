@@ -34,8 +34,7 @@ export type PublishDecisionIslandSubject = {
   orgId: string;
   decided: boolean;
   targets: ArtifactReviewTarget[];
-  /** cinatra#5649: present only when the subject read admitted targets the run did not make (a run with no review of
-   *  its own, every item approved by a person in an earlier run); absent when the run made every target. */
+  /** The row relies on review approval because the run did not make every item. */
   itemsFrom?: "earlier-reviews";
 };
 
@@ -87,11 +86,8 @@ export async function readPublishDecisionIslandSubject(input: {
     const card = await openCardOfRun(input.runId, input.who);
     if (!card || card.decision.id !== input.decisionId) return null;
     const { run, decision, declared } = card;
-    // 4.-5. The row's items, through the ONE answer the release action asks too (publishRowItemsShown): the declared
-    //    artifacts row, its frozen targets, and every target made by this run, or (cinatra#5649) for a run with no
-    //    review of its own, every target on the card approved by a person in an earlier run of its organization, read
-    //    afresh here. No one answers the card by drawing it: the reader's own read access is applied by the review core
-    //    the island prepares the set through, and the releaser's at Allow and at the call.
+    // 4.-5. Ask the same question as Allow. The review core checks the reader's access here.
+    // Allow and the call check the releaser's access.
     const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
         items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) } }) });

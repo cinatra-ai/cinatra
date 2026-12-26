@@ -1127,6 +1127,22 @@ afterAll(async () => {
     });
   });
 
+  it("cinatra#4893: reads the revisions each review showed and the run that raised it", async () => {
+    const first = freshGateIds();
+    const second = freshGateIds();
+    const a = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" };
+    const b = { ...a, representationRevisionId: "rev-2" };
+    await gateStore.emitArtifactReviewGate({ ...first, orgId: ORG, targets: [a], runGeneration: 1 });
+    await gateStore.emitArtifactReviewGate({ ...second, orgId: ORG, targets: [b], runGeneration: 2 });
+    for (const [runId, target] of [[first.runId, a], [second.runId, b]] as const) {
+      expect(await gateStore.listReviewLineageForRun(runId)).toMatchObject([{ orgId: ORG, pinnedTargets: [target] }]);
+    }
+    expect(await gateStore.listReviewsOfRevisionsInOrg({ orgId: ORG, targets: [a, b] })).toMatchObject([
+      { ...a, reviews: [{ runId: first.runId }] },
+      { ...b, reviews: [{ runId: second.runId }] },
+    ]);
+  });
+
   it("SLOT: detail and rail advance in raise order through three actual decisions", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const tasks = [reviewTaskId, `${reviewTaskId}-second`, `${reviewTaskId}-third`];

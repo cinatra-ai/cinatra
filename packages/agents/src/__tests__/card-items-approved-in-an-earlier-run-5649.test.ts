@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // cinatra#5649 (owner decision of 2026-12-10): a review of the same items in an earlier run counts. For a run with NO
 // review of its own, the items checks of the card (its island's subject read), of the release (Allow) and of the call
 // accept exactly the targets on the card's artifacts rows that a person approved in an earlier run of the run's
-// organization, read afresh at each point, and nothing else. A run with a review of its own keeps the checks it had.
+// organization, read afresh at each point, and nothing else. An earlier run's approval cannot replace the run's own review.
 // Made-up fixtures only: no extension is read.
 
 const storeMock = vi.hoisted(() => ({ readAgentRunById: vi.fn(), readAgentTemplateById: vi.fn() }));
@@ -30,7 +30,7 @@ const T2 = { artifactId: "art-2", representationRevisionId: "rev-2" };
 const ROWS = [{ label: "Title", input: "title" }, { kind: "artifacts" as const, label: "Messages", input: "messages" }];
 const SURFACED = { title: "Hello", messages: [T1, T2] };
 
-type ItemReview = { orgId: string; artifactId: string; representationRevisionId: string; status: string;
+type ItemReview = { runId: string; orgId: string; artifactId: string; representationRevisionId: string; status: string;
   disposition: string | null; fingerprint: string | null; resolvedBy: string | null };
 const seam = {
   own: [] as Array<Record<string, unknown>>,
@@ -40,7 +40,7 @@ const seam = {
   reads: 0,
 };
 const approve = (t: { artifactId: string; representationRevisionId: string }, over: Partial<ItemReview> = {}): ItemReview => ({
-  orgId: ORG, ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
+  runId: "run-earlier", orgId: ORG, ...t, status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", ...over });
 
 beforeEach(() => {
   vi.clearAllMocks();

@@ -121,8 +121,9 @@ export type ConsumeRunActionDecisionInput = {
   readonly perItem?: boolean;
   /**
    * cinatra#5649: the host fills the text the call sends from the item's pinned revision (the tool declares
-   * `outward.bind.revisionText`). Set only by the host, for a per-item call it filled so. Only such a call may act on
-   * an item the run did not make (an item a person approved in an earlier run, for a run with no review of its own).
+   * `outward.bind.revisionText`). Set only by the host, for a per-item call it filled so. In a run with no
+   * review of its own, only such a call may act on an item the run did not make (one a person approved in an earlier
+   * run). An item approved in the run's own review needs no such text (cinatra#4893, assertRowDrawn).
    */
   readonly contentFromRevision?: boolean;
   /**
@@ -192,12 +193,13 @@ function readSubject(value: unknown): RunActionSubject | null {
   return Object.freeze(out) as unknown as RunActionSubject;
 }
 
-/** True when the subject is one of the items the released decision surfaced: an entry of a valid target list under
- *  one of the decision's own artifacts rows (the rows it kept at its park). A decision that kept no rows (an older
- *  row) surfaced no item this can prove, so nothing is among them. */
-function decisionReleasedSubject(decision: PublishDecisionRow, subject: RunActionSubject): boolean {
+/** The inputs of the decision's own artifacts rows (the rows it kept at its park) whose valid target list holds the
+ *  subject; none when the decision surfaced no such item. A decision that kept no rows (an older row) surfaced no item
+ *  this can prove, so nothing is among them. */
+function rowsReleasingSubject(decision: PublishDecisionRow, subject: RunActionSubject): string[] {
   const rows = decision.declaredRows;
-  if (!Array.isArray(rows)) return false;
+  const inputs: string[] = [];
+  if (!Array.isArray(rows)) return inputs;
   const surfaced = decision.surfacedValues;
   for (const row of rows) {
     if (publishRowKind(row) !== "artifacts") continue;
@@ -205,9 +207,9 @@ function decisionReleasedSubject(decision: PublishDecisionRow, subject: RunActio
     const targets = normalizeReviewTargets(surfaced[row.input]);
     if (!targets.ok) continue;
     if (targets.targets.some((t) => t.artifactId === subject.artifactId &&
-        t.representationRevisionId === subject.representationRevisionId)) return true;
+        t.representationRevisionId === subject.representationRevisionId)) inputs.push(row.input);
   }
-  return false;
+  return inputs;
 }
 
 /** The top-level publishing node of the bound graph whose decision covers the step; refused when there is none, more
@@ -332,6 +334,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *     is absent or not a string;
  *   - `action_subject_not_released`: the call's item and revision are not among the items the released decision
  *     surfaced;
+ *   - `action_bound_item_not_drawn`: the card does not show that item any more (`publishRowItemsShown`, cinatra#4893);
  *   - `action_person_decision_already_consumed`: it was used before (by this or any other action); for a call that
  *     is not per item, also when any of its items was used by a per-item call; for a per-item call, when the whole
  *     decision was used by a call that is not per item;
@@ -368,15 +371,15 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
       // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).
-      // cinatra#5649: only a per-item call whose text the host takes from the item's pinned revision may act on an item
-      // the run did not make; every other call under a decision released on earlier reviews (its stored release basis)
-      // is refused. A decision released on the run's own review, or before the basis was recorded, is not touched.
       const fromRevision = perItem && input.contentFromRevision === true;
       if (perItem) {
-        await assertBoundItemDrawn(tx, { orgId, runId, decision, subject: subject as RunActionSubject,
-          ...(fromRevision ? { runGeneration } : {}) });
-      } else if (subject && !decisionReleasedSubject(decision, subject)) refuse("action_subject_not_released");
+        await assertBoundItemDrawn(tx, { orgId, runId, decision, subject: subject as RunActionSubject, runGeneration, fromRevision });
+      }
+      const releasing = perItem || !subject ? [] : rowsReleasingSubject(decision, subject);
+      if (!perItem && subject && releasing.length === 0) refuse("action_subject_not_released");
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
+      // A named whole-decision call must still be able to show every row releasing its item.
+      for (const rowInput of releasing) await assertRowDrawn(tx, { orgId, runId, decision, rowInput, runGeneration, fromRevision });
       // The decision's own key, and for a per-item call the item's key. Every consumption row of this decision is a row
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
@@ -588,9 +591,8 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
       const { decision, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
         toolName: input.toolName, bound: bound as string });
-      // cinatra#5649: an item the run did not make only for a fill whose text comes from the item's pinned revision.
       const fromRevision = options?.contentFromRevision === true;
-      await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, ...(fromRevision ? { runGeneration } : {}) });
+      await assertBoundItemDrawn(tx, { orgId, runId, decision, subject, runGeneration, fromRevision });
       if (!fromRevision) assertNotReleasedOnEarlierReviews(decision);
       return boundRunActionRowValues(decision, subject, fromRow);
     });
@@ -759,26 +761,36 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
 /**
  * The item must be one the card DREW. The card, its island and the release action share one answer to "are the items
  * of this row shown?" (`publishRowItemsShown`, cinatra#5203): the declared artifacts row, the decision of the run's
- * organization, the frozen value a valid target list, and every target made by this run in its organization for that
- * artifact. Asked over the row that holds the item, in the caller's transaction; a row not shown, for any of its
+ * organization, the frozen value a valid target list, and every target made by this run or admitted by review.
+ * Asked over the row that holds the item, in the caller's transaction; a row not shown, for any of its
  * reasons, refuses every item of the row (`action_bound_item_not_drawn`). The rows are the decision's kept rows only
  * (no template fallback), which is stricter than the card. Also throws the refusals of `locateBoundItem`. One check for
  * the fill and for the per-item consumption (cinatra#4860), so the two never differ.
  */
 async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  decision: PublishDecisionRow; subject: RunActionSubject; runGeneration?: number }): Promise<void> {
-  const { orgId, runId, decision, subject, runGeneration } = input;
+  decision: PublishDecisionRow; subject: RunActionSubject; runGeneration: number; fromRevision: boolean }): Promise<void> {
+  const { decision, subject } = input;
   const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const located = locateBoundItem(rows, decision.surfacedValues, subject);
+  await assertRowDrawn(tx, { ...input, rowInput: located.input });
+}
+
+/** `publishRowItemsShown` for one artifacts row of the released decision, in the call's transaction. */
+async function assertRowDrawn(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  decision: PublishDecisionRow; rowInput: string; runGeneration: number; fromRevision: boolean }): Promise<void> {
+  const { orgId, runId, decision, rowInput, runGeneration, fromRevision } = input;
+  const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
   const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
-    input: located.input, executor: tx,
-    // cinatra#5649: given only for a call whose text the host takes from the item's pinned revision. Read afresh, as
-    // the person who released the card, over the decision's kept rows, in the attempt the run is in.
-    ...(runGeneration === undefined ? {} : {
-      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, executor: tx,
+    input: rowInput, executor: tx,
+    // Without pinned text, both the release and the current approval must be the run's own.
+    // Pinned text also permits earlier reviews, the only basis accepted for legacy releases.
+    elsewhere: async () => {
+      if (!fromRevision && decision.releaseBasis !== "own_review") return null;
+      return cardItemsAdmittedByEarlierReviews({ runId, orgId, executor: tx,
+        requiredReview: decision.releaseBasis ?? "earlier_reviews",
         generation: decision.runGeneration === null || decision.runGeneration === runGeneration ? runGeneration : null,
-        items: { releaser: decision.decidedBy, card: async () => ({ declared: rows, surfacedValues: decision.surfacedValues }) } }),
-    }) });
+        items: { releaser: decision.decidedBy, card: async () => ({ declared: rows, surfacedValues: decision.surfacedValues }) } });
+    } });
   if (!shown.shown) refuse("action_bound_item_not_drawn");
 }
 
@@ -852,8 +864,9 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   for (const rowInput of drawn) {
     const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
       executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
-      // cinatra#5649: the items a person approved in an earlier run, for a run with no review of its own, read afresh.
+      // Report the items a pinned-text call could use under the stored release basis.
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
+        requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
     if (!shown.shown) continue;
     for (const target of shown.targets.slice(0, PUBLISH_LIST_ROW_ITEMS_MAX)) {
