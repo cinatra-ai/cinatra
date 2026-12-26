@@ -22,16 +22,16 @@ async function answered<T>(answer: Promise<T>): Promise<T> {
 }
 
 // A connector can answer null for a key it could not read. The saved connection tells
-// the difference: a disconnect removes it.
+// the difference: a disconnect removes it. Throws when the connection keys are not known.
 async function hasSavedConnection(provider: string): Promise<boolean> {
   const packageName = getLlmProviderSurfacePackageName(provider);
-  if (!packageName) return false;
+  if (!packageName) throw new Error();
   const { declaredConnectionKeys, readInstalledConnector } = await import("@/lib/static-bundle-lifecycle");
-  const keys = (await readInstalledConnector(packageName)).flatMap(declaredConnectionKeys);
-  if (!keys.length) return false;
+  const declared = (await readInstalledConnector(packageName)).map(declaredConnectionKeys);
+  if (!declared.length || declared.some((keys) => !keys.length)) throw new Error();
   const { requireNangoSystem } = await import("@/lib/nango-system");
   const gateway = requireNangoSystem();
-  return keys.some((key) => gateway.listSavedNangoConnections(key, { scope: "app" }).length > 0);
+  return declared.flat().some((key) => gateway.listSavedNangoConnections(key).length > 0);
 }
 
 async function ask(provider: string) {

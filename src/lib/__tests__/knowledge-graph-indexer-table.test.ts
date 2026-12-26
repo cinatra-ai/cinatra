@@ -11,7 +11,7 @@ const setup = "connector_config:setup_provider_selection";
 const rows = new Map<string, string>();
 const asked: string[] = [];
 const password = (id: string) => `pretend password for ${id}`;
-type Connections = Record<string, "readable" | "unreadable">;
+type Connections = Record<string, "readable" | "unreadable" | "undeclared">;
 let connections: Connections;
 
 vi.mock("@/lib/database-metadata", () => ({
@@ -26,7 +26,7 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
   readInstalledConnector: async (id: string) => [id],
-  declaredConnectionKeys: (id: string) => [id],
+  declaredConnectionKeys: (id: string) => connections[id] === "undeclared" ? [] : [id],
 }));
 vi.mock("@/lib/nango-system", () => ({
   requireNangoSystem: () => ({ listSavedNangoConnections: (id: string) => connections[id] ? [{}] : [] }),
@@ -39,7 +39,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function refresh(former: string | null, saved: Connections, fail = false) {
+async function refresh(former: string | null, saved: Connections, status = 0) {
   const { GET } = await import("../../app/api/knowledge-graph/indexer-key/route");
   connections = saved;
   const token = "pretend bridge pass";
@@ -57,12 +57,8 @@ async function refresh(former: string | null, saved: Connections, fail = false) 
     command: ["docker", "compose", "up"] as never,
     log, warn: log,
     run: (_bin, _args, env) => {
-      if (fail) {
-        log("compose failed");
-        return 1;
-      }
       container = env;
-      return 0;
+      return status;
     },
   });
   return { previous, container, output: output.join(), result };
@@ -77,7 +73,6 @@ const both: Connections = { [first]: "readable", [second]: "readable" };
 const off = /extraction is off/;
 const ready = /CONFIGURED/;
 const untouched = /could not be verified.*untouched/;
-const failed = /^compose failed$/;
 
 for (const former of [null, first]) {
   it.each<[string, string | null, Connections, string | null, RegExp]>([
@@ -85,16 +80,16 @@ for (const former of [null, first]) {
     ["empty", null, {}, null, off],
     ["only second connected", null, { [second]: "readable" }, second, ready],
     ["first unreadable", null, { ...both, [first]: "unreadable" }, former, untouched],
+    ["first without a declaration", null, { ...both, [first]: "undeclared" }, former, untouched],
     ["selected and readable", second, both, second, ready],
     ["selected but disconnected", first, { [second]: "readable" }, null, off],
     ["selected and unreadable", second, { ...both, [second]: "unreadable" }, former, untouched],
     ["unsupported by the image", unsupported, both, null, off],
-    ["Compose fails", second, both, former, failed],
   ])(`former container ${former ? "keyed" : "none"} — %s`, async (_, selected, saved, running, message) => {
     if (selected) rows.set(selection, JSON.stringify(selected));
-    const { previous, container, output, result } = await refresh(former, saved, message === failed);
+    const { previous, container, output, result } = await refresh(former, saved);
     expect(output).toMatch(message);
-    if (message === untouched || message === failed) {
+    if (message === untouched) {
       expect(container).toBe(previous);
       expect(result.status).toBe(1);
     } else {
@@ -107,6 +102,12 @@ for (const former of [null, first]) {
     if (running) expect(container?.LLM__PROVIDER).toBe(running);
   });
 }
+
+it("ends with the exit status of a container start that fails", async () => {
+  const { output, result } = await refresh(first, both, 7);
+  expect(result).toMatchObject({ state: "failed", status: 7 });
+  expect(output).not.toMatch(ready);
+});
 
 it.each<[string, string, string | undefined, string | null]>([
   ["absent", selection, undefined, first],

@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 const metadata = new Map<string, string>();
 const keys = new Map<string, () => Promise<string | null>>();
 const saved = new Set<string>();
+let packageName: string | null = "package";
+let records = [["first"]];
 vi.mock("../../../docker/graphiti/extraction-providers.json", () => ({ default: ["first", "second"] }));
 vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
   buildKnownDefaultCapableProviders: () => ["first", "second", "other"],
@@ -12,11 +14,11 @@ vi.mock("@/lib/database-metadata", () => ({
 }));
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (id: string) => keys.has(id) ? { getConfiguredAPIKey: keys.get(id) } : null,
-  getLlmProviderSurfacePackageName: (id: string) => id,
+  getLlmProviderSurfacePackageName: () => packageName,
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
-  readInstalledConnector: async (id: string) => [id],
-  declaredConnectionKeys: (id: string) => [id],
+  readInstalledConnector: async () => records,
+  declaredConnectionKeys: (keys: string[]) => keys,
 }));
 vi.mock("@/lib/nango-system", () => ({
   requireNangoSystem: () => ({ listSavedNangoConnections: (id: string) => saved.has(id) ? [{}] : [] }),
@@ -32,6 +34,8 @@ afterEach(() => {
   keys.clear();
   metadata.clear();
   saved.clear();
+  packageName = "package";
+  records = [["first"]];
   vi.useRealTimers();
 });
 
@@ -63,6 +67,20 @@ it("uses the first available key and distinguishes missing connections from unre
   expect((await readIndexerKey()).provider).toBe("second");
   keys.set("first", async () => key);
   expect((await readIndexerKey()).provider).toBe("first");
+});
+
+it.each<[string, string | null, string[][]]>([
+  ["no package", null, [["first"]]],
+  ["no install record", "package", []],
+  ["a record without keys", "package", [[]]],
+  ["one of two records without keys", "package", [["first"], []]],
+])("does not take a connection it cannot establish for a missing one: %s", async (_, name, rows) => {
+  keys.set("first", async () => null);
+  keys.set("second", async () => key);
+  expect((await readIndexerKey()).provider).toBe("second");
+  packageName = name;
+  records = rows;
+  expect(await readIndexerKey()).toEqual({ state: "unreadable", provider: null });
 });
 
 it("reports a silent connector after ten seconds", async () => {
