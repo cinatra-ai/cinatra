@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, checkMoreRoleRules, FILE_LIST_LIMITS, fileListFindings, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
@@ -330,10 +330,12 @@ describe("a display module ships when the file list holds it", () => {
 
   it.each([
     ["a module outside src/", "./ui/detail.tsx", "./ui/detail.tsx", { "ui/detail.tsx": display }, []],
+    ["a dotted module", "./ui/detail.v2", "./ui/detail.v2.tsx", { "ui/detail.v2.tsx": display }, []],
     ["a built extension the generator cannot resolve", "./ui/detail.js", "./ui/detail.tsx", { "ui/detail.tsx": display }, ["manifest.artifact-ui-entry-not-exported"]],
     ["an index with a file target", "./ui/detail", "./ui/detail/index.tsx", { "ui/detail/index.tsx": display }, []],
     ["an index with a folder target", "./ui/detail", "./ui/detail", { "ui/detail/index.tsx": display }, []],
     ["a dotted folder with an index", "./ui/detail.v2", "./ui/detail.v2", { "ui/detail.v2/index.tsx": display }, []],
+    ["a dotted name with only a file the generator does not try", "./ui/detail.v2", "./ui/detail.v2.jsx", { "ui/detail.v2.jsx": display }, UNRESOLVED],
     ["a module beside a folder", "./ui/detail", "./ui/detail.tsx", { "ui/detail.tsx": display, "ui/detail/view.tsx": display }, []],
     ["a folder without a module", "./ui/detail", "./ui/detail", { "ui/detail/view.tsx": display }, UNRESOLVED],
   ])("checks %s regardless of the files field", (_, entry, target, modules, expected) => {
@@ -437,5 +439,121 @@ describe("the headings, bullets and tags of a README", () => {
   ])("finds the tags of %j", (text, tags) => {
     const found = readmeContractProblems(readme.replace("This package", `${text} This package`));
     expect(found).toEqual(tags.length === 0 ? [] : [`it has raw HTML outside code: ${tags.slice(0, 3).join(", ")}`]);
+  });
+});
+
+it("reads file bytes only when a rule reads the file", () => {
+  let reads = 0;
+  const tree = packageTree([{
+    path: "cinatra/oas.json",
+    get bytes() {
+      reads++;
+      return bytes("{}");
+    },
+  }]);
+
+  expect(tree.isFile("cinatra/oas.json")).toBe(true);
+  expect(tree.packedFiles().files).toEqual(["cinatra/oas.json"]);
+  expect(reads).toBe(0);
+  expect(tree.readText("cinatra/oas.json")).toBe("{}");
+  expect(reads).toBe(1);
+});
+
+describe("the limits of a file list", () => {
+  const rules = (entries) => fileListFindings(entries).map((f) => f.rule);
+  const MIB = 1024 * 1024;
+
+  it("passes a list at the limits", () => {
+    expect(FILE_LIST_LIMITS).toEqual({ entries: 20_000, fileBytes: 64 * MIB, totalBytes: 128 * MIB });
+    expect(rules(Array.from({ length: 20_000 }, (_, i) => ({ path: `f${i}`, size: 0 })))).toEqual([]);
+    expect(rules([{ path: "a", size: 64 * MIB }, { path: "b", size: 64 * MIB }])).toEqual([]);
+  });
+
+  it("reports each limit that a list is beyond", () => {
+    expect(rules(Array.from({ length: 20_001 }, (_, i) => ({ path: `f${i}`, size: 0 })))).toEqual(["files.too-many-entries"]);
+    expect(rules([{ path: "a", size: 64 * MIB + 1 }])).toEqual(["files.file-too-large"]);
+    expect(rules([{ path: "a", size: 64 * MIB }, { path: "b", size: 64 * MIB }, { path: "c", size: 1 }])).toEqual(["files.total-too-large"]);
+  });
+
+  it.each([
+    ["a", true],
+    ["a..b/c", true],
+    [".env", true],
+    ["C:/outside.txt", false],
+    ["c:outside.txt", false],
+    ["", false],
+    ["a\0b", false],
+    ["/a", false],
+    ["a/", false],
+    ["a//b", false],
+    ["./a", false],
+    ["../a", false],
+    ["a/../b", false],
+    ["a\\b", false],
+    ["a\nb", false],
+    ["a\u007f", false],
+  ])("checks whether %j is a plain path", (path, plain) => {
+    expect(rules([{ path, size: 0 }])).toEqual(plain ? [] : ["files.unsafe-path"]);
+  });
+
+  it("reads the bytes of every file once, and judges that copy", () => {
+    const reads = new Map();
+    const once = fileList(connector).map(({ path, bytes: data }) => ({
+      path,
+      get bytes() {
+        reads.set(path, (reads.get(path) ?? 0) + 1);
+        if (reads.get(path) > 1) throw new Error(`${path} was read again`);
+        return data;
+      },
+    }));
+    expect(checkExtensionFiles(once)).toEqual(checkExtensionFiles(fileList(connector)));
+    expect([...reads.values()]).toEqual(Object.keys(connector).map(() => 1));
+  });
+
+  it("takes the size from the bytes, not from a stated size", () => {
+    const large = { path: "large.bin", size: 0, bytes: new Uint8Array(FILE_LIST_LIMITS.fileBytes + 1) };
+    expect(rulesOf(checkExtensionFiles([...fileList(connector), large]))).toContain("files.file-too-large");
+  });
+
+  it.each(["cinatra/flow.json", "cinatra/config.json", "notes.txt"])("throws where the bytes of %s cannot be read, whatever size is stated", (path) => {
+    const files = fileList(connector).filter((file) => file.path !== path);
+    const unreadable = { path, size: 2, get bytes() { throw new Error("made-up read failure"); } };
+    expect(() => checkExtensionFiles([...files, unreadable])).toThrow("made-up read failure");
+  });
+
+  it.each(["../out.ts", "/etc/out.ts", "src\\out.ts", "C:/out.ts"])("is the whole result of the entry for %j, and no other rule runs", (path) => {
+    expect(rulesOf(checkExtensionFiles(fileList({ ...connector, [path]: "import x from 'react';" })))).toEqual(["files.unsafe-path"]);
+  });
+});
+
+// The install road gives the rules a list whose bytes are read from the disk when
+// a rule reads them, so a rule must not take a failed read for a judged file.
+describe("a rule that reads a JSON file passes a failed read on", () => {
+  const readFailure = () => { throw Object.assign(new Error("made-up read failure"), { code: "EACCES" }); };
+  const agent = {
+    ...connector,
+    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
+    "cinatra/oas.json": "{}",
+  };
+  const unpublished = { ...agent, "package.json": JSON.stringify({ ...JSON.parse(agent["package.json"]), files: ["logo.svg"] }) };
+
+  it.each([
+    ["the access declaration of a connector", connector, "cinatra/config.json"],
+    ["the agent definition", agent, "cinatra/oas.json"],
+    ["the configuration of an agent", agent, "cinatra/config.json"],
+    ["a configuration the package does not publish", unpublished, "cinatra/config.json"],
+  ])("for %s", (_, files, path) => {
+    const pkg = JSON.parse(files["package.json"]);
+    const tree = packageTree([
+      ...fileList(files).filter((file) => file.path !== path),
+      { path, get bytes() { return readFailure(); } },
+    ]);
+    // A list of files ships every file; this case also asks about a package that publishes less.
+    const published = pkg.files.includes("cinatra") ? tree : { ...tree, shipsEveryFile: false, packedFiles: () => ({ files: ["package.json", "logo.svg"] }) };
+    expect(() => checkManifestOfList(published, pkg, builtInRules())).toThrow("made-up read failure");
+  });
+
+  it("for a flow file", () => {
+    expect(() => checkMoreRoleRules({ cinatra: { kind: "agent" } }, ["cinatra/flow.json"], readFailure)).toThrow("made-up read failure");
   });
 });

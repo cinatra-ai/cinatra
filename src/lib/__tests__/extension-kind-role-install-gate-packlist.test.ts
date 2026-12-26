@@ -1,21 +1,32 @@
-// cinatra#6387 — the install road reads the manifest rules with the rules it does
-// not judge named, so the logo rule's dry-run pack (its finding is not judged at
-// install) is not started there; the agent rule, whose findings the install
-// judges, keeps its packlist reading. The package manager is a made-up script on
-// PATH inside the test's temp folder that records each run.
+// The install gate starts no process. Manifest rules judge every store file
+// for both registry packages and whole repositories (cinatra#7010).
 
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
-import { readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
+import { enforceKindRoleRulesInertly, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
+
+// Every way to start a process records its name and starts nothing.
+const processes = vi.hoisted(() => [] as string[]);
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  const record = (name: string) => () => {
+    processes.push(name);
+    throw new Error(`a process was started (${name})`);
+  };
+  const names = ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"] as const;
+  const fakes = Object.fromEntries(names.map((name) => [name, record(name)]));
+  return { ...real, ...fakes, default: { ...real, ...fakes } };
+});
 
 const ORIGINAL_PATH = process.env.PATH;
 const temps: string[] = [];
 
 afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
+  processes.length = 0;
 });
 afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
@@ -58,26 +69,80 @@ function fakeNpm(ships: string[]): () => number {
   return () => (existsSync(record) ? readFileSync(record, "utf8").split("\n").filter(Boolean).length : 0);
 }
 
-describe("install road: the packlist reading (cinatra#6387)", () => {
+const agent = (more: Record<string, unknown> = {}) => ({ name: "@example-org/made-up-agent", version: "1.0.0", files: ["cinatra"], ...more, cinatra: { kind: "agent" } });
+const rulesAtInstall = async (dir: string, wholeTree = false) =>
+  (await readKindRoleFindingsFromStore(dir, undefined, wholeTree)).map((f) => f.rule);
+
+describe("install road: no process (cinatra#7010)", () => {
+  it("installs an agent package and starts no process", async () => {
+    const runs = fakeNpm(["package.json", "cinatra/oas.json"]);
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}\n" });
+
+    await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
+    await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree: true });
+
+    expect(runs()).toBe(0);
+    expect(processes).toEqual([]);
+  });
+
   it("does not start the dry-run pack for the logo rule", async () => {
     const runs = fakeNpm(["package.json"]);
     const pkg = { name: "@example-org/made-up-skill", version: "1.0.0", files: ["src"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
     const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg/>", "src/index.js": "" });
 
-    const findings = await readKindRoleFindingsFromStore(dir);
-
+    expect(await rulesAtInstall(dir)).toEqual([]);
     expect(runs()).toBe(0);
-    expect(findings.filter((f) => f.rule.startsWith("manifest.logo"))).toEqual([]);
+    expect(processes).toEqual([]);
   });
 
-  it("keeps the packlist reading for an agent, whose findings it judges", async () => {
-    const runs = fakeNpm(["package.json", "cinatra/oas.json"]);
-    const pkg = { name: "@example-org/made-up-agent", version: "1.0.0", files: ["cinatra"], cinatra: { kind: "agent" } };
-    const dir = storeDir({ "package.json": JSON.stringify(pkg), "cinatra/oas.json": "{}\n" });
+  it("judges the definition of a registry install, every file of which ships", async () => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{" });
 
-    const findings = await readKindRoleFindingsFromStore(dir);
+    expect(await rulesAtInstall(dir)).toEqual(["manifest.agent-oas-invalid-json"]);
+    expect(processes).toEqual([]);
+  });
 
-    expect(runs()).toBe(1);
-    expect(findings.filter((f) => f.rule.startsWith("manifest."))).toEqual([]);
+  it.each([
+    ["there is no files field", undefined],
+    ["files lists the folder", ["cinatra"]],
+    ["files lists the folder with ./", ["./cinatra/"]],
+    ["files uses a pattern", ["cinatra/**"]],
+    ["files excludes cinatra/oas.json", ["src"]],
+  ])("finds manifest.agent-oas-invalid-json in a whole tree when %s", async (_label, listed) => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent({ files: listed })), "cinatra/oas.json": "{", "src/notes.txt": "" });
+
+    expect(await rulesAtInstall(dir, true)).toEqual(["manifest.agent-oas-invalid-json"]);
+    expect(processes).toEqual([]);
+  });
+
+  it("judges an assistant declaration excluded by files in a whole tree", async () => {
+    const dir = storeDir({
+      "package.json": JSON.stringify(agent({ files: ["src"] })),
+      "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
+      "src/notes.txt": "",
+    });
+    expect(await rulesAtInstall(dir, true)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(processes).toEqual([]);
+  });
+
+  it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
+      const lines = warn.mock.calls.map((call) => call.join(" "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`${dir}: [files.unsafe-path] Use a relative path`);
+      expect(lines[0]).not.toContain("success");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([".npmignore", ".gitignore"])("finds manifest.agent-oas-invalid-json in a whole tree when %s excludes cinatra/oas.json", async (ignoreFile) => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent({ files: undefined })), "cinatra/oas.json": "{", [ignoreFile]: "cinatra/oas.json\n" });
+
+    expect(await rulesAtInstall(dir, true)).toEqual(["manifest.agent-oas-invalid-json"]);
+    expect(processes).toEqual([]);
   });
 });
