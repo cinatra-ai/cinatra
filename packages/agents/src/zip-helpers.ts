@@ -61,6 +61,10 @@ export function createZipBuffer(files: { name: string; content: string }[]): Buf
   return Buffer.concat(chunks);
 }
 
+/**
+ * The members of an archive as text. Nothing is unpacked here, so a compressed
+ * member refuses the whole archive instead of passing on its packed bytes.
+ */
 export function readZipFiles(buf: Buffer): Map<string, string> {
   const result = new Map<string, string>();
   let eocdOffset = -1;
@@ -82,6 +86,13 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
     const lfhFilenameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const lfhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
     const dataOffset = localHeaderOffset + 30 + lfhFilenameLen + lfhExtraLen;
+    const method = buf.readUInt16LE(pos + 10) || buf.readUInt16LE(localHeaderOffset + 8);
+    if (method !== 0) {
+      throw new Error(
+        `Invalid archive: ${JSON.stringify(filename)} is compressed (method ${method}${method === 8 ? ", deflate" : ""}). ` +
+          "Only files that are stored without compression can be read. Create the archive again without compression.",
+      );
+    }
     result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize).toString("utf8"));
     pos += 46 + filenameLen + extraLen + commentLen;
   }

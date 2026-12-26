@@ -20,10 +20,12 @@ import {
   readRunTriggerByRunId,
   deleteRunTriggerByRunId,
   stopRunTriggerInDb,
+  type CreateOrUpdateTriggerInput,
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
 // hold every other interactive run-start does.
@@ -43,7 +45,7 @@ import {
 // principal (e.g. a cross-org platform admin) — the design's deliberate
 // member-session choice for trigger ops (not a §2d′ non-member site).
 import { verifySessionAuthority } from "@/lib/org-write/authority";
-import { markTriggerReleased } from "./trigger-gate";
+import { clearTriggerReleased, openTriggerGateFlag } from "./trigger-gate";
 // SAVE CHANGES translates §VI's selections into the scheduler's fields with the
 // SAME `buildCron` the scheduling step and the proposal producer submit with, so
 // a schedule saved from the card and one armed from the form cannot differ.
@@ -87,18 +89,11 @@ import {
 // same compensation shape.
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
+import { TERMINAL_RUN_STATUSES as ENDED } from "./run-status";
+import { oneOffTimeStartsRun, runSetupIsOpen } from "./run-waits-for-schedule";
 
-/**
- * Terminal run statuses (cinatra#2482). A run in one of these has no legal edge
- * back into dispatch, so an IMMEDIATE trigger against it is refused rather than
- * silently swallowed. Kept local — importing the run-status module here would
- * pull the store/bullmq chain into every trigger call site.
- */
-const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "stopped",
-]);
+/** A run in one of these has no legal edge back into dispatch (cinatra#2482). */
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = ENDED;
 
 /**
  * The run statuses a scheduled or recurring schedule INSTALLED BY THIS CALL is
@@ -190,30 +185,13 @@ export type SetTriggerForActorResult =
   | { ok: false; error: string };
 
 /**
- * OPT-IN REPLACE STRICTNESS for `setRunTriggerForActor` (cinatra#2788).
- *
- * WHY IT IS A MODE AND NOT THE DEFAULT. The ordinary callers of this function —
- * the MCP handlers, `run-actions.ts`, the proposal service's install — are
- * ARMING a trigger, and for them a prior scheduler that refuses to cancel is a
- * warning on the way to the arm they asked for. The SAVE path is different: it
- * is a REPLACEMENT of a schedule the reader is already looking at, so an
- * uncancelled predecessor is not a blemish on the result — it IS a second live
- * scheduler for the same run, and the reader was told there is one. Making the
- * strictness the default would change the arming callers' behaviour, so the
- * save path selects it and nobody else's contract moves.
+ * What a caller of `setRunTriggerForActor` adds to its own questions (cinatra#2788). The
+ * order of the change itself is the same for every caller: see THE ORDER OF EVERY CHANGE.
  */
 export type SetTriggerReplaceStrictness = {
   /**
-   * Refuse the whole operation when the prior scheduler cannot be cancelled,
-   * rather than logging and installing a replacement beside it. Nothing is
-   * written when this fires: the refusal happens BEFORE the upsert, so the
-   * schedule the reader already has stays exactly as it was.
-   */
-  failClosedOnCancelFailure: boolean;
-  /**
    * Re-run the caller's own guard against the row THIS function reads
-   * immediately before the cancel — the same row the cancel and the upsert act
-   * on. Returning a string refuses with it; `null` proceeds.
+   * under the claim, before the change — the same row the change acts on. Returning a string refuses with it; `null` proceeds.
    *
    * This is the "pass the verified snapshot through and refuse on mismatch"
    * half: a caller that checked released/fired state against an EARLIER read
@@ -389,8 +367,7 @@ async function immediateTriggerConfigBlock(
  *   - `pending_input`  — a run created but never dispatched (the zero-input
  *     create path, a run returned from `armed` when its trigger was removed).
  *   - `armed`          — a run holding a scheduled/recurring trigger that the
- *     user has just re-configured to "run now". Its old schedule was cancelled
- *     higher up, so without this rung nothing would ever fire it.
+ *     user has just re-configured to "run now".
  */
 const IMMEDIATE_DISPATCH_FROM_STATUSES = [
   "pending_trigger",
@@ -417,12 +394,16 @@ function immediateRefusalCopy(status: string): string {
   return `This run can't be started right now (it is ${status}). Reload the run and try again.`;
 }
 
+/** "at setup end": the setup form is still open, and the row starts the run when it is done. */
+type StartNowAnswer = "started" | "runs already" | "at setup end" | { error: string };
+
 /**
  * Perform an immediate trigger's ACTUAL dispatch (cinatra#2523).
  *
- * The gate is already open (`scheduleTrigger` marked it released), so this is
- * the whole of "Run now": move the run onto `queued` through a legal edge, and
- * put a job on the queue for it.
+ * Runs under the trigger claim, BEFORE the row says "start now" (cinatra#6981): move
+ * the run onto `queued` through a legal edge, open the gate's fast flag, and put a job
+ * on the queue. No schedule is touched here, so whatever refuses or fails, the schedule
+ * there was still stands.
  *
  * Two things here are load-bearing and neither was true before:
  *
@@ -438,33 +419,12 @@ function immediateRefusalCopy(status: string): string {
  *     the run only ever ran when some OTHER job happened to be parked on the
  *     trigger gate — for a run that never parked (every ungated agent, every
  *     `pending_input` run) nothing ever picked it up.
- *
- * Scope denials keep the existing compensation: the trigger row and the released
- * gate are already durable, so a refused run must not be left holding an armed
- * immediate trigger no dispatch will consume.
  */
 async function dispatchImmediateNow(
   runId: string,
   actor: TriggerActorContext,
   authority: Awaited<ReturnType<typeof verifySessionAuthority>>,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  /** Unwind the durable half of the gate this call already opened. */
-  const unwindTrigger = async () => {
-    await deleteRunTriggerByRunId(runId).catch((cleanupErr) => {
-      console.error(
-        "[setRunTriggerForActor] cleanup after refused immediate dispatch failed",
-        runId,
-        cleanupErr,
-      );
-    });
-    // Deleting the row clears only the DURABLE half of the gate. The immediate
-    // path already called `markTriggerReleased`, whose Redis flag is read FIRST
-    // and outlives the row for up to 7 days — leaving it would make a later
-    // re-trigger on this run fire immediately instead of on its new schedule.
-    const { clearTriggerReleased } = await import("./trigger-gate");
-    await clearTriggerReleased(runId);
-  };
-
+): Promise<StartNowAnswer> {
   let transitionedFrom: (typeof IMMEDIATE_DISPATCH_FROM_STATUSES)[number] | null = null;
   for (const from of IMMEDIATE_DISPATCH_FROM_STATUSES) {
     try {
@@ -484,10 +444,7 @@ async function dispatchImmediateNow(
       // not a fault: map it to this function's documented opaque result instead
       // of letting the raw AgentTemplateScopeError (which names the template id,
       // reason and level) escape to the caller.
-      if (isScopeDenial(err)) {
-        await unwindTrigger();
-        return { ok: false, error: "forbidden" };
-      }
+      if (isScopeDenial(err)) return { error: "forbidden" };
       // Not this `from` — try the next legal one.
       if (err instanceof RunTransitionError && err.code === "stale_from_status") {
         continue;
@@ -499,24 +456,22 @@ async function dispatchImmediateNow(
   if (transitionedFrom === null) {
     // No legal edge from wherever the run actually is. Say what is true.
     const current = await readAgentRunById(runId);
-    if (!current) return { ok: false, error: "run not found" };
-    if (current.status === "running") {
-      // Already executing — the user's "run it now" is satisfied.
-      return { ok: true };
-    }
+    if (!current) return { error: "run not found" };
+    // Already executing — the user's "run it now" is satisfied.
+    if (current.status === "running") return "runs already";
     if (current.status !== "queued") {
-      // Deliberately NOT unwound: the run is mid-lifecycle (e.g. still in its
-      // setup form, or paused at an in-flow trigger wait) and the trigger row is
-      // the user's standing configuration, which other machinery reads. Removing
-      // it here would break the very flow the copy tells them to finish.
-      return { ok: false, error: immediateRefusalCopy(current.status) };
+      const refused = await refusalByRun("immediate", null, current);
+      if (!refused && current.status === "pending_approval") return "at setup end";
+      return { error: refused ?? immediateRefusalCopy(current.status) };
     }
     // `queued` already — fall through and make sure it actually has a job.
   }
 
-  // Enqueue the execution job now that the run is queued and the gate is open.
-  // Idempotent on jobId, and identical in shape to the release job's enqueue.
+  // Enqueue the execution job now that the run is queued.
+  // Idempotent on jobId, and identical in shape to the release job's enqueue. The gate's
+  // flag opens first: the worker can ask for it before the row below is written.
   try {
+    await openTriggerGateFlag(runId);
     await enqueueAgentRun({ runId }, { jobId: `agent-builder-${runId}` });
   } catch (err) {
     // The run is already `queued` at this point; leaving it there with no job is
@@ -535,17 +490,22 @@ async function dispatchImmediateNow(
     // call arrived (we only ensured it had a job), so there is nothing of ours to
     // revert — the writer that queued it owns its state.
     const compensateTo = denial ? ("failed" as const) : transitionedFrom;
-    await (compensateTo === null
+    // `queued → armed` is no legal edge, so a run that waited for its schedule goes back
+    // over `pending_input` (cinatra#6981): its schedule still stands.
+    const backTo = compensateTo === "armed" ? ("pending_input" as const) : compensateTo;
+    await (backTo === null
       ? Promise.resolve()
       : transitionRunStatus(
           runId,
           "queued",
-          compensateTo,
+          backTo,
           denial
             ? { error: `run refused: the agent's scope no longer authorizes this run (${err.reason})` }
             : undefined,
           authority,
-        )
+        ).then(async () => {
+          if (compensateTo === "armed") await transitionRunStatus(runId, "pending_input", "armed", undefined, authority);
+        })
     ).catch((compErr) => {
       if (!(compErr instanceof RunTransitionError && compErr.code === "stale_from_status")) {
         console.error(
@@ -555,16 +515,13 @@ async function dispatchImmediateNow(
         );
       }
     });
-    await unwindTrigger();
-    if (denial) {
-      return { ok: false, error: "forbidden — this agent's scope does not include you" };
-    }
+    await clearTriggerReleased(runId);
+    if (denial) return { error: "forbidden — this agent's scope does not include you" };
     // Surface an actionable connector / LLM-provider preflight refusal
     // (cinatra#1056/#1062) instead of a generic failure, exactly as the
     // canonical run-start dispatcher does.
     const actionable = asActionablePreflightError(err);
     return {
-      ok: false,
       error:
         actionable?.error ??
         "This run could not be started just now — please try again.",
@@ -591,17 +548,80 @@ async function dispatchImmediateNow(
   // bookkeeping write can never strand a run that is already on its way.
   await clearRunLifecycleMoment(runId, authority);
 
-  return { ok: true };
+  return "started";
 }
 
 // ---------------------------------------------------------------------------
 // setRunTriggerForActor — configure a trigger for `runId` on behalf of `actor`.
 // ---------------------------------------------------------------------------
+// THE QUESTIONS `setRunTriggerForActor` ASKS TWICE (cinatra#6981): once before
+// it waits for the claim, as the cheap refusal, and once under the claim, before
+// it cancels or writes anything. Each is one function, so the two cannot differ.
+
+/**
+ * The run speaks against the asked schedule. A one-off time starts this run and no other,
+ * so only a run that still waits for its start takes one (`oneOffTimeStartsRun`), and the
+ * one-off of a run that is over is over with it, whatever would replace it. A recurring
+ * schedule starts copies, so no status speaks against it.
+ */
+async function refusalByRun(
+  asked: TriggerType,
+  row: Pick<TriggerRecord, "triggerType"> | null,
+  run: AskedRun,
+): Promise<string | null> {
+  const over = TERMINAL_RUN_STATUSES.has(run.status);
+  if (asked === "immediate") {
+    if (over || run.status === "waiting_trigger") return immediateRefusalCopy(run.status);
+    // An approval in the middle of its flow, not its setup form.
+    return run.status === "pending_approval" && !runSetupIsOpen(run)
+      ? "This run has already started and waits for an answer, so it can't be started again. Its schedule is unchanged."
+      : null;
+  }
+  if (over) return asked === "scheduled" || row?.triggerType === "scheduled" ? immediateRefusalCopy(run.status) : null;
+  if (asked !== "scheduled" || oneOffTimeStartsRun(run)) return null;
+  // A `queued` run goes on by itself, unless its agent holds its steps back until the
+  // schedule lets them go: then its time is what starts it (./execution, ./trigger-gate).
+  if (run.status === "queued") {
+    const template = await readAgentTemplateById(run.templateId);
+    if ((template?.triggerMode ?? "full") === "full" && (template?.gatedSteps ?? []).length > 0) return null;
+  }
+  return "This run has already started, so a time can't start it. Start a new run to schedule it.";
+}
+
+type AskedRun = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
+
+/** A one-off that has fired takes no change; the same immediate arm asked again is none. */
+function firedOneOffRefusal(args: SetTriggerForActorArgs, row: TriggerRecord | null): string | null {
+  if (!row || row.triggerType === "recurring" || !row.releasedAt) return null;
+  const replaysTheSameImmediateArm =
+    args.triggerType === "immediate" &&
+    row.triggerType === "immediate" &&
+    // AND IT CARRIES NO SCHEDULE. `scheduledAt` and `cronExpression` are the two
+    // fields that make a request a schedule, and the upsert persists them onto
+    // the row whatever the type says. An "immediate" request carrying one is not
+    // the replay this exemption is for, so it is refused with the rest — the
+    // exemption stays exactly "run now, again", which names no moment and
+    // rewrites nothing (`timezone` is only ever read to interpret those two).
+    !args.scheduledAt &&
+    !args.cronExpression &&
+    args.enabled !== false;
+  if (replaysTheSameImmediateArm) return null;
+  // ONE SENTENCE FOR BOTH KINDS. The reader is told the same thing whichever
+  // one-off they set, because it is the same fact about the same moment — and
+  // the sentence names the next action that does work.
+  return "This run's schedule has already fired, so it can't be changed. Start a new run to schedule it again.";
+}
+
+/** Less than a second ahead is refused by the queue registration too (./trigger-schedule). */
+function timeRefusal(scheduledAtMs: number): string | null {
+  return scheduledAtMs - Date.now() < 1000 ? "scheduledAt must be in the future" : null;
+}
+
 /**
  * Configure a trigger for `runId` on behalf of `actor`.
  *
- * Enforces ownership; validates cron/scheduledAt server-side; cancels any
- * prior schedule BEFORE upserting (no orphan jobs); flips run status
+ * Enforces ownership; validates cron/scheduledAt server-side; replaces any
+ * prior schedule (see THE ORDER OF EVERY CHANGE below); flips run status
  * pending_input → armed (with pending_trigger → armed fallback) for
  * scheduled/recurring trigger types.
  *
@@ -642,16 +662,11 @@ export async function setRunTriggerForActor(
   // exemption has nothing left to exempt and every terminal status is refused
   // alike. A genuinely finished run is never resurrected.
   //
-  // Scheduled/recurring are never gated here: their row is a future-fire
-  // schedule, meaningful independently of this run's own outcome.
-  if (args.triggerType === "immediate" && TERMINAL_RUN_STATUSES.has(run.status)) {
-    return {
-      ok: false,
-      error:
-        "This run has already finished — it can't be run again. Start a new run instead.",
-    };
-  }
-
+  // A one-off time is refused by a run that started or is over too, below, after the
+  // question whether it fired (cinatra#6981): it starts this run and no other. A recurring
+  // schedule is not: its row is a future-fire schedule, meaningful independently of
+  // this run's own outcome.
+  //
   // IMMEDIATE IN-FLIGHT-WAIT GATE (cinatra#2523, codex round-1 finding).
   //
   // `waiting_trigger` is an IN-FLIGHT run paused at a TriggerWaitNode inside its
@@ -660,13 +675,9 @@ export async function setRunTriggerForActor(
   // upsert below — would cancel the scheduler that owns the resume and overwrite
   // the row with an immediate trigger that enqueues no release job, stranding a
   // live run. Refuse before any write instead.
-  if (args.triggerType === "immediate" && run.status === "waiting_trigger") {
-    return {
-      ok: false,
-      error:
-        "This run is already in progress and paused at a trigger step inside its flow. It resumes on its own — it can't be restarted from here.",
-    };
-  }
+  const immediateRefusedByRun =
+    args.triggerType === "immediate" ? await refusalByRun("immediate", null, run) : null;
+  if (immediateRefusedByRun) return { ok: false, error: immediateRefusedByRun };
 
   // CONFIGURATION-NEEDS RUN GATE — IMMEDIATE trigger surface (cinatra #1057
   // ruling (b)): an immediate trigger dispatches NOW (transitions the run to
@@ -744,9 +755,8 @@ export async function setRunTriggerForActor(
     if (Number.isNaN(ts)) {
       return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
     }
-    if (ts <= Date.now()) {
-      return { ok: false, error: "scheduledAt must be in the future" };
-    }
+    const refusedByTime = timeRefusal(ts);
+    if (refusedByTime) return { ok: false, error: refusedByTime };
   }
 
   // A ONE-OFF THAT HAS FIRED CANNOT BE CHANGED (cinatra#2928).
@@ -768,14 +778,11 @@ export async function setRunTriggerForActor(
   // is a different act and is deliberately not refused here: clearing a
   // schedule that has already run is tidying, not a claim about a past moment.
   //
-  // THE WINDOW IS REAL AND IT IS NOT CLOSED HERE. A one-off can fire between
-  // this read and the cancel/upsert below, exactly as it can between the
-  // terminal-run gate (cinatra#2482) and the in-flight gate (cinatra#2523) that
-  // stand above it — this function holds no lock on the trigger row and takes
-  // none. Closing it needs a conditional write (`released_at IS NULL`) or a row
-  // lock, which reshapes the trigger service rather than adding a refusal to
-  // it. What this guard removes is the ordinary case: a person changing a
-  // schedule they can see has already run.
+  // THIS READ IS THE CHEAP REFUSAL, NOT THE BOUNDARY (cinatra#6981). A one-off
+  // can fire between this read and the cancel/upsert below, so the same question
+  // is asked again on the row the claim hands in, for every caller. The release
+  // job stamps the row under the same claim: whichever comes first, the other
+  // one sees it.
   //
   // A RECURRING schedule is deliberately NOT refused: its future ticks are still
   // ahead of it, and a change applies to them. Ticks already fired are separate
@@ -808,33 +815,8 @@ export async function setRunTriggerForActor(
   // `scheduled` row asked for an immediate arm is NOT this case and stays
   // refused, exactly as cinatra#2928 shipped it.
   const beforeChange = await readRunTriggerByRunId(args.runId);
-  const replaysTheSameImmediateArm =
-    args.triggerType === "immediate" &&
-    beforeChange?.triggerType === "immediate" &&
-    // AND IT CARRIES NO SCHEDULE. `scheduledAt` and `cronExpression` are the two
-    // fields that make a request a schedule, and the upsert below persists them
-    // onto the row whatever the type says. An "immediate" request carrying one
-    // is not the replay this exemption is for, so it is refused with the rest —
-    // the exemption stays exactly "run now, again", which names no moment and
-    // rewrites nothing (`timezone` is only ever read to interpret those two).
-    !args.scheduledAt &&
-    !args.cronExpression &&
-    args.enabled !== false;
-  if (
-    beforeChange &&
-    beforeChange.triggerType !== "recurring" &&
-    beforeChange.releasedAt &&
-    !replaysTheSameImmediateArm
-  ) {
-    // ONE SENTENCE FOR BOTH KINDS. The reader is told the same thing whichever
-    // one-off they set, because it is the same fact about the same moment — and
-    // the sentence names the next action that does work.
-    return {
-      ok: false,
-      error:
-        "This run's schedule has already fired, so it can't be changed. Start a new run to schedule it again.",
-    };
-  }
+  const refusedAsFired = firedOneOffRefusal(args, beforeChange);
+  if (refusedAsFired) return { ok: false, error: refusedAsFired };
 
   // A STOPPED RECURRING SCHEDULE CANNOT BE CHANGED EITHER (cinatra#2972).
   //
@@ -846,11 +828,13 @@ export async function setRunTriggerForActor(
   if (beforeChange && beforeChange.stoppedAt) {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.stopped };
   }
+  const refusedByRun = await refusalByRun(args.triggerType, beforeChange, run);
+  if (refusedByRun) return { ok: false, error: refusedByRun };
 
   // THE REPLACEMENT RUNS UNDER THE CLAIM (cinatra#2981).
   //
-  // Read existing row first → cancel old schedule → upsert (no orphan jobs) —
-  // and all three under one claim, because the re-ask below could only ever be
+  // Read the existing row, install the new schedule, take the old one away (THE
+  // ORDER OF EVERY CHANGE below), all under one claim: the re-ask could only ever be
   // as good as the interval after it. A **Cancel schedule** landing between the
   // re-ask and the upsert used to be accepted: the upsert writes `enabled` back
   // to true while `stopped_at` (deliberately absent from the store's SET clause)
@@ -860,8 +844,8 @@ export async function setRunTriggerForActor(
   // and the one-off fire path had no `stopped_at` check to save it.
   //
   // Under the claim there is no such interval. The row handed in below is read
-  // while the claim is held, the cancel and both upserts happen before it is
-  // released, and a stop waits and lands after — where it is the last word.
+  // while the claim is held, the change happens before it is released, and a stop
+  // waits and lands after — where it is the last word.
   //
   // THE READ IS STILL ITS OWN, not the gate's snapshot from the top of this
   // function: the cron/scheduledAt validation between them is asynchronous, so a
@@ -905,43 +889,22 @@ export async function setRunTriggerForActor(
         if (existing?.stoppedAt) {
           return { ok: false, error: SAVE_SCHEDULE_REFUSALS.stopped };
         }
+        // AND SO DOES EVERY OTHER QUESTION ASKED BEFORE THE CLAIM (cinatra#6981),
+        // whoever the caller is. While this call waited, the one-off can have
+        // fired, the run can have started or ended, and the new time can have passed.
+        // Each would answer a success for a time that starts nothing.
+        // A run that cannot be read now is refused: nothing says that it still takes this.
+        const runNow = await readAgentRunById(args.runId).catch(() => null);
+        if (!runNow) return { ok: false, error: SAVE_SCHEDULE_REFUSALS.busy };
+        const refusedNow =
+          firedOneOffRefusal(args, existing) ??
+          (await refusalByRun(args.triggerType, existing, runNow)) ??
+          (args.triggerType === "scheduled" && args.scheduledAt
+            ? timeRefusal(naiveDatetimeToUtcMs(args.scheduledAt, tz))
+            : null);
+        if (refusedNow) return { ok: false, error: refusedNow };
 
-
-        const oldJobSchedulerId = existing?.jobSchedulerId ?? null;
-        const oldTriggerType = existing?.triggerType ?? null;
-        if (oldJobSchedulerId && oldTriggerType) {
-          try {
-            await cancelTriggerSchedule({
-              jobSchedulerId: oldJobSchedulerId,
-              triggerType: oldTriggerType,
-            });
-          } catch (err) {
-            // FAIL CLOSED FOR A REPLACEMENT (cinatra#2788). Continuing here installs
-            // the new scheduler while the old one is still live: two schedulers on
-            // one run, both able to fire it, and a reader who was shown exactly one
-            // schedule. The replace path refuses instead — before the upsert, so
-            // nothing is half-written and the prior schedule stands unchanged.
-            if (strictness?.failClosedOnCancelFailure) {
-              console.error(
-                "[setRunTriggerForActor] cancel of prior schedule failed — refusing the replacement (nothing written)",
-                args.runId,
-                err,
-              );
-              return { ok: false, error: SAVE_SCHEDULE_REFUSALS.cancelFailed };
-            }
-            console.warn(
-              "[setRunTriggerForActor] cancel of prior schedule failed (continuing)",
-              args.runId,
-              err,
-            );
-          }
-        }
-
-        // Upsert (no jobSchedulerId yet — set after scheduling).
-        // NOTE: do NOT pass `releasedAt` — the store omits it from the SET clause
-        // when undefined, preserving any prior value (matches the immediate-trigger
-        // double-upsert path that calls markTriggerReleased between upserts).
-        await createOrUpdateRunTrigger({
+        const next: CreateOrUpdateTriggerInput = {
           runId: args.runId,
           triggerType: args.triggerType,
           scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : null,
@@ -949,260 +912,25 @@ export async function setRunTriggerForActor(
           timezone: tz,
           enabled: args.enabled ?? true,
           jobSchedulerId: null,
-        });
-
-        // Register the new schedule (compensate on failure).
-          try {
-          scheduleResult = await scheduleTrigger({
-            runId: args.runId,
-            triggerType: args.triggerType,
-            scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : undefined,
-            cronExpression: args.cronExpression,
-            timezone: tz,
-          });
-        } catch (err) {
-          // THE COMPENSATION MUST NOT DELETE A SCHEDULE SOMEBODY STOPPED
-          // (cinatra#2972). A **Cancel schedule** landing between this
-          // save's re-verification and this failure leaves a STOPPED row — and the
-          // cleanup below would delete it, taking away the schedule the person is
-          // owed a reading of ("it never deletes the schedule"). A stopped row also
-          // needs no cleanup: it names no live scheduler this call installed, because
-          // this call is the one that just failed to install one.
-          const stoppedMeanwhile = await readRunTriggerByRunId(args.runId).catch(() => null);
-          if (stoppedMeanwhile?.stoppedAt) {
-            console.warn(
-              "[setRunTriggerForActor] schedule failed on a run stopped meanwhile — leaving the stopped row intact",
-              args.runId,
-            );
-            return { ok: false, error: SAVE_SCHEDULE_REFUSALS.stopped };
-          }
-          await deleteRunTriggerByRunId(args.runId).catch((cleanupErr) => {
-            console.error(
-              "[setRunTriggerForActor] cleanup after schedule failure failed",
-              args.runId,
-              cleanupErr,
-            );
-          });
-          return {
-            ok: false,
-            error: `schedule failed: ${(err as Error).message}`,
-          };
+        };
+        if (args.triggerType === "immediate") {
+          return startNow(next, existing, runNow, actor, authority);
         }
-
-        // THE STATUS SETTLES BEFORE THE ROW CAN NAME THE SCHEDULER (cinatra#3054).
-        //
-        // A scheduler may legitimately exist for a MOMENT before the status
-        // transition; what may not survive the settled operation is one on a run
-        // that did not end up armed. So the compare-and-set moves inside the
-        // claim, ahead of the write that makes the row name the scheduler, and a
-        // run that moved meanwhile takes the scheduler down with it and refuses.
-        //
-        // WHY NOT SETTLE BEFORE THE SCHEDULER IS REGISTERED, which would leave
-        // nothing to take down: registering can fail, and its compensation would
-        // then have to move the run OFF `armed` again. The only legal way back is
-        // `armed → pending_input` (`armed → pending_trigger` is not in the table
-        // at all), so the compensation could not restore a run that arrived here
-        // on `pending_trigger` — it would either strand it armed with no schedule
-        // to release it, or silently move it to a state its own screen is not on.
-        // Compensating the SCHEDULER is the failure this shape can actually
-        // carry, and it is a cancel rather than a status rewrite.
-        if (args.triggerType === "scheduled" || args.triggerType === "recurring") {
-          // A SETTLEMENT THAT THROWS MUST NOT LEAVE AN UNNAMEABLE SCHEDULER
-          // (cinatra#3054, second convergence round). `stale_from_status` is
-          // handled inside the helper; anything else — a database timeout, an
-          // authority rejection, an illegal edge — propagates. Before the
-          // settlement moved in here the row already named the scheduler by
-          // this point, so an orphan left by a throw was at least removable by
-          // the release job. It is not any more: the id is persisted only
-          // BELOW, so a throw here would leave a live scheduler and a row
-          // naming `null`, and the release job tears a scheduler down only
-          // through the id on the row. So the scheduler is cancelled before the
-          // error is rethrown, and the caller still gets the original failure.
-          let settled: string | null;
-          try {
-            settled = await settledRunStatusForSchedule(args.runId, authority);
-          } catch (err) {
-            if (scheduleResult.jobSchedulerId) {
-              await cancelTriggerSchedule({
-                jobSchedulerId: scheduleResult.jobSchedulerId,
-                triggerType: args.triggerType,
-              }).catch((cancelErr) => {
-                console.error(
-                  "[setRunTriggerForActor] the arm settlement failed AND the scheduler it never named would not cancel — a live scheduler no row can name survives this failure, for run",
-                  args.runId,
-                  cancelErr,
-                );
-              });
-            }
-            throw err;
-          }
-          const scheduleIsLive =
-            settled !== null && SCHEDULE_LIVE_RUN_STATUSES.has(settled);
-          const armWasDecidedOnAPendingRun = ARMING_SNAPSHOT_RUN_STATUSES.has(run.status);
-          // NO EQUALITY CONJUNCT HERE, and the reason is a real interleaving
-          // (cinatra#3054, second convergence round). An earlier form also
-          // required `settled !== run.status`, reading an unchanged status as
-          // "nothing raced the arm". It is not: a SUCCESSFUL compare-and-set
-          // above answers `armed`, so reaching a pending answer at all means
-          // neither rung landed. A run can leave and return — `pending_input →
-          // pending_trigger` (the person opens the trigger form) and
-          // `pending_trigger → pending_input` (they navigate away) are both in
-          // LEGAL_TRANSITIONS — and land back on the status the arm was decided
-          // on with both rungs stale. The equality then suppressed the rollback
-          // and the call reported an armed schedule over a run that is not
-          // armed and that nothing will ever release. Decided on a pending rung
-          // and not settled live is the whole test.
-          if (!scheduleIsLive && armWasDecidedOnAPendingRun) {
-            // THE RUN MOVED OUT FROM UNDER ITS OWN ARM — the defect, exactly.
-            // runId + status are discrete ARGUMENTS, never interpolated into the
-            // format string (CodeQL js/tainted-format-string).
-            console.warn(
-              "[setRunTriggerForActor] the run moved while its schedule was being armed — it read",
-              run.status,
-              "when this call was decided and reads",
-              settled ?? "absent",
-              "now, so the schedule is taken back down and the arm refused, for run",
-              args.runId,
-            );
-            return await rollBackScheduleThatDidNotArm(
-              args,
-              scheduleResult.jobSchedulerId,
-              tz,
-            );
-          }
-          if (!scheduleIsLive) {
-            // NOTHING RACED THE ARM. Either the run stands exactly where it
-            // stood when the call was decided, or it was never on a rung this
-            // ladder flips and its own progress moved it (`queued → running`,
-            // `running → completed`). Both are the deliberately ungated case —
-            // "scheduled / recurring are never gated; their row is a future-fire
-            // schedule, meaningful independently of this run's own outcome"
-            // (cinatra#2482 item 4, and a recurring schedule's ticks are new
-            // runs of their own). The status is left as-is, exactly as it always
-            // was, and the schedule stands.
-            console.log(
-              "[setRunTriggerForActor] run",
-              args.runId,
-              "was not in pending_input/pending_trigger when its schedule was armed and did not move — leaving status as-is",
-            );
-          }
-        }
-
-        // Persist final form (jobSchedulerId set). Same releasedAt-preservation note.
-        //
-        // AND IT CAN FAIL, WITH THE RUN ALREADY ARMED (convergence finding).
-        // Because the settlement now happens above this write rather than after
-        // the claim, a throw here would leave an armed run, a live scheduler and
-        // a row naming neither — and a caller told the call failed while the
-        // schedule went on to fire it. `armed → pending_trigger` is not a legal
-        // edge, so the run cannot be un-armed; what CAN be taken back is the
-        // scheduler, and taking it back is what stops anything from happening
-        // behind a reported failure. The row is left as it stands (enabled,
-        // naming no scheduler) rather than stamped stopped, so the person can
-        // simply save the schedule again. The original error is rethrown.
-        try {
-          await createOrUpdateRunTrigger({
-            runId: args.runId,
-            triggerType: args.triggerType,
-            scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : null,
-            cronExpression: args.cronExpression ?? null,
-            timezone: tz,
-            enabled: args.enabled ?? true,
-            jobSchedulerId: scheduleResult.jobSchedulerId,
-          });
-        } catch (err) {
-          if (scheduleResult.jobSchedulerId) {
-            await cancelTriggerSchedule({
-              jobSchedulerId: scheduleResult.jobSchedulerId,
-              triggerType: args.triggerType,
-            }).catch((cancelErr) => {
-              console.error(
-                "[setRunTriggerForActor] the final row write failed AND the scheduler it could not name would not cancel — a live scheduler outlives a reported failure, for run",
-                args.runId,
-                cancelErr,
-              );
-            });
-          }
-          throw err;
-        }
-
+        const installed = await installSchedule(next, existing, runNow, authority);
+        if ("error" in installed) return { ok: false, error: installed.error };
+        scheduleResult = installed;
         return null;
       },
     );
   } catch (err) {
     if (err instanceof TriggerClaimUnavailableError) {
-      // NOTHING WAS WRITTEN. The prior scheduler was never cancelled — the
-      // cancel lives inside the claim — so the schedule the reader is looking at
+      // NOTHING WAS WRITTEN. The change lives inside the claim, so the schedule the reader is looking at
       // is still the live one, which is exactly what `busy` tells them.
       return { ok: false, error: SAVE_SCHEDULE_REFUSALS.busy };
     }
     throw err;
   }
   if (refusal) return refusal;
-
-  // Flip status based on trigger type:
-  //   scheduled / recurring → settled INSIDE the claim above (cinatra#3054),
-  //                           because a schedule that is exposed and a run that
-  //                           is armed have to be one decision.
-  //   immediate             → gate already opened by scheduleTrigger above;
-  //                           transition directly to queued so the dispatcher
-  //                           can pick up the run.
-  if (args.triggerType === "immediate") {
-    // Run-start recommendation HOLD (cinatra#2148 finding 3). An immediate
-    // trigger IS a run-start dispatch, so it must consult the same hold every
-    // other interactive run-start does; before this it transitioned
-    // pending_input → queued directly and a human-present run never paused.
-    //
-    // The trigger row + open gate are already durable at this point, so a park
-    // costs nothing: the run simply stays pending_input until the chip-row
-    // decision releases the park and dispatches through the canonical
-    // `triggerAgentRun` (which performs the pending_input → queued CAS + enqueue
-    // with the gate already open). A headless run (`humanPresent` null/false —
-    // e.g. every programmatic MCP-created run) never parks, so the MCP surface
-    // is byte-unchanged. Best-effort: any hold failure fails OPEN to the direct
-    // transition below.
-    //
-    // A RETRIED immediate trigger on an ALREADY-parked run is covered by the
-    // hold itself: it answers `held:true` with the existing park id and writes
-    // no second park, so the retry cannot dispatch past the live park.
-    let heldForRecommendation = false;
-    try {
-      const template = await readAgentTemplateById(run.templateId);
-      if (template?.packageName) {
-        const hold = await maybeHoldRunForRecommendation({
-          run,
-          template: {
-            packageName: template.packageName,
-            lifecycleConfig: (template as { lifecycleConfig?: string | null }).lifecycleConfig,
-          },
-        });
-        heldForRecommendation = hold.held;
-      }
-    } catch (err) {
-      // runId passed as a discrete ARGUMENT (never interpolated into the format
-      // string) so a `%`-bearing id can never be read as a util.format specifier
-      // (CodeQL js/tainted-format-string).
-      console.warn(
-        "[setRunTriggerForActor] immediate: recommendation hold evaluation failed for run",
-        args.runId,
-        "— dispatching normally:",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-    if (heldForRecommendation) {
-      // Parked at the recommendation interception — the chip-row's
-      // confirm/adjust/skip releases the park and dispatches. Do NOT transition
-      // here (the run stays pending_input; the run view renders the chip-row).
-      console.log(
-        "[setRunTriggerForActor] immediate: run held at the run-start recommendation interception; the chip-row decision dispatches it —",
-        args.runId,
-      );
-    } else {
-      // Gate is already open — now actually run it (cinatra#2523).
-      const dispatched = await dispatchImmediateNow(args.runId, actor, authority);
-      if (!dispatched.ok) return dispatched;
-    }
-  }
 
   // HOOK POINT A (cinatra#317) — outbound PM mirror of the schedule-DEFINING
   // trigger, AFTER the final createOrUpdateRunTrigger (jobSchedulerId persisted)
@@ -1285,8 +1013,8 @@ export async function getRunTriggerForActor(
 
 /**
  * Settle the run's status for a scheduled/recurring schedule this call has just
- * installed, and ANSWER THE STATUS THE RUN STANDS ON — `null` when it cannot be
- * read at all.
+ * installed, and ANSWER THE RUN AS IT STANDS — `null` when it cannot be read at
+ * all.
  *
  * The two compare-and-sets are the ladder this function has always walked
  * (`pending_input → armed`, then `pending_trigger → armed`); what is new is the
@@ -1294,10 +1022,10 @@ export async function getRunTriggerForActor(
  * success. The caller decides what that answer means, because only the caller
  * knows the state the whole call was decided on.
  */
-async function settledRunStatusForSchedule(
+async function settledRunForSchedule(
   runId: string,
   authority: Parameters<typeof transitionRunStatus>[4],
-): Promise<string | null> {
+): Promise<AskedRun | "armed" | null> {
   try {
     await transitionRunStatus(runId, "pending_input", "armed", undefined, authority);
     return "armed";
@@ -1318,120 +1046,239 @@ async function settledRunStatusForSchedule(
   // which the caller treats as a run it can no longer vouch for: not arming is
   // recoverable (the person presses again), and leaving a live scheduler on a
   // run nobody can name is not.
-  const live = await readAgentRunById(runId).catch(() => null);
-  return live?.status ?? null;
+  return readAgentRunById(runId).catch(() => null);
+}
+
+// ---------------------------------------------------------------------------
+// THE ORDER OF EVERY CHANGE OF A SCHEDULE (cinatra#6981), under the trigger claim:
+//
+//   1. Register the new job under an id of its own.
+//   2. Settle the run's status.
+//   3. Write the row with the new schedule and its job id. This one write IS the change.
+//   4. Take the old job away.
+//
+// A job starts a run only while the row names it (./trigger-release-job). So until 3 the
+// old schedule stands whole, and every failure leaves it in force; after 3 a job that
+// could not be removed starts nothing.
+//
+// "Start now" has no job. The run is started first, and only a start that was accepted
+// writes the row and takes the old job away. So nothing ever has to be put back. The claim
+// is kept over all of it: an old job that comes due waits for it and then finds either its
+// schedule as it was, or a row that no longer names it. When the process ends between the
+// start and the row, the old schedule stands and cannot start the run a second time: a
+// release starts only an `armed` run, and for one still `queued` it asks for the same job.
+// ---------------------------------------------------------------------------
+
+type InstalledSchedule = { jobSchedulerId: string | null };
+
+/** Steps 1 to 4 for a one-off time or a recurring schedule. */
+async function installSchedule(
+  next: CreateOrUpdateTriggerInput,
+  old: TriggerRecord | null,
+  run: AskedRun,
+  authority: Parameters<typeof transitionRunStatus>[4],
+): Promise<InstalledSchedule | { error: string }> {
+  const { runId } = next;
+  const triggerType = next.triggerType as "scheduled" | "recurring";
+  let jobSchedulerId: string | null = newScheduleId(runId);
+  const dropNewJob = () => removeUnnamedJob(runId, { jobSchedulerId, triggerType });
+
+  try {
+    ({ jobSchedulerId } = await scheduleTrigger({
+      runId,
+      triggerType,
+      scheduledAt: next.scheduledAt ?? undefined,
+      cronExpression: next.cronExpression ?? undefined,
+      timezone: next.timezone ?? "UTC",
+      jobSchedulerId: jobSchedulerId ?? undefined,
+    }));
+  } catch (err) {
+    // The queue can have taken the job and still report a failure.
+    await dropNewJob();
+    return { error: `schedule failed: ${(err as Error).message}` };
+  }
+
+  // THE STATUS SETTLES BEFORE THE ROW CAN NAME THE JOB (cinatra#3054): a stop takes no
+  // trigger claim, so the run can move while its schedule is changed.
+  let settled: AskedRun | "armed" | null;
+  try {
+    settled = await settledRunForSchedule(runId, authority);
+  } catch (err) {
+    await dropNewJob();
+    throw err;
+  }
+  const status = settled === "armed" ? settled : (settled?.status ?? null);
+  // A run that stood on a pending rung when it was asked has to be armed now. It can also
+  // leave and come back between, so "the same status as before" says nothing.
+  const didNotArm =
+    ARMING_SNAPSHOT_RUN_STATUSES.has(run.status) && (status === null || !SCHEDULE_LIVE_RUN_STATUSES.has(status));
+  // A one-off time asks the run as it is now: a stop or a start can have come between. A
+  // recurring schedule does not: its times start copies (cinatra#2482 item 4).
+  const wouldStartNothing =
+    triggerType === "scheduled" &&
+    settled !== "armed" &&
+    (settled === null || (await refusalByRun("scheduled", old, settled).catch(() => "unknown")) !== null);
+  if (didNotArm || wouldStartNothing) {
+    console.warn("[setRunTriggerForActor] the run moved while its schedule was being changed, to", status ?? "absent", "— the change is refused, for run", runId);
+    await dropNewJob();
+    return { error: ARM_SCHEDULE_REFUSALS.movedOn };
+  }
+
+  try {
+    await writeRow({ ...next, jobSchedulerId });
+  } catch (err) {
+    if (err instanceof RowNotWrittenError) {
+      await dropNewJob();
+      // A run without a schedule that this call armed would wait for nothing.
+      if (!old && settled === "armed" && run.status !== "armed") {
+        try {
+          await transitionRunStatus(runId, "armed", "pending_input", undefined, authority);
+          // The card in the conversation takes a choice only at the schedule step.
+          if (run.status === "pending_trigger") await transitionRunStatus(runId, "pending_input", "pending_trigger", undefined, authority);
+        } catch (backErr) {
+          console.error("[setRunTriggerForActor] the run is armed without a schedule and could not be put back, for run", runId, backErr);
+        }
+      }
+      throw err.cause;
+    }
+    throw err;
+  }
+  await removeReplacedJob(runId, old);
+  return { jobSchedulerId };
+}
+
+/** The row certainly does not carry the change; `cause` is the store's own failure. */
+class RowNotWrittenError extends Error {}
+
+/**
+ * The one write that is the change. A write can land and still report a failure, so then
+ * the row itself is asked. A row that cannot be read either keeps both jobs: whichever it
+ * names starts the run, the other one starts nothing.
+ */
+async function writeRow(next: CreateOrUpdateTriggerInput): Promise<void> {
+  try {
+    await createOrUpdateRunTrigger(next);
+  } catch (err) {
+    let row: TriggerRecord | null;
+    try {
+      row = await readRunTriggerByRunId(next.runId);
+    } catch {
+      throw err;
+    }
+    const landed = next.jobSchedulerId
+      ? row?.jobSchedulerId === next.jobSchedulerId
+      : row?.triggerType === "immediate" && row.releasedAt?.getTime() === next.releasedAt?.getTime();
+    if (!landed) throw new RowNotWrittenError("the schedule row was not written", { cause: err });
+  }
+}
+
+/** The answer to a "start now", under the claim. `null`: it is done and the row says so. */
+async function startNow(
+  next: CreateOrUpdateTriggerInput,
+  old: TriggerRecord | null,
+  run: AskedRun,
+  actor: TriggerActorContext,
+  authority: Awaited<ReturnType<typeof verifySessionAuthority>>,
+): Promise<SetTriggerForActorResult | null> {
+  const { runId } = next;
+  // The run waits for the skill choice first. That choice starts it, from `pending_input`.
+  // A run that is on its way already has nothing left to wait for.
+  const onItsWay = run.status === "queued" || run.status === "running";
+  if (!onItsWay && (await heldForSkillChoice(run))) {
+    const wasArmed = run.status === "armed";
+    if (wasArmed) await transitionRunStatus(runId, "armed", "pending_input", undefined, authority);
+    try {
+      await recordStartNow(next, old);
+    } catch (err) {
+      if (wasArmed) await transitionRunStatus(runId, "pending_input", "armed", undefined, authority);
+      throw err;
+    }
+    // runId passed as an ARGUMENT (js/tainted-format-string).
+    console.log(
+      "[setRunTriggerForActor] immediate: run held at the run-start recommendation interception; the chip-row decision dispatches it —",
+      runId,
+    );
+    return null;
+  }
+
+  const answer = await dispatchImmediateNow(runId, actor, authority);
+  // Nothing was started by this call, so nothing about its schedule changes.
+  if (answer === "runs already") return { ok: true, runId, jobSchedulerId: old?.jobSchedulerId ?? null };
+  if (answer === "at setup end") {
+    await recordStartNow(next, old);
+    return { ok: false, error: immediateRefusalCopy("pending_approval") };
+  }
+  if (answer !== "started") return { ok: false, error: answer.error };
+  try {
+    await recordStartNow(next, old);
+  } catch (err) {
+    console.error("[setRunTriggerForActor] the run was started but its schedule could not be changed, for run", runId, err);
+    return { ok: false, error: "The run has started, but its schedule could not be changed. Reload the run to see it." };
+  }
+  return null;
+}
+
+/** The row of an accepted "start now", with its gate open; then the old job goes. */
+async function recordStartNow(next: CreateOrUpdateTriggerInput, old: TriggerRecord | null): Promise<void> {
+  const { runId } = next;
+  try {
+    await writeRow({ ...next, releasedAt: new Date() });
+  } catch (err) {
+    throw err instanceof RowNotWrittenError ? err.cause : err;
+  }
+  try {
+    await scheduleTrigger({ runId, triggerType: "immediate", timezone: next.timezone ?? "UTC" });
+  } catch (err) {
+    // The row carries the release stamp, and the gate reads it when the flag is missing.
+    console.warn("[setRunTriggerForActor] the gate's fast flag was not set, for run", runId, err);
+  }
+  await removeReplacedJob(runId, old);
 }
 
 /**
- * Take the schedule back down after an arm that did not settle on a status the
- * schedule is live on, and answer the refusal the caller reports.
- *
- * TWO OUTCOMES, AND BOTH ARE SAFE.
- *  · The scheduler cancels — the ordinary case. Nothing live remains, so the
- *    preliminary row (which does not name the scheduler yet: the id is persisted
- *    only after this settlement) is removed with it. A row somebody STOPPED
- *    meanwhile is left standing, exactly as the schedule-failure compensation
- *    above leaves it: it names no live scheduler and it is the reading they are
- *    owed.
- *  · The cancel FAILS — Redis is the other side of that call and the claim does
- *    not reach it. The orphan is then made NAMEABLE and DEAD: the row is written
- *    with the scheduler id and stamped stopped, which is the same shape the stop
- *    path already relies on — the row reads stopped, nothing reports the
- *    schedule as armed, and the first tick to arrive reads the stamp, refuses to
- *    fire and tears the scheduler down.
- *
- * THAT SECOND REPAIR IS BEST-EFFORT, AND SAYING SO IS PART OF IT (convergence
- * finding). Both of its writes reach the same database, and a database that is
- * unreachable takes both: the preliminary row then stands enabled and naming no
- * scheduler while the scheduler itself is still live. That state is not made
- * safe by this function and is not claimed to be — it is logged as the unsafe
- * state it is, loudly and on its own line, so it is legible in the record rather
- * than hidden behind a refusal. WHAT HOLDS EVEN THERE: the call still refuses,
- * nothing anywhere reports the schedule as armed, and the run is not `armed`, so
- * the release job's own re-read enqueues nothing when a tick arrives.
+ * Run-start recommendation HOLD (cinatra#2148 finding 3). An immediate trigger IS a
+ * run-start dispatch, so it consults the same hold every other interactive run-start does.
+ * A headless run (`humanPresent` null/false) never parks. Any hold failure fails OPEN. A
+ * retry on an already parked run answers `held` with the existing park, so it cannot
+ * dispatch past it.
  */
-async function rollBackScheduleThatDidNotArm(
-  args: SetTriggerForActorArgs,
-  jobSchedulerId: string | null,
-  tz: string,
-): Promise<SetTriggerForActorResult> {
-  let schedulerTornDown = true;
-  if (jobSchedulerId) {
-    try {
-      await cancelTriggerSchedule({ jobSchedulerId, triggerType: args.triggerType });
-    } catch (err) {
-      schedulerTornDown = false;
-      console.error(
-        "[setRunTriggerForActor] could not cancel the scheduler of a schedule that did not arm — stamping the row stopped so the orphan is nameable and the next tick tears it down, for run",
-        args.runId,
-        err,
-      );
-    }
-  }
-  if (schedulerTornDown) {
-    const stoppedMeanwhile = await readRunTriggerByRunId(args.runId).catch(() => null);
-    if (stoppedMeanwhile?.stoppedAt) {
-      console.warn(
-        "[setRunTriggerForActor] the arm was refused on a schedule stopped meanwhile — leaving the stopped row intact",
-        args.runId,
-      );
-    } else {
-      await deleteRunTriggerByRunId(args.runId).catch((cleanupErr) => {
-        console.error(
-          "[setRunTriggerForActor] cleanup after an arm that did not settle failed",
-          args.runId,
-          cleanupErr,
-        );
-      });
-    }
-  } else {
-    let named = true;
-    let stamped = true;
-    await createOrUpdateRunTrigger({
-      runId: args.runId,
-      triggerType: args.triggerType,
-      scheduledAt: args.scheduledAt ? new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz)) : null,
-      cronExpression: args.cronExpression ?? null,
-      timezone: tz,
-      enabled: false,
-      jobSchedulerId,
-    }).catch((err) => {
-      named = false;
-      console.error(
-        "[setRunTriggerForActor] could not name the orphaned scheduler on the row (it is stamped stopped below either way)",
-        args.runId,
-        err,
-      );
+async function heldForSkillChoice(run: AskedRun): Promise<boolean> {
+  try {
+    const template = await readAgentTemplateById(run.templateId);
+    if (!template?.packageName) return false;
+    const { held } = await maybeHoldRunForRecommendation({
+      run,
+      template: {
+        packageName: template.packageName,
+        lifecycleConfig: (template as { lifecycleConfig?: string | null }).lifecycleConfig,
+      },
     });
-    await stopRunTriggerInDb(args.runId).catch((err) => {
-      stamped = false;
-      console.error(
-        "[setRunTriggerForActor] could not stamp the row of an orphaned scheduler stopped",
-        args.runId,
-        err,
-      );
-    });
-    if (!named) {
-      // NEITHER REPAIR LANDED. The scheduler is live, the row is enabled and
-      // names nothing, and no further write from here can change that — so the
-      // state is named for what it is rather than left to be inferred from two
-      // earlier lines. The refusal below still stands and still reports no
-      // armed schedule.
-      // NAMING IS THE HALF THAT MATTERS (convergence round). A stamped row that
-      // does not carry the scheduler id cannot be used by the release job to
-      // tear the orphan down — the job cancels through the id ON THE ROW — so a
-      // failed name is an unresolved live scheduler whether or not the stamp
-      // landed, and it is reported as one rather than only when both writes fail.
-      console.error(
-        "[setRunTriggerForActor] an orphaned scheduler could not be recorded on its row — a live scheduler no row can name survives this refusal (row stamped stopped:",
-        stamped,
-        ") for run",
-        args.runId,
-      );
-    }
+    return held;
+  } catch (err) {
+    // The id is a discrete ARGUMENT, never part of the format string (js/tainted-format-string).
+    console.warn(
+      "[setRunTriggerForActor] immediate: recommendation hold evaluation failed for run",
+      run.id,
+      "— dispatching normally:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
   }
-  return { ok: false, error: ARM_SCHEDULE_REFUSALS.movedOn };
 }
+
+async function removeReplacedJob(runId: string, old: TriggerRecord | null): Promise<void> {
+  if (old?.jobSchedulerId) await removeUnnamedJob(runId, { jobSchedulerId: old.jobSchedulerId, triggerType: old.triggerType });
+}
+
+/** A job no row names starts nothing, so a failure here costs nothing. A recurring one removes itself at its next time. */
+async function removeUnnamedJob(runId: string, job: Parameters<typeof cancelTriggerSchedule>[0]): Promise<void> {
+  try {
+    await cancelTriggerSchedule(job);
+  } catch (err) {
+    console.warn("[setRunTriggerForActor] a job that no schedule names could not be removed, for run", runId, err);
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // deleteRunTriggerForActor — cancel a run's trigger on behalf of `actor`.
@@ -1809,7 +1656,7 @@ export async function stopRecurringTriggerForActor(
 //
 // THIS IS NOT A SECOND ARMING PATH. Everything below the refusals delegates to
 // `setRunTriggerForActor`, the one function that validates a cron, cancels the
-// prior scheduler before installing the replacement, persists the row and moves
+// prior scheduler once the replacement stands, persists the row and moves
 // the run's status. What this frame adds is the three refusals a RE-arm has and
 // a first arm does not:
 //
@@ -1828,8 +1675,8 @@ export async function stopRecurringTriggerForActor(
 // was armed from and starts the copy (`trigger-release-job`), so ticks that have
 // already fired are separate runs that this call does not touch, and the only
 // thing replaced is the scheduler that decides the NEXT one. `setRunTriggerForActor`
-// cancels the old `jobSchedulerId` before registering the new expression, so no
-// tick is ever scheduled by both.
+// writes the row with the new job's id, and a tick starts nothing unless the row names
+// its job, so no tick is ever fired by both.
 //
 // SWITCHING TO "RUN RIGHT AFTER SETUP" IS REFUSED, deliberately. That row is not
 // a schedule — arming it dispatches the run at once — so accepting it here would
@@ -1865,7 +1712,7 @@ export { SAVE_SCHEDULE_REFUSALS } from "./trigger-recurrence";
  *
  * `updateRunTriggerScheduleForActor` asks this before it delegates, and asks it
  * AGAIN — through the strictness hook — against the row the setter itself reads
- * immediately before the cancel. Two call sites, one function, so the pre-check
+ * under the claim. Two call sites, one function, so the pre-check
  * and the re-check can never drift into disagreeing about what "still
  * changeable" means.
  */
@@ -1991,7 +1838,8 @@ export async function armRunScheduleForActor(
   // — or a schedule the run page's own step armed — can land in the gap. Without
   // this read a `scheduled` request would sail past `setRunTriggerForActor`'s
   // terminal-run gate, which applies to `immediate` alone, and install a live
-  // future scheduler on a run that is over.
+  // future scheduler on a run that is over. (A one-off time is refused there too
+  // since cinatra#6981; a recurring schedule still is not.)
   //
   // THIS READ IS THE CHEAP REFUSAL, NOT THE BOUNDARY. It answers before any
   // write for the ordinary case — the reader pressed Confirm on a card that had
@@ -2017,13 +1865,8 @@ export async function armRunScheduleForActor(
   // cancelled the live scheduler and installed its own, reporting a plain
   // success, so two presses on two different rows silently kept the last one.
   //
-  // AND IT IS ASKED ON THE CLAIMED READ ONLY. A cheap snapshot outside the claim
-  // read better and was wrong: the arming body writes a PRELIMINARY trigger row
-  // before it registers the scheduler and DELETES that row again if the
-  // registration fails, so a snapshot taken in that window would tell a second
-  // press "already armed" about a schedule that was then rolled away — leaving a
-  // reader told Confirm succeeded with nothing armed. The claim serializes the
-  // two presses, so the second one reads what the first actually left.
+  // AND IT IS ASKED ON THE CLAIMED READ ONLY. The claim serializes the two presses, so
+  // the second one reads what the first actually left, and not a change in the making.
   //
   // THE RUN MUST STILL BE WAITING, asked here for the same reason. The read at
   // the top of this function is a courtesy that refuses early and cheaply; a Stop
@@ -2031,30 +1874,10 @@ export async function armRunScheduleForActor(
   // terminal-run gate, which applies to `immediate` alone, and install a live
   // future scheduler on a run that is over.
   //
-  // ONE INTERLEAVING SURVIVES, AND IT IS NAMED RATHER THAN CLAIMED AWAY. The
-  // trigger claim serializes writers of the TRIGGER ROW; it does not lock the
-  // RUN's status row, which several writers legitimately move. A stop that lands
-  // between this re-ask and the arm's own `pending_trigger -> armed` compare-and-
-  // set therefore still leaves a trigger row and a scheduler behind, because that
-  // compare-and-set's failure is swallowed one screen up.
-  //
-  // WHAT IT COSTS IS BOUNDED: a scheduler that can never start the run. The
-  // release job re-reads the run at its instant and refuses everything that is
-  // not `armed` — "the run reads ANYTHING ELSE … enqueues nothing" — so the stop
-  // holds and the residue is a dangling schedule entry, not a stopped run that
-  // executes.
-  //
-  // AND IT IS NOT THIS ROAD'S TO CLOSE. Every caller of `setRunTriggerForActor`
-  // has it — the run page's own scheduling step, the trigger MCP handler, the
-  // proposal install — because closing it needs an atomic run-status reservation
-  // shared by every writer of that column, coordinated with scheduler exposure
-  // and its compensation. That is a change to the shared trigger ladder, owed on
-  // its own; what this call does is narrow the window from the whole request to
-  // the interval between one claimed read and one compare-and-set.
+  // A STOP CAN STILL LAND AFTER THIS RE-ASK: it takes no trigger claim. The setter then
+  // finds the run moved when it settles the status, before the row is written, and
+  // refuses the change (THE ORDER OF EVERY CHANGE above).
   const strictness: SetTriggerReplaceStrictness = {
-    // Nothing is being replaced, so a cancel failure can only mean a scheduler
-    // appeared under this call — fail closed rather than install a second one.
-    failClosedOnCancelFailure: true,
     reverify: async (existing) => {
       if (existing) return ALREADY_ANSWERED;
       const live = await readAgentRunById(args.runId).catch(() => null);
@@ -2126,14 +1949,9 @@ export async function updateRunTriggerScheduleForActor(
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.immediate };
   }
 
-  // THE SAVE PATH IS A REPLACEMENT, SO IT IS STRICT (cinatra#2788).
-  //
-  // Fail closed if the prior scheduler will not cancel — a save that installs a
-  // second live scheduler is worse than a save that refuses — and re-ask the
-  // guard above against the setter's own pre-cancel read, so a release that
-  // lands between the snapshot and the write is refused rather than overwritten.
+  // The guard above is asked again on the row the setter acts on (cinatra#2788): a release
+  // between the snapshot and the write is refused rather than overwritten.
   const strictness: SetTriggerReplaceStrictness = {
-    failClosedOnCancelFailure: true,
     reverify: saveScheduleGuardRefusal,
   };
 

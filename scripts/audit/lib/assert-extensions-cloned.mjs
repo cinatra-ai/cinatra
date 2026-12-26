@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path, { join } from "node:path";
 
-import { ScannerError } from "../../extensions/lib/conformance-rules.mjs";
+import { ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 // Fail-closed guard for the cloned-back extension source.
 //

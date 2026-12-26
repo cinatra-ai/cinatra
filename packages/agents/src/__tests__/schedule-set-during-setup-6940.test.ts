@@ -407,6 +407,45 @@ describe("a schedule set while the setup form is open", () => {
     expect(new Set(state.starts.map((start) => start.runId)).size).toBe(2);
   });
 
+  it("recurring: a time that comes while the form is open starts nothing, and the next one starts with the answers -6940", async () => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...DAILY });
+    await tick(CHOSEN);
+    expect(state.starts).toEqual([]);
+    expect([...state.runs.keys()]).toEqual([RUN]);
+    // It has not fired: Cancel schedule is offered after a first start only.
+    expect(state.triggers.get(RUN)).toMatchObject({ lastFiredAt: null, enabled: true });
+
+    await submitSetup();
+    await tick("2027-01-13T10:00:00.000Z");
+    expect(state.starts).toEqual([{ runId: "copy-1", at: "2027-01-13T10:00:00.000Z" }]);
+    expect(state.runs.get("copy-1")).toMatchObject({ inputParams: { topic: "an answer" } });
+  });
+
+  it("recurring: a time between two answers of the form starts nothing either -6940", async () => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...DAILY });
+    // The first answer is sent and its job has not run yet: the run is queued and still at its setup step.
+    Object.assign(state.runs.get(RUN)!, { status: "queued" });
+    await tick(CHOSEN);
+    expect(state.starts).toEqual([]);
+    expect([...state.runs.keys()]).toEqual([RUN]);
+  });
+
+  it("recurring: the last answer comes while a time waits for the claim: the copy carries it -6940", async () => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...DAILY });
+    await clockTo("2027-01-12T09:59:59.000Z");
+    state.beforeClaim = submitSetup;
+    await tick(CHOSEN);
+    expect(state.starts).toEqual([{ runId: "copy-1", at: CHOSEN }]);
+    expect(state.runs.get("copy-1")).toMatchObject({ inputParams: { topic: "an answer" } });
+  });
+
+  it.each(["pending_approval", "completed", "stopped"])("recurring: a run that had started and is %s does not keep its schedule back -6940", async (now) => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...DAILY });
+    Object.assign(state.runs.get(RUN)!, { status: now, startedAt: new Date(SETUP_OPEN), inputParams: { topic: "an answer" } });
+    await tick(CHOSEN);
+    expect(state.starts).toEqual([{ runId: "copy-1", at: CHOSEN }]);
+  });
+
   it("one-off that fires while the run is being armed still starts the run, once -6940", async () => {
     await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
     await clockTo("2027-01-12T09:59:59.000Z");
@@ -478,6 +517,25 @@ describe("a schedule set while the setup form is open", () => {
     await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF, scheduledAt: "2027-01-12T11:30" });
     await submitted;
 
+    expect(status()).toBe("armed");
+    await clockTo("2027-01-12T12:00:00.000Z");
+    expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:30:00.000Z" }]);
+  });
+
+  it.each([
+    ["while the form is open", submitSetup],
+    [
+      "between the last answer and its job",
+      async () => {
+        jobs.push({ name: "execute", data: { runId: RUN, resumedFromSetup: true }, dueAt: Date.now() });
+        await deliverDueJobs();
+      },
+    ],
+  ])("one-off changed %s: the run starts at the new time only -6981", async (when, endSetup) => {
+    await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF });
+    if (when !== "while the form is open") Object.assign(state.runs.get(RUN)!, { status: "queued", inputParams: { topic: "an answer" } });
+    expect(await setRunTriggerForActor(ACTOR, { runId: RUN, ...ONE_OFF, scheduledAt: "2027-01-12T11:30" })).toMatchObject({ ok: true });
+    await endSetup();
     expect(status()).toBe("armed");
     await clockTo("2027-01-12T12:00:00.000Z");
     expect(state.starts).toEqual([{ runId: RUN, at: "2027-01-12T11:30:00.000Z" }]);
