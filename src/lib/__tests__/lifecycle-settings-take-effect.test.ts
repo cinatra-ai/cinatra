@@ -700,11 +700,14 @@ const typeOfRun = (slot: { acceptedArtifactExtensions: string[] }, t: number) =>
 /** How many runs cover every type of every slot: the most types any one slot accepts. */
 const typeRunsOf = (slots: Array<{ acceptedArtifactExtensions: string[] }>) =>
   Math.max(1, ...slots.map((s) => s.acceptedArtifactExtensions.length));
-/** Findings of (b) for one agent: each offered slot, accepted type and scope whose run allocation lacks the assigned artifact. */
-async function contextFindings(name: string, flow: unknown): Promise<{ findings: string[]; slots: number; cases: number }> {
+/**
+ * Findings of (b) for one agent: each offered slot, accepted type and scope whose run allocation lacks the assigned artifact.
+ * With `run`, the agent is embedded in the flow of that package, and only that package is installed.
+ */
+async function contextFindings(name: string, flow: unknown, run = { name, flow }): Promise<{ findings: string[]; slots: number; cases: number }> {
   const findings: string[] = [];
   let cases = 0;
-  contextState.manifests.set(name, flow);
+  contextState.manifests.set(run.name, run.flow);
   const offered = await readTrustedContextSlots(name, { readInstalledOas: async () => flow as Record<string, unknown> });
   if (!offered.ok) return { findings: [`${name}: the screen cannot read the agent's slots (${offered.reason})`], slots: 0, cases: 0 };
   for (let t = 0; t < typeRunsOf(offered.slots); t++) for (const scope of SCOPES) for (const placement of PLACEMENTS) {
@@ -739,7 +742,7 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
         actor,
         runId: `run-${scope}`,
         slotId: offered.slots[0]?.slotId ?? "",
-        runPackageName: name,
+        runPackageName: run.name,
         trustedSlotPackageName: name,
         projectId: PROJECT,
         assignmentScope: { snapshot: SNAPSHOT, durableOrgId: ORG },
@@ -755,7 +758,7 @@ async function contextFindings(name: string, flow: unknown): Promise<{ findings:
       }
     }
   }
-  contextState.manifests.delete(name);
+  contextState.manifests.delete(run.name);
   return { findings, slots: offered.slots.length, cases };
 }
 
@@ -1241,6 +1244,22 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const r = await contextFindings(MADE_UP, flow);
     expect(r.slots).toBe(2);
     expect(r.cases).toBe(2 * 6);
+    expect(r.findings).toEqual([]);
+  });
+
+  it("an assigned context reaches the slot of an agent embedded in another agent's flow", async () => {
+    const flow = { ...(flowOf([], [slotOf("voice", "@example/made-up-voice-artifact", "override", 1)]) as object), id: "embedded" };
+    const outer = {
+      component_type: "Flow",
+      nodes: [{ $component_ref: "call" }],
+      $referenced_components: {
+        embedded: flow,
+        call: { component_type: "FlowNode", id: "call", subflow: { $component_ref: "embedded" }, metadata: { cinatra: { packageName: MADE_UP } } },
+      },
+    };
+    const r = await contextFindings(MADE_UP, flow, { name: "@example/made-up-outer-agent", flow: outer });
+    expect(r.slots).toBe(1);
+    expect(r.cases).toBe(6);
     expect(r.findings).toEqual([]);
   });
 
