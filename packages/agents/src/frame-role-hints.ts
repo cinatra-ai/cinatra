@@ -128,13 +128,15 @@ export async function resolveCallerPlatformRole(
  * The caller's standing for the start check, read from the store for the
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
  * same-origin frame that may belong to another signed-in person, and a model
- * envelope carries no memberships. An actor without a user id, or a failed
- * read, has no team or project memberships (fail closed).
+ * envelope carries no memberships. Listings can use the empty grants on failure.
+ * A start must distinguish those from a successful read of no memberships.
  */
+export type StartProbeRoleHints = ActorRoleHints & { membershipError?: Error };
+
 export async function resolveStartProbeRoleHints(
   actor: PrimitiveActorContext,
   organizationId: string,
-): Promise<ActorRoleHints> {
+): Promise<StartProbeRoleHints> {
   const standing: ActorRoleHints = {
     platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
     actorOrganizationId: organizationId,
@@ -152,7 +154,7 @@ export async function resolveStartProbeRoleHints(
       ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
       ...(grants.orgRole ? { orgRole: grants.orgRole } : {}),
     };
-  } catch {
-    return standing;
+  } catch (cause) {
+    return { ...standing, membershipError: new Error("Could not read memberships for agent access.", { cause }) };
   }
 }

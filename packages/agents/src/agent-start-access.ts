@@ -31,6 +31,7 @@ import "server-only";
 
 import { AuthzError, logAuditEvent, POLICY_VERSION, type ActorContext } from "@/lib/authz";
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
+import type { StartProbeRoleHints } from "./frame-role-hints";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   AgentTemplateScopeError,
@@ -138,7 +139,7 @@ function standingInsideTheRun(actor: PrimitiveActorContext, roles: ActorRoleHint
 export async function decideAgentStart(input: {
   template: StartTemplate;
   actor: PrimitiveActorContext;
-  roles: ActorRoleHints;
+  roles: StartProbeRoleHints;
   orgId: string;
   carried?: Grants;
 }): Promise<AgentStartDecision> {
@@ -177,6 +178,9 @@ export async function decideAgentStart(input: {
         return { allowed: true, viaProject };
       }
     }
+    // Direct access (including workspace and trusted users) needs no grants.
+    // An incomplete membership read cannot establish a refusal.
+    if (roles.membershipError) throw roles.membershipError;
     return { allowed: false, refusal: err };
   }
 }

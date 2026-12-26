@@ -62,13 +62,14 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 //
 // Behavior:
 //   triggerType "scheduled" / "immediate":
-//     1. Mark the trigger released (Redis flag + DB releasedAt).
-//     2. Transition the run from `armed` → `queued`.
-//     3. Enqueue an AGENT_BUILDER_EXECUTION job for the same runId.
+//     Check access before the first release of an independent run. A refusal
+//     fails the waiting run under the claim. An unavailable check throws.
+//     Open the gate and enqueue armed or already queued runs. A setup form
+//     still awaiting input can use the released gate when setup finishes.
 //
 //   triggerType "recurring":
-//     Each cron tick creates a NEW pending run (clone of the schedule-defining
-//     run's templateId + inputParams + runBy) and arms it as immediate. The
+//     Each eligible tick checks access at launch before creating a copy of the
+//     source run and arming it as immediate. The
 //     original schedule-defining run stays in its current status. The
 //     JobScheduler refires automatically on the next cron tick. While that
 //     run's setup is still open a tick starts nothing.
@@ -140,9 +141,8 @@ export async function runAgentRunTriggerReleaseJob(
   }
   // pmAction === "fire" → fall through to the normal release logic below.
 
-  // Read the run ONCE, reused by BOTH the fire gate below AND the recurring
-  // clone (avoids a second readAgentRunById round-trip). Null for a scheduled/
-  // immediate run whose row is absent is tolerated by the armed→queued CAS.
+  // Share the preflight snapshot. Recurring setup and a one-off refusal
+  // re-read the run under the claim before acting on its status.
   const runForFire = await readAgentRunById(data.runId);
 
   // ---------- Dispatch-freeze pre-check (cinatra#1940 P3, Decision 1) ----------
@@ -392,7 +392,7 @@ export async function runAgentRunTriggerReleaseJob(
   }
 
   // ---------- Scheduled / immediate branch ----------
-  // Open the gate, transition armed → queued, enqueue execution.
+  // On release, advance armed runs and ensure queued runs have an execution job.
   //
   // THE GATE OPENS UNDER THE CLAIM (cinatra#2981), AND THAT IS THE FIX FOR THE
   // ONE WINDOW THAT COULD ACTUALLY FIRE A STOPPED SCHEDULE. This branch had no
@@ -410,26 +410,7 @@ export async function runAgentRunTriggerReleaseJob(
   // the BullMQ enqueue would stretch it over a network round-trip without buying
   // a guarantee — the claim serializes decisions, not the queue (see
   // trigger-claim.ts on that boundary).
-  // WHO MAY START THIS AGENT (cinatra#7093). A schedule that fires is a start, so the access
-  // setting is asked here, before the gate opens, of the person the run is for. The schedule does
-  // not record who set it, so that is the one who is asked. Only a run still waiting for this
-  // fire is asked: a retry finds it released, and a run another run started belongs to that
-  // start. A check that cannot be read throws, so the job is retried.
-  let accessRefusal: string | null = null;
-  if (runForFire?.status === "armed" && !runForFire.parentRunId && !runForFire.startedByRunId) {
-    try {
-      const { assertAgentStartAllowed } = await import("./agent-start-access");
-      await assertAgentStartAllowed({
-        templateId: runForFire.templateId,
-        orgId: runForFire.orgId,
-        userId: runForFire.runBy,
-      });
-    } catch (err) {
-      if (!isScopeDenial(err)) throw err;
-      accessRefusal = err.reason;
-    }
-  }
-
+  // The claimed trigger's release stamp distinguishes a start from a dispatch retry.
   let gateOpened: boolean;
   try {
     gateOpened = await withTriggerClaim(data.runId, async (live) => {
@@ -443,14 +424,50 @@ export async function runAgentRunTriggerReleaseJob(
         live.stoppedAt ||
         !live.enabled ||
         live.triggerType === "recurring" ||
-        !rowNamesJob(live, data.runId, scheduleId)
+        !rowNamesJob(live, data.runId, scheduleId) ||
+        (scheduleId === null && live.jobSchedulerId !== trigger.jobSchedulerId)
       ) {
         console.log(
           `[trigger-release] one-off schedule for run ${data.runId} reads stopped, disabled or replaced — not releasing`,
         );
         return false;
       }
-      if (!accessRefusal) await markTriggerReleased(data.runId);
+      // A queued run with gated steps can still be waiting for its first release.
+      // A retry after release only needs to finish dispatch. Child runs were
+      // admitted by the run that started them.
+      if (!live.releasedAt && runForFire && !runForFire.parentRunId && !runForFire.startedByRunId) {
+        const { assertAgentStartAllowed } = await import("./agent-start-access");
+        try {
+          await assertAgentStartAllowed({
+            templateId: runForFire.templateId,
+            orgId: runForFire.orgId,
+            userId: runForFire.runBy,
+          });
+        } catch (err) {
+          // Unavailable memberships propagate to BullMQ before any gate or run write.
+          if (!isScopeDenial(err)) throw err;
+          const current = await readAgentRunById(data.runId);
+          if (!current) return false;
+          const { status } = current;
+          if (status !== "armed" && status !== "queued" && !(status === "pending_approval" && runSetupIsOpen(current))) {
+            return false;
+          }
+          try {
+            await transitionRunStatus(
+              data.runId,
+              status,
+              "failed",
+              { error: "The agent’s access settings do not allow this start." },
+              mintTriggerReleaseAuthority(current.orgId),
+              { unreleasedTrigger: live },
+            );
+          } catch (failure) {
+            if (!(failure instanceof RunTransitionError && failure.code === "stale_from_status")) throw failure;
+          }
+          return false;
+        }
+      }
+      await markTriggerReleased(data.runId);
       return true;
     });
   } catch (err) {
@@ -472,23 +489,7 @@ export async function runAgentRunTriggerReleaseJob(
     throw err;
   }
   if (!gateOpened) return;
-  if (accessRefusal && runForFire) {
-    // The same end as for a person who lost the membership the agent asks for.
-    console.warn("[trigger-release] run", data.runId, "refused — failing it", accessRefusal);
-    try {
-      await transitionRunStatus(
-        data.runId,
-        "armed",
-        "failed",
-        { error: `run refused: the agent's scope no longer authorizes this run (${accessRefusal})` },
-        mintTriggerReleaseAuthority(runForFire.orgId),
-      );
-    } catch (err) {
-      // Somebody else moved the run meanwhile: it is theirs.
-      if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) throw err;
-    }
-    return;
-  }
+  // Dispatch follows the committed release, outside the claim.
   console.log(`[trigger-release] released gate for run ${data.runId}`);
 
   // A vanished run row (the old CAS tolerated this as a 0-row stale) means there
@@ -520,8 +521,8 @@ export async function runAgentRunTriggerReleaseJob(
   // has to know WHICH writer won asks it to throw — and the re-read below is what
   // this branch decides on:
   //
-  //   • the run reads `queued` — an earlier fire (or its own retry) already
-  //     released it and the execution job did not stick. Re-enqueue: the job id
+  //   • the run reads `queued` — its steps waited for this gate, or a previous
+  //     attempt released it. Enqueue in either case: the job id
   //     is derived from the run id, so BullMQ collapses the duplicate, and a
   //     `queued` run with no job behind it is the one state nothing recovers
   //     from on its own.
@@ -560,7 +561,7 @@ export async function runAgentRunTriggerReleaseJob(
     console.log(
       "[trigger-release] run",
       data.runId,
-      "was already released before this fire — re-enqueueing its execution (the job id collapses the duplicate)",
+      "is already queued — ensuring its execution job exists",
     );
   }
 
@@ -584,17 +585,14 @@ export async function runAgentRunTriggerReleaseJob(
     console.warn(
       "[trigger-release] run",
       data.runId,
-      `refused — the agent's scope no longer authorizes this run (${err.reason}); failing it`,
+      `dispatch declined by the agent's scope (${err.reason})`,
     );
     try {
       await transitionRunStatus(
         data.runId,
         "queued",
         "failed",
-        {
-          error:
-            `run refused: the agent's scope no longer authorizes this run (${err.reason})`,
-        },
+        { error: "The agent’s scope does not allow this dispatch." },
         releaseAuthority,
       );
     } catch (compErr) {

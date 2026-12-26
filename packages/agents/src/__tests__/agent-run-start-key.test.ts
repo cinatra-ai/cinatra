@@ -38,6 +38,8 @@ const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(async (): Promise<unknown> => null),
   isPlatformAdmin: vi.fn(() => false),
   requireAuthSession: vi.fn(),
+  // The start check reads the caller's memberships: a read that succeeds and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
   // cinatra#1940 P3: handleAgentBuilderRun now resolves a run-creation
   // authority for the guarded creation perimeter — the resolver's
   // delegating-principal path reads the membership role through THIS mocked

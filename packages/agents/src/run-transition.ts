@@ -37,7 +37,7 @@ import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 // above — packages/agents already reaches into src/lib/org-write/* directly.
 import { mintLeaseExpiryFinalizerAuthority } from "@/lib/org-write/lease-expiry-authority-mint";
 import { db } from "./db";
-import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } from "./schema";
+import { agentRunPublishDecisions, agentRuns, agentRunTriggers, agentRunWaitingConversations } from "./schema";
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
 import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
@@ -1108,7 +1108,11 @@ export async function transitionRunStatus(
   // co-owner, an org admin — MUST pass it, or the guard would check only
   // `run_by` and let an actor outside the agent's team/project drive the
   // dispatch. See `resumeStoppedOrchestratorAction`.
-  opts?: { actingUserId?: string | null },
+  opts?: {
+    actingUserId?: string | null;
+    /** Fail only the schedule whose first release was refused under the trigger claim. */
+    unreleasedTrigger?: Pick<import("./trigger-store").TriggerRecord, "jobSchedulerId" | "triggerType" | "updatedAt">;
+  },
 ): Promise<void> {
   // (1) Legal-transition pre-guard — an illegal edge is a programmer error, not
   // an authority refusal, so it throws BEFORE any org-write work.
@@ -1198,6 +1202,20 @@ export async function transitionRunStatus(
   }
 
   await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+    // The advisory claim serializes schedule saves on a separate connection.
+    // Lock and verify the schedule in the same transaction as the failure CAS.
+    const expected = opts?.unreleasedTrigger;
+    if (expected) {
+      const t = agentRunTriggers;
+      const match = await guardedTx.execute(sql`
+        SELECT 1 FROM ${t}
+        WHERE ${t.runId} = ${runId} AND ${t.triggerType} = ${expected.triggerType}
+          AND ${t.jobSchedulerId} IS NOT DISTINCT FROM ${expected.jobSchedulerId}
+          AND date_trunc('milliseconds', ${t.updatedAt}) = ${expected.updatedAt.toISOString()}::timestamptz
+          AND ${t.enabled} AND ${t.stoppedAt} IS NULL AND ${t.releasedAt} IS NULL
+        FOR UPDATE`);
+      if (!rowsOf(match).length) throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+    }
     // cinatra#3745: the binding moves with the dispatch CAS or not at all;
     // the prior attempt is the run row locked inside, never a caller value.
     if (meta?.dispatch?.carryBoundStepToolPolicy && from === "queued" && to === "running") {
