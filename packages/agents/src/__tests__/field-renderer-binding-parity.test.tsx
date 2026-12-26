@@ -34,7 +34,6 @@ import {
 } from "@/lib/generated/agent-bindings";
 import { ContextSelectorRenderer } from "../context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "../campaign-recipients-review-renderer";
-import { CtaRenderer } from "../cta-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
@@ -479,7 +478,7 @@ describe("setup form kind facts (cinatra#5445)", () => {
   it("a later declaration of an id replaces the earlier one", () => {
     noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "wayflow-setup-form" }]);
     expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(true);
-    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "cta" }]);
+    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "context-selector" }]);
     expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(false);
   });
 });
@@ -557,12 +556,21 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     },
   );
 
+  it("draws a runtime cta binding with the plain schema form and leaves the bare id unbound", () => {
+    const id = "@example-org/runtime-agent:step";
+    registerFieldRendererBindings([{ id, kind: "cta", priority: 70 }]);
+    const entry = resolveWith(id);
+    expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(entry).toMatchObject({ drawsOwnSubmit: true, credentialSafe: true });
+    expect(resolveWith("cta")).toBeNull();
+  });
+
   it("registers a runtime binding idempotently and draws an unknown kind by the plain form, with a warning", () => {
     registerFieldRendererBindings([
-      { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
+      { id: "@cinatra-ai/future-agent:thing", kind: "context-selector", priority: 70 },
       { id: "@cinatra-ai/future-agent:unknown", kind: "no-such-kind", priority: 70, midRunHitl: true },
     ]);
-    expect(resolveWith("@cinatra-ai/future-agent:thing")?.renderer).toBe(CtaRenderer);
+    expect(resolveWith("@cinatra-ai/future-agent:thing")?.renderer).toBe(ContextSelectorRenderer);
     // cinatra#5849: the binding is kept on the plain schema form, which draws its
     // own Continue and needs no session; its declared mid-run flag is kept.
     const unknown = resolveWith("@cinatra-ai/future-agent:unknown");
@@ -573,7 +581,7 @@ describe("registerFieldRendererBindings (runtime path)", () => {
     expect(resolveWith("@cinatra-ai/future-agent:unbound")).toBeNull();
     // replace-by-id idempotency
     registerFieldRendererBindings([
-      { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
+      { id: "@cinatra-ai/future-agent:thing", kind: "context-selector", priority: 70 },
     ]);
     expect(
       fieldRendererRegistry.list().filter((e) => e.id === "@cinatra-ai/future-agent:thing"),

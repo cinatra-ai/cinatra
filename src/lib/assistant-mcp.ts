@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { xaddRunEvent, readRecentRunEventsReverse, expireRunStream } from "@cinatra-ai/a2a";
 import { resolveAssistantHandles, lookupAssistantHandlesByIds } from "@/lib/better-auth-db";
@@ -168,16 +168,20 @@ const TOOL_META = {
     description:
       "Send a message to a platform assistant by its registry handle and wait (bounded) for the reply. You supply { handle, threadId?, message, waitMs? }; the host derives your identity and organization from the authenticated request — never pass a user/org/client identity. Omit threadId to start a new thread. Returns { status: 'completed', runId, threadId, finalMessage, streamRef } when the turn finishes within the wait window, or { status: 'running', runId, threadId, streamRef } on timeout — the turn keeps running; poll assistant_thread_get until the turn's status is 'completed' and read its text. An unknown handle or an inaccessible thread returns NOT_FOUND.",
     inputSchema: sendSchema,
+    annotations: { title: "Send a message to an assistant", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
   },
   assistant_thread_list: {
     description:
       "List the assistant threads visible to you in your active organization (owner, bound-assistant participant, or platform admin), most recently updated first. You supply { limit? }; the host derives your identity and organization. Returns { status: 'ok', threads: [{ threadId, title, assistantHandle, createdAt, updatedAt }] }. Read-only.",
     inputSchema: listSchema,
+    annotations: { title: "List assistant threads", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
   assistant_thread_get: {
     description:
       "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', createdAt, text? }). text is recovered from the durable per-run event log for recent turns when still retained. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
     inputSchema: getSchema,
+    // Not a read: a turn still marked running gets its missed end status stored (handleThreadGet).
+    annotations: { title: "Read an assistant thread", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
 } as const;
 

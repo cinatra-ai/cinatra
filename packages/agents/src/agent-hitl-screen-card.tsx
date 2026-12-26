@@ -829,7 +829,7 @@ export function AgentHitlScreenFields({
   // WHAT THE FIELD SHOWS WHILE THE CARD HOLDS ITS ANSWER (cinatra#3532,
   // convergence finding 1). Where the card owns the send, a setup field's
   // change is staged rather than sent, and a renderer controlled by `value`
-  // (CtaRenderer's textarea reads it and keeps no state of its own) would
+  // (a controlled textarea reads it and keeps no state of its own) would
   // otherwise clear itself after every keystroke. Keyed by the gate, so a
   // draft never seeds the next question.
   const [setupDraft, setSetupDraft] = useState<{ key: string; value: unknown } | null>(

@@ -75,6 +75,7 @@
 //                                   without a session and return it to a signed-in admin (cinatra#5312)
 //   agent.declared-skill            the made-up agent declares the made-up skill; the run's resolver
 //                                   (`resolveDeclaredSkillEdgeForExtensionDir`) gives its bundle (cinatra#5312)
+//   agent.saves-a-list-from-a-list  the store receives one mapped note per entry of the run's list
 //   A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1). A flow step of an
 //   agent that declares the made-up artifact package as a dependency calls the host tool
 //   `artifact_content_read` through the real dispatch (`dispatchExtensionScopedTool`):
@@ -261,6 +262,8 @@
 //     and its access checks run for real over it. The root suite stubs the bare
 //     `@cinatra-ai/skills` barrel; the lookup's one import from it,
 //     `deriveSkillRegistration`, is the real function.
+//   - the list save registers a made-up artifact claim with a record key. For that call the
+//     claim probe answers from memory and the object store holds the list and writes.
 //   - the artifact rows (cinatra#5571): the objects row read (`getArtifact`), the representation
 //     lookup (`resolveArtifactVersionForServe`, a SQL read keyed by revision, artifact and organisation)
 //     and the claim registry read (`readArtifactTypeClaimsForOrg`, the owner of the made-up type), held in
@@ -3672,6 +3675,71 @@ const POINTS: Record<string, () => Promise<void>> = {
   "artifact.role": async () => {
     const claimant = resolveExtensionRole(ROLE as Parameters<typeof resolveExtensionRole>[0]);
     expectObserved(`the role "${ROLE}" resolves to: ${claimant ?? "none"}`, `the role "${ROLE}" resolves to: ${ARTIFACT}`);
+  },
+
+  "agent.saves-a-list-from-a-list": async () => {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    const store = await import("@/lib/objects-store");
+    const claims = await import("@/lib/objects/claim-activation-gate");
+    const { registerParsedArtifactManifest } = await import("@cinatra-ai/objects/register-artifact-extensions");
+    const pack = `${SCOPE}/${SLUG}-notes`;
+    const record = `${SCOPE}/${SLUG}-rows:note`;
+    const list = {
+      id: `${SLUG}-bundle`, type: ARTIFACT_TYPE, orgId: MEMBER_ORG, runId: READ_RUN.id,
+      data: { bundle: { rows: [{ ref: "leaf", line: "First", skip: true }, { ref: "stem", line: "Second" }] } },
+    };
+    const active = vi.spyOn(claims, "typeHasActiveDedicatedClaim").mockImplementation(
+      (org, id) => org === MEMBER_ORG && id === record,
+    );
+    const read = vi.spyOn(store, "getObjectById").mockImplementation((id, scope) =>
+      id === list.id && scope.orgId === MEMBER_ORG ? structuredClone(list) as never : null,
+    );
+    const write = vi.spyOn(store, "upsertObjectAndEnqueue").mockImplementation(({ upsertInput }) =>
+      ({ ...upsertInput, version: 1, changeSetId: "made-up-change" }) as never,
+    );
+    // The reader's manifest with its artifact dependency pointed at the made-up list pack.
+    const manifest = readerCinatra(true);
+    const dependencies = (manifest.dependencies as Record<string, unknown>[]).map((edge) => ({ ...edge, packageName: pack }));
+    artifactStore.context = {
+      templateId: READ_TEMPLATE,
+      value: { packageName: READER, packageVersion: VERSION, cinatra: { ...manifest, dependencies } },
+    };
+    artifactStore.claims = [{ ...ARTIFACT_TYPE_CLAIM, extensionPackage: pack, objectTypeId: record }];
+    try {
+      registerParsedArtifactManifest({
+        accepts: { file: { mimeTypes: ["text/plain"] } },
+        objectTypes: [{
+          type: record, claim: "dedicated",
+          schema: {
+            type: "object", properties: { key: { type: "string" }, boundTo: { type: "string" } },
+            required: ["key", "boundTo"], additionalProperties: true, "x-cinatra-identity": ["boundTo", "key"],
+          },
+        }],
+      }, pack);
+      const answer = await dispatchExtensionScopedTool({
+        tool: "objects_save_many", run: READ_RUN, actor: memberActor,
+        saveActor: { actorType: "human", source: "a2a", userId: READ_RUN.runBy, orgId: MEMBER_ORG, platformRole: "member" },
+        input: {
+          type: record, listFrom: { objectId: list.id, path: "bundle.rows" },
+          listFields: { ref: "key", line: "text" }, listConstants: { origin: "vellith", rank: 1 },
+          listRunField: "boundTo",
+        },
+      });
+      expect(answer.ok, answerLine(answer)).toBe(true);
+      const saved = (key: string, text: string) => ({
+        type: record, runId: READ_RUN.id, orgId: MEMBER_ORG,
+        data: { key, text, origin: "vellith", rank: 1, boundTo: READ_RUN.id, cinatraAgentRunId: READ_RUN.id },
+      });
+      expect(write.mock.calls.map(([{ upsertInput: { type, runId, orgId, data } }]) => ({ type, runId, orgId, data })))
+        .toEqual([saved("leaf", "First"), saved("stem", "Second")]);
+    } finally {
+      artifactStore.context = null;
+      artifactStore.claims = [];
+      write.mockRestore();
+      read.mockRestore();
+      active.mockRestore();
+      objectTypeRegistry.removeByPackage(pack);
+    }
   },
 
   // ---- A MADE-UP AGENT READS AN ARTIFACT AT A NAMED REVISION (cinatra#5571, stage 1) ----

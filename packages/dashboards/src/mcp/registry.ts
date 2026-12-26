@@ -1,5 +1,5 @@
 import "server-only";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { ZodTypeAny } from "zod";
 
@@ -13,22 +13,27 @@ import {
   dashboardsUpdateSchema,
 } from "./schemas";
 
-// Typed as `Record<string, { description; inputSchema }>` so
+// Typed as `Record<string, { description; inputSchema; annotations }>` so
 // scripts/build-authz-inventory.mjs picks the primitive names up via the
 // TOOL_META_BLOCK regex. Without the Record annotation the scanner silently
 // skips the family and `dashboards_*` calls get denied at runtime by the
 // MCP-boundary check as `unclassified_primitive`.
-const TOOL_META: Record<string, { description: string; inputSchema: ZodTypeAny }> = {
+//
+// `annotations`: every write bumps `dashboard_version` and adds an audit row, so
+// no write is idempotent; update, publish and archive overwrite the stored row.
+const TOOL_META: Record<string, { description: string; inputSchema: ZodTypeAny; annotations: McpToolMarkings }> = {
   // Read tools.
   dashboards_list: {
     description:
       "List dashboards accessible to the caller. Filters by owner level / owner id / status / search. Inactive (archived, generation_failed) dashboards are excluded unless `status` is explicitly set.",
     inputSchema: dashboardsListSchema,
+    annotations: { title: "List dashboards", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   dashboards_get: {
     description:
       "Fetch a single dashboard by id, including its revision history summary. Returns { dashboard, revisions } on success; { error: {code, message} } on not_found / forbidden / unauthorized.",
     inputSchema: dashboardsGetSchema,
+    annotations: { title: "Read a dashboard", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // Write tools.
   dashboards_create: {
@@ -41,6 +46,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: ZodTypeAny }
       "are resolved at render time, so a query can still fail on an unknown or non-date field. " +
       "Returns { dashboard } on success; { error } with code forbidden / invalid_config / internal_error.",
     inputSchema: dashboardsCreateSchema,
+    annotations: { title: "Create a dashboard", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   dashboards_update: {
     description:
@@ -49,16 +55,19 @@ const TOOL_META: Record<string, { description: string; inputSchema: ZodTypeAny }
       "granularity-bearing timeDimensions entry, no grouped and/or). " +
       "Returns { dashboard } on success; { error } with code forbidden / not_found / invalid_config / internal_error.",
     inputSchema: dashboardsUpdateSchema,
+    annotations: { title: "Update a dashboard", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   dashboards_publish: {
     description:
       "Publish a dashboard. Snapshots the current draft config into dashboard_revisions (revision_number = max+1, computed atomically under SELECT FOR UPDATE) and flips status to 'published'. Returns { dashboard }.",
     inputSchema: dashboardsPublishSchema,
+    annotations: { title: "Publish a dashboard", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   dashboards_archive: {
     description:
       "Soft-delete (archive) a dashboard. Transitions status to 'archived' and stamps archived_at. Returns { dashboard }. This primitive does not hard-delete dashboards.",
     inputSchema: dashboardsArchiveSchema,
+    annotations: { title: "Archive a dashboard", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
 };
 
@@ -80,6 +89,7 @@ export function registerDashboardPrimitives(server: McpRuntimeToolServer): void 
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        annotations: meta.annotations,
       },
       (async (input: unknown) => {
         // Read actor context from the MCP request ALS. Mirrors

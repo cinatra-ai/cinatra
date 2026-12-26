@@ -32,7 +32,6 @@ import {
 } from "@/lib/generated/agent-bindings";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
-import { CtaRenderer } from "./cta-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -127,10 +126,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     bareAliases: ["context-selector"],
     credentialSafe: true,
   },
-  // cinatra#3532: CtaRenderer draws a Select or a Textarea and NO submit
-  // control, so this kind declares none (`drawsOwnSubmit` absent) and the setup
-  // surfaces draw the product's own Continue beside the field.
-  cta: { renderer: CtaRenderer, bareAliases: ["cta"] },
   // scrape-schema-review + final-list-review: the COMPONENTS migrated into
   // @cinatra-ai/list-curator-agent (cinatra#1625 S8/M3). The KIND stays in the
   // table — the binding still declares it (kind-vocabulary set-equality) and

@@ -395,7 +395,7 @@ async function advanceSchemaFieldFallback(
  * Renderer source: packages/agents/src/grouped-setup-form-renderer.tsx
  * The form has three fields:
  *   - offeringCompanyWebsite (text input, required, URI format)
- *   - callToAction (Textarea — via CtaRenderer sub-renderer, required)
+ *   - callToAction (Textarea, required)
  *   - senderName (text input, optional)
  * Submit button: "Save & start run".
  */

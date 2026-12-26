@@ -98,6 +98,8 @@ fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 pgq() { docker exec "$1" psql -U postgres -d postgres -tA -F '|' -c "$2"; }
 
 wa_log "works-after postgres: data-survival ${PG_FROM_TAG} → ${PG_TO_TAG} (schema ${SCHEMA})"
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "postgres:${PG_FROM_TAG}" "postgres:${PG_TO_TAG}" \
+  || fail "Could not prepare postgres images."
 docker network create "$NET" >/dev/null
 docker volume create "$VOL_FROM" >/dev/null
 docker volume create "$VOL_TO" >/dev/null

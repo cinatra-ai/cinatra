@@ -185,6 +185,8 @@ UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "$WA_ALPINE_IMAGE" "redis:${REDIS_FROM_TAG}" "redis:${REDIS_TO_TAG}" \
+  || fail "Could not prepare upgrade-redis images."
 wa_info "fixture: seeding redis:${REDIS_FROM_TAG} volume (AOF on) + ledger source entry"
 mkdir -p "$BACKUPS"
 seed_fixture "$VOL1" "$LEDGER1"

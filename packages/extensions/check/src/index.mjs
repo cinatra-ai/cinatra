@@ -1,6 +1,7 @@
 // The shared extension rules over one package, given as a list of files.
 
 import { builtInRules } from "./constants.mjs";
+import { licenseDeclarationFindings } from "./license-declaration.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
   SETUP_PAGE_FILES,
@@ -20,6 +21,7 @@ import {
 } from "./conformance-rules.mjs";
 
 export { builtInRules } from "./constants.mjs";
+export { licenseDeclarationFindings };
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -65,6 +67,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
     findings: [
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, used),
+      ...licenseDeclarationFindings(pkg, tree.paths, readText),
       ...checkAgentKindRoles(pkg),
       ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
       ...readmeFindings(pkg, readText),

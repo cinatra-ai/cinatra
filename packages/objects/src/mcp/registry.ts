@@ -1,41 +1,50 @@
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createObjectsPrimitiveHandlers } from "./handlers";
 import { createObjectHistoryPrimitiveHandlers } from "./object-history-handlers";
 import * as schemas from "./schemas";
 
-const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
+const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
   "objects_save": {
     description:
       "Save a structured data object. REQUIRED: rawData must contain the actual data as a JSON object (e.g. {\"title\":\"...\", \"items\":[...]}). typeHint must be a namespaced type identifier of the form '@<scope>/<package>:<type>', defined by an installed artifact extension; a save under a type that is not registered, is retired or is kept only for reads is refused. It is NOT a description of the data. Never put data inside typeHint.",
     inputSchema: schemas.objectsSaveSchema,
+    annotations: { title: "Save an object", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "objects_list": {
     description: "List objects filtered by type, category, or free-text query.",
     inputSchema: schemas.objectsListSchema,
+    annotations: { title: "List objects", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "objects_get": {
     description: "Fetch an object by id.",
     inputSchema: schemas.objectsGetSchema,
+    annotations: { title: "Read an object", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "objects_update": {
     description:
       "Update an object's data by id. Optional expectedVersion: the update writes only if the object is still at that version (the version objects_get returns); otherwise it is refused with OBJECTS_VERSION_CONFLICT and nothing is written.",
     inputSchema: schemas.objectsUpdateSchema,
+    annotations: { title: "Update an object", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "objects_delete": {
     description: "Soft-delete an object by id (marks deletedAt).",
     inputSchema: schemas.objectsDeleteSchema,
+    annotations: { title: "Delete an object", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "objects_classify": {
     description:
       "Dry-run classify raw data. Returns type + confidence + normalizedData with NO write.",
     inputSchema: schemas.objectsClassifySchema,
+    // Writes no object, but the classifier may call the model provider, and that call
+    // adds a usage row.
+    annotations: { title: "Classify data", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   "objects_types_list": {
     description: "List all registered object types.",
     inputSchema: schemas.objectsTypesListSchema,
+    annotations: { title: "List object types", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // cinatra#1380 (epic #1373) — the shared-memory recall surface. The
   // description is written FOR a tool-calling agent, and it names `mode`
@@ -46,37 +55,44 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Recall shared agent-memory concepts by meaning. Searches ONLY the memory rows the caller is entitled to (scope lanes are derived server-side from the authenticated actor; there is no lane input). Optional `kind` filters on the concept's OKF frontmatter type, optional `projectId` restricts the recall to memory tagged for that project (project memory ONLY: pan-project/ambient memory is not returned; omit `projectId` to recall across your scope). ALWAYS read `mode`: \"semantic\" means the results are ranked answers to your query; \"degraded-recent\" means the semantic index was unavailable or returned no known rows, so these are simply RECENT memory rows in your scope and are NOT an answer to the query — do not present them as one. `ordering` says how the rows were sorted (\"semantic-rank\" or, on the degraded path, a plain \"lexical-fallback\" token match). Each item carries a capped body excerpt; read the whole concept with objects_get. A recall answer is also bounded in total size, so trailing rows can be dropped to keep it under the limit; when that happens the response says so with `meta.responseCeiling: \"applied\"`, which means there were MORE matching rows than you were given; ask again with a smaller `limit` if you need to see them.",
     inputSchema: schemas.memoryRecallSchema,
+    annotations: { title: "Recall memory", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // Data Safety: Undo & Versioning MCP primitives.
   "change_set_undo": {
     description:
       "Undo a change-set by replaying inverse events under the CURRENT actor's RBAC authority. Appends a new change-set; never rewrites history. All-or-none. CAS-guarded. Hard-deleted objects are ineligible.",
     inputSchema: schemas.changeSetUndoSchema,
+    annotations: { title: "Undo a change set", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "object_version_restore": {
     description:
       "Restore a single object to a specific prior version. Degenerate change-set of size 1. Same CAS + all-or-none + current-actor authz semantics as change_set_undo.",
     inputSchema: schemas.objectVersionRestoreSchema,
+    annotations: { title: "Restore an object version", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "change_set_get": {
     description:
       "Get a change-set with its events + eligibility verdict. Events on objects the current actor cannot read are redacted (partial-visibility safety).",
     inputSchema: schemas.changeSetGetSchema,
+    annotations: { title: "Read a change set", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "change_set_list": {
     description:
       "List change-sets for an org/run, ordered by opened_at DESC. Cursor-paginated.",
     inputSchema: schemas.changeSetListSchema,
+    annotations: { title: "List change sets", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "object_history_list": {
     description:
       "List object_change_event rows for a single object, ordered by created_at DESC. Requires object.read on the target.",
     inputSchema: schemas.objectHistoryListSchema,
+    annotations: { title: "List object history", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "change_set_eligibility_get": {
     description:
       "Read-only eligibility verdict for a change-set. Computes restore eligibility on demand against the current snapshot (referenced reachability + retention + external freshness).",
     inputSchema: schemas.changeSetEligibilityGetSchema,
+    annotations: { title: "Check if a change set can be undone", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // Operational-visibility primitives. NOT in the delegated-chat allowlist
   // (packages/mcp-server delegated-chat-tool-policy.ts), so chat assistants
@@ -87,16 +103,20 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Probe remote freshness for a change-set's CMS-tagged events. Returns a per-event verdict (fresh/changed/missing/unknown/unsupported). Reader authz; results are limited to events the actor can read.",
     inputSchema: schemas.freshnessCheckForChangeSetSchema,
+    // A write: each probe of the remote system adds an audit row.
+    annotations: { title: "Check remote content for changes", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   "remote_effect_attempts_list_for_change_set": {
     description:
       "List remote_effect_attempts (connector restore lifecycle) for a change-set's events. Reader authz; org-scoped + per-event read on the parent change-set.",
     inputSchema: schemas.remoteEffectAttemptsListForChangeSetSchema,
+    annotations: { title: "List remote restore attempts", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "remote_effect_attempt_retry": {
     description:
       "Retry a failed/pending connector restore attempt. platform_admin ONLY. Re-invokes the connector restore with the stored intendedState under a fresh idempotency key.",
     inputSchema: schemas.remoteEffectAttemptRetrySchema,
+    annotations: { title: "Retry a remote restore", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
 };
 
@@ -147,6 +167,7 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        annotations: TOOL_META[name]?.annotations,
       },
       (async (input: unknown) => {
         // Resolve orgId + userId from AsyncLocalStorage populated by the

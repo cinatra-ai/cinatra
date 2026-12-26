@@ -843,7 +843,7 @@ purpose behind one of these forms is not blocked by this stage.
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
 `pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
-exist for one extension family but carry no such word (`list-picker`, `cta`). This rule finds them
+exist for one extension family but carry no such word (`list-picker`). This rule finds them
 from what the pinned extensions declare, not from the name.
 
 What the check reads: the entries of every step-screen kind table in core (the same tables as
@@ -1609,6 +1609,45 @@ them the chat view's third handle test (`h.includes("gemini")`), each recorded w
 Stated limits: a model or product name that no manifest declares as a provider is not read (the same
 chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
 lock file pins.
+
+### `vendor-connection-key-name-in-core` (cinatra#7325)
+
+The rule takes the nonempty strings in the `cinatra.connectionKeys` array of every pinned
+non-artifact package. The gate fails if it cannot read a pinned manifest or parse its JSON.
+Two exclusions apply before this rule scans core.
+
+1. The first words of the key spell the entire unscoped name of a core workspace package.
+   For example, a workspace package named `@example/relay-server` excludes `relayServerLogin`.
+2. The key carries a host-derived name or a declared provider name. `carriesShortName` compares
+   consecutive whole word parts joined together, ignoring case. Thus `quill-cloud` excludes
+   `quillCloud`, and `quill` excludes both `quill` and `quillLogin`.
+
+The remaining keys are read in the same positions as `vendor-provider-name-in-core`. The extra
+literal scan reads identity, screen and code decisions, lookups, `.includes` arguments, call
+lookups, object keys and type positions, including tag operands. It matches literal spellings
+exactly. It knows all three sets of names so it can recognize an identity union mixing them,
+but files findings only for the remaining keys. Existing readings and their findings stay unchanged.
+
+File, folder, route, table, job and export names use the whole-word comparison. A name carrying
+a host or provider name gets no additional finding. Several matching keys share one detail,
+such as `export QuillPlume carries plume, quill`. The three import readings cover route entries
+importing directly or through workspace package exports, and other product files under `src/app`
+importing either way. An existing host or provider finding for the same importing file and
+target module takes precedence, even when it names a different folder on the path.
+
+The ledger stores the rule id separately. The key is `<path>::<detail> [<original reading>]`,
+including any occurrence number in the detail.
+
+**Next stage**
+
+Keys already supplied by a host or provider are outside this rule in every position. Where
+the host reading exempts a tag operand (for example a value named `sourceKind` or `sourceType`
+in a TypeScript code comparison), these name rules leave a host-only name unread. The provider
+reading covers declared provider names there.
+
+The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
+core's own execution plane. Both connectors need a manifest field naming the outside system
+for this check to identify it.
 
 ### Retired word rules (cinatra#5060)
 

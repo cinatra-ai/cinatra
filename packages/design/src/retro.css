@@ -2514,3 +2514,10 @@
   border-color: var(--border);
   box-shadow: var(--shadow-md);
 }
+
+/* A box that is not a card (a row, a table frame, a banner) keeps its own
+   14px corner in the default theme. The retro theme gives it the corner of
+   the retro card, as before. */
+[data-theme="retro"] [data-corner="box"] {
+  border-radius: var(--radius-card);
+}
