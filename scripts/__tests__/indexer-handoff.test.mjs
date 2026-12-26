@@ -1,5 +1,6 @@
 import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { generateGraphitiEnv } from "../gen-graphiti-env.mjs";
@@ -76,6 +77,13 @@ for (const [label, reply] of Object.entries({
     assert.match(result.output[0], /npm run kg:refresh/);
   });
 }
+
+// pnpm hands the arguments of a script to its last command. npm keeps them from the indexer script.
+test("lets the setup take an argument", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  assert.match(scripts["setup:dev"], /&& npm run kg:sweep$/);
+  assert.match(scripts["kg:sweep"], /--sweep-only$/);
+});
 
 test("names the production command after a production start", async () => {
   const command = ["docker", "compose", "-f", "docker-compose.yml", "up", "-d", "graphiti"];
