@@ -75,7 +75,6 @@ vi.mock("@cinatra-ai/agents", async (importOriginal) => {
 });
 vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  filedAnswerOutputs: () => [],
   verifyRunExecutedSource: async (_run: string, _org: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: FLOW }),
 }));

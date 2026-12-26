@@ -1235,27 +1235,103 @@ describe("the answer of a model step is recorded for the step that files it", ()
       assignedMock.mockResolvedValue([]);
     });
 
+    // Keep the real implementations behind the module spies.
+    function spy(module: object, key: string) {
+      const target = module as Record<string, (...args: unknown[]) => unknown>;
+      const original = target[key]!;
+      return vi.spyOn(target, key).mockImplementation(original);
+    }
+
+    const environmentPoints = ["environment template", "environment sources", "execution binding"] as const;
+    async function environmentDoubles() {
+      const sources = await import("@/lib/execution/resolve-run-environment-sources");
+      const execution = await import("@/lib/execution/resolve-run-execution-binding");
+      return {
+        "environment template": readAgentTemplateByIdMock,
+        "environment sources": spy(sources, "resolveRunEnvironmentSources"),
+        "execution binding": spy(execution, "resolveRunExecutionBinding"),
+      };
+    }
+
+    // Send the opening at once. The route attaches catch at entry and awaits its reply later.
+    function holdOpening(reached: () => void, resume: Promise<void>) {
+      const open = openModelStepAnswerMock.getMockImplementation()!;
+      openModelStepAnswerMock.mockImplementationOnce(() => {
+        const reply = open();
+        return {
+          catch: () => ({
+            then(resolve: (id: string) => void) {
+              reached();
+              return resume.then(() => reply).then(resolve);
+            },
+          }),
+        } as unknown as Promise<string>;
+      });
+    }
+
+    function pauseAt(road: Road, point: string, doubles: Record<string, unknown>, fail = false) {
+      const reached = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      if (point === "opening reply") {
+        holdOpening(reached.resolve, resume.promise);
+      } else {
+        const double = doubles[point] as import("vitest").Mock<(...args: unknown[]) => Promise<unknown>>;
+        const call = double.getMockImplementation()!;
+        if (point === "adapter" || (road === "file" && point === "model source")) double.mockImplementationOnce(call);
+        double.mockImplementationOnce(async (...args) => {
+          reached.resolve();
+          await resume.promise;
+          if (fail && point === "fill") throw new Error("fill failed");
+          return call(...args);
+        });
+      }
+      return { reached, resume };
+    }
+
+    // red-first-expect: to deeply equal
+    it.each([
+      ...roads.map((road) => ({ road, point: "opening reply" as const })),
+      ...environmentPoints.map((point) => ({ road: "general" as const, point })),
+    ])("refuses a run dispatched again during $point on the $road road", async ({ road, point }) => {
+      const { reached, resume } = pauseAt(road, point, await environmentDoubles());
+      const pending = POST(request(road));
+      const paused = await Promise.race([reached.promise.then(() => true), pending.then(() => false)]);
+      readCurrentRunStepToolPolicyMock.mockRejectedValue(new Error("stale"));
+      resume.resolve();
+      const res = await pending;
+      expect({ paused, status: res.status }).toEqual({ paused: true, status: 403 });
+      expect(await res.json()).toMatchObject({ code: "run_source_mismatch" });
+      for (const operation of [gemini.uploadFile, gemini.generate, gemini.generateFromMediaFile,
+        runResolvedSkillAwareDeterministicLlmTaskMock, rememberFiledAnswerMock]) expect(operation).not.toHaveBeenCalled();
+    });
+
+    // red-first-pin: refuses a stale run even when the opening failed
+    it("refuses a stale run even when the opening failed", async () => {
+      openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
+      readCurrentRunStepToolPolicyMock.mockRejectedValue(new Error("stale"));
+      const res = await POST(request("general"));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "run_source_mismatch" });
+    });
+
     const rows = roads.flatMap((road) => [
       "body", "token", "run", "context", "source proof", "publish", "dispatch",
       ...(road === "general" ? ["runtime"] : ["adapter probe", "adapter", "skill template", "skill edge"]),
       "injected skills",
       ...(road === "general" ? [] : ["assignment actor", "assignments", "personal skill", "inline delivery"]),
-      ...(road === "file" ? ["fetch", "stream", "upload source", "upload"] : []),
-      "model source", "opening reply",
-      ...(road === "general" ? ["environment template", "environment sources", "execution binding"] : []),
-      "model", "fill",
+      ...(road === "file" ? ["fetch", "stream"] : []),
+      ...(road === "general" ? environmentPoints : []),
+      "opening reply",
+      ...(road === "file" ? ["upload source", "upload"] : []),
+      "model source", "model", "fill",
     ].flatMap((point) => ["succeeds", "fails"].map((outcome) => ({ road, point, outcome }))));
 
     // red-first-expect: to deeply equal
     it.each(rows)("keeps B's answer when A waits at $point on the $road road and $outcome", async ({ road, point, outcome }) => {
       const stored = stepRecord();
-      const reached = Promise.withResolvers<void>();
-      const resume = Promise.withResolvers<void>();
       const req = request(road);
       const dispatch = await import("../_llm-dispatch");
       const skills = await import("@cinatra-ai/skills/injection");
-      const sources = await import("@/lib/execution/resolve-run-environment-sources");
-      const execution = await import("@/lib/execution/resolve-run-execution-binding");
       const body = req.json.bind(req);
       const model = road === "general" ? runResolvedSkillAwareDeterministicLlmTaskMock
         : road === "file" ? gemini.generateFromMediaFile : gemini.generate;
@@ -1268,12 +1344,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       });
 
       assignedMock.mockResolvedValue(["test-skill"]);
-      // Keep the real implementations behind the module spies.
-      function spy(module: object, key: string) {
-        const target = module as Record<string, (...args: unknown[]) => unknown>;
-        const original = target[key]!;
-        return vi.spyOn(target, key).mockImplementation(original);
-      }
       const doubles: Record<string, unknown> = {
         body: vi.spyOn(req, "json").mockImplementation(body),
         token: readAgentRunByTokenHashMock, run: readAgentRunByIdMock, context: readAgentRunByContextIdMock,
@@ -1287,31 +1357,10 @@ describe("the answer of a model step is recorded for the step that files it", ()
         fetch: globalThis.fetch, stream: spy(dispatch, "streamFetchWithSizeCap"),
         "upload source": readCurrentRunStepToolPolicyMock, upload: gemini.uploadFile,
         "model source": readCurrentRunStepToolPolicyMock,
-        "environment template": readAgentTemplateByIdMock,
-        "environment sources": spy(sources, "resolveRunEnvironmentSources"),
-        "execution binding": spy(execution, "resolveRunExecutionBinding"),
+        ...await environmentDoubles(),
         model, fill: rememberFiledAnswerMock,
       };
-      if (point === "opening reply") {
-        // The store has taken A's opening. Hold its reply until B has filled.
-        const open = openModelStepAnswerMock.getMockImplementation()!;
-        openModelStepAnswerMock.mockImplementationOnce(async () => {
-          const id = await open();
-          await resume.promise;
-          return id;
-        });
-        filedAnswerOutputsMock.mockImplementationOnce(() => { reached.resolve(); return ["draft"]; });
-      } else {
-        const double = doubles[point] as import("vitest").Mock<(...args: unknown[]) => Promise<unknown>>;
-        const call = double.getMockImplementation()!;
-        if (point === "adapter" || (road === "file" && point === "model source")) double.mockImplementationOnce(call);
-        double.mockImplementationOnce(async (...args) => {
-          reached.resolve();
-          await resume.promise;
-          if (fail && point === "fill") throw new Error("fill failed");
-          return call(...args);
-        });
-      }
+      const { reached, resume } = pauseAt(road, point, doubles, fail);
 
       const older = POST(req);
       const paused = await Promise.race([reached.promise.then(() => true), older.then(() => false)]);

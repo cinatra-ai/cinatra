@@ -1267,8 +1267,8 @@ function toPersonalDelta(
 
 
 /**
- * cinatra#3745: the source read that comes before EVERY provider call of a run
- * (the text road and each media road). It proves that a run-bound call's
+ * cinatra#3745: wait for the opening first. The last await before each provider
+ * call or upload is the attempt check. It proves that a run-bound call's
  * verified executing source is still current: a run re-dispatched since the
  * entry check is refused, and any failure of that read (a refusal, a store
  * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
@@ -1289,6 +1289,7 @@ async function readRunPolicyBeforeProvider(
   { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
+  const invocation = await opening;
   let source: string;
   let stepToolPolicy: StepToolReading | undefined;
   try {
@@ -1298,7 +1299,6 @@ async function readRunPolicyBeforeProvider(
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
   if (!filedAnswerOutputs(source, verifiedExecutedSource.stepId).length) return { refused: null, stepToolPolicy };
-  const invocation = await opening;
   if (!invocation) {
     return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
   }
@@ -2247,28 +2247,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // are written to the exposure/efficacy ledger below.
     let injectionDrops: readonly InjectedSkillDrop[] = [];
 
-    // Provider dispatch overrides.
-    // When kind === "dispatch", the helper picked an explicit
-    // preferredProvider. When kind === "passthrough", we pass NO
-    // preferredProvider / preferredModel so the orchestration helper takes
-    // the backward-compatible path.
-    // cinatra#3745: a run-bound model call's source is proven current here,
-    // just before the provider is reached (readRunPolicyBeforeProvider; the
-    // media roads above read it the same way before each of their provider
-    // calls). A verified call keeps the default offer, except a model step
-    // inside an optional step, which keeps its list (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, opening);
-    if (policyRead.refused) return policyRead.refused;
-    const stepToolPolicy = policyRead.stepToolPolicy;
-    const dispatchOverrides =
-      dispatch.kind === "dispatch"
-        ? {
-            ...(stepToolPolicy ? { stepToolPolicy } : {}),
-            preferredProvider: dispatch.effectiveProvider,
-            preferredModel: dispatch.preferredModel,
-          }
-        : { ...(stepToolPolicy ? { stepToolPolicy } : {}) };
-
     // Telemetry only. requested_provider captures what
     // metadata.cinatra.llm.preferredProvider asked for (NULL when no
     // preference); effective_provider captures the provider that actually
@@ -2281,6 +2259,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         ? dispatch.effectiveProvider
         : resolvedRuntimeProvider;
     let result;
+    let policyRead;
     try {
       // Partition the caller's `toolbox_ids` into MCP IDs vs built-in
       // provider tool names.
@@ -2643,6 +2622,24 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         userId: runForPorts?.runBy,
         runId: runForPorts?.id,
       });
+
+      // Keep the attempt check last so it covers the waits for the run's environment.
+      policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, opening);
+      if (policyRead.refused) return policyRead.refused;
+      // A verified call keeps the default offer, except a model step inside an optional step,
+      // which keeps its list (cinatra#6459).
+      const stepToolPolicy = policyRead.stepToolPolicy;
+      // When kind === "dispatch", the helper picked an explicit preferredProvider. When
+      // kind === "passthrough", NO preferredProvider / preferredModel is passed, so the
+      // orchestration helper takes the backward-compatible path.
+      const dispatchOverrides =
+        dispatch.kind === "dispatch"
+          ? {
+              ...(stepToolPolicy ? { stepToolPolicy } : {}),
+              preferredProvider: dispatch.effectiveProvider,
+              preferredModel: dispatch.preferredModel,
+            }
+          : { ...(stepToolPolicy ? { stepToolPolicy } : {}) };
       result = await runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
         model: body.model_id,
