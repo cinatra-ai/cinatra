@@ -394,6 +394,8 @@ async function prepareDispatch(
       const launched = await launchAgentRun({
         producer: "widget_content_edit",
         frame: null,
+        // This road never carries the administrator's role (see `sourceType` below).
+        caller: { actorType: "human", source: "route", userId: input.actorOverride.runBy, platformRole: "member" },
         authority: overrideAuthority,
         dispatch: {
           kind: "caller_dispatches",

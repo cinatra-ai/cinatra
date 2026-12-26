@@ -31,6 +31,8 @@ const readAgentRunById = vi.fn(async () => null);
 vi.mock("../store", () => ({
   createAgentRun: (...a: unknown[]) => createAgentRun(...a),
   createAgentRunPendingInput: vi.fn(),
+  // The launch asks the access setting of the agent (cinatra#7093); this agent has none.
+  readAgentTemplateById: vi.fn(async () => null),
   readAgentRunById: (...a: unknown[]) => readAgentRunById(...(a as [])),
   recordRunLifecycleMoment: (...a: unknown[]) => recordRunLifecycleMoment(...(a as [])),
   transitionRunStatus: vi.fn(async () => undefined),

@@ -65,7 +65,10 @@ export function RunAgentButton({
       try {
         const result = await triggerAgentRun({ runId, templateSlug });
         if (!result.ok) {
-          toast.error("Couldn't start the agent. Try again.");
+          // A refusal by the agent's access is told in its own sentence: trying again does not help.
+          toast.error(
+            result.code === "AGENT_TEMPLATE_SCOPE_DENIED" ? result.error : "Couldn't start the agent. Try again.",
+          );
           setOpen(false);
           return;
         }

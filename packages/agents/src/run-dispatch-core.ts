@@ -3,6 +3,7 @@ import "server-only";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { enqueueAgentRun, enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
+import { agentStartRefusalSentence } from "./auth-policy";
 import {
   readAgentRunById,
   readAgentTemplateById,
@@ -200,6 +201,43 @@ export async function dispatchRunStartForPrincipal(
     return { ok: false, error: "template mismatch" };
   }
 
+  // The acting member's LIVE org standing grounds both the dispatch and its
+  // compensation. Resolved from (userId, run.orgId) — the person and the org,
+  // never an ambient session — so it fails closed identically for a cookie
+  // caller whose membership was revoked and for a widget caller whose was. It is
+  // asked before anything is done for this start, and its refusal is an answer.
+  let authority: Awaited<ReturnType<typeof verifySessionAuthority>>;
+  try {
+    authority = await verifySessionAuthority(userId, run.orgId);
+  } catch (err) {
+    const refusal = agentStartRefusalSentence(err);
+    if (refusal) return { ok: false, error: refusal };
+    throw err;
+  }
+
+  // 5a. The access setting of the agent, asked of the person who starts the run
+  //     NOW (cinatra#7093): it may have changed since the run was created. A run
+  //     that another run started belongs to that run's own start.
+  if (!run.parentRunId && !run.startedByRunId) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({
+        templateId: template.id,
+        template,
+        orgId: run.orgId,
+        userId,
+        // A conversation outside the app never carries the administrator's role.
+        ...(principal.via === "widget-credential"
+          ? { caller: { actorType: "human", source: "route", userId, platformRole: "member" } }
+          : {}),
+      });
+    } catch (err) {
+      const refusal = agentStartRefusalSentence(err);
+      if (refusal) return { ok: false, error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
+      throw err;
+    }
+  }
+
   // 5b. Run-start recommendation HOLD (cinatra#2067, epic #2037 C3). A
   //     human-present run parks at the recommendation interception until the
   //     chip-row confirm/adjust/skip decision releases it. If a live park
@@ -238,12 +276,6 @@ export async function dispatchRunStartForPrincipal(
       err instanceof Error ? err.message : String(err),
     );
   }
-  // The acting member's LIVE org standing grounds both the dispatch and its
-  // compensation. Resolved from (userId, run.orgId) — the person and the org,
-  // never an ambient session — so it fails closed identically for a cookie
-  // caller whose membership was revoked and for a widget caller whose was.
-  const authority = await verifySessionAuthority(userId, run.orgId);
-
   // 6. Atomic compare-and-swap onto `queued`. Returns false if a concurrent
   //    request already won the race.
   //

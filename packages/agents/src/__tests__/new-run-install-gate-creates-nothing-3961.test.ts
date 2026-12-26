@@ -60,7 +60,7 @@ vi.mock("@/lib/org-write/authority", () => ({
 vi.mock("@/lib/org-write/run-creation-authority", () => ({
   resolveRunCreationAuthority: vi.fn(async () => ({ kind: "system" })),
 }));
-vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null) }));
+vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null), agentStartRefusalSentence: () => null }));
 const registry = vi.hoisted(() => ({ readStatus: vi.fn<ReadEffectiveInstallStatus>(), catalog: {} as AgentCatalogView }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readEffectiveStatusByPackageNames: registry.readStatus }));
 vi.mock("@/lib/generated/extensions.server", () => ({ get STATIC_EXTENSION_MANIFEST() { return registry.catalog; } }));

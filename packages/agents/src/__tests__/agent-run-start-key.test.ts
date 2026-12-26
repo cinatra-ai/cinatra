@@ -141,6 +141,7 @@ vi.mock("../org-write-run-row", () => runRowMock);
 // auth-policy mock — we let enforceRunAccess's behavior be controlled per-test
 // ---------------------------------------------------------------------------
 const authPolicyMock = vi.hoisted(() => ({
+  OPERATION_PERMISSION: { execute: "run.resume" },
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
   startFailureAnswer: vi.fn((err: unknown) => ({ error: `Run failed: ${err instanceof Error ? err.message : String(err)}` })),
 }));

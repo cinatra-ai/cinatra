@@ -63,6 +63,7 @@ import {
   type CreateAgentRunInput,
 } from "./store";
 import type { GuardedRunCompanionWrite } from "./org-write-run-seam";
+import type { AgentStartPermit } from "./agent-start-access";
 import { maybeHoldRunForRecommendation } from "./recommendation-hold";
 import type { AgentRunStatus, PauseEndMark } from "./run-status";
 
@@ -126,6 +127,12 @@ export type RunProducer = {
   readonly tracking: string | null;
   /** One line: what starts a run this way. */
   readonly what: string;
+  /**
+   * Is the access setting of the agent asked at this start (cinatra#7093,
+   * `./agent-start-access`)? `"asked"`, or the reason why the start belongs to
+   * something already let in. A key without a row is asked.
+   */
+  readonly startAccess: "asked" | { readonly notAsked: string };
 };
 
 export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
@@ -135,6 +142,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the `agent_run` primitive — a person asking for a run in a conversation, and every headless caller of the same primitive",
+    startAccess: "asked",
   },
   {
     key: "registry_run_action",
@@ -142,6 +150,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the registry server action's Run",
+    startAccess: "asked",
   },
   {
     key: "run_page_pending",
@@ -149,6 +158,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the run page creating a run and leaving it for the Run button",
+    startAccess: "asked",
   },
   {
     key: "run_page_create_and_trigger",
@@ -156,6 +166,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the /agents card's Run — create and start in one act",
+    startAccess: "asked",
   },
   {
     key: "run_page_dev_preview",
@@ -163,6 +174,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the step-by-step screen's preview run",
+    startAccess: "asked",
   },
   {
     key: "agent_as_tool",
@@ -170,6 +182,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "one agent invoking another as a tool",
+    startAccess: "asked",
   },
   {
     key: "project_dispatch",
@@ -177,6 +190,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "a project instance dispatching its seat agent",
+    startAccess: { notAsked: "the work of a seat run that is already let in" },
   },
   {
     key: "external_a2a_invocation",
@@ -184,6 +198,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "an outside system invoking a published agent over the agent-to-agent protocol",
+    startAccess: "asked",
   },
   {
     key: "lifecycle_repair",
@@ -191,6 +206,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the repair run a rejected review sends back",
+    startAccess: { notAsked: "the repair of a run that was let in when it started" },
   },
   {
     key: "recurring_trigger_tick",
@@ -198,6 +214,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "a recurring schedule firing — a fresh copy of the run per tick",
+    startAccess: { notAsked: "a copy of a run whose schedule is already set" },
   },
   {
     key: "schedule_confirm",
@@ -205,6 +222,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "Confirm on a schedule stated in a conversation — the held schedule becomes a run with its schedule in one step",
+    startAccess: "asked",
   },
   {
     key: "widget_content_edit",
@@ -212,6 +230,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the widget's content-edit run — a carrier the host drives inline, which keeps its blocking reply and its timeout",
+    startAccess: "asked",
   },
   {
     key: "external_agent_message",
@@ -219,6 +238,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "a run of an external agent over the agent-to-agent protocol — the remote peer executes it and the proxy carries its task stream",
+    startAccess: "asked",
   },
   {
     key: "agent_builder_in_process",
@@ -226,6 +246,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "the same action's in-process branch — a first-party agent dispatched through the in-process agent-to-agent client",
+    startAccess: "asked",
   },
 ]);
 
@@ -601,6 +622,14 @@ export type LaunchInput = {
   producer: string;
   /** The VERIFIED actor envelope, or null for a headless producer. */
   frame: unknown;
+  /**
+   * The caller's own envelope for the access decision, when the road launches
+   * without it as `frame` (a frame also decides presence): what limits the
+   * caller limits the start.
+   */
+  caller?: unknown;
+  /** The answer this start already got, from a road that acts outside before it launches. */
+  startPermit?: AgentStartPermit;
   create: LaunchCreation;
   dispatch: LaunchDispatch;
   /** An interactive producer's own presence claim, derived from a live session. */
@@ -711,6 +740,22 @@ async function runTheLaunch(
     throw new Error(
       "launchAgentRun: a headless launch cannot create a run PRE-DISPATCH and dispatch it in the same call — the row would stay `pending_input` while this call reported `queued`. Use create.kind \"full\" for a run that starts now, or dispatch.kind \"await_trigger\" for one that waits.",
     );
+  }
+
+  // WHO MAY START THIS AGENT (cinatra#7093), asked before anything is written. A
+  // launch under the ceiling of a running agent is that agent's own child run.
+  const asked = RUN_PRODUCERS.find((p) => p.key === input.producer)?.startAccess ?? "asked";
+  const childOfRunningAgent = create.kind === "full" && (create.input.parentOboCeiling?.length ?? 0) > 0;
+  if (asked === "asked" && !childOfRunningAgent) {
+    const { assertAgentStartAllowed, spendAgentStartPermit } = await import("./agent-start-access");
+    const start = { templateId: create.input.templateId, orgId, userId: runBy ?? null };
+    if (!spendAgentStartPermit(input.startPermit, start)) {
+      await assertAgentStartAllowed({
+        ...start,
+        scopeActor: create.input.scopeActor ?? null,
+        caller: input.caller ?? input.frame,
+      });
+    }
   }
 
   const run =

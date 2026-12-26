@@ -14,7 +14,7 @@ import { buildActorContext } from "@/lib/authz/enforce";
 // acting MEMBER's session (owner / org-admin, already checked above). A member
 // mint fail-closes if membership was revoked — acceptable per the design.
 import { verifySessionAuthority } from "@/lib/org-write/authority";
-import { resolveTemplateVisibilityActor } from "./auth-policy";
+import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
 import { runReaderFromSession } from "./run-reader";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import type { AgentTemplateRecord } from "./store";
@@ -189,7 +189,6 @@ export async function createPendingRunForZeroInputTemplate(
   // agent_runs INSERT now runs guarded (capability run.execute). This
   // function never mints one today (it stays pending_input, no later
   // transition), so mint the member session authority up front.
-  const authority = await verifySessionAuthority(userId, orgId);
   // cinatra#3692: the originating human, so the frozen snapshot names them.
   const scopeActor = await resolveRunPageScopeActor(userId, orgId);
 
@@ -202,31 +201,47 @@ export async function createPendingRunForZeroInputTemplate(
   // either — the coordinator derives it from this interactive claim together
   // with the session user, so a call with no resolvable owner is headless
   // rather than a stamp nobody can act on.
-  const launched = await launchAgentRun({
-    producer: "run_page_pending",
-    frame: { userId },
-    interactive: true,
-    authority,
-    create: {
-      kind: "pre_dispatch",
-      input: {
-        templateId: template.id,
-        runBy: userId,
-        inputParams: {},
-        orgId,
-        ...(scopeActor ? { scopeActor } : {}),
+  let launched;
+  try {
+    const authority = await verifySessionAuthority(userId, orgId);
+    launched = await launchAgentRun({
+      producer: "run_page_pending",
+      frame: { userId },
+      interactive: true,
+      authority,
+      create: {
+        kind: "pre_dispatch",
+        input: {
+          templateId: template.id,
+          runBy: userId,
+          inputParams: {},
+          orgId,
+          ...(scopeActor ? { scopeActor } : {}),
+        },
       },
-    },
-    dispatch: {
-      kind: "await_trigger",
-      why: "the run page creates the row and the Run button triggers it; the setup loop asks for its fields then",
-    },
-  });
+      dispatch: {
+        kind: "await_trigger",
+        why: "the run page creates the row and the Run button triggers it; the setup loop asks for its fields then",
+      },
+    });
+  } catch (err) {
+    const refused = startRefusalAnswer(err);
+    if (refused) return refused;
+    throw err;
+  }
   if (launched.carrier.kind !== "run") {
     return { ok: false, error: "the launch answered with a carrier that is not a run" };
   }
 
   return { ok: true, runId: launched.carrier.run.id };
+}
+
+/** A refused start (membership, scope or access setting) as this page's answer; null for any other error. */
+function startRefusalAnswer(err: unknown): { ok: false; error: string; code?: string } | null {
+  const error = agentStartRefusalSentence(err);
+  if (!error) return null;
+  const { code } = err as { code?: unknown };
+  return { ok: false, error, ...(typeof code === "string" ? { code } : {}) };
 }
 
 // Create a run AND immediately trigger it so the user lands on the Setup tab
@@ -259,7 +274,6 @@ async function createAndTriggerRunCore(
   // front — reused for BOTH the guarded create below and the subsequent
   // pending_input→queued transition (was previously minted only for the
   // transition, after the — then unguarded — create).
-  const authority = await verifySessionAuthority(userId, orgId);
   // cinatra#3692: the originating human, so the frozen snapshot names them.
   // Resolved from THIS request's session and accepted only when it is the
   // caller-supplied `userId` in the caller-supplied `orgId`.
@@ -278,6 +292,7 @@ async function createAndTriggerRunCore(
   // stays here, where the caller can act on it.
   let launched;
   try {
+    const authority = await verifySessionAuthority(userId, orgId);
     // The trusted launching human is checked BEFORE a run/queue/snapshot can
     // be created. Missing actor evidence fail-closes; no synthetic worker.
     if (template.connectorDependencies && Object.values(template.connectorDependencies).some(dep => typeof dep === "string" || dep.requirement === "required")) {
@@ -322,6 +337,8 @@ async function createAndTriggerRunCore(
     // rather than reporting a false success with a silently-pending run. The
     // run has already been compensated back to a decidable state by the
     // coordinator, so the retry the message asks for has somewhere to land.
+    const refused = startRefusalAnswer(enqueueErr);
+    if (refused) return refused;
     const actionable = asActionablePreflightError(enqueueErr);
     if (actionable) {
       const packageId = actionable.packageId;
@@ -569,7 +586,6 @@ export async function startDevChildPreviewRun(
   // front — reused for the guarded create below AND the transition later in
   // this function (the mint at the former call site, after creation, is
   // removed to avoid a duplicate membership read).
-  const authority = await verifySessionAuthority(userId, orgId);
   // cinatra#3692: the originating human, so the frozen snapshot names them.
   const scopeActor = await resolveRunPageScopeActor(userId, orgId);
 
@@ -604,6 +620,7 @@ export async function startDevChildPreviewRun(
   // through the canonical trigger path).
   let launched;
   try {
+    const authority = await verifySessionAuthority(userId, orgId);
     launched = await launchAgentRun({
       producer: "run_page_dev_preview",
       frame: { userId },
@@ -644,7 +661,7 @@ export async function startDevChildPreviewRun(
     // create, a missing authority). There is nothing for a panel to open on, so
     // the caller gets the error, which is what it already did for every failure
     // ahead of this point.
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return startRefusalAnswer(err) ?? { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
   if (launched.carrier.kind !== "run") {
     return { ok: false, error: "the launch answered with a carrier that is not a run" };
