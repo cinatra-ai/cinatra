@@ -153,10 +153,11 @@ describe.skipIf(!HAS_DB)("the kept conversation of a waiting run, on Postgres", 
   });
 
   it("keeps the encrypted conversation of the exact stopped pause for its later answer", async () => {
-    const key = await seedRun({ taskId: "task-1" });
-    await keep(key);
+    const taskId = `task-${randomUUID()}`; // unique across runs
+    const key = await seedRun({ taskId });
+    await keep(key, { taskId });
     const authority = { orgId: ORG, can: () => true };
-    await transitions.transitionRunStatus(key.runId, "running", "pending_approval", { pauseTaskId: "task-1" }, authority);
+    await transitions.transitionRunStatus(key.runId, "running", "pending_approval", { pauseTaskId: taskId }, authority);
     await transitions.transitionRunStatus(key.runId, "pending_approval", "stopped", undefined, authority);
     expect(await rowsOf(key.runId)).toHaveLength(1);
     await admin.query(`UPDATE ${RUNS} SET status = 'pending_approval' WHERE id = $1`, [key.runId]);
