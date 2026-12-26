@@ -1790,7 +1790,7 @@ export function playwrightArgs(result, shard) {
   return ["test", "-c", DESIGN_CONFIG, ...(shard ? [`--shard=${shard}`] : []), ...(result.mode === "all" ? [] : result.specs)];
 }
 
-const PLAN_MODES = new Set(["all", "subset", "none"]);
+export const PLAN_MODES = new Set(["all", "subset", "none"]);
 
 /**
  * A PUBLISHED plan, read back by the job that runs Playwright.

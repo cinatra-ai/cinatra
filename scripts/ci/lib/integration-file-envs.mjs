@@ -5,14 +5,16 @@
 //
 // No command is read to find a step. Each member names its full-tree step in
 // the list's `fullTree` (workflow file, job id, step name); the required-only
-// step is named once here (RO_STEP). What this module decides itself:
+// step is read in every numbered job from part 1 (RO_STEP) through the
+// suite's configured part count. Only the merged environments must match
+// across parts. Their `run` commands differ by shard. The checks are:
 //   - the step lookup: in the workflow parsed with the `yaml` package, the
 //     job's `steps` hold exactly one step of that `name`;
 //   - one substring test: a declared full-tree step's `run` text contains the
 //     member's path;
 //   - the three `env` mappings of the step (workflow, job, step), merged with
 //     a step key over a job key over a workflow key, as the runner gives them.
-// A member's process in the required-only run gets RO_STEP's environment with
+// Once the parts agree, use part 1's environment (RO_STEP) with
 // the member's list `env` over it (passEnv of required-only-root-suite.mjs).
 // Values are compared as the text the workflow holds: an expression
 // (`${{ ... }}`) is never resolved, and a value that holds `secrets.` is
@@ -38,7 +40,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../../audit/lib/floor-base-guard.mjs";
-import { ENV_NAME_RE } from "../required-only-root-suite.mjs";
+import { ENV_NAME_RE, SUITES } from "../required-only-root-suite.mjs";
 
 export const HELPER_REL = "scripts/ci/lib/integration-file-envs.mjs";
 /** The required-only step that runs the members (our own step, build-image.yml). */
@@ -89,7 +91,7 @@ export function parseFullTree(text, members) {
 
 /**
  * The comparison: `{ differences, extras, unplaced }`.
- * `unplaced`: a declaration that is not there exactly once, or whose step does not name the member.
+ * `unplaced`: a missing or ambiguous step, a member absent from its command, or parts with different environments.
  * `differences`: a variable the full-tree step sets that the member's process does not get with the
  * same text, or that the runtime's name rule cannot carry; an extra the record cannot hold.
  * `extras`: `Map<variable, members>` the required-only process gets and the full-tree step does not set.
@@ -98,12 +100,23 @@ export function compareFileEnvs({ workflowDir, envs, fullTree }) {
   const differences = [];
   const extras = new Map();
   const unplaced = [];
+  const jobs = Array.from({ length: SUITES["root-integration-files"].parts }, (_, i) => RO_STEP.job.replace(/1$/, String(i + 1)));
+  const rule = "The parts must set the same environment because each member runs in one of them.";
   let ro;
-  try {
-    ro = declaredStep(workflowDir, RO_STEP);
-  } catch (e) {
-    return { differences, extras, unplaced: [e.message] };
+  for (const job of jobs) {
+    try {
+      const { env } = declaredStep(workflowDir, { ...RO_STEP, job });
+      if (job === RO_STEP.job) {
+        ro = env;
+      } else if (ro) {
+        const keys = Object.keys({ ...ro, ...env }).filter((k) => ro[k] !== env[k]).sort();
+        if (keys.length) unplaced.push(`${RO_STEP.job} and ${job} differ on ${keys.join(", ")}. ${rule}`);
+      }
+    } catch (e) {
+      unplaced.push(`${jobs.join(" and ")}: ${e.message}. ${rule}`);
+    }
   }
+  if (unplaced.length) return { differences, extras, unplaced };
   for (const [member, own] of Object.entries(envs).sort()) {
     let full;
     try {
@@ -116,7 +129,7 @@ export function compareFileEnvs({ workflowDir, envs, fullTree }) {
       unplaced.push(`${member}: the \`run\` of ${label(fullTree[member])} does not name it`);
       continue;
     }
-    const got = { ...ro.env, ...own };
+    const got = { ...ro, ...own };
     for (const k of Object.keys(full.env).sort()) {
       if (!ENV_NAME_RE.test(k)) differences.push(`${member}: ${k} is set by ${label(fullTree[member])}, and the runtime's list (ENV_NAME_RE) cannot carry that name`);
       else if (got[k] !== full.env[k]) differences.push(`${member}: ${k} is ${shown(full.env[k])} in ${label(fullTree[member])} and ${shown(got[k])} in the required-only run`);

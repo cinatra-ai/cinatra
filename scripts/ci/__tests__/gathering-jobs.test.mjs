@@ -1,4 +1,4 @@
-// Gathering jobs require every shard and pass only when all needs succeed.
+// Gathering jobs require every selected shard to succeed.
 // GitHub documents the combined result of a job matrix in the needs context:
 // https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
 import { spawnSync } from "node:child_process";
@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { parseDocument } from "yaml";
+import { PLAN_MODES } from "../design-select.mjs";
 
 function workflow(file) {
   const url = new URL(`../../../.github/workflows/${file}`, import.meta.url);
@@ -17,11 +18,11 @@ function workflow(file) {
   };
 }
 
-function passes(job, changed, result) {
+function passes(job, mode, results = {}) {
   const needs = Object.fromEntries(job.needs.map((id) => [
-    id, { result: id === changed ? result : "success" },
+    id, { result: results[id] ?? "success" },
   ]));
-  if (needs.select) needs.select.outputs = { mode: "all" };
+  if (needs.select) needs.select.outputs = { mode };
   const evaluate = (expr) => runInNewContext(expr, { needs });
   for (const step of job.steps) {
     if ("if" in step) {
@@ -46,14 +47,14 @@ it.each([
   ["Presence-degraded agents unit suite (required-only universe)", build, [
     "Presence-degraded agents unit suite, shard 1 of 2 (required-only universe)",
     "Presence-degraded agents unit suite, shard 2 of 2 (required-only universe)",
-  ], undefined],
+  ], undefined, "${{ always() && needs.detect.outputs.skip_runtime != 'true' }}"],
   ["Presence-degraded root integration suites (required-only universe)", build, [
     "Presence-degraded root integration suites, shard 1 of 2 (required-only universe)",
     "Presence-degraded root integration suites, shard 2 of 2 (required-only universe)",
-  ], undefined],
-  ["/design-fixtures pixel-diff + axe", design, pixels, matrix],
-  ["design suite verdict", design, pixels, matrix],
-])("%s requires every shard to succeed", (name, find, names, expected) => {
+  ], undefined, "${{ always() && needs.detect.outputs.skip_runtime != 'true' }}"],
+  ["/design-fixtures pixel-diff + axe", design, pixels, matrix, "${{ ((always() && (needs.select.result != 'success' || needs.select.outputs.mode != 'none')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}"],
+  ["design suite verdict", design, pixels, matrix, "${{ (always()) && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}"],
+])("%s requires every shard to succeed", (name, find, names, expected, condition) => {
   const [, gathering] = find(name);
   const shards = names.map(find);
   for (const [id, shard] of shards) {
@@ -64,11 +65,15 @@ it.each([
     expect(job).not.toHaveProperty("continue-on-error");
     for (const step of job.steps) expect(step).not.toHaveProperty("continue-on-error");
   }
-  expect(gathering.if).toContain("always()");
-  expect(passes(gathering)).toBe(true);
-  for (const id of gathering.needs) {
-    for (const result of ["failure", "cancelled", "skipped", ""]) {
-      expect(passes(gathering, id, result), `${id}=${result}`).toBe(false);
+  expect(gathering.if).toBe(condition);
+  for (const mode of find === design ? PLAN_MODES : [undefined]) {
+    if (mode === "none" && name !== "design suite verdict") continue;
+    const results = mode === "none" ? { "pixel-diff": "skipped" } : {};
+    expect(passes(gathering, mode, results)).toBe(true);
+    for (const id of mode === "none" ? ["select"] : gathering.needs) {
+      for (const result of ["failure", "cancelled", "skipped", ""]) {
+        expect(passes(gathering, mode, { ...results, [id]: result }), `${name} ${mode ?? ""} ${id}=${result}`).toBe(false);
+      }
     }
   }
 });

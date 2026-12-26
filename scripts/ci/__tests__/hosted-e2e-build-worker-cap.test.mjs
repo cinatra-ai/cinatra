@@ -361,9 +361,7 @@ describe("hosted root-Dockerfile image builds run one page-data worker", () => {
   });
 
   it("every exemption still names a discovered build", () => {
-    for (const exempt of Object.keys(IMAGE_EXEMPT)) {
-      expect(names, `stale exemption "${exempt}"`).toContain(exempt);
-    }
+    expect(Object.keys(IMAGE_EXEMPT).filter((exempt) => !names.includes(exempt))).toEqual([]);
   });
 
   it("passes CINATRA_BUILD_CPUS=1 as a build-arg on every non-exempt image build", () => {
