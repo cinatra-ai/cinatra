@@ -35,7 +35,12 @@ import {
   shapeArtifactPageCaptureInput,
   type ShapedArtifactPageCaptureInput,
 } from "@/lib/artifact-page-capture-shaper";
-import { shapeObjectsUpdateInput } from "./objects-update-seam";
+import {
+  isObjectsVersionConflict,
+  OBJECTS_VERSION_CONFLICT_CODE,
+  OBJECTS_VERSION_CONFLICT_TEXT,
+  shapeObjectsUpdateInput,
+} from "./objects-update-seam";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -1067,6 +1072,16 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     if ((err as { code?: unknown } | null)?.code === "publish_call_in_flight") {
       return NextResponse.json(
         { error: "A publishing call of this run is in flight; try again once it has ended.", code: "publish_call_in_flight" },
+        { status: 409 },
+      );
+    }
+    // cinatra#6392: objects_update refused a stale expectedVersion (the row
+    // changed since the step read it, for example another run claimed it).
+    // Nothing was written. A conflict, answered with a sentence the person
+    // can read, never the primitive's own text.
+    if (isObjectsVersionConflict(err)) {
+      return NextResponse.json(
+        { error: OBJECTS_VERSION_CONFLICT_TEXT, code: OBJECTS_VERSION_CONFLICT_CODE },
         { status: 409 },
       );
     }
