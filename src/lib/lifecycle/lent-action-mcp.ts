@@ -1310,7 +1310,6 @@ export async function buildScreenSubmitValues(input: {
     reviewTaskId: input.reviewTaskId,
     schema: input.schema,
     xRenderer: input.xRenderer,
-    values: input.current,
     next: shown,
     attachments,
     now: input.now,

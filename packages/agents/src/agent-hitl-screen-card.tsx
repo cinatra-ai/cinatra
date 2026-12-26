@@ -1786,8 +1786,6 @@ export function gateSurfaceAnswer(args: {
       reviewTaskId: gate.reviewTaskId,
       xRenderer: gate.xRenderer,
       schema: gate.schema ?? gate.inputSchema,
-      values: gate.values ?? gate.currentValues,
-      form: args.form,
       next: read.answer,
       attachments: args.pendingAttachments,
       now: args.now,

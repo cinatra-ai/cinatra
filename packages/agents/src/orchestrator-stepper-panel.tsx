@@ -1427,8 +1427,6 @@ function HitlApprovalCard({
           reviewTaskId: gateKey,
           xRenderer: interruptContext.xRenderer,
           schema: interruptContext.schema,
-          values: interruptContext.values,
-          form: null,
           next,
           attachments: [],
         }) ?? buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });

@@ -1487,18 +1487,18 @@ export function buildGateFormPayload(args: {
   reviewTaskId: string;
   xRenderer: string;
   schema: unknown;
-  values: unknown;
   next: unknown;
   attachments: readonly LlmAttachmentRef[];
   now?: string;
-  /** A button already knows which form was drawn. Null means the generic form. */
-  form?: FormStep | null;
 }): Record<string, unknown> | null {
   if (isSetupGateTaskId(args.reviewTaskId) || namesItsComponent(args.schema, args.xRenderer)) return null;
   if (!isPlainSchemaObject(args.next)) return null;
-  const form = args.form === undefined ? readSchemaFieldGateForm(args) : args.form;
-  if (form?.fields.some((field) => field.kind === "decision")) {
-    const asked = form.fields.filter((field) => field.kind !== "fact").map((field) => field.name);
+  const reading = readSchemaFieldGate(args.schema);
+  // The schema decides, not the drawn form: a decision with a given value is drawn by the generic form.
+  if (reading.kind === "fields" && reading.fields.some((name) => isDecisionProperty(reading.renderSchema.properties, name))) {
+    const required = reading.renderSchema.required as string[];
+    const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))]
+      .filter((name) => !isFactProperty(reading.renderSchema.properties, name));
     const answer = answeredFields(asked, args.next);
     if (Object.keys(answer).length === 0) return null;
     return buildChatGateSubmitPayload({
@@ -1801,7 +1801,7 @@ export function carryGateAnswer(args: {
   let built: Record<string, unknown>;
   try {
     const formPayload = buildGateFormPayload({
-      reviewTaskId, xRenderer, schema, values: {}, next: answer, attachments, now: args.now, form: null,
+      reviewTaskId, xRenderer, schema, next: answer, attachments, now: args.now,
     });
     if (formPayload) {
       for (const key of APPROVAL_BOOKKEEPING_KEYS) {

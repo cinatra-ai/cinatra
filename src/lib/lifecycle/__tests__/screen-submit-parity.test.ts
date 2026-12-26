@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FORM_NAMES_KEY, FORM_SUBMIT_EVENT, formPickKey, formValuePath } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "@cinatra-ai/agents/agent-builder-ids";
 import { gateSurfaceAnswer } from "@cinatra-ai/agents/agent-hitl-screen-card";
-import { carryGateAnswer, readSchemaFieldGateForm } from "@cinatra-ai/agents/hitl-gate-submit";
+import { carryGateAnswer, declaredDecisionRefusal, readSchemaFieldGateForm } from "@cinatra-ai/agents/hitl-gate-submit";
 import { buildScreenSubmitValues } from "../lent-action-mcp";
 
 vi.mock("@cinatra-ai/mcp-server", () => ({ mcpRequestContextStorage: {} }));
@@ -32,24 +32,24 @@ describe("submitting the same step by button and by message", () => {
   for (const withFact of [false, true]) {
     const facts = withFact ? { summary: fact } : {};
     const current = withFact ? { summary: "Shown only" } : {};
-    it.each([
+    for (const attachments of [[], [file]]) it.each([
       ["text", { type: "string" }, "42"],
       ["long text", note, "one\ntwo"],
       ["yes/no", { type: "boolean" }, false],
       ["list", { type: "array", items: { type: "string" } }, ["one", "two"]],
-    ] as const)(`%s${withFact ? " with a fact" : ""}`, async (_, field, value) => {
+    ] as const)(`%s${withFact ? " with a fact" : ""}${attachments.length ? " and a file" : ""}`, async (_, field, value) => {
       const schema = { type: "object", properties: { ...facts, reply: field } };
       const payload = { reply: value };
-      const button = carryGateAnswer({ ...gate, schema, payload, now });
+      const button = carryGateAnswer({ ...gate, schema, payload, attachments, now });
       const asked = await buildScreenSubmitValues({
-        ...gate, schema, fieldName: undefined, current, fills: [payload], attachments: [], now,
+        ...gate, schema, fieldName: undefined, current, fills: [payload], attachments, now,
       });
+      const text = typeof value === "string" ? value : JSON.stringify(payload);
       expect(asked).toEqual(button);
       expect(asked).toEqual({
         ...approval, ...payload,
-        ...(typeof value === "string"
-          ? { userResponse: value, userResponseFieldName: "reply" }
-          : { userResponse: JSON.stringify(payload) }),
+        ...(typeof value === "string" ? { userResponseFieldName: "reply" } : {}),
+        userResponse: attachments.length ? JSON.stringify({ text, attachments }) : text,
       });
     });
   }
@@ -105,6 +105,19 @@ describe("submitting the same step by button and by message", () => {
         ? JSON.stringify({ text: '{"decision":"send","note":"Keep"}', attachments })
         : '{"decision":"send"}',
     });
+  });
+
+  it.each([{ facts: {} }, { facts: { summary: fact } }])("a decision with a given value ($facts) keeps its field name", async ({ facts }) => {
+    const schema = { type: "object", properties: { ...facts, decision }, required: ["decision"] };
+    const current = { ...("summary" in facts ? { summary: "Shown only" } : {}), decision: "send" };
+    expect(readSchemaFieldGateForm({ ...gate, schema, values: current })).toBeNull();
+    const button = carryGateAnswer({ ...gate, schema, payload: current, now });
+    const asked = await buildScreenSubmitValues({
+      ...gate, schema, fieldName: undefined, current, fills: [], attachments: [file], now,
+    });
+    expect(asked).toEqual(button);
+    expect(asked).toEqual({ ...approval, decision: "send", userResponse: '{"decision":"send"}' });
+    expect(declaredDecisionRefusal(schema, asked!.userResponse as string, current)).toBeNull();
   });
 
   it("a fact alone leaves each path's unanswered payload unchanged", async () => {
