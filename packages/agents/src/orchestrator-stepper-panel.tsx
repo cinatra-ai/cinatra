@@ -74,7 +74,6 @@ import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-r
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
-import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "./stop-resume-refusals";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
   cancelOrchestratorAction,
@@ -128,6 +127,8 @@ import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 // #817 context-selector envelope synthesis are shared with
 // agentic-run-panel so both surfaces submit byte-identical payloads.
 import {
+  CHOICE_STOP_RESUME_REFUSAL,
+  DECISION_STOP_RESUME_REFUSAL,
   applyRendererApprovalNote,
   createGateValidityStore,
   buildSchemaFieldGatePayload,

@@ -130,7 +130,7 @@ vi.mock("../review-gate-card", () => ({
 
 import { toast } from "@/lib/cinatra-toast";
 import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
-import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../stop-resume-refusals";
+import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../hitl-gate-submit";
 import { RunCompletionCard } from "../run-completion-affordances";
 import { OrchestratorStepperPanel, type OrchestratorStepperPanelProps } from "../orchestrator-stepper-panel";
 import { AgenticRunPanel } from "../agentic-run-panel";
