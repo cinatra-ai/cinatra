@@ -51,7 +51,7 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     const { actor, expectUse } = fixture;
     const { save, clear, dialog } = connector;
     const { readExtensionAccessPolicy, writeExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
-    const shared = () => fixture.shared("teammate", "workspace");
+    const shared = () => fixture.shared("teammate", "workspace", "member");
     await save("old");
     const [first] = await shared();
     expect(first).toMatchObject({ ownerUserId: "first" });
@@ -123,7 +123,8 @@ describe.skipIf(!hasDb)("app connection identity", () => {
       await expectUse("old", ...workspace);
       await narrow("old");
       await expectUse("old", "first");
-      Object.assign(actor, { user, org });
+      // Without an organization only a platform administrator may use the dialog for everybody.
+      Object.assign(actor, { user, org, platformAdmin: org === null });
       await connector[road](id);
       await expectUse(id, ...allowed);
       if (id !== "old") await expectUse("old");
@@ -140,10 +141,10 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     await expectUse("new", "first");
   });
 
-  it.each(["owner", "boot", "joined", "stranger"])("replaces a private record at %s", async (mode) => {
+  it.each(["owner", "joined", "stranger"])("replaces a private record at %s", async (mode) => {
     const { actor, shared, expectUse } = fixture;
     const { definition, save } = connector;
-    if (mode === "owner" || mode === "boot") {
+    if (mode === "owner") {
       definition.multiple = true;
       await save("older");
       await expectUse("older", ...workspace);
@@ -151,10 +152,9 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     actor.org = null;
     await save("private");
     await expectUse("private", "first");
-    const original = (await shared("first", null)).find((row) => row.connectionId === "private")!;
+    const original = (await shared("first", null, undefined)).find((row) => row.connectionId === "private")!;
     definition.multiple = false;
     actor.org = "workspace";
-    actor.boot = mode === "boot";
     if (mode === "stranger") actor.user = "second";
     await save("new");
     await expectUse("older");
@@ -163,7 +163,7 @@ describe.skipIf(!hasDb)("app connection identity", () => {
       await expectUse("new", ...workspace);
     } else {
       await expectUse("new", "first");
-      expect(await shared("first", null)).toMatchObject([
+      expect(await shared("first", null, undefined)).toMatchObject([
         { id: original.id, connectionId: "new", organizationId: null },
       ]);
     }
@@ -184,7 +184,7 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     const id = await narrow("before");
     await Promise.all([connector.save("one"), connector.save("two")]);
     const [{ connectionId }] = connector.surface.listSavedNangoConnections();
-    expect(await shared("first", "workspace")).toMatchObject([{ id, connectionId }]);
+    expect(await shared("first", "workspace", "org_admin")).toMatchObject([{ id, connectionId }]);
     await expectUse(connectionId, "first");
   });
 
@@ -278,11 +278,150 @@ describe.skipIf(!hasDb)("app connection identity", () => {
         await expectUse("next", "first");
         await expectUse("failed");
         await expectUse("old", ...(restart ? ["first"] : []));
-        const rows = await shared("first", actor.org);
+        const rows = await shared("first", actor.org, "org_admin");
         expect(rows.find((row) => row.id === original)?.connectionId).toBe(
           restart ? "old" : step === "register" || step === "seed" ? undefined : "next",
         );
       },
     );
   }
+
+  const roads = ["save", "dialog", "disconnect"] as const;
+  const sessions = ["ok", "missing", "throws"] as const;
+  // Whose record stands before an administrator of "workspace" acts, and who may use the connection then and after a save.
+  const earlier = [
+    { record: "same organization", user: "second", org: "workspace", team: true, before: ["second", "teammate"], after: ["second", "teammate"] },
+    { record: "other organization", user: "outsider", org: "other", before: ["outsider", "colleague"], after: workspace },
+    { record: "own, private", user: "first", org: null, before: ["first"], after: ["first"] },
+    { record: "private of another", user: "second", org: null, before: ["second"], after: workspace },
+  ];
+  it.each(roads.flatMap((road) => sessions.flatMap((session) => earlier.map((row) => ({ road, session, ...row })))))(
+    "$road, session $session, earlier record: $record",
+    async ({ road, session, user, org, team, before, after }) => {
+      const { actor, access } = fixture;
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      Object.assign(actor, { user, org });
+      await connector.save("old");
+      const store = await import("@cinatra-ai/extensions/connection-identity-store");
+      if (team) {
+        const { writeExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+        const { id } = (await store.readNangoConnectionByNaturalKey("sample", "old"))!;
+        await writeExtensionAccessPolicy("connection", id, {
+          runListVisibility: ["team:sample"], runDataVisibility: ["team:sample"],
+          runExecuteVisibility: ["team:sample"], allowRunSharing: false,
+        });
+      }
+      Object.assign(actor, { user: "first", org: "workspace", session });
+      expect(await access()).toEqual({ old: before });
+      if (road === "disconnect") {
+        await connector.clear();
+        expect(await access()).toEqual({});
+        return;
+      }
+      if (road === "save") expect(await connector.save("new")).toBe("saved");
+      else if (session === "throws") await expect(connector.dialog("new")).rejects.toThrow("No request");
+      else expect((await connector.dialog("new")).status).toBe(session === "ok" ? 201 : 401);
+      const written = road === "save" || session === "ok";
+      expect(connector.surface.listSavedNangoConnections()).toMatchObject([{ connectionId: written ? "new" : "old" }]);
+      // Without a readable session nobody can use the new id, and the old record waits for the next save.
+      expect(await access()).toEqual(session === "ok" ? { new: after } : { old: before });
+    },
+  );
+
+  it.each([
+    ["second", "workspace", ["first"]],
+    ["outsider", "other", ["outsider", "colleague"]],
+  ] as const)("is repaired by %s of %s after a save without a session", async (user, org, allowed) => {
+    const { actor, access, narrow } = fixture;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await connector.save("old");
+    await narrow("old");
+    actor.session = "throws";
+    await connector.save("old");
+    await connector.save("new");
+    expect(await access()).toEqual({ old: ["first"] });
+    Object.assign(actor, { session: "ok", user, org });
+    await connector.save("new");
+    expect(await access()).toEqual({ new: allowed });
+  });
+
+  it.each([true, false].flatMap((disconnect) => [true, false].flatMap((firstEndsFirst) =>
+    ["workspace", "other"].map((org) => ({ disconnect, firstEndsFirst, org })),
+  )))("two dialogs with one id, disconnect between: $disconnect, first ends first: $firstEndsFirst, second from $org", async ({
+    disconnect, firstEndsFirst, org,
+  }) => {
+    const { actor, access, narrow, pauseOnce } = fixture;
+    const { save, clear, dialog, delays } = connector;
+    await save("old");
+    await narrow("old");
+    const a = pauseOnce();
+    delays.afterWrite = a.wait;
+    const first = dialog("same");
+    await a.started;
+    if (disconnect) await clear();
+    Object.assign(actor, { org, user: org === "workspace" ? "first" : "outsider" });
+    const b = pauseOnce();
+    delays.afterWrite = b.wait;
+    const second = dialog("same");
+    await b.started;
+    if (firstEndsFirst) {
+      a.resume();
+      expect((await first).status).toBe(201);
+      expect(await access()).toEqual(disconnect ? {} : { old: ["first"] });
+    }
+    b.resume();
+    expect((await second).status).toBe(201);
+    if (!firstEndsFirst) {
+      a.resume();
+      expect((await first).status).toBe(201);
+    }
+    expect(await access()).toEqual({
+      same: org === "other" ? ["outsider", "colleague"] : disconnect ? workspace : ["first"],
+    });
+    await clear();
+    expect(await access()).toEqual({});
+  });
+
+  it("gives nobody the id of a dialog that writes after a disconnect", async () => {
+    const { access, pauseOnce } = fixture;
+    await connector.save("old");
+    const pause = pauseOnce();
+    connector.delays.beforeWrite = pause.wait;
+    const pending = connector.dialog("late");
+    await pause.started;
+    await connector.clear();
+    pause.resume();
+    expect((await pending).status).toBe(201);
+    expect(await access()).toEqual({});
+  });
+
+  it.each(["throws", "saves nothing", "still runs"])("handles a later dialog of the same id that %s", async (mode) => {
+    const { access, narrow, pauseOnce } = fixture;
+    const { save, dialog, delays } = connector;
+    await save("old");
+    await narrow("old");
+    const a = pauseOnce();
+    delays.afterWrite = a.wait;
+    const first = dialog("same");
+    await a.started;
+    const b = pauseOnce();
+    delays.beforeWrite = async () => {
+      if (mode === "throws") throw new Error("Failed save");
+      if (mode === "still runs") await b.wait();
+      return false as const;
+    };
+    const second = dialog("same");
+    if (mode === "throws") await expect(second).rejects.toThrow("Failed save");
+    else if (mode === "saves nothing") expect((await second).status).toBe(400);
+    else await b.started;
+    a.resume();
+    expect((await first).status).toBe(201);
+    if (mode === "still runs") {
+      b.resume();
+      expect((await second).status).toBe(400);
+      expect(await access()).toEqual({ old: ["first"] });
+      await save("same");
+    }
+    expect(await access()).toEqual({ same: ["first"] });
+  });
 });

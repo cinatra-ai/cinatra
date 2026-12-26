@@ -283,7 +283,7 @@ export async function reconcileAppConnectionIdentities(input: {
   connectorKey: string;
   connectorPackageId: string;
   formerIds: string[];
-  replacement?: { connectionId: string; organizationId: string | null; ownerUserId: string | null };
+  replacement?: { connectionId: string; organizationId: string | null; ownerUserId: string };
 }): Promise<boolean> {
   const { connectorKey, connectorPackageId, formerIds, replacement } = input;
   const pool = await getPool();
@@ -300,7 +300,7 @@ export async function reconcileAppConnectionIdentities(input: {
            WHERE ${former} ORDER BY created_at, id FOR UPDATE
          ), keeper AS (
            SELECT id FROM locked
-           WHERE ($5::text IS NULL OR organization_id = $6
+           WHERE (organization_id = $6
                   OR (organization_id IS NULL AND owner_user_id = $5))
              AND NOT EXISTS (SELECT 1 FROM ${TABLE}
                WHERE connector_key = $1 AND connection_id = $4 AND deleted_at IS NULL)
@@ -310,7 +310,7 @@ export async function reconcileAppConnectionIdentities(input: {
          SET connection_id = CASE WHEN id = (SELECT id FROM keeper) THEN $4 ELSE connection_id END,
              deleted_at = CASE WHEN id = (SELECT id FROM keeper) THEN NULL ELSE now() END
          WHERE id IN (SELECT id FROM locked) AND deleted_at IS NULL
-           AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM keeper))
+           AND EXISTS (SELECT 1 FROM keeper)
          RETURNING deleted_at`,
         [...values, replacement.ownerUserId, replacement.organizationId],
       );

@@ -137,7 +137,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
 // --- the VALIDATED session the identity row's owner must come from
 const auth = vi.hoisted(() => ({
   // "session" — a signed-in actor; "none" — a read that returns null;
-  // "throws" — a boot/background road with no request context at all.
+  // "throws" — the session lookup fails.
   mode: "session" as "session" | "none" | "throws",
 }));
 

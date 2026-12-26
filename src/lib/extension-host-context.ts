@@ -512,10 +512,8 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 //   • no string connection id on the record — nothing to address;
 //   • a connector key no installed connector declares in its manifest
 //     (`connectorPackageForKey`) — the seam would hard-fail a save that
-//     worked before this decoration existed;
-//   • no validated session (a boot/background save such as the dev
-//     auto-connect) — an existing row can follow the pointer, but a new
-//     row's owner must come from a VALIDATED session, never from caller input.
+//     worked before this decoration existed.
+// Without a session, single shared saves defer identity repair. Other saves skip registration.
 // A registration that CANNOT be completed — a foreign-identity conflict, an
 // identity-store failure — is reported and left unwritten rather than thrown:
 // it runs inside the connector's own save, after the credential import and the

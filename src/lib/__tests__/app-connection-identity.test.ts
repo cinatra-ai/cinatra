@@ -23,10 +23,10 @@ const reconcile = vi.fn(async (input: Parameters<Reconcile>[0]) => {
   ).sort((a, b) => Number(b.organizationId === null) - Number(a.organizationId === null) ||
     a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   const keeper = replacement && !rows.has(replacement.connectionId) && former.find((row) =>
-    replacement.ownerUserId === null || (row.organizationId === null
+    row.organizationId === null
       ? row.ownerUserId === replacement.ownerUserId
-      : row.organizationId === replacement.organizationId));
-  if (replacement?.ownerUserId && !keeper) return false;
+      : row.organizationId === replacement.organizationId);
+  if (replacement && !keeper) return false;
   for (const row of former) rows.delete(row.connectionId);
   if (!replacement || !keeper) return false;
   rows.set(replacement.connectionId, { ...keeper, connectionId: replacement.connectionId });
@@ -85,11 +85,23 @@ it("starts a fresh identity across organizations", async () => {
   expect([...rows.values()]).toMatchObject([{ id: "row-2", organizationId: "other" }]);
 });
 
-it("moves an existing identity at boot", async () => {
+it.each(["missing", "throws"] as const)("defers a shared replacement when session is %s", async (session) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
   await connector.save("old");
-  actor.boot = true;
-  await connector.save("new");
-  expect(rows.get("new")?.id).toBe("row-1");
+  policies.set("row-1", "chosen");
+  actor.session = session;
+  await connector.save("old");
+  expect(await connector.save("new")).toBe("saved");
+  expect([...rows.keys()]).toEqual(["old"]);
+  await connector.save("personal", "user");
+  connector.definition.multiple = true;
+  await connector.save("multiple");
+  expect([...rows.keys()]).toEqual(["old"]);
+  connector.definition.multiple = false;
+  actor.session = "ok";
+  await connector.save("next");
+  expect([...rows.values()]).toMatchObject([{ id: "row-1", connectionId: "next" }]);
+  expect(policies.get("row-1")).toBe("chosen");
 });
 
 it("leaves personal and multiple connections alone", async () => {
@@ -144,17 +156,6 @@ it("keeps a private row only for its owner without an organization", async () =>
   actor.user = "second";
   await connector.save("theirs");
   expect([...rows.values()]).toMatchObject([{ id: "row-2", ownerUserId: "second" }]);
-});
-
-it("prefers a newer private row at boot", async () => {
-  connector.definition.multiple = true;
-  await connector.save("shared");
-  actor.org = null;
-  await connector.save("private");
-  connector.definition.multiple = false;
-  actor.boot = true;
-  await connector.save("boot");
-  expect([...rows.values()]).toMatchObject([{ id: "row-2", connectionId: "boot" }]);
 });
 
 it("keeps chosen sharing on dialog replacement and rejects a foreign destination", async () => {

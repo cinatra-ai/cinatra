@@ -196,20 +196,30 @@ export async function registerSavedConnectionIdentity(input: {
   return row;
 }
 
-type SaveActor = { ownerUserId: string | null; organizationId: string | null };
+type SaveActor = { ownerUserId: string; organizationId: string | null };
 
-async function connectorActor(): Promise<SaveActor> {
-  const { getAuthSession } = await import("@/lib/auth-session");
-  // Boot/background saves (such as auto-connect at activation) have no request
-  // context. A missing or throwing session permits a move but cannot mint an owner.
-  const session = await getAuthSession().catch(() => null);
-  return {
-    ownerUserId: session?.user?.id ?? null,
-    organizationId: session?.session?.activeOrganizationId ?? null,
-  };
+async function connectorActor(): Promise<SaveActor | null> {
+  try {
+    const { getAuthSession } = await import("@/lib/auth-session");
+    const session = await getAuthSession();
+    if (!session?.user?.id) return null;
+    return {
+      ownerUserId: session.user.id,
+      organizationId: session.session?.activeOrganizationId ?? null,
+    };
+  } catch {
+    return null;
+  }
 }
 
-type AppWrites = { tail: Promise<unknown>; active: number; failed: boolean; ids: Set<string> };
+type AppWrites = {
+  tail: Promise<unknown>;
+  active: number;
+  ids: Set<string>;
+  mark: number;
+  changes: Map<number, string | null | undefined>;
+  repair: boolean;
+};
 const appWrites = new Map<string, AppWrites>();
 
 /** A missing savedId callback means disconnect. A missing id means the save failed. */
@@ -228,96 +238,120 @@ export async function withConnectionIdentityChange<T>(
     .filter((row) => (row.scope ?? "app") === "app")
     .map((row) => row.connectionId);
 
-  async function finish(result: T, writes?: AppWrites, before?: string[]) {
+  function savedConnectionId(result: T) {
     const id = savedId?.(result);
-    if (savedId && (typeof id !== "string" || !id)) return result;
-    const connectionId = typeof id === "string" ? id : null;
-    const actor = connectionId ? dialogActor ?? await connectorActor() : null;
-    const register = async (seed: "workspace" | "owner") => {
-      if (connectionId && actor?.ownerUserId) {
-        await registerSavedConnectionIdentity({
-          connectorKey, connectionId, ownerUserId: actor.ownerUserId,
-          organizationId: actor.organizationId, seed,
-        });
-      }
-    };
-    if (!writes) {
-      await register(scope === "app" ? "workspace" : "owner");
-      return result;
-    }
+    return typeof id === "string" && id ? id : null;
+  }
 
-    const current = new Set(pointers());
-    if (connectionId && !current.has(connectionId)) return result;
-    if (!connectionId && before?.every((id) => current.has(id))) return result;
-    const formerIds = [...writes.ids].filter((id) => !current.has(id));
-    const connectorPackageId = await connectorPackageForKey(connectorKey);
-    if (!connectorPackageId) throw new ConnectionIdentityConflictError("No unique connector owns this key.");
+  async function register(connectionId: string, actor: SaveActor, seed: "workspace" | "owner") {
+    await registerSavedConnectionIdentity({ connectorKey, connectionId, ...actor, seed });
+  }
 
-    // A previous save may have changed the pointer but left its record behind.
-    // Count personal pointers too. Never share an existing row missing its seed.
-    let ownerOnly = false;
-    if (actor?.ownerUserId) {
-      const named = new Set(gateway.listSavedNangoConnections(connectorKey).map((row) => row.connectionId));
-      const rows = await listNangoConnectionsForScopeFilter(actor.organizationId, actor.ownerUserId);
-      ownerOnly = rows.some((row) =>
-        row.connectorKey === connectorKey && row.connectorPackageId === connectorPackageId &&
-        (row.connectionId === connectionId || !named.has(row.connectionId)),
-      );
-    }
-
-    const former = { connectorKey, connectorPackageId, formerIds };
-    const replacement = connectionId && actor ? { connectionId, ...actor } : undefined;
-    const moved = formerIds.length > 0 && await reconcileAppConnectionIdentities({ ...former, replacement });
-    if (!moved && actor?.ownerUserId) {
-      await register(ownerOnly ? "owner" : "workspace");
-      if (formerIds.length) await reconcileAppConnectionIdentities(former);
-    }
-    writes.ids = current;
-    writes.failed = false;
+  if (!single) {
+    const result = await invoke();
+    const id = savedConnectionId(result);
+    const actor = id ? dialogActor ?? await connectorActor() : null;
+    if (id && actor) await register(id, actor, scope === "app" ? "workspace" : "owner");
     return result;
   }
 
-  if (!single) return finish(await invoke());
-  const writes: AppWrites = appWrites.get(connectorKey) ??
-    { tail: Promise.resolve(), active: 0, failed: false, ids: new Set<string>() };
+  const writes: AppWrites = appWrites.get(connectorKey) ?? {
+    tail: Promise.resolve(), active: 0, ids: new Set(), mark: 0, changes: new Map(), repair: false,
+  };
   appWrites.set(connectorKey, writes);
   writes.active++;
+
+  async function finish(mark: number, connectionId: string | null) {
+    const actor = connectionId ? dialogActor ?? await connectorActor() : null;
+    if (connectionId && !actor) throw new Error("Missing connection owner");
+    const current = new Set(pointers());
+    if (connectionId) {
+      if (!current.has(connectionId)) return;
+      // Undefined is a dialog still running, null a disconnect.
+      for (const [later, id] of writes.changes) {
+        if (later > mark && (id == null || id === connectionId)) return;
+      }
+    }
+    const formerIds = [...writes.ids].filter((id) => !current.has(id));
+    const connectorPackageId = await connectorPackageForKey(connectorKey);
+    if (!connectorPackageId) throw new ConnectionIdentityConflictError("No unique connector owns this key.");
+    const former = { connectorKey, connectorPackageId, formerIds };
+
+    if (!connectionId || !actor) {
+      await reconcileAppConnectionIdentities(former);
+    } else {
+      // A previous save may have changed the pointer but left its record behind.
+      // Count personal pointers too. Never share an existing row missing its seed.
+      const named = new Set(gateway.listSavedNangoConnections(connectorKey).map((row) => row.connectionId));
+      const rows = await listNangoConnectionsForScopeFilter(actor.organizationId, actor.ownerUserId);
+      const ownerOnly = rows.some((row) =>
+        row.connectorKey === connectorKey && row.connectorPackageId === connectorPackageId &&
+        (row.connectionId === connectionId || !named.has(row.connectionId)),
+      );
+      const moved = formerIds.length > 0 &&
+        await reconcileAppConnectionIdentities({ ...former, replacement: { connectionId, ...actor } });
+      if (!moved) {
+        await register(connectionId, actor, ownerOnly ? "owner" : "workspace");
+        if (formerIds.length) await reconcileAppConnectionIdentities(former);
+      }
+    }
+    writes.ids = current;
+    writes.repair = false;
+  }
+
+  async function record(result: T, mark: number, id: string | null) {
+    // Keep the former ids for the next change while this record is open.
+    writes.repair = true;
+    await finish(mark, id);
+    return result;
+  }
+
   const snapshot = () => {
     const before = pointers();
     for (const id of before) writes.ids.add(id);
     return before;
   };
-  async function record(result: T, before?: string[]) {
-    try {
-      return await finish(result, writes, before);
-    } catch (error) {
-      // Keep the former ids for the next change, even if the queue goes idle.
-      writes.failed = true;
-      throw error;
-    }
-  }
   function enqueue(work: () => Promise<T>) {
     const pending = writes.tail.then(work, work);
     writes.tail = pending;
     return pending;
   }
   try {
-    // The dialog awaits a remote lookup. Never block disconnect on it. Overlapping
-    // calls share former ids and recheck the actual pointer inside the local queue,
-    // so a late response cannot revive the record of an id the pointer no longer names.
+    // The dialog awaits a remote lookup. Never block disconnect on it. Its mark is
+    // taken at the start, so a change that begins later decides about a reused id.
     if (dialogActor) {
       snapshot();
-      const result = await invoke();
-      return await enqueue(() => record(result));
+      const mark = ++writes.mark;
+      writes.changes.set(mark, undefined);
+      let result: T;
+      try {
+        result = await invoke();
+      } finally {
+        writes.changes.delete(mark);
+      }
+      const id = savedConnectionId(result);
+      if (!id) return result;
+      writes.changes.set(mark, id);
+      return await enqueue(() => record(result, mark, id));
     }
     return await enqueue(async () => {
       const before = snapshot();
-      return record(await invoke(), before);
+      const result = await invoke();
+      const id = savedConnectionId(result);
+      if (savedId && !id) return result;
+      if (!savedId) {
+        const current = new Set(pointers());
+        if (before.every((former) => current.has(former))) return result;
+      }
+      const mark = ++writes.mark;
+      writes.changes.set(mark, id);
+      return record(result, mark, id);
     });
   } finally {
     if (--writes.active === 0) {
-      if (writes.failed) writes.tail = Promise.resolve();
-      else appWrites.delete(connectorKey);
+      writes.changes.clear();
+      writes.tail = Promise.resolve();
+      if (!writes.repair || !writes.ids.size) appWrites.delete(connectorKey);
     }
   }
 }
