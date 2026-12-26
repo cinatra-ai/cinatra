@@ -3706,14 +3706,15 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
 }
 
 /**
- * The module a display entry names: the file itself; for a folder, what its name
- * resolves to (a file with a source extension beside it, or its index file); for
- * a path that is not there, the same name with a source extension. A folder is
- * no module of its own. Null when nothing resolves.
+ * Try the file itself, then a source module or index under the full name.
+ * Only for a missing path, retry without the last extension.
+ * Return null when nothing resolves.
  */
 function resolveDisplayEntry(tree, rel) {
-  if (tree.isFile(rel)) return rel;
-  return candidateFile(tree, tree.exists(rel) ? rel : rel.replace(/\.[^./]+$/, ""));
+  const resolved = candidateFile(tree, rel);
+  if (resolved || tree.exists(rel)) return resolved;
+  const stem = rel.replace(/\.[^./]+$/, "");
+  return stem === rel ? null : candidateFile(tree, stem);
 }
 
 // Per-slot renderer checks (cinatra#1621), extracted so the registryItems
