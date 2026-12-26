@@ -71,6 +71,32 @@ describe("the existing Google provider binder owns configuration presence", () =
     expect(provider.presence).not.toHaveBeenCalled();
   });
 
+  it("supplies the saved client for the Google sign-in, read on every call", async () => {
+    await bind();
+    const [supplied, ...others] = resolveCapabilityProviders("sign-in-client");
+    expect(others).toEqual([]);
+    const impl = supplied.impl as { signInId: string; readClient(): Promise<unknown> };
+    expect(impl.signInId).toBe("google");
+    expect(provider.settings).not.toHaveBeenCalled();
+
+    // The stored redirect address is the connection service's: a sign-in that
+    // took it over would come back to the wrong place.
+    provider.settings.mockResolvedValueOnce({
+      clientId: "id-1", clientSecret: "secret-1", redirectUri: "https://service.example.test/oauth/callback",
+    });
+    expect(await impl.readClient()).toEqual({ clientId: "id-1", clientSecret: "secret-1" });
+    provider.settings.mockResolvedValueOnce({ clientId: "id-2", clientSecret: "secret-2" });
+    expect(await impl.readClient()).toEqual({ clientId: "id-2", clientSecret: "secret-2" });
+    provider.settings.mockResolvedValueOnce({ clientId: "id-3" });
+    expect(await impl.readClient()).toBeNull();
+  });
+
+  it("keeps the sign-in client when the connector is torn down, as it has no entry to bring it back", async () => {
+    await bind();
+    invalidateProvidersForPackage(owner.packageId);
+    expect(resolveCapabilityProviders("sign-in-client")).toHaveLength(1);
+  });
+
   it("uses the existing package teardown so removed readers cannot keep claiming presence", async () => {
     await bind();
     invalidateProvidersForPackage(owner.packageId);

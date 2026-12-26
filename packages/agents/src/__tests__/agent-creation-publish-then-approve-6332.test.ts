@@ -620,6 +620,24 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
   });
 
+  it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
+    const answers: Record<string, unknown> = {};
+    for (const [index, license] of ["MIT OR Apache-2.0", "BUSL-1.1", "UNLICENSED", "Freeware", "GPL-3.0", "MIT OR UNLICENSED"].entries()) {
+      const input = proposal(`lantern-terms-${index}-agent`, "0.1.0") as { packageJson: Record<string, unknown> };
+      input.packageJson.license = license;
+      const out = await propose(input, author);
+      answers[license] = (out.structuredContent?.buildError as { error?: string } | undefined)?.error ?? "published";
+    }
+    expect(answers).toEqual({
+      "MIT OR Apache-2.0": "published",
+      "BUSL-1.1": "published",
+      UNLICENSED: "published",
+      "GPL-3.0": expect.stringContaining("needs no copyleft acknowledgement"),
+      Freeware: "published",
+      "MIT OR UNLICENSED": expect.stringContaining("is unclear"),
+    });
+  });
+
   it("a registry that refuses the write leaves no record on the row; the member is not shown the registry's answer", async () => {
     registry.failPublishOf.add("@fixture-ns/lantern-notes-agent");
 
