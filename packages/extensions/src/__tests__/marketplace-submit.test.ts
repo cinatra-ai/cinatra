@@ -129,6 +129,7 @@ describe("submitExtensionForMarketplaceReview", () => {
       { code: 7, message: "no string code" },
       null,
       { code: "c".repeat(80), message: "line\u0007" + "m".repeat(2000) },
+      { code: "\u0007".repeat(64), message: "\u0007".repeat(1000) },
       ...Array.from({ length: 20 }, (_, i) => ({ code: `n${i}`, message: "more" })),
     ];
     const extensionSubmitForReview = vi.fn(async () => pendingOutput({ notices }));
@@ -144,7 +145,9 @@ describe("submitExtensionForMarketplaceReview", () => {
       code: "lower_than_published",
       message: "Version 1.2.3 is lower than the published 2.0.0.",
     });
-    expect(passed?.[1]).toEqual({ code: "c".repeat(64), message: "line\\u0007" + "m".repeat(995) });
+    expect(passed?.[1]).toEqual({ code: "c".repeat(64), message: "line\\u0007" + "m".repeat(990) });
+    // The limits hold for the text as written out; an escape is not cut in two.
+    expect(passed?.[2]).toEqual({ code: "\\u0007".repeat(10), message: "\\u0007".repeat(166) });
     expect(passed).toHaveLength(16);
   });
 

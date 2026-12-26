@@ -10,9 +10,18 @@ const MAX_NOTICES = 16;
 const MAX_NOTICE_CODE_LENGTH = 64;
 const MAX_NOTICE_MESSAGE_LENGTH = 1000;
 
-/** Control and format characters written out, as the CLI prints them. */
-function printable(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`);
+/**
+ * Control and format characters written out, as the CLI prints them, and at most
+ * `max` characters of that text. An escape is never cut in two.
+ */
+function printable(text: string, max: number): string {
+  let out = "";
+  for (const c of text) {
+    const next = /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(c) ? `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}` : c;
+    if (out.length + next.length > max) break;
+    out += next;
+  }
+  return out;
 }
 
 /**
@@ -27,8 +36,8 @@ export function projectSubmitNotices(raw: unknown): SubmitNotice[] | undefined {
     const { code, message } = (entry ?? {}) as Record<string, unknown>;
     if (typeof code !== "string" || typeof message !== "string") continue;
     notices.push({
-      code: printable(code.slice(0, MAX_NOTICE_CODE_LENGTH)),
-      message: printable(message.slice(0, MAX_NOTICE_MESSAGE_LENGTH)),
+      code: printable(code, MAX_NOTICE_CODE_LENGTH),
+      message: printable(message, MAX_NOTICE_MESSAGE_LENGTH),
     });
   }
   return notices.length > 0 ? notices : undefined;
