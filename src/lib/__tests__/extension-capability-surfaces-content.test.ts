@@ -4,6 +4,8 @@
 // resolve the connector facades through the capability registry at call time
 // and DEGRADE per feature when no provider is registered.
 
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -43,10 +45,6 @@ import {
   getCapabilityProviderChoice,
   setCapabilityProviderChoice,
 } from "../pm-work-store-selection";
-import {
-  resolveEmailSystemFacade,
-  requireEmailSystemFacade,
-} from "@/lib/email-transport-provider";
 
 const BLOG_IMPL = {
   buildDraftPayload: vi.fn(async () => ({ createPayload: { title: "t" } })),
@@ -293,26 +291,8 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
   });
 });
 
-describe("email-system resolution", () => {
-  it("degrades to null with an empty registry; require* throws the descriptive degraded error", () => {
-    expect(resolveEmailSystemFacade()).toBeNull();
-    expect(() => requireEmailSystemFacade()).toThrow(/Email system unavailable/);
-  });
-
-  it("sends through the registered facade (the trigger default-deps path)", async () => {
-    const sendEmail = vi.fn(async () => ({ providerId: "gmail", providerMessageId: "m-1" }));
-    registerCapabilityProvider("email-system", {
-      packageName: "@v/email-connector",
-      impl: { sendEmail },
-    });
-    const facade = requireEmailSystemFacade();
-    await facade.sendEmail(
-      { to: ["x@example.com"], subject: "s", textBody: "b" },
-      { userId: "u-1", orgId: "o-1" },
-    );
-    expect(sendEmail).toHaveBeenCalledWith(
-      { to: ["x@example.com"], subject: "s", textBody: "b" },
-      { userId: "u-1", orgId: "o-1" },
-    );
+describe("email-system resolution (cinatra#4860)", () => {
+  it("has no reader of its own in core: the transport provider module went with the campaign send", () => {
+    expect(existsSync(path.resolve(__dirname, "../email-transport-provider.ts"))).toBe(false);
   });
 });

@@ -1,6 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import { request as playwrightRequest } from "@playwright/test";
 
@@ -62,38 +64,44 @@ export type UatSeed = {
   drupal: { nodeId: string; title: string; viewUrl: string; adminConfigUrl: string };
 };
 
-function sleepSeconds(seconds: number): void {
-  // Blocking wait without a CPU spin (global-setup is sequential).
-  execFileSync("sleep", [String(seconds)], { stdio: "ignore" });
+// NOTHING IN THIS SETUP MAY BLOCK THE EVENT LOOP. It runs in the Playwright
+// runner process, which is also the only reader of the dev server's output pipe
+// (`webServer.stdout: "pipe"`). While the runner blocks, nobody empties that
+// pipe; once it is full (about 150 log lines) the dev server stops inside its
+// next log write, and with it the dev-auto-setup hooks this setup waits for.
+// So every command and every wait here is awaited, never a `*Sync` call.
+const execFileAsync = promisify(execFile);
+
+async function sleepSeconds(seconds: number): Promise<void> {
+  await delay(seconds * 1000);
 }
 
-function dockerExec(container: string, argv: string[], retries = 5): string {
+async function dockerExec(container: string, argv: string[], retries = 5): Promise<string> {
   // The CMS entrypoints bootstrap in the background; a freshly-started container
   // may not have wp-cli/drush ready yet. Retry transient failures so the seed
   // doesn't race the bootstrap (CI also gates on readiness before this runs).
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      return execFileSync("docker", ["exec", container, ...argv], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }).toString().trim();
+      const run = execFileAsync("docker", ["exec", container, ...argv], { encoding: "utf8" });
+      run.child.stdin?.end();
+      return (await run).stdout.trim();
     } catch (err) {
       lastErr = err;
-      if (attempt < retries) sleepSeconds(3);
+      if (attempt < retries) await sleepSeconds(3);
     }
   }
   throw lastErr;
 }
 
-function seedWordPress(): UatSeed["wordpress"] {
+async function seedWordPress(): Promise<UatSeed["wordpress"]> {
   const wp = (args: string[]) => dockerExec(WP_CONTAINER, ["wp", ...args, "--allow-root"]);
   // Idempotent: delete any prior UAT page(s) by title, then create one.
-  const existing = wp(["post", "list", "--post_type=page", `--title=${WP_TITLE}`, "--field=ID", "--format=ids"]);
+  const existing = await wp(["post", "list", "--post_type=page", `--title=${WP_TITLE}`, "--field=ID", "--format=ids"]);
   for (const id of existing.split(/\s+/).filter(Boolean)) {
-    wp(["post", "delete", id, "--force"]);
+    await wp(["post", "delete", id, "--force"]);
   }
-  const pageId = wp([
+  const pageId = await wp([
     "post", "create",
     "--post_type=page",
     `--post_title=${WP_TITLE}`,
@@ -109,7 +117,7 @@ function seedWordPress(): UatSeed["wordpress"] {
   };
 }
 
-function seedDrupal(): UatSeed["drupal"] {
+async function seedDrupal(): Promise<UatSeed["drupal"]> {
   const root = process.env.UAT_DRUPAL_ROOT ?? "/drupal/web";
   const drush = (args: string[]) => dockerExec(DRUPAL_CONTAINER, ["drush", `--root=${root}`, ...args]);
 
@@ -125,9 +133,9 @@ function seedDrupal(): UatSeed["drupal"] {
   // Drupal never reproduced. Serving the raw per-file asset makes the interception
   // deterministic across environments. Idempotent (config:set) + a cache rebuild so
   // no previously-aggregated markup/URL is served to the test.
-  drush(["config:set", "system.performance", "js.preprocess", "0", "-y"]);
-  drush(["config:set", "system.performance", "css.preprocess", "0", "-y"]);
-  drush(["cache:rebuild"]);
+  await drush(["config:set", "system.performance", "js.preprocess", "0", "-y"]);
+  await drush(["config:set", "system.performance", "css.preprocess", "0", "-y"]);
+  await drush(["cache:rebuild"]);
 
   // Idempotent: delete prior UAT node(s) by title, then create one via the
   // entity API (drush ev returns the new nid).
@@ -144,7 +152,7 @@ function seedDrupal(): UatSeed["drupal"] {
     $node->save();
     print $node->id();
   `.replace(/\s+/g, " ").trim();
-  const nodeId = drush(["ev", php]);
+  const nodeId = await drush(["ev", php]);
   return {
     nodeId,
     title: DRUPAL_TITLE,
@@ -153,18 +161,18 @@ function seedDrupal(): UatSeed["drupal"] {
   };
 }
 
-function readWpOption(key: string): string {
+async function readWpOption(key: string): Promise<string> {
   try {
-    return dockerExec(WP_CONTAINER, ["wp", "option", "get", key, "--allow-root"], 0);
+    return await dockerExec(WP_CONTAINER, ["wp", "option", "get", key, "--allow-root"], 0);
   } catch {
     return "";
   }
 }
 
-function readDrupalSetting(key: string): string {
+async function readDrupalSetting(key: string): Promise<string> {
   const root = process.env.UAT_DRUPAL_ROOT ?? "/drupal/web";
   try {
-    return dockerExec(
+    return await dockerExec(
       DRUPAL_CONTAINER,
       ["drush", `--root=${root}`, "config:get", "cinatra.settings", key, "--format=string"],
       0,
@@ -181,17 +189,17 @@ function readDrupalSetting(key: string): string {
  * would let the bug pass) plus non-empty api_key + instance_id on both CMSs.
  * Fail-loud: the UAT must not run scenarios against an unwired widget.
  */
-function assertWidgetWired(): void {
+async function assertWidgetWired(): Promise<void> {
   const expectedUrl = `http://localhost:${process.env.E2E_WP_DRUPAL_PORT ?? "3000"}`;
   const maxAttempts = 30; // ~90s — dev-auto-setup is detached on boot.
   let last = "";
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const wpUrl = readWpOption("cinatra_url");
-    const wpKey = readWpOption("cinatra_api_key");
-    const wpInstance = readWpOption("cinatra_instance_id");
-    const drUrl = readDrupalSetting("cinatra_url");
-    const drKey = readDrupalSetting("api_key");
-    const drInstance = readDrupalSetting("instance_id");
+    const wpUrl = await readWpOption("cinatra_url");
+    const wpKey = await readWpOption("cinatra_api_key");
+    const wpInstance = await readWpOption("cinatra_instance_id");
+    const drUrl = await readDrupalSetting("cinatra_url");
+    const drKey = await readDrupalSetting("api_key");
+    const drInstance = await readDrupalSetting("instance_id");
     // cinatra#410 — the pushed key MUST be a real `cnx_` connect-site credential
     // (the legacy widget UUID 401s the shipped broker). Fail loud on a UUID so a
     // regression in dev-auto-setup's `cnx_` mint surfaces here, not as a silent
@@ -209,7 +217,7 @@ function assertWidgetWired(): void {
       `expected cinatra_url=${expectedUrl}; api_key must be a cnx_ connect-site credential\n` +
       `  WP:     url=${JSON.stringify(wpUrl)} key=${wpKey ? (wpKeyIsCnx ? "cnx_" : "set-NOT-cnx_") : "EMPTY"} instance=${wpInstance ? "set" : "EMPTY"}\n` +
       `  Drupal: url=${JSON.stringify(drUrl)} key=${drKey ? (drKeyIsCnx ? "cnx_" : "set-NOT-cnx_") : "EMPTY"} instance=${drInstance ? "set" : "EMPTY"}`;
-    if (attempt < maxAttempts) sleepSeconds(3);
+    if (attempt < maxAttempts) await sleepSeconds(3);
   }
   throw new Error(
     `[wp-drupal-uat] widget config not wired after ${maxAttempts} attempts.\n  ${last}\n` +
@@ -322,7 +330,7 @@ async function establishCinatraSession(actor: DevActor): Promise<void> {
         console.log(
           `[wp-drupal-uat] sign-in POST transport error (attempt ${attempt}/${maxAttempts}): ${String(err)} — retrying in 6s`,
         );
-        sleepSeconds(6);
+        await sleepSeconds(6);
       }
     }
     if (!signIn) throw new Error("[wp-drupal-uat] sign-in POST never produced a response (unreachable)");
@@ -476,13 +484,13 @@ async function warmDevRoutes(): Promise<void> {
 
 export default async function globalSetup(): Promise<void> {
   const seed: UatSeed = {
-    wordpress: seedWordPress(),
-    drupal: seedDrupal(),
+    wordpress: await seedWordPress(),
+    drupal: await seedDrupal(),
   };
   mkdirSync(path.dirname(SEED_FILE), { recursive: true });
   writeFileSync(SEED_FILE, JSON.stringify(seed, null, 2));
   console.log(`[wp-drupal-uat] seeded WP page #${seed.wordpress.pageId} + Drupal node #${seed.drupal.nodeId}`);
-  assertWidgetWired();
+  await assertWidgetWired();
   // The hosted-login popup needs a logged-in Cinatra session (member of the
   // connect-site's org). Sign the dev UAT user in + save the storageState.
   await establishCinatraSession(readDevActor());

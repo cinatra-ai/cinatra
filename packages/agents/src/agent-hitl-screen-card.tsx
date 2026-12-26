@@ -273,8 +273,9 @@ export function hitlFieldPresentationFor(host: LifecycleCardHost): HitlFieldPres
   return FIELD_PRESENTATION[host];
 }
 
-/** A setup gate's answer, as the renderer handed it out and the core takes it. */
-type SetupAnswer = { payload: unknown; fieldName: string | undefined };
+/** A setup gate's answer, as the renderer handed it out and the core takes it,
+ *  with the gate it was written for (`hitlGateKey`). */
+type SetupAnswer = { gateKey: string | null; payload: unknown; fieldName: string | undefined };
 
 /**
  * The identity of the question on screen — the review task, the renderer and the
@@ -599,16 +600,12 @@ const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [
 /**
  * THE READER'S CONNECTED SENDING ACCOUNTS, on a host that can ask for them.
  *
- * WHY THE CARD HAS TO LOAD THIS. Some shipped renderer conditions are gated on
- * connectivity — the Gmail sender picker matches only when `connectedApps`
- * names gmail AND the reader has aliases — and inside a conversation the run
- * panel now STANDS DOWN in favour of this card. The panel loads this context
- * for its own screen; without the card loading it too, a signed-in reader with
- * Gmail connected would reach a sender gate in `/chat` and be handed the plain
- * schema fallback instead of their alias picker. That is a regression on a
- * COOKIE host, caused by moving the drawing, and it is fixed by moving the
- * context with it — through the SAME shipped action the panel calls, so the two
- * surfaces cannot resolve a different context for the same reader.
+ * WHY THE CARD HAS TO LOAD THIS. A renderer's condition or its component may
+ * read the reader's connectivity, and inside a conversation the run panel
+ * STANDS DOWN in favour of this card. The panel loads this context for its own
+ * screen; without the card loading it too, the two surfaces would hand the same
+ * renderer a different context for the same reader. So it is loaded through the
+ * SAME shipped action the panel calls.
  *
  * ONLY WHERE THERE IS A SESSION TO ASK WITH. The action is cookie-bound. On a
  * credential-declaring host it is never called — that is the ambient-cookie
@@ -619,16 +616,13 @@ const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [
  * prove.
  */
 function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRendererContext {
-  const [loaded, setLoaded] = useState<{
-    connectedApps: string[];
-    gmailAliases?: { sendAsEmail: string; displayName?: string }[];
-  } | null>(null);
+  const [loaded, setLoaded] = useState<{ connectedApps: string[] } | null>(null);
   useEffect(() => {
     if (!cookieSession) return;
     let live = true;
     void getFieldRendererContextForAgentBuilderAction()
       .then((data) => {
-        if (live) setLoaded({ connectedApps: data.connectedApps, gmailAliases: data.gmailAliases });
+        if (live) setLoaded({ connectedApps: data.connectedApps });
       })
       .catch(() => {
         // A context that could not be read is not a context: the card keeps the
@@ -643,7 +637,6 @@ function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRe
     if (!cookieSession || loaded === null) return NO_CONNECTED_APPS;
     return {
       connectedApps: loaded.connectedApps,
-      ...(loaded.gmailAliases ? { gmailAliases: loaded.gmailAliases } : {}),
       runId,
     };
   }, [cookieSession, loaded, runId]);
@@ -1310,7 +1303,6 @@ export function AgentHitlScreenCard({
   if (gateKey !== null && bufferedFor.gateKey !== gateKey) {
     setBufferedFor({ gateKey, values: EMPTY_BUFFER });
   }
-  const setupAnswerGateRef = useRef<string | null>(carriedRef.current?.gateKey ?? null);
   useEffect(() => {
     // NO GATE ON SCREEN IS NOT A DIFFERENT GATE (cinatra#3193). `gate` is null
     // on every first frame - the read has not landed yet - and on any frame the
@@ -1323,13 +1315,11 @@ export function AgentHitlScreenCard({
     if (carrier?.current?.runId === runId && carrier.current.gateKey !== gateKey) {
       writeCarry({ gateKey, buffered: EMPTY_BUFFER });
     }
-    // THE STAGED SETUP ANSWER BELONGS TO ONE GATE TOO, for exactly the reason
-    // the buffer does, and so does the flush that produced it: the renderer is
-    // keyed by the gate and re-registers on the new one, and a flush left over
-    // from the previous gate would answer the next question with the last one's
-    // field.
-    if (setupAnswerGateRef.current !== gateKey) {
-      setupAnswerGateRef.current = gateKey;
+    // THE STAGED SETUP ANSWER BELONGS TO ONE GATE TOO, and it says which, so
+    // only another gate's answer is dropped here. This effect runs after the
+    // gate's field is drawn: that field can already have written, from its own
+    // effect or from a pick made as it appeared, and that write is the answer.
+    if (setupAnswerRef.current !== null && setupAnswerRef.current.gateKey !== gateKey) {
       setupAnswerRef.current = null;
     }
   }, [carrier, gateKey, runId, writeCarry]);
@@ -1340,7 +1330,7 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (handedOver: unknown, payloadFieldName: string | undefined) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
@@ -1426,6 +1416,7 @@ export function AgentHitlScreenCard({
       // WHAT WAS TYPED SURVIVES A REFUSAL and is cleared by a landing. A
       // refusal leaves the screen exactly as it was, with the answer in hand.
       if (landed) clearBufferOf(gateKey);
+      else onNotLanded?.();
       // THE CARD RE-READS EITHER WAY (convergence). A landing is
       // obviously a moment the answer changed — but so is a REFUSAL: the most
       // common reason a submit is refused is that the gate was already answered
@@ -1461,14 +1452,15 @@ export function AgentHitlScreenCard({
       // A flush left over from the previous gate can answer after that gate has
       // gone (cinatra#3380): what it hands over is not an answer to this one.
       if (liveGateKeyRef.current !== gateKey) return;
-      setupAnswerRef.current = { payload, fieldName };
+      setupAnswerRef.current = { gateKey, payload, fieldName };
     },
     [gateKey],
   );
 
-  /** Take what is staged, and leave nothing behind for the next press. */
-  const takeSetupAnswer = useCallback((): SetupAnswer | null => {
+  /** Take what is staged for this gate, and leave nothing behind. */
+  const takeSetupAnswer = useCallback((forGate: string | null): SetupAnswer | null => {
     const staged = setupAnswerRef.current;
+    if (staged === null || staged.gateKey !== forGate) return null;
     setupAnswerRef.current = null;
     return staged;
   }, []);
@@ -1505,12 +1497,20 @@ export function AgentHitlScreenCard({
       // This press answers the gate it was made on, so it stops here: it takes
       // nothing the next gate may have staged, and it submits nothing.
       if (liveGateKeyRef.current !== pressedFor) return;
-      const staged = takeSetupAnswer();
+      const staged = takeSetupAnswer(pressedFor);
       // Nothing to submit: a required box the renderer refused to hand over says
       // so itself, in its own words, inside the field. The screen is left
       // exactly as it was and nothing is sent.
       if (staged === null) return;
-      await submit(staged.payload, staged.fieldName);
+      await submit(staged.payload, staged.fieldName, () => {
+        // A SEND THAT DID NOT LAND KEEPS THE ANSWER, as the run page keeps it:
+        // the field still shows the pick, and a field with no flush cannot be
+        // asked for it again. A newer write wins, and a field with a flush of its
+        // own is asked again at the next press.
+        if (flush?.key !== pressedFor && setupAnswerRef.current === null) {
+          setupAnswerRef.current = staged;
+        }
+      });
     } finally {
       setSubmitting(false);
       setupPressRef.current = false;

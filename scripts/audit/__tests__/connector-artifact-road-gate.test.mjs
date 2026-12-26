@@ -180,6 +180,104 @@ describe("T-B1b the typeHint form reads the canonical type id grammar", () => {
   });
 });
 
+describe("T-B1c the typeHint form reads same-file const bindings", () => {
+  const hint = `const typeHint = "@example-org/widget:card";`;
+  const ids = `const ids = { card: "@example-org/widget:card" };`;
+  const card = `const CARD = "@example-org/widget:card";`;
+  function roads(declaration, property, setup = "", parameter = "input: string") {
+    const live = scan({
+      ...CASE_TWO,
+      "src/lib/example-review-capture.ts": [
+        `import { saveObject } from "@/lib/example-objects";`,
+        declaration,
+        `export async function captureStagedWrite(${parameter}) {`,
+        setup,
+        `  return saveObject({ ${property} });`,
+        `}`,
+      ].join("\n"),
+    });
+    return Object.keys(live.roads);
+  }
+
+  it("typeHint written by name reads a same-file const string", () => {
+    expect(roads(`const CARD = "@example-org/widget:card" as const;`, "typeHint: (CARD!)")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a literal member of a same-file const object", () => {
+    const declaration = `const ids = { ...{}, card: ("@example-org/widget:card" satisfies string) } as const;`;
+    expect(roads(declaration, "typeHint: ids.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("shorthand typeHint reads a same-file const string", () => {
+    expect(roads(hint, "typeHint")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a member through an as assertion on the receiver", () => {
+    expect(roads(ids, "typeHint: (ids as typeof ids).card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a member through a non-null assertion on the receiver", () => {
+    expect(roads(ids, "typeHint: ids!.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads an optional property access", () => {
+    expect(roads(ids, "typeHint: ids?.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  // red-first-pin: typeHint is a top-level destructuring target
+  it("typeHint is a top-level destructuring target", () => {
+    expect(roads(ids, "rawData: input", "({ typeHint: ids.card } = input);")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint is nested in an object pattern
+  it("typeHint is nested in an object pattern", () => {
+    expect(roads(ids, "rawData: input", "({ a: { typeHint: ids.card } } = input);")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint is nested in an array pattern
+  it("typeHint is nested in an array pattern", () => {
+    expect(roads(ids, "rawData: input", "[{ typeHint: ids.card }] = input;")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint belongs to a pattern with a default
+  it("typeHint belongs to a pattern with a default", () => {
+    expect(roads(ids, "rawData: input", "({ a: { typeHint: ids.card } = {} } = input);")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint belongs to a for of target
+  it("typeHint belongs to a for of target", () => {
+    expect(roads(ids, "rawData: input", "for ({ typeHint: ids.card } of input) {}")).toEqual([]);
+  });
+
+  it("typeHint supplies a value in a destructuring default", () => {
+    expect(roads(card, "rawData: input", "let a; ({ a = { typeHint: CARD } } = input);")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint supplies a value in the iterable of a for of loop", () => {
+    expect(roads(card, "rawData: input", "for (const x of [{ typeHint: CARD }]) {}")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  // red-first-pin: a let reassigned from input shadows the outer const
+  it("a let reassigned from input shadows the outer const", () => {
+    expect(roads(hint, "typeHint: typeHint", `let typeHint = "@example-org/widget:card"; typeHint = input;`)).toEqual([]);
+  });
+
+  // red-first-pin: a parameter shadows the outer const
+  it("a parameter shadows the outer const", () => {
+    expect(roads(hint, "typeHint", "", "typeHint: string")).toEqual([]);
+  });
+
+  // red-first-pin: a destructured input shadows the outer const
+  it("a destructured input shadows the outer const", () => {
+    expect(roads(hint, "typeHint: typeHint", "const { typeHint } = input;", "input: { typeHint: string }")).toEqual([]);
+  });
+
+  // red-first-pin: a later spread can overwrite the literal member
+  it("a later spread can overwrite the literal member", () => {
+    expect(roads(`const ids = { card: "@example-org/widget:card", ...{ card: "other" } };`, "typeHint: ids.card")).toEqual([]);
+  });
+});
+
 describe("T-B2 the slot — a capability that reaches its work through a globalThis slot", () => {
   const files = {
     "src/lib/register-example-slot.ts": [

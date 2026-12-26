@@ -383,7 +383,12 @@ describe("core/extension border — the repository itself", () => {
     const keys = [...baseline.keys].join("\n");
     expect(keys).toContain("src/lib/blog");
     expect(keys).toContain("packages/agents/src/campaign-recipients-review-renderer.tsx");
-    expect(keys).toContain("packages/agents/src/email-drafts-review-renderer.tsx");
+  });
+
+  it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
+    const screen = "packages/agents/src/email-drafts-review-renderer.tsx";
+    expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
   });
 
   it("fails closed when the committed locks are not there to read", () => {
@@ -4433,7 +4438,9 @@ describe("core/extension border — pack-named-core-tool", () => {
       const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
       const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
       expect(doc.rules).toContain(rule);
-      expect(found.length).toBeGreaterThan(0);
+      // The last recorded names went with the campaign send (cinatra#4860). The
+      // fixtures below show that the rule reads a set.
+      expect(found).toEqual([]);
       expect(entries.map((x) => x.key).sort()).toEqual(found);
       expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
     }

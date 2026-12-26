@@ -59,6 +59,12 @@ concurrency:
   group: design-visual-verify-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # THE SELECTION, TAKEN IN FRONT OF THE COST (cinatra#3268 item 2).
   #
@@ -286,11 +292,11 @@ jobs:
       redis:
         image: redis:8
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -310,11 +316,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for one host port (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -719,7 +725,7 @@ jobs:
           [ -d public ] && cp -r public .next/standalone/public || true
           [ -d migrations ] && cp -r migrations .next/standalone/migrations || true
           cd .next/standalone
-          PORT="$E2E_DESIGN_PORT" HOSTNAME=0.0.0.0 node server.js > /tmp/design-server.log 2>&1 &
+          PORT="$E2E_DESIGN_PORT" HOSTNAME=127.0.0.1 node server.js > /tmp/design-server.log 2>&1 &
           server_pid=$!
           echo "standalone server launched as PID ${server_pid} on port ${E2E_DESIGN_PORT}"
           printf 'DESIGN_SERVER_PID=%s\n' "$server_pid" >> "$GITHUB_ENV"

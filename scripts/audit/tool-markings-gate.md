@@ -134,3 +134,40 @@ connectors.
 - The generated authorization inventory (`scripts/build-authz-inventory.mjs`)
   records each tool's markings, so the inventory itself shows a tool without
   them.
+
+## Recorded values of the connectors' tools
+
+The check above asks that the markings are there; this list holds their values
+(cinatra#7223). Core's MCP server reads them, so a connector version that turns
+a write into a read must not arrive unseen with a moved pin.
+
+`scripts/audit/tool-markings-values.recorded.json`, `values`: one entry per
+pinned connector tool that declares at least one hint, sorted by item, with each
+hint it declares: `readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`.
+
+- A value that differs from the entry fails; the failure names the tool, the
+  hint, the old value and the new one. So does a tool that is not in the list,
+  and an entry whose tool is gone or declares no hint.
+- The failure prints the lines to paste; a new or a dropped tool is a plain edit
+  of the list. `pnpm exec vitest run --config vitest.config.ts
+  src/lib/__tests__/tool-markings-gate.test.ts` prints them.
+- On a pull request's run the list is compared with the base's copy
+  (`GITHUB_BASE_REF`, or `TOOL_MARKINGS_BASE`). A hint that turns less careful
+  needs a `reason` of one sentence in its entry (at least six words of three
+  letters or more, four of them different), new for that change: a write
+  becomes a read, a destructive tool becomes not destructive, a tool that reaches
+  an outside system becomes one that does not. An undeclared hint counts with the
+  careful value. The reviewer of the pull request reads the reason.
+
+**Scope.** The registrations the check reads from the pinned connectors
+(`ctx.mcp.registerTool`, and the connector MCP modules under each actor
+condition), their `annotations`, the four hints declared `true` or `false`. Not
+read: `title`; core's own tools, whose values core's tests hold
+(`src/lib/__tests__/core-tool-markings*.test.ts`); what the stated limits above
+name. The reason is asked for a tool that the base's list holds under the same
+package and tool name. Whether a value is true stays the stated limit above.
+
+**Next stage.**
+
+- A change of `idempotentHint` needs the new value in the list and no reason.

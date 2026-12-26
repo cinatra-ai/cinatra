@@ -347,10 +347,40 @@ test("the ratchet measures the core count and reports what it leaves out", () =>
 });
 
 // The base the committed baseline is checked against: the gate's own base when
-// it is set, else the pull request's base branch, else main. Fails closed when
-// the base does not resolve.
+// it is set, else the commit a merge queue group is built on, else the pull
+// request's base branch, else main. A group must not read main: main can move
+// while the group runs, and the group would be judged against a commit it does
+// not contain. Fails closed when the base does not resolve.
+function baselineBaseRef(env) {
+  if (env.ROUTE_GRAPH_RATCHET_BASE) return env.ROUTE_GRAPH_RATCHET_BASE;
+  if (env.GITHUB_EVENT_NAME === "merge_group") {
+    const base = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")).merge_group?.base_sha;
+    assert.match(base ?? "", /^[0-9a-f]{40}$/, "the merge group names no base commit");
+    return base;
+  }
+  return `origin/${env.GITHUB_BASE_REF || "main"}`;
+}
+
+test("the baseline's base is the group's own base on a merge group, never main", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ratchet-base-"));
+  try {
+    const event = join(dir, "event.json");
+    const group = { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: event };
+    const base = "0123456789abcdef0123456789abcdef01234567";
+    writeFileSync(event, JSON.stringify({ merge_group: { base_sha: base } }));
+    assert.equal(baselineBaseRef(group), base);
+    assert.equal(baselineBaseRef({ ...group, ROUTE_GRAPH_RATCHET_BASE: "abc" }), "abc");
+    writeFileSync(event, JSON.stringify({ merge_group: {} }));
+    assert.throws(() => baselineBaseRef(group), /names no base commit/);
+    assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "release/1" }), "origin/release/1");
+    assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "push" }), "origin/main");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function readBaseBaseline() {
-  const ref = process.env.ROUTE_GRAPH_RATCHET_BASE || `origin/${process.env.GITHUB_BASE_REF || "main"}`;
+  const ref = baselineBaseRef(process.env);
   assert.ok(!ref.startsWith("-"), `the base ${ref} is flag-like`);
   const resolved = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(resolved.status, 0, `the base ${ref} did not resolve: fetch it, the committed absorb records are checked against it`);

@@ -30,10 +30,8 @@ import {
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { makeGmailSenderCondition } from "./gmail-sender-condition";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
-import { EmailDraftsReviewRenderer } from "./email-drafts-review-renderer";
 import { CtaRenderer } from "./cta-renderer";
 import {
   PersonalSkillRenderer,
@@ -104,13 +102,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     drawsOwnSubmit?: true;
     /** A component of this kind commits a pick, so its gate's Continue waits for one; see `FieldRendererEntry.holdsContinueUntilPicked` (cinatra#3035). The schema floor commits none, so a binding the floor draws never holds. */
     holdsContinueUntilPicked?: true;
-    /**
-     * Optional custom condition factory for kinds whose match logic goes
-     * beyond strict ID equality (e.g. gmail-sender's context gating).
-     * Receives the full match-ID set
-     * (binding ID + bare aliases); the factory owns everything else.
-     */
-    makeCondition?: (matchIds: readonly string[]) => FieldRendererCondition;
   }
 >> = {
   // MIGRATED (cinatra#3380): blog-pipeline's `idea_selection_gate` chooser is
@@ -140,10 +131,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // control, so this kind declares none (`drawsOwnSubmit` absent) and the setup
   // surfaces draw the product's own Continue beside the field.
   cta: { renderer: CtaRenderer, bareAliases: ["cta"] },
-  "email-drafts-review": {
-    renderer: EmailDraftsReviewRenderer,
-    bareAliases: ["email-drafts-review"],
-  },
   // scrape-schema-review + final-list-review: the COMPONENTS migrated into
   // @cinatra-ai/list-curator-agent (cinatra#1625 S8/M3). The KIND stays in the
   // table — the binding still declares it (kind-vocabulary set-equality) and
@@ -153,73 +140,9 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // binding of this kind (runtime-installed absent from the map) degrades to the
   // SchemaFieldRenderer floor here (AC4 never-blank), which is exactly this entry.
   "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  // MIGRATED (cinatra#1625): the follow-up-cadence component moved into
-  // @cinatra-ai/email-artifacts (the pack now declares BOTH cadence bindings —
-  // email-drafting-agent + email-follow-up-agent — with declaredBy=email-artifacts).
-  // The KIND stays (the manifest still declares it — kind-vocabulary set-equality),
-  // but the host ships no component: a bundled binding resolves map-first to the
-  // extension wrapper (hasFieldRendererComponent -> makeExtensionFieldRenderer),
-  // and a not-in-build binding of this kind degrades to the SchemaFieldRenderer
-  // floor here (AC4 never-blank). KEEP bareAliases: unlike final-list-review,
-  // "follow-up-cadence" is a historical UNSCOPED compat string stored interrupts
-  // may carry (it is in the frozen parity contract). BOTH cadence bindings load
-  // the SAME pack component, so the first-registration arbitration of the bare
-  // alias between them is harmless and preserves stored-interrupt compat
-  // (cinatra#1625, convergence-converged 2026-07-21).
-  "follow-up-cadence": {
-    renderer: SchemaOnlyFloorRenderer,
-    credentialSafe: true,
-    drawsOwnSubmit: true,
-    bareAliases: ["follow-up-cadence"],
-  },
-  // MIGRATED (cinatra#1625): the gmail-sender COMPONENT moved into
-  // @cinatra-ai/email-artifacts (src/renderers/gmail-sender.tsx). The host still
-  // OWNS the activation — the bareAlias + the makeGmailSenderCondition factory
-  // (now in ./gmail-sender-condition) — so the migrated binding registers as the
-  // extension wrapper yet keeps its context gating. A not-in-build binding of
-  // this kind degrades to the floor here.
-  "gmail-sender": {
-    renderer: SchemaOnlyFloorRenderer,
-    credentialSafe: true,
-    drawsOwnSubmit: true,
-    bareAliases: ["gmail-sender"],
-    makeCondition: makeGmailSenderCondition,
-  },
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
   "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  // MIGRATED (cinatra#1961, S8 successor of #1625): the send-confirmation SHELL
-  // COMPONENT moved into @cinatra-ai/email-artifacts (src/renderers/send-confirmation.tsx),
-  // which cross-declares BOTH email-delivery-agent bindings (:output +
-  // :send-confirmation, declaredBy=email-artifacts) per the #1923 cross-declarer
-  // pattern. The relocated shell is ACTION-DECOUPLED: it renders the recipient/
-  // draft summary from the gate-supplied snapshot (value.summary) instead of the
-  // retired fetchCampaignRecipients / fetchInitialDrafts host actions. The KIND
-  // stays (the manifest still declares it — kind-vocabulary set-equality), but the
-  // host ships no component: a bundled binding resolves map-first to the extension
-  // wrapper (hasFieldRendererComponent -> makeExtensionFieldRenderer), and a
-  // not-in-build binding of this kind degrades to the SchemaFieldRenderer floor
-  // here (AC2 never-blank). KEEP bareAliases: "send-confirmation" is a historical
-  // UNSCOPED compat string stored interrupts may carry (frozen parity contract),
-  // same rationale as follow-up-cadence. send-confirmation is single-family
-  // (email-delivery-agent only, no reviewer coupling), so the repoint is full —
-  // the host renderer is deleted, unlike the reviewer-coupled email-drafts-review.
-  "send-confirmation": {
-    renderer: SchemaOnlyFloorRenderer,
-    credentialSafe: true,
-    drawsOwnSubmit: true,
-    bareAliases: ["send-confirmation"],
-  },
-  // MIGRATED (cinatra#1958, S8 successor of #1625): the pure snapshot->onChange
-  // test-delivery input form COMPONENT moved into @cinatra-ai/email-artifacts
-  // (src/renderers/test-delivery-input.tsx), declared there with declaredBy=
-  // email-artifacts. The KIND stays (the manifest still declares it —
-  // kind-vocabulary set-equality), but the host ships no component: a bundled
-  // binding resolves map-first to the extension wrapper (hasFieldRendererComponent
-  // -> makeExtensionFieldRenderer), and a not-in-build binding of this kind
-  // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same shape
-  // as final-list-review above.
-  "test-delivery-input": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
 };
 
@@ -242,12 +165,10 @@ function xRendererOf(schema: Record<string, unknown>): string {
 
 // Strict-equality condition: the binding's full ID, plus the kind's bare
 // compat aliases. No prefix/substring/regex matching — the namespace-collision
-// posture of the retired hand map is preserved. Kinds with a custom factory
-// (gmail-sender) own their extra logic; the ID set is still injected.
+// posture of the retired hand map is preserved.
 function conditionFor(id: string, kind: string): FieldRendererCondition {
   const kindEntry = kindEntryOf(kind);
   const matchIds = [id, ...(kindEntry?.bareAliases ?? [])];
-  if (kindEntry?.makeCondition) return kindEntry.makeCondition(matchIds);
   return (_fieldName, schema) => matchIds.includes(xRendererOf(schema));
 }
 
@@ -307,7 +228,7 @@ export function registerFieldRendererBindings(
     // (behavior-preserving).
     //
     // SHARED BARE-ALIAS CAVEAT (a per-claimant-migration concern, inert here):
-    // a kind's bare compat alias (e.g. "email-drafts-review") can be claimed by
+    // a kind's bare compat alias can be claimed by
     // SEVERAL bindings of that kind; among equal priority the registry resolves
     // the first-registered. Today that is invisible (all same-kind bindings share
     // ONE host component). When a claimant slice migrates only SOME bindings of a
@@ -324,14 +245,13 @@ export function registerFieldRendererBindings(
         // cinatra#3532, convergence finding 4 — AN UNREAD COMPONENT KEEPS ITS
         // OWN SEND. This branch mounts a component shipped by an extension
         // package, and "this repository has not read it" is not a licence to
-        // assume it draws nothing: two bindings in today's build draw their own
-        // controls (`@cinatra-ai/email-test-delivery-agent:input` draws a Send
-        // test email AND a Continue, and does not read `hideSubmit`), so the
-        // blanket "declares none" would have put a second Continue beside a
-        // working one and left that renderer's own button staging into a value
-        // nothing submits. The declaration therefore keeps the pre-#3532 answer
-        // here, and a control-less extension-shipped setup renderer is the next
-        // slice's work, not a guess made on this one.
+        // assume it draws nothing: such a component may draw its own controls
+        // and not read `hideSubmit`, so the blanket "declares none" would put a
+        // second Continue beside a working one and leave that component's own
+        // button staging into a value nothing submits. The declaration
+        // therefore keeps the pre-#3532 answer here, and a control-less
+        // extension-shipped setup renderer is the next slice's work, not a
+        // guess made on this one.
         drawsOwnSubmit: true,
         // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
         // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).

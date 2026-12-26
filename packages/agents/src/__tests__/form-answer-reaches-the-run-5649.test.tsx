@@ -205,6 +205,7 @@ const ABSENT = "@cinatra-test/pack-agent:absent-review";
 /** The same, of the kind that is sent by the page's own Continue: its binding
  *  declares an output translator. */
 const ABSENT_OUTPUT = "@cinatra-test/pack-agent:output";
+const LIST = "@cinatra-test/pack-agent:list-picker";
 /** A component whose values the surfaces also send as a note. */
 const FINAL_LIST = "@cinatra-test/pack-agent:final-list-review";
 const TASK = "wayflow-task-1";
@@ -326,6 +327,16 @@ beforeEach(() => {
     renderer: makeExtensionFieldRenderer(ABSENT_OUTPUT),
   });
   fieldRendererRegistry.register({
+    id: LIST,
+    priority: 100,
+    condition: strict(LIST),
+    renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+      <Button type="button" onClick={() => void onChange({ listIds: ["L1"], listNames: ["One"] })}>
+        Pick one
+      </Button>
+    )) as never,
+  });
+  fieldRendererRegistry.register({
     id: FINAL_LIST,
     priority: 100,
     condition: strict(FINAL_LIST),
@@ -428,6 +439,48 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
     expect(document.body.textContent).toMatch(/This is not a JSON object|Enter a JSON object for this field/);
     const { toast } = await import("@/lib/cinatra-toast");
     expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/no answer arrived/));
+  });
+
+  const pickOne = () =>
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Pick one")!);
+
+  // A field can write before the surface's own effects for the step have run: from
+  // its own effect as it is drawn, and so can a pick made the moment it appears.
+  // red-first-pin: run panel: a pick written as the step is drawn is sent
+  // red-first-pin: stepper: a pick written as the step is drawn is sent
+  it(`${_name}: a pick written as the step is drawn is sent`, async () => {
+    const DRAWN = "@cinatra-test/drawn-agent:list-picker";
+    function PickedAsDrawn({ onChange }: { onChange: (v: unknown) => unknown }) {
+      // Once, as it is drawn.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      React.useEffect(() => void onChange({ listIds: ["L1"], listNames: ["One"] }), []);
+      return <p>Picked: One</p>;
+    }
+    fieldRendererRegistry.register({
+      id: DRAWN,
+      priority: 100,
+      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === DRAWN,
+      renderer: PickedAsDrawn as never,
+    });
+    ask(DRAWN, { type: "object", properties: { listIds: { type: "array", items: { type: "string" } } } });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Picked: One"));
+    await pressContinue();
+    expect(sentText()).toContain('"listIds":["L1"]');
+  });
+
+  // red-first-pin: run panel: a send that fails keeps the pick for the next press
+  // red-first-pin: stepper: a send that fails keeps the pick for the next press
+  it(`${_name}: a send that fails keeps the pick for the next press`, async () => {
+    ask(LIST, { type: "object", properties: { listIds: { type: "array", items: { type: "string" } } } });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("Pick one"));
+    await act(async () => {});
+    flow.claim.mockRejectedValueOnce(new Error("the claim could not be written"));
+    pickOne();
+    await pressContinue();
+    expect(flow.claim).toHaveBeenCalledTimes(2);
+    expect(sentText()).toContain('"listIds":["L1"]');
   });
 
   it("a plain approve gate without fields: the approval, as before", async () => {

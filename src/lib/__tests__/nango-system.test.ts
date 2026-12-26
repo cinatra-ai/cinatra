@@ -72,8 +72,14 @@ describe("resolution + structural guard", () => {
   it("resolves the registered surface", () => {
     const { impl } = fakeSurface();
     registerSurface(impl);
-    expect(getNangoSystem()).toBe(impl);
-    expect(requireNangoSystem()).toBe(impl);
+    // cinatra#5317: the registry hands out the surface with the ownership decision
+    // in front of the members that change a connection; it reads the registered one.
+    const surface = getNangoSystem();
+    expect(surface).not.toBeNull();
+    expect(surface).not.toBe(impl);
+    expect(requireNangoSystem()).toBe(surface);
+    expect(surface?.getNangoStatus()).toEqual(impl.getNangoStatus());
+    expect(surface?.providerConfigKeys).toBe(impl.providerConfigKeys);
   });
 });
 

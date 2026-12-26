@@ -24,25 +24,30 @@ async function rule(): Promise<Rule> {
   return loaded!;
 }
 
-/** A memory with nothing in it, and the key of one awaited surface. */
+const PAGE = JSON.stringify(["neutral", "/harness"]);
+
+/** An awaited surface that nothing records as drawn, unless the test says so. */
+const awaited = (id: string, over: { page?: string; drawn?: boolean } = {}) => ({
+  page: PAGE,
+  id,
+  drawn: false,
+  ...over,
+});
+
+/** A memory with nothing in it. */
 async function fresh() {
-  const { createSurfaceMemory, surfaceKey } = await rule();
-  return {
-    memory: createSurfaceMemory(),
-    surfaceKey,
-    KEY: surfaceKey("neutral", "/harness", "chat-thread"),
-  };
+  return (await rule()).createSurfaceMemory();
 }
 
 /** What Playwright rejects with when the page goes away under a look. */
 const closed = () => new Error("locator.waitFor: Target page, context or browser has been closed");
 
 /**
- * Looks over a fake harness. `drawn` says whether the surface is on the n-th
- * page load (from 1); `rendered` says the same for the harness itself. `calls`
+ * Looks over a fake harness. `on` names the surfaces of the n-th page load
+ * (from 1); `rendered` says whether the harness itself rendered on it. `calls`
  * records every look.
  */
-function harness(drawn: (load: number) => boolean, rendered: (load: number) => boolean = () => true) {
+function harness(on: (load: number) => string[], rendered: (load: number) => boolean = () => true, id = "chat-thread") {
   let load = 1;
   const calls: string[] = [];
   const looks: SurfaceLooks = {
@@ -56,96 +61,128 @@ function harness(drawn: (load: number) => boolean, rendered: (load: number) => b
     },
     surface: async () => {
       calls.push("surface");
-      if (!drawn(load)) throw new errors.TimeoutError("locator.waitFor: Timeout 5000ms exceeded.");
+      if (!on(load).includes(id)) throw new errors.TimeoutError("locator.waitFor: Timeout 5000ms exceeded.");
+    },
+    shown: async () => {
+      calls.push("shown");
+      return on(load);
     },
   };
   return { looks, calls };
 }
 
-const TWO_LOOKS = ["anchor", "surface", "reload", "anchor", "surface"];
+const TWO_MISSES = ["anchor", "surface", "shown", "reload", "anchor", "surface", "shown"];
 
 describe("the design suite's absent-surface memory", () => {
-  it("looks twice, on two fresh loads, then skips without a look or a load", async () => {
-    const { memory, KEY } = await fresh();
-    const first = harness(() => false);
-    expect(memory.isAbsent(KEY)).toBe(false);
-    await expect(memory.lookFor(KEY, first.looks)).resolves.toBe(false);
-    expect(first.calls).toEqual(TWO_LOOKS);
-    expect(memory.isAbsent(KEY)).toBe(true);
+  it("looks for an undrawn surface on two fresh loads, then skips others it did not show at once", async () => {
+    const memory = await fresh();
+    const first = harness(() => ["status-pills"]);
+    expect(memory.isAbsent(awaited("chat-thread"))).toBe(false);
+    await expect(memory.lookFor(awaited("chat-thread"), first.looks)).resolves.toBe(false);
+    expect(first.calls).toEqual(TWO_MISSES);
 
-    const later = harness(() => true);
-    await expect(memory.lookFor(KEY, later.looks)).resolves.toBe(false);
-    expect(later.calls).toEqual([]);
-  });
-
-  it("runs every test of a surface that appears only on the second look, and never caches it", async () => {
-    const { memory, KEY } = await fresh();
-    for (let nth = 0; nth < 4; nth += 1) {
-      const late = harness((load) => load >= 2);
-      await expect(memory.lookFor(KEY, late.looks)).resolves.toBe(true);
-      expect(late.calls).toEqual(TWO_LOOKS);
-      expect(memory.isAbsent(KEY)).toBe(false);
+    for (const id of ["chat-thread", "chat-composer"]) {
+      const later = harness(() => [id], undefined, id);
+      expect(memory.isAbsent(awaited(id))).toBe(true);
+      await expect(memory.lookFor(awaited(id), later.looks)).resolves.toBe(false);
+      expect(later.calls).toEqual([]);
     }
   });
 
-  it("never caches as absent a surface that was once found present", async () => {
-    const { memory, KEY } = await fresh();
-    await expect(memory.lookFor(KEY, harness(() => true).looks)).resolves.toBe(true);
-    await expect(memory.lookFor(KEY, harness(() => false).looks)).resolves.toBe(false);
-    expect(memory.isAbsent(KEY)).toBe(false);
+  it("fails on a drawn surface that both loads miss, before and after the list exists", async () => {
+    const memory = await fresh();
+    const drawn = awaited("chat-thread", { drawn: true });
+    const missing = harness(() => ["status-pills"]);
+    await expect(memory.lookFor(drawn, missing.looks)).rejects.toThrow("records this surface as drawn");
+    expect(missing.calls).toEqual(TWO_MISSES);
+
+    await memory.lookFor(awaited("chat-composer"), harness(() => ["status-pills"], undefined, "chat-composer").looks);
+    expect(memory.isAbsent(drawn)).toBe(false);
+    const again = harness(() => ["status-pills"]);
+    await expect(memory.lookFor(drawn, again.looks)).rejects.toThrow("records this surface as drawn");
+    expect(again.calls).toEqual(TWO_MISSES);
   });
 
-  it.each([1, 2])("fails when the harness did not render on look %i, and remembers nothing", async (broken) => {
-    const { memory, KEY } = await fresh();
+  it("runs a surface that appears only on the second load", async () => {
+    const memory = await fresh();
+    for (const drawn of [false, true]) {
+      const late = harness((load) => (load >= 2 ? ["chat-thread"] : []));
+      await expect(memory.lookFor(awaited("chat-thread", { drawn }), late.looks)).resolves.toBe(true);
+    }
+  });
+
+  it("still looks for a surface that the two loads of the list showed", async () => {
+    const memory = await fresh();
+    await memory.lookFor(awaited("chat-composer"), harness(() => ["chat-thread"], undefined, "chat-composer").looks);
+    const listed = harness(() => ["chat-thread"]);
+    expect(memory.isAbsent(awaited("chat-thread"))).toBe(false);
+    await expect(memory.lookFor(awaited("chat-thread"), listed.looks)).resolves.toBe(true);
+  });
+
+  it("never skips a surface that was once found present", async () => {
+    const memory = await fresh();
+    await expect(memory.lookFor(awaited("chat-thread"), harness(() => ["chat-thread"]).looks)).resolves.toBe(true);
+    await memory.lookFor(awaited("chat-composer"), harness(() => [], undefined, "chat-composer").looks);
+    expect(memory.isAbsent(awaited("chat-thread"))).toBe(false);
+  });
+
+  it.each([1, 2])("fails when the harness did not render on look %i, and keeps no list", async (broken) => {
+    const memory = await fresh();
     const blank = harness(
-      () => false,
+      () => [],
       (load) => load !== broken,
     );
-    await expect(memory.lookFor(KEY, blank.looks)).rejects.toThrow("the harness did not render");
-    expect(memory.isAbsent(KEY)).toBe(false);
+    await expect(memory.lookFor(awaited("chat-thread"), blank.looks)).rejects.toThrow("the harness did not render");
+    expect(memory.isAbsent(awaited("chat-composer"))).toBe(false);
   });
 
-  it.each([1, 2])(
-    "fails when the page closes during look %i, records nothing and looks again",
-    async (broken) => {
-      const { memory, KEY } = await fresh();
-      const { looks, calls } = harness(() => false);
-      const timesOut = looks.surface;
-      looks.surface = async () => {
-        if (calls.filter((call) => call === "anchor").length === broken) throw closed();
-        await timesOut();
-      };
-      await expect(memory.lookFor(KEY, looks)).rejects.toThrow("has been closed");
-      expect(memory.isAbsent(KEY)).toBe(false);
-
-      const next = harness(() => false);
-      await expect(memory.lookFor(KEY, next.looks)).resolves.toBe(false);
-      expect(next.calls).toEqual(TWO_LOOKS);
-    },
-  );
-
-  it("fails when the second load itself fails, and records nothing", async () => {
-    const { memory, KEY } = await fresh();
-    const { looks } = harness(() => false);
-    looks.reload = async () => {
-      throw closed();
-    };
-    await expect(memory.lookFor(KEY, looks)).rejects.toThrow("has been closed");
-    expect(memory.isAbsent(KEY)).toBe(false);
+  it.each([
+    ["the first look", "surface", 1],
+    ["the second look", "surface", 2],
+    ["the first list", "shown", 1],
+    ["the second list", "shown", 2],
+    ["the second load", "reload", 1],
+  ] as const)("fails when the page closes at %s, and keeps no list", async (_at, step, broken) => {
+    const memory = await fresh();
+    const { looks, calls } = harness(() => []);
+    const real = looks[step];
+    let seen = 0;
+    looks[step] = (async () => {
+      seen += 1;
+      if (seen === broken) throw closed();
+      return real();
+    }) as never;
+    await expect(memory.lookFor(awaited("chat-thread"), looks)).rejects.toThrow("has been closed");
+    expect(calls.length).toBeLessThan(TWO_MISSES.length);
+    expect(memory.isAbsent(awaited("chat-thread"))).toBe(false);
+    expect(memory.isAbsent(awaited("chat-composer"))).toBe(false);
   });
 
-  it("keeps two surfaces, two packs and two routes apart", async () => {
-    const { memory, surfaceKey, KEY } = await fresh();
-    await memory.lookFor(KEY, harness(() => false).looks);
-    for (const other of [
-      surfaceKey("neutral", "/harness", "chat-composer"),
-      surfaceKey("retro", "/harness", "chat-thread"),
-      surfaceKey("neutral", "/harness/upload", "chat-thread"),
-    ]) {
-      expect(memory.isAbsent(other)).toBe(false);
-      await expect(memory.lookFor(other, harness(() => true).looks)).resolves.toBe(true);
+  it("keeps one list per pack and route", async () => {
+    const { pageKey } = await rule();
+    const memory = await fresh();
+    await memory.lookFor(awaited("chat-thread"), harness(() => []).looks);
+    for (const page of [pageKey("retro", "/harness"), pageKey("neutral", "/harness/upload")]) {
+      expect(memory.isAbsent(awaited("chat-thread", { page }))).toBe(false);
     }
-    expect(memory.isAbsent(KEY)).toBe(true);
+    expect(memory.isAbsent(awaited("chat-thread", { page: pageKey("neutral", "/harness") }))).toBe(true);
+  });
+
+  it("reads the drawn surfaces from the testid contract", async () => {
+    const { drawnSurfaces } = await rule();
+    const drawn = drawnSurfaces({ surfaces: { "status-pills": {} } });
+    expect([drawn.has("status-pills"), drawn.has("chat-thread")]).toEqual([true, false]);
+  });
+
+  it("counts a mount written in the harness source as drawn", async () => {
+    const { drawnSurfaces } = await rule();
+    const source = [
+      '<div data-surface-id="chat-thread" />',
+      '<div data-surface-id={"chat-composer"} />',
+      "<div data-surface-id={fixture.surface} />",
+    ].join("\n");
+    const drawn = drawnSurfaces({ surfaces: {} }, [source]);
+    expect([...drawn].sort()).toEqual(["chat-composer", "chat-thread"]);
   });
 
   it("prints the surface and its reason on a skipped test, as before", async () => {
