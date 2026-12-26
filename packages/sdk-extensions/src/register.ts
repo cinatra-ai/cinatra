@@ -78,8 +78,11 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.16.0: added optional `providerPackageName` on the `routing` argument of
  *   `HostEmailRoutingService.saveSentEmailObject` — the package of the
  *   provider that sent; the host keeps it on the sent-email record
- *   (cinatra#5121). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.16.0" as const;
+ *   (cinatra#5121).
+ * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
+ *   `source: "service"`: an extension reports a billed call together with its
+ *   cost, and the host stores that cost as given (cinatra#5066). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

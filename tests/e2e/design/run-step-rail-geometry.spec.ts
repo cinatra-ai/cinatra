@@ -397,7 +397,7 @@ for (const theme of ["cinatra", "dark"] as const) {
     await page.goto(FIXTURE_PATH, { waitUntil: "domcontentloaded" });
     // The existing next-themes persistence road; no CSS or fixture injection.
     await page.evaluate((value) => localStorage.setItem("theme", value), theme);
-    await page.reload({ waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "load" });
     await page.evaluate(() => document.fonts.ready);
     await expect(page.locator("html"), "§I palette reading").toHaveAttribute("data-mode", theme === "dark" ? "dark" : "light");
 

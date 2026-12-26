@@ -28,7 +28,6 @@ const base: ChoiceGateInput = {
   minSelected: 2,
   emptyText: "No zorbels here.",
   read: "ok",
-  errorText: "The zorbels could not be read.",
   retryAction: { name: "evt-retry", label: "Again" },
   submitAction: { name: "evt-go", label: "Go on" },
 };
@@ -131,7 +130,6 @@ describe("the action reports its name and its context with each binding resolved
     const { resolveA2UiAction } = await load();
     expect(typeof resolveA2UiAction).toBe("function");
     const model = await readOk(base);
-    // red-first-expect: the action also answers the surface's inputs
     expect(resolveA2UiAction!(model, "submit_btn", [{ path: "/selected", selected: ["q-1", "q-3"] }]), "the action also answers the surface's inputs").toEqual({
       ok: true,
       name: "evt-go",

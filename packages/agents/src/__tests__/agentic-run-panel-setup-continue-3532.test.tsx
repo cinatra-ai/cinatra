@@ -37,6 +37,7 @@ import {
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { RunPageChrome } from "../run-page-chrome";
 import { fieldRendererRegistry } from "../field-renderer-registry";
+import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import {
@@ -454,7 +455,11 @@ const TICKING_RENDERER_ID = "@cinatra-test/pack-agent:ticking";
 const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:list-picker";
 /** The same, on an `:output` gate, the other mid-run suffix. */
 const OUTPUT_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:output";
-/** The email outreach agent's own list step binding: it declares no `midRunHitl`. */
+/**
+ * The list step binding id the email outreach agent used before its list step became a
+ * declared choice (cinatra#3828): no pinned pack ships it any more, an older version
+ * installed at runtime still declares it, and it declares no `midRunHitl`.
+ */
 const OUTREACH_LIST_PICKER_ID = "@cinatra-ai/email-outreach-agent:list-picker";
 
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
@@ -1079,12 +1084,14 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
     }
   });
 
-  it("draws the email outreach agent's own list step as a mid-run gate, holds it, and lifts every tick into the note", async () => {
-    // THE PREMISE: the build's own binding for the step declares no
-    // `midRunHitl` flag, so only the `:list-picker` suffix can make it mid-run.
-    const shipped = fieldRendererRegistry.list().filter((e) => e.id === OUTREACH_LIST_PICKER_ID);
-    expect(shipped).toHaveLength(1);
-    expect(shipped[0]!.midRunHitl).not.toBe(true);
+  // red-first-expect: to have a length of +0 but got 1
+  it("draws a list step under the outreach agent's former list-picker id as a mid-run gate, holds it, and lifts every tick into the note", async () => {
+    // THE PREMISE: the id carries no manifest `midRunHitl` flag (no pinned pack
+    // ships a binding for it, and the one an older version declared had none),
+    // so only the `:list-picker` suffix can make it mid-run.
+    expect(fieldRendererRegistry.list().filter((e) => e.id === OUTREACH_LIST_PICKER_ID)).toHaveLength(0);
+    expect(hasMidRunHitlBinding(OUTREACH_LIST_PICKER_ID)).toBe(false);
+    expect(classifyMidRunHitl(OUTREACH_LIST_PICKER_ID)).toBe(true);
     // The stand-in takes its place the way an extension-shipped component does,
     // which keeps its own send (`drawsOwnSubmit: true`, the map-first branch).
     fieldRendererRegistry.register({
@@ -1625,7 +1632,6 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
     });
   }
 
-  // red-first-expect: expected null not to be null
   it("a setup question after an answered run input named like the hint draws its field and is answered", async () => {
     await setPause({
       xRenderer: CONTROL_LESS_RENDERER_ID,
@@ -1648,7 +1654,6 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
     );
   });
 
-  // red-first-expect: expected null not to be null
   it("a step during the run whose values hold a run input named like the hint draws its own screen", async () => {
     await setPause({
       xRenderer: CONTROL_LESS_RENDERER_ID,
@@ -1662,43 +1667,37 @@ describe("AgenticRunPanel — a run input named like the drawing hint is no hint
   });
 });
 
-// cinatra#5951: A STEP PAUSE FROM BEFORE THE DRAWING HINT KEY. The previous
-// version wrote a step's hint into the pause's values; its schema has no
-// drawing hint key. Such a pause, still pending at the upgrade, is drawn as that
-// version drew it: by its hint, with its Continue, whether or not its renderer
-// is registered. Made-up names only.
-describe("AgenticRunPanel — a step pause written before the drawing hint key (cinatra#5951)", () => {
+// cinatra#5971: A STORED STEP PAUSE WITHOUT THE DRAWING HINT KEY HAS NO HINT.
+// The old key `presentation` in its values is an ordinary value, so the step
+// draws its ordinary screen. Made-up names only.
+describe("AgenticRunPanel — a stored step pause without the drawing hint key (cinatra#5971)", () => {
   const OLD_HINT = { type: "card_list", title: "Plinth drafts", items: [{ title: "Plinth draft one" }] };
   async function setOldPause(xRenderer: string) {
     const { useAgUiRunStream } = await import("../use-ag-ui-run-stream");
     const schema = { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] };
     (useAgUiRunStream as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
-      ...streamResultFor(xRenderer, "", schema, "wayflow-task-old-5951"),
+      ...streamResultFor(xRenderer, "", schema, "wayflow-task-old-5971"),
       interruptContext: {
         schema,
         xRenderer,
         values: { presentation: OLD_HINT },
-        reviewTaskId: "wayflow-task-old-5951",
+        reviewTaskId: "wayflow-task-old-5971",
       },
     });
   }
-  const hintItem = () =>
-    [...document.querySelectorAll("body *")].find((el) => el.textContent === "Plinth draft one") ?? null;
 
-  it("with a registered renderer, a pause from before the key still draws its hint and has its Continue", async () => {
+  it("with a registered renderer, draws the renderer's own screen and nothing of the old key", async () => {
     await setOldPause(CONTROL_LESS_RENDERER_ID);
     await renderPanel();
-    await waitFor(() => expect(hintItem()).not.toBeNull());
-    // The hint is drawn in place of the renderer's own screen, as before.
-    expect(document.body.textContent).not.toContain("Call To Action");
+    await waitFor(() => expect(document.querySelector("[id^=field-]")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("Plinth draft one");
     expect(productContinue()).not.toBeNull();
   });
 
-  it("with an unregistered renderer, a pause from before the key draws its hint as before, with its Continue", async () => {
+  it("with an unregistered renderer, says so and draws nothing of the old key", async () => {
     await setOldPause("@example-org/plinth-agent:unregistered");
     await renderPanel();
-    await waitFor(() => expect(hintItem()).not.toBeNull());
-    expect(document.body.textContent).not.toContain("no renderer configured");
-    expect(productContinue()).not.toBeNull();
+    await waitFor(() => expect(document.body.textContent).toContain("no renderer configured"));
+    expect(document.body.textContent).not.toContain("Plinth draft one");
   });
 });

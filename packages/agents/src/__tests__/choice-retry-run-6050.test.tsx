@@ -22,8 +22,6 @@ import path from "node:path";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// red-first-expect: the failed read offers Try again
-// red-first-pin: a declaration without a retry value draws the failed read as before
 // red-first-pin: a row whose id is the retry value is sent as a pick
 
 vi.mock("@cinatra-ai/sdk-ui", () => ({ LoadingSpinner: () => null, PromptField: () => null }));
@@ -325,7 +323,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
     });
     expect(frame.components.find((c) => c.id === "retry_btn_label")?.text).toBe("Try again");
     expect(frame.data).toEqual({ selection: "one", read: "failed", rows: [], retry: RETRY });
-    expect(alertText()).toContain("The quills could not be read.");
+    expect(alertText()).toContain("This list could not be read.");
     expect(region()!.querySelector('[role="alert"]')!.contains(button("Try again")!)).toBe(true);
     expect(button("Try again")!.disabled).toBe(false);
     expect(button("Continue")!.disabled).toBe(true);
@@ -342,7 +340,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
       expect(button("Try again")).toBeUndefined();
     }],
     ["failed again", () => {
-      expect(alertText()).toContain("The quills could not be read.");
+      expect(alertText()).toContain("This list could not be read.");
       expect(button("Try again")!.disabled).toBe(false);
     }],
   ])("a press makes the run read again, and the next pause shows its list: %s", async (name, shows) => {
@@ -406,7 +404,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
 
   it("a declaration without a retry value draws the failed read as before", async () => {
     await startRun("rows", { declared: false });
-    expect(alertText()).toContain("The quills could not be read.");
+    expect(alertText()).toContain("This list could not be read.");
     expect(Array.from(region()!.querySelectorAll("button")).map((b) => [b.textContent, b.disabled])).toEqual([["Continue", true]]);
     expect(lastFrame().data).toEqual({ selection: "one", read: "failed", rows: [] });
     expect(lastFrame().components.map((c) => c.id)).toEqual(["root", "question", "error"]);

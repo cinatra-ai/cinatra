@@ -236,7 +236,7 @@
       "@cinatra-ai/email-delivery-agent": 4,
       "@cinatra-ai/email-drafting-agent": 4,
       "@cinatra-ai/email-follow-up-agent": 4,
-      "@cinatra-ai/email-outreach-agent": 8,
+      "@cinatra-ai/email-outreach-agent": 6,
       "@cinatra-ai/email-recipient-selection-agent": 5,
       "@cinatra-ai/email-test-delivery-agent": 1,
       "@cinatra-ai/list-curator-agent": 2
@@ -247,10 +247,6 @@
     },
     "packages/agents/src/__tests__/field-renderer-component-cutover.test.tsx": {
       "@cinatra-ai/email-drafting-agent": 2
-    },
-    "packages/agents/src/__tests__/field-renderer-component-resolution.test.ts": {
-      "@cinatra-ai/email-drafting-agent": 3,
-      "@cinatra-ai/email-follow-up-agent": 1
     },
     "packages/agents/src/__tests__/fresh-install-seed-writer-executed-declaration.test.ts": {
       "@cinatra-ai/blog-idea-artifact": 2,
@@ -265,9 +261,6 @@
     },
     "packages/agents/src/__tests__/gate-suggestion-producer.integration.test.ts": {
       "@cinatra-ai/text-artifact": 1
-    },
-    "packages/agents/src/__tests__/grouped-renderer-registration.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 2
     },
     "packages/agents/src/__tests__/grouped-setup-form-renderer.test.tsx": {
       "@cinatra-ai/email-outreach-agent": 2
@@ -488,17 +481,7 @@
       "@cinatra-ai/media-transcript-agent": 1
     },
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 1,
-      "@cinatra-ai/email-recipient-selection-agent": 2,
-      "@cinatra-ai/web-research-agent": 1
-    },
-    "packages/agents/src/__tests__/recipients-persist-primitive.test.ts": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-recipient-selection-agent": 4,
-      "@cinatra-ai/web-research-agent": 2
-    },
-    "packages/agents/src/__tests__/recipients-review-gate-resolution.test.ts": {
-      "@cinatra-ai/email-recipient-selection-agent": 2
+      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/recommendation-hold-card.test.tsx": {
       "@cinatra-ai/blog-writing-skill": 5
@@ -621,13 +604,6 @@
       "@cinatra-ai/blog-draft-writer-agent": 36,
       "@cinatra-ai/blog-idea-generator-agent": 8,
       "@cinatra-ai/context-selection-agent": 8
-    },
-    "packages/agents/src/__tests__/schema-field-renderer-floor-bypass.test.tsx": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-outreach-agent": 1
-    },
-    "packages/agents/src/__tests__/send-confirmation-gate-resolution.test.ts": {
-      "@cinatra-ai/email-delivery-agent": 4
     },
     "packages/agents/src/__tests__/settled-skills-step.integration.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 1
@@ -1545,9 +1521,6 @@
       "@cinatra-ai/apollo-connector": 1,
       "@cinatra-ai/linkedin-oauth-connector": 1
     },
-    "src/components/ui/__tests__/checkbox-call-site-readings-4297.data.ts": {
-      "@cinatra-ai/email-artifacts": 1
-    },
     "src/lib/__tests__/agent-assigned-skill-cap-pressure.test.ts": {
       "@cinatra-ai/web-scrape-agent": 1
     },
@@ -1762,9 +1735,6 @@
     },
     "src/lib/__tests__/dev-screenshot-producer.test.ts": {
       "@cinatra-ai/screenshot-artifact": 1
-    },
-    "src/lib/__tests__/email-fanout-ledgered-writer-3089.test.ts": {
-      "@cinatra-ai/email-artifacts": 1
     },
     "src/lib/__tests__/extension-boot-reconcile-wiring.test.ts": {
       "@cinatra-ai/google-appointment-schedules-connector": 1

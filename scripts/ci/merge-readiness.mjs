@@ -286,7 +286,7 @@ export function resolveBaseRef({ eventName, payload }) {
 }
 
 /* Queue authority comes only from the immutable, separately checked-out engine. */
-export const QUEUE_ENGINE_PIN = "6d3980e9c76112390bb8b181bc16c1bbdeb7dbcd";
+export const QUEUE_ENGINE_PIN = "b04160fe6696b25c7229b39a26afd321c92b5dba";
 export const QUEUE_ENGINE_DIRECTORY = ".merge-readiness-engine";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -341,6 +341,22 @@ function engineEnvironment(token) {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", PYTHONDONTWRITEBYTECODE: "1" };
 }
 
+// The one kind of stderr line of each engine that is shown: its own refusal. The attribution engine annotates an
+// error finding as a warning (its warnings are notices), and names a crash after its own name.
+const ENGINE_REFUSAL = {
+  attribution: /^(?:::warning::(?=truthful-attribution \[)|(?=\[truthful-attribution-gate\] gate failed:))(.*)$/s,
+  boundary: /^(verification-boundary: refused: .*)$/s,
+};
+
+/** Why an engine call failed: a timeout by name, or the engine's first refusal line. Nothing else of its output is shown. */
+function engineFailure(kind, error, token) {
+  if (error?.code === "ETIMEDOUT") return " (timeout: no answer within 90 seconds)";
+  const lines = typeof error?.stderr === "string" ? error.stderr.split("\n") : [];
+  const line = lines.map(text => ENGINE_REFUSAL[kind].exec(text)?.[1]).find(Boolean);
+  if (line === undefined) return "";
+  return `: ${line.replaceAll(token, "***").replace(/%0[AD]|[\p{Cc}\p{Cf}\u2028\u2029]/giu, "").trim().slice(0, 300)}`;
+}
+
 export function createQueueEngineReader(repoRoot, token, execute = execFileSync) {
   const root = path.resolve(repoRoot), engine = path.join(root, QUEUE_ENGINE_DIRECTORY);
   const options = { cwd: root, env: engineEnvironment(token), encoding: "utf8", timeout: 90_000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] };
@@ -358,7 +374,7 @@ export function createQueueEngineReader(repoRoot, token, execute = execFileSync)
     requireQueue(script !== null, "unknown engine operation");
     let raw;
     try { raw = execute(kind === "attribution" ? process.execPath : "python3", [path.join(engine, "scripts", script), ...args], options); }
-    catch { throw new Error(`merge-readiness: queue ${kind} engine refused or could not complete`); }
+    catch (error) { throw new Error(`merge-readiness: queue ${kind} engine refused or could not complete${engineFailure(kind, error, token)}`); }
     verify();
     requireQueue(git(root, "rev-parse", "HEAD") === groupHead, "checkout changed during engine read");
     try { return JSON.parse(raw); } catch { throw new Error(`merge-readiness: queue ${kind} result is not one JSON document`); }
@@ -1033,17 +1049,78 @@ export function renderReadFrom(result) {
  * CLI (the only part that talks to the GitHub API)
  * ------------------------------------------------------------------ */
 
+const API_ATTEMPTS = 3;
+const API_ATTEMPT_TIMEOUT_MS = 30_000;
+const API_RETRY_WAITS_MS = [2_000, 10_000];
+/** The longest one wait, whatever `retry-after` asks for. */
+const API_RETRY_WAIT_MAX_MS = 60_000;
+/**
+ * What failed attempts and their waits may take in the whole run. The job's own
+ * limit leaves ten minutes beside the longest wait for the checks, so retries
+ * can never push the verdict past it.
+ */
+let apiRetryLeftMs = 180_000;
+
+/** A refusal for the rate of requests that the status and the headers show. */
+function isRateLimit(res) {
+  if (res.status === 429) return true;
+  return res.status === 403 && (Boolean(res.headers?.get("retry-after")) || res.headers?.get("x-ratelimit-remaining") === "0");
+}
+
+/**
+ * A secondary rate limit can be a 403 that names it in the message only. A body
+ * that cannot be read, or is no JSON, names nothing.
+ */
+async function namesRateLimit(res) {
+  const body = await res.json().catch(() => null);
+  return /rate limit/i.test(String(body?.message));
+}
+
+/** One attempt: { body }, or { failure, retry, askedMs } with `retry` false for an answer that stands. */
+async function apiAttempt(token, urlPath) {
+  try {
+    const res = await fetch(`https://api.github.com${urlPath}`, {
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "cinatra-merge-readiness",
+      },
+      signal: AbortSignal.timeout(API_ATTEMPT_TIMEOUT_MS),
+    });
+    if (res.ok) return { body: await res.json() };
+    if (res.status === 403 && !isRateLimit(res)) {
+      // GitHub asks for a wait of at least one minute when no header names one.
+      return { failure: `${res.status} ${res.statusText}`, retry: await namesRateLimit(res), askedMs: 60_000 };
+    }
+    const askedMs = Number(res.headers?.get("retry-after")) * 1000;
+    return { failure: `${res.status} ${res.statusText}`, retry: res.status >= 500 || isRateLimit(res), askedMs: askedMs > 0 ? askedMs : 0 };
+  } catch (err) {
+    // An answer that arrived and is no JSON stands; everything else here is the network.
+    if (err instanceof SyntaxError) return { failure: "the answer is not JSON", retry: false };
+    return { failure: err.message, retry: true, askedMs: 0 };
+  }
+}
+
+/**
+ * One GET. A network error, a 5xx and a rate limit are asked again, at most
+ * API_ATTEMPTS times in all; every other answer stands at once. The last
+ * failure throws, so it is never read as an answer. Every caller only reads,
+ * so an attempt can be repeated for each of them.
+ */
 const api = async (token, urlPath) => {
-  const res = await fetch(`https://api.github.com${urlPath}`, {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${token}`,
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "cinatra-merge-readiness",
-    },
-  });
-  if (!res.ok) throw new Error(`merge-readiness: GET ${urlPath} -> ${res.status} ${res.statusText}`);
-  return res.json();
+  for (let attempt = 1; ; attempt++) {
+    const startedAt = Date.now();
+    const { body, failure, retry, askedMs } = await apiAttempt(token, urlPath);
+    if (failure === undefined) return body;
+    const waitMs = Math.min(Math.max(askedMs, API_RETRY_WAITS_MS[attempt - 1] ?? 0), API_RETRY_WAIT_MAX_MS);
+    const spentMs = Date.now() - startedAt + waitMs;
+    if (!retry || attempt >= API_ATTEMPTS || spentMs > apiRetryLeftMs) {
+      throw new Error(`merge-readiness: GET ${urlPath} -> ${failure}${attempt > 1 ? ` (after ${attempt} attempts)` : ""}`);
+    }
+    apiRetryLeftMs -= spentMs;
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
 };
 
 /** List the candidate's check runs (filter=latest is the API default). */
@@ -1081,17 +1158,36 @@ async function listWorkflowRuns(token, repo, sha) {
   return readWorkflowRuns({ total_count: total, workflow_runs: runs }, sha);
 }
 
-/** Both names of the pull request's listed files: the current ones, and the old names of renamed ones. */
+/**
+ * Both names of the pull request's listed files: the current ones, and the old
+ * names of renamed ones. As on the queue road (readQueuedFiles), the listed
+ * files are counted against the pull request's own `changed_files`, and a list
+ * that does not match is refused (cinatra#6863). The count is read beside the
+ * listing, not from the event payload, which a re-run of this job repeats as it
+ * was. GitHub's files listing returns at most 3000 files, so a larger pull
+ * request is refused.
+ */
 async function listChangedPaths(token, repo, prNumber) {
+  const endpoint = `/repos/${repo}/pulls/${prNumber}`;
+  const reported = (await api(token, endpoint)).changed_files;
   const changedPaths = [];
   const previousPaths = [];
-  for (let page = 1; page <= 30; page++) {
-    const body = await api(token, `/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
+  let complete = false;
+  // 31 pages, as on the queue road: 3000 files fill 30, and the 31st ends the listing.
+  for (let page = 1; page <= 31; page++) {
+    const body = await api(token, `${endpoint}/files?per_page=100&page=${page}`);
     for (const f of body) {
       changedPaths.push(f.filename);
       if (f.previous_filename) previousPaths.push(f.previous_filename);
     }
-    if (body.length < 100) break;
+    if (body.length < 100) { complete = true; break; }
+  }
+  if (!complete || changedPaths.length !== reported) {
+    const pageLimit = complete ? "" : " and reached its page limit";
+    const apiLimit = reported > 3000 ? " (it returns at most 3000)" : "";
+    throw new Error(
+      `merge-readiness: the pull request reports ${reported} changed files and the files listing gave ${changedPaths.length}${pageLimit}${apiLimit} — refusing to judge on a file list that does not match (failing closed)`,
+    );
   }
   return { changedPaths, previousPaths };
 }

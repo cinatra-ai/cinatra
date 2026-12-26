@@ -22,6 +22,7 @@ import type {
   LlmProviderSurface,
   HostUsageEvent,
   HostEmailRoutingService,
+  HostServiceUsageEvent,
 } from "../index";
 import { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "../index";
 import { TEST_AMBIENT_PORTS } from "../test-host-context";
@@ -45,14 +46,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.16.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.17.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.16.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.17.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -111,7 +112,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.16.0");
+    expect(ctxAbi).toBe("2.17.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -345,12 +346,19 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
     expect(pricingShape).toBe(true);
 
-    // The usage event union is unchanged: a service member lands together
-    // with the metric contract and the cost subscriber.
-    const sources: Expect<Equals<HostUsageEvent["source"], "llm" | "apollo">> = true;
-    expect(sources).toBe(true);
-
     expect(servicesSource).toMatch(/\n {2}readPricing\?\(\): Array<\{/);
+  });
+
+  it("adds the service usage event beside the two standing ones (additive 2.17.0 minor)", () => {
+    // cinatra#5066. The event carries its own cost and names no provider: the
+    // host takes that from the extension that emits it.
+    const sources: Expect<Equals<HostUsageEvent["source"], "llm" | "apollo" | "service">> = true;
+    const shape: Expect<Equals<HostServiceUsageEvent, {
+      source: "service"; operation: string; unit: string; quantity: number; costUsd: number | null;
+      agentLabel?: string | null; idempotencyKey: string; occurredAt: string;
+    }>> = true;
+    expect(sources && shape).toBe(true);
+    expect(indexSource).toContain("  HostServiceUsageEvent,\n");
   });
 });
 

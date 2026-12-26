@@ -8,8 +8,9 @@
 //   1. the intro says what this step decides — the LLM that drives the
 //      Cinatra chat assistant;
 //   2. the two wizard-eligible providers render as standalone cards (no
-//      wrapper card, no "Provider" heading), each with its brand mark from
-//      the host connector icon map;
+//      wrapper card, no "Provider" heading), each with the logo its own
+//      connector declares (`cinatra.logo`), drawn on the white logo tile the
+//      /connectors card uses;
 //   3. the chosen provider contributes only its minimal connection section —
 //      an API key + a how-to-get-a-key helper link (plus, on Anthropic, the
 //      explicit skills-upload consent). A ready stored connection hides the
@@ -31,7 +32,6 @@
 //      the Continue form, and one submit saves → consents → commits (design
 //      spec `specs/app-setup.html` §I).
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowRight, Check, TriangleAlert } from "lucide-react";
@@ -55,11 +55,13 @@ import { readAnthropicMcpMode } from "@/lib/setup-readiness-saga";
 // committed = the provider LOCK; any pending claim renders the generic
 // read-only state (identifier-free view).
 import { deriveSetupAiStepState } from "@/lib/setup-provider-commit";
-// The EXISTING host brand-icon map (cinatra#1325) — no new logo mechanism.
-// The map is keyed by connector slug (scoped npm name minus its scope); the
-// slug is derived from the provider's LIVE capability registration, so core
-// never names a concrete extension package (the coupling ban).
-import { connectorBrandIcon } from "@/components/connector-brand-icons";
+// The white logo tile of the /connectors card: one shared component (cinatra#4517).
+import { ConnectorLogoTile } from "@cinatra-ai/sdk-ui/icons";
+// The generated manifest — the SAME source `/connectors` reads a connector's
+// own declared logo from. The package comes from the provider's LIVE
+// capability registration, so core never names a concrete extension package
+// (the coupling ban) and keeps no icon table keyed by connector (cinatra#4517).
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import {
   SETUP_CREDENTIAL_SAVE_STEP_ID,
   readSetupProviderSelection,
@@ -100,18 +102,16 @@ const PROVIDER_COPY: Record<string, { label: string }> = {
 };
 
 /**
- * The provider's brand mark from the host icon map, resolved through the LIVE
- * `llm-provider-surface` capability registration (package name → slug → map).
- * Null when the connector is absent or its slug has no mapped mark — the card
- * simply renders without a logo (never a foreign fallback emblem).
+ * What the provider's connector declares (`cinatra.logo`, held in the manifest
+ * as the sanitised inline data URI the generator wrote, and its name), resolved
+ * through the LIVE `llm-provider-surface` capability registration (provider →
+ * package → manifest). Undefined when the connector is absent or is not in the
+ * manifest.
  */
-function providerBrandIcon(provider: string): ReactNode | null {
+function providerDeclaration(provider: string) {
   const packageName = getLlmProviderSurfacePackageName(provider);
-  if (!packageName) return null;
-  const slug = packageName.includes("/")
-    ? packageName.slice(packageName.lastIndexOf("/") + 1)
-    : packageName;
-  return connectorBrandIcon(slug);
+  if (!packageName) return undefined;
+  return STATIC_EXTENSION_MANIFEST[packageName];
 }
 
 export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
@@ -262,7 +262,7 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
           // is de-emphasized and refuses selection; Administration is the
           // change path.
           const lockedOut = committedProvider !== null && provider !== committedProvider;
-          const brandIcon = providerBrandIcon(provider);
+          const declared = providerDeclaration(provider);
           return (
             <form action={selectSetupProviderAction} key={provider}>
               <Input type="hidden" name="provider" value={provider} />
@@ -283,14 +283,18 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
               >
                 <span className="flex w-full items-center justify-between gap-2">
                   <span className="flex items-center gap-2.5">
-                    {brandIcon ? (
-                      <span
-                        className="flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface"
-                        aria-hidden
-                      >
-                        {brandIcon}
-                      </span>
-                    ) : null}
+                    {/* The /connectors card's logo tile, one shared component
+                        (cinatra#5714, spec app-connectors §I): white in every
+                        palette, navy ink, the declared mark contained at 20px.
+                        Without a declared logo it shows the first letter of the
+                        connector's name, or of this card's label when the
+                        manifest holds none (spec app-extensions §I). */}
+                    <ConnectorLogoTile
+                      logo={declared?.logo}
+                      name={declared?.displayName ?? copy.label}
+                      size="step"
+                      aria-hidden
+                    />
                     <span className="text-sm font-semibold text-foreground">{copy.label}</span>
                   </span>
                   {isSelected ? <Check className="size-4 text-primary" aria-hidden /> : null}

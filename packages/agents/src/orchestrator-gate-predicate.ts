@@ -154,7 +154,9 @@ export function isContextSelectorInterruptPayload(parsed: Record<string, unknown
 // the gate asks a person to pick one or several rows. `rowsFrom` names one of
 // the gate's own declared inputs (its title); the flow fills that input from
 // the run's data like any gate input, and the value is the list of rows
-// (`{ id, title, detail? }`). Every text is the declaration's own. The gate
+// (`{ id, title, detail? }`). Every text shown is the declaration's own or the
+// host's: a failed read shows the host's message. `errorText` is accepted and
+// not read (agents still declare it, and stored steps hold it). The gate
 // template of a surfacing gate renders every falsy value of that input (an
 // empty list, null, false, 0, "" and {}) as null (docker/wayflow/agent_loader.py
 // _reconcile_input_message_gates); the host reads null as no rows.
@@ -185,7 +187,7 @@ export const choiceDeclarationSchema = z
     question: z.string().min(1),
     submitLabel: z.string().min(1),
     emptyText: z.string().min(1),
-    errorText: z.string().min(1),
+    errorText: z.string().min(1).optional(),
     retryValue: z
       .string()
       .max(CHOICE_RETRY_VALUE_MAX)

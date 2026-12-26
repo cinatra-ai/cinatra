@@ -14,22 +14,25 @@
 //   1. the gate's own environment variable, when the workflow sets one (the
 //      value is a git revision: the remote base branch on a pull request, the
 //      previous tip on a push);
-//   2. else the platform's variable for a pull request's base branch
+//   2. else, on a merge queue group's run (GITHUB_EVENT_NAME=merge_group), the
+//      commit the group is built on: `merge_group.base_sha` of the event file
+//      (GITHUB_EVENT_PATH). Never a branch: main can move while a group runs;
+//   3. else the platform's variable for a pull request's base branch
 //      (GITHUB_BASE_REF, set on every pull request run), read as the remote
 //      branch of that name (`origin/main` for `main`);
-//   3. else there is no base: a run that is no pull request (a push to the
-//      default branch, a local run). The guard says so in one line and passes;
-//      the gate's own check against the tree still runs.
+//   4. else there is no base: a run that is neither (a push to the default
+//      branch, a local run). The guard says so in one line and passes; the
+//      gate's own check against the tree still runs.
 //
-// FAIL CLOSED. On a pull request's run (or whenever a base is named) a base that
-// cannot be read fails the gate with a line that names the reason: a flag-like
+// FAIL CLOSED. On a pull request's or a merge group's run (or whenever a base is
+// named) a base that cannot be read fails the gate with a line that names the reason: a flag-like
 // or malformed reference, a reference that does not resolve (a shallow
 // checkout), a floor file that is not on the base, a base copy that does not
 // parse. The guard never passes in silence.
 //
 // A CHECKOUT OF ONE COMMIT. A workflow whose checkout takes one commit has no
 // base branch in it. When the base came from the pull request's base branch
-// (source 2) and does not resolve, the guard fetches that branch itself, one
+// (source 3) and does not resolve, the guard fetches that branch itself, one
 // commit deep, from the checkout's own remote `origin` (for the base branch
 // `main`):
 //   git fetch --depth=1 --no-tags origin +refs/heads/main:refs/floor-base-guard/main
@@ -46,6 +49,9 @@
 // the gate with its reason. A base in the checkout already is read as before,
 // with nothing fetched. A base named by the gate's own variable is a revision
 // the workflow chose and fetched itself: it is never fetched here.
+// The base commit of a merge group (source 2) that is not in the checkout is
+// fetched the same way, by its object name, with no reference written:
+//   git fetch --depth=1 --no-tags origin <base_sha>
 // FLOOR_BASE_FETCH=0 switches the fetch off (a missing base then fails closed
 // as before); the tests that run a gate in the real checkout use it.
 //
@@ -74,6 +80,8 @@
 //     relative fetch from the commits asked for leaves HEAD's shallow boundary
 //     in place when only the base branch is deepened.
 // The guard never passes a floor that grew against the merge base.
+// A merge group is built on its base commit, so that base never moved: the
+// strict verdict stands and no merge base is looked for.
 // STATED LIMIT: the base's head can hold a fix that removed an occurrence, and a
 // change cut before that fix can add an occurrence with the same key in another
 // line; the run of the change cannot see that, the run on the base after the
@@ -94,6 +102,15 @@ export const EVENT_NAME_VAR = "GITHUB_EVENT_NAME";
 
 /** The events whose runs always carry a base branch. */
 export const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
+
+/** The event of a merge queue group's run. */
+export const MERGE_GROUP_EVENT = "merge_group";
+
+/** The platform's variable naming the file that holds the event of the run. */
+export const EVENT_PATH_VAR = "GITHUB_EVENT_PATH";
+
+/** The `source` of a base read from a merge group's event. */
+export const MERGE_GROUP_SOURCE = "merge_group.base_sha";
 
 // A branch name as the platform reports it. Deliberately narrow: anything else
 // is refused rather than handed to git.
@@ -260,6 +277,10 @@ export function fetchBaseBranch({ repoRoot, remote = BASE_REMOTE, branch, timeou
  * Returns `{ ok: true, attempts }` or `{ ok: false, reason, attempts }`.
  */
 export function fetchCommitHistory({ repoRoot, remote = BASE_REMOTE, commit, timeoutMs = DEEPEN_TIMEOUT_MS, depthArg = `--deepen=${DEEPEN_COMMITS}` }) {
+  return fetchByObjectName({ repoRoot, remote, commit, timeoutMs, depthArg, what: `the history of ${commit}` });
+}
+
+function fetchByObjectName({ repoRoot, remote, commit, timeoutMs, depthArg, what }) {
   if (typeof commit !== "string" || !/^[0-9a-f]{40,64}$/.test(commit)) {
     return { ok: false, attempts: 0, reason: `"${commit}" is not a commit's object name` };
   }
@@ -268,11 +289,22 @@ export function fetchCommitHistory({ repoRoot, remote = BASE_REMOTE, commit, tim
   }
   const url = remoteUrl(repoRoot, remote);
   if (url === undefined) {
-    return { ok: false, attempts: 0, reason: `the checkout has no remote "${remote}" to fetch the history of ${commit} from` };
+    return { ok: false, attempts: 0, reason: `the checkout has no remote "${remote}" to fetch ${what} from` };
   }
   const got = anonymousFetch({ repoRoot, remote, url, args: [depthArg, commit], timeoutMs });
   if (got.ok) return { ok: true, attempts: got.attempts };
-  return { ok: false, attempts: got.attempts, reason: failedFetchReason(`the history of ${commit}`, remote, url, got.reasons) };
+  return { ok: false, attempts: got.attempts, reason: failedFetchReason(what, remote, url, got.reasons) };
+}
+
+/**
+ * Fetch the one commit `commit` by its object name from `remote`, one commit
+ * deep, with no reference written: the base of a merge group in a checkout
+ * that does not hold it. Same anonymous call, attempts and time limit as
+ * `fetchBaseBranch`. Returns `{ ok: true, attempts }` or
+ * `{ ok: false, reason, attempts }`.
+ */
+export function fetchBaseCommit({ repoRoot, remote = BASE_REMOTE, commit, timeoutMs = FETCH_TIMEOUT_MS }) {
+  return fetchByObjectName({ repoRoot, remote, commit, timeoutMs, depthArg: "--depth=1", what: `the commit ${commit}` });
 }
 
 /**
@@ -420,10 +452,29 @@ export function floorComparisonBase(repoRoot, ref, floorPath) {
   return sameBytesAtCommit(repoRoot, mb.sha, floorPath) ? mb.sha : ref;
 }
 
+/** The commit a merge queue group is built on, read from the event file of its run. */
+function mergeGroupBase(env) {
+  const invalid = (what) => ({
+    kind: "invalid",
+    reason: `the run is a merge queue group's (${EVENT_NAME_VAR}=${MERGE_GROUP_EVENT}) but ${what}`,
+  });
+  let event;
+  try {
+    event = JSON.parse(readFileSync(String(env[EVENT_PATH_VAR] ?? ""), "utf8"));
+  } catch {
+    return invalid(`its event file (${EVENT_PATH_VAR}) cannot be read as JSON`);
+  }
+  const sha = event?.merge_group?.base_sha;
+  if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) {
+    return invalid(`its event names no base commit (${MERGE_GROUP_SOURCE} is missing or not 40 hex digits)`);
+  }
+  return { kind: "ref", ref: sha, source: MERGE_GROUP_SOURCE };
+}
+
 /**
  * Where the base is, for one gate.
  * Returns `{ kind: "ref", ref, source }`, `{ kind: "none" }` (no pull request,
- * no base named) or `{ kind: "invalid", reason }` (fail closed).
+ * no merge group, no base named) or `{ kind: "invalid", reason }` (fail closed).
  */
 export function resolveFloorBase(envVar, env = process.env) {
   const own = envVar ? env[envVar] : undefined;
@@ -431,6 +482,7 @@ export function resolveFloorBase(envVar, env = process.env) {
     if (own.startsWith("-")) return { kind: "invalid", reason: `${envVar}="${own}" is flag-like` };
     return { kind: "ref", ref: own, source: envVar };
   }
+  if (env[EVENT_NAME_VAR] === MERGE_GROUP_EVENT) return mergeGroupBase(env);
   const branch = env[PULL_REQUEST_BASE_VAR];
   if (typeof branch === "string" && branch !== "") {
     if (!isBranchName(branch)) {
@@ -470,11 +522,13 @@ export function readFileAtBase(repoRoot, ref, path) {
   }
 }
 
-/** True when `value` has the declared shape: "array" or `{ arrayAt: key }`. */
+/** True when `value` has the declared shape: "array", "object" or `{ arrayAt: key }`. */
 function hasShape(value, shape) {
   if (shape === "array") return Array.isArray(value);
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  if (shape === "object") return isObject;
   if (typeof shape?.arrayAt !== "string") return false;
-  return value !== null && typeof value === "object" && !Array.isArray(value) && Array.isArray(value[shape.arrayAt]);
+  return isObject && Array.isArray(value[shape.arrayAt]);
 }
 
 /**
@@ -484,8 +538,8 @@ function hasShape(value, shape) {
  *   `{ absent: true }`  git lists the commit's tree and `path` is not in it
  *   `{ value }`         the file's JSON, of the declared `shape`
  *   `{ problem }`       every other case; the gate fails on it
- * `shape` is "array", or `{ arrayAt: key }` for an object that holds an array
- * under `key`.
+ * `shape` is "array", `{ arrayAt: key }` for an object that holds an array
+ * under `key`, or "object" for an object whose sections the gate reads itself.
  */
 export function readBaseFloor(repoRoot, ref, path, shape) {
   const problem = (what) => ({ problem: `the floor ${path} on the base "${ref}" ${what}` });
@@ -508,7 +562,8 @@ export function readBaseFloor(repoRoot, ref, path, shape) {
     return problem("is not JSON");
   }
   if (hasShape(value, shape)) return { value };
-  return problem(shape === "array" ? "is not an array" : `is not an object with an array "${shape?.arrayAt}"`);
+  if (shape === "array") return problem("is not an array");
+  return problem(shape === "object" ? "is not an object" : `is not an object with an array "${shape?.arrayAt}"`);
 }
 
 /**
@@ -551,29 +606,37 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
   });
   if (where.kind === "invalid") return unreadable(where.reason);
 
-  // A base that is not in the checkout: the pull request's base branch is
-  // fetched, one commit deep; a base named by the gate's own variable is not.
+  // A base that is not in the checkout: the pull request's base branch or the
+  // merge group's base commit is fetched, one commit deep; a base named by the
+  // gate's own variable is not.
   let ref = where.ref;
   let fetched;
   let said = `the base "${where.ref}"`;
   if (!refResolves(repoRoot, where.ref)) {
-    if (where.source !== PULL_REQUEST_BASE_VAR) return unreadable(unresolvedReason(where.ref), where.ref);
+    if (where.source !== PULL_REQUEST_BASE_VAR && where.source !== MERGE_GROUP_SOURCE) return unreadable(unresolvedReason(where.ref), where.ref);
     if (env[FETCH_SWITCH_VAR] === "0") {
       return unreadable(
         `${unresolvedReason(where.ref)}; fetching the base is switched off (${FETCH_SWITCH_VAR}=0)`,
         where.ref,
       );
     }
-    const branch = env[PULL_REQUEST_BASE_VAR];
-    const got = fetchBaseBranch({ repoRoot, remote: BASE_REMOTE, branch });
-    if (!got.ok) return unreadable(`${unresolvedReason(where.ref)}, and ${got.reason}`, where.ref);
-    ref = got.ref;
-    fetched = { remote: BASE_REMOTE, branch };
+    if (where.source === MERGE_GROUP_SOURCE) {
+      const got = fetchBaseCommit({ repoRoot, remote: BASE_REMOTE, commit: where.ref });
+      if (!got.ok) return unreadable(`${unresolvedReason(where.ref)}, and ${got.reason}`, where.ref);
+      fetched = { remote: BASE_REMOTE, commit: where.ref };
+    } else {
+      const branch = env[PULL_REQUEST_BASE_VAR];
+      const got = fetchBaseBranch({ repoRoot, remote: BASE_REMOTE, branch });
+      if (!got.ok) return unreadable(`${unresolvedReason(where.ref)}, and ${got.reason}`, where.ref);
+      ref = got.ref;
+      fetched = { remote: BASE_REMOTE, branch };
+    }
     said = `the base "${where.ref}" (fetched one commit deep from the remote "${BASE_REMOTE}")`;
   }
 
   const strict = judgeAt(ref, said);
   if (strict.status !== "grew") return strict;
+  if (where.source === MERGE_GROUP_SOURCE) return strict; // a group is built on its base
   return settleByMergeBase();
 
   // The growth seen against the base's head may be the base's own shrink after

@@ -101,7 +101,7 @@ describe("the routing header names the class it routes by", () => {
   it("enumerates SMOKE among the classes", () => {
     // The header of the image workflow is where a reader learns the classes; a
     // class that routes a job but is absent there is a class nobody can find.
-    expect(IMAGE_TEXT).toContain("six classes");
+    expect(IMAGE_TEXT).toContain("five classes");
     expect(IMAGE_TEXT).toContain("SMOKE");
     expect(IMAGE_TEXT).toContain("`build-and-smoke-worker`");
   });

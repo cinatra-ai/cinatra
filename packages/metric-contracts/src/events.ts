@@ -148,4 +148,35 @@ export type GraphitiUsageEvent = {
   occurredAt: string;
 };
 
-export type UsageEvent = LlmUsageEvent | ApolloUsageEvent | GraphitiUsageEvent;
+/**
+ * A billed call to an outside service, reported by an extension together with
+ * its cost (cinatra#5066). Nothing here computes that cost: the extension knows
+ * what its service charges.
+ *
+ * `provider` is the package name of the extension that reported it. The host
+ * sets it from the identity it loaded the extension under, and it checks every
+ * other field before the event reaches this bus.
+ *
+ * `source` is not the word the extension uses ("service"). The host lets no
+ * extension send this one, so it names a checked event only.
+ */
+export type ServiceUsageEvent = {
+  source: "extension-service";
+  provider: string;
+  operation: string;
+  /** What the service bills for, for example a credit or a request. */
+  unit: string;
+  /** How many of that unit. Not a persisted column, like the image count. */
+  quantity: number;
+  /** US dollars; `null` when the extension does not know the cost. */
+  costUsd: number | null;
+  agentLabel: string | null;
+  idempotencyKey: string;
+  occurredAt: string;
+};
+
+export type UsageEvent =
+  | LlmUsageEvent
+  | ApolloUsageEvent
+  | GraphitiUsageEvent
+  | ServiceUsageEvent;

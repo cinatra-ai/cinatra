@@ -146,6 +146,27 @@ export function startUsageEventSubscriber(): void {
           costUsd: storableCostUsd(costUsd, event.operation),
           idempotencyKey: event.idempotencyKey,
         });
+      } else if (event.source === "extension-service") {
+        // cinatra#5066. The extension states the cost of its own call, so it is
+        // stored as given and no price table is read. `unit` and `quantity`
+        // have no column yet; `credits_consumed` is not used for them, because
+        // the unit can be anything.
+        await insertUsageEvent({
+          id: randomUUID(),
+          occurredAt: new Date(event.occurredAt),
+          source: "service",
+          provider: event.provider,
+          model: null,
+          operation: event.operation,
+          agentLabel: event.agentLabel,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          reasoningOutputTokens: 0,
+          creditsConsumed: 0,
+          costUsd: storableCostUsd(event.costUsd, `${event.provider} ${event.operation}`),
+          idempotencyKey: event.idempotencyKey,
+        });
       }
     } catch (err) {
       // Never throw from subscriber — a DB failure must not crash the LLM call

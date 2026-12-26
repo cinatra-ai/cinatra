@@ -8,13 +8,13 @@
  * send confirmation then drew "No campaign selected yet" for every campaign.
  *
  * The objectId is read only for objects_save, and only after `id` and the
- * declared field. Other tools on the echo keep their reading: the two outreach
- * review persist primitives return `{ ok, runId, objectId }` (objectId is the
- * bundle they wrote, not the id their node declares), so their declared field
- * is still read from the result itself.
+ * declared field. Other tools on the echo keep their reading: a result
+ * `{ ok, runId, objectId }` of another tool can name an object that is not the
+ * one its node declares, so the declared field is still read from the result
+ * itself.
  *
  * Drives the real route; the run store, the bridge auth, the run binding, the
- * actor builder, the membership read, the answered-gate provenance, the gate
+ * actor builder, the membership read, the gate
  * task read and the primitive handlers are test doubles. The objects_save
  * double returns the shape the real handler returns, and the type check below
  * pins that literal to the handler's return type.
@@ -31,11 +31,13 @@ vi.mock("@/lib/extension-trust-config", async (importOriginal) => ({
 const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   objectsSave: vi.fn(),
-  recipientsUpdate: vi.fn(),
+  otherTool: vi.fn(),
+  retiredTool: vi.fn(),
 }));
-// Hoisted with the mocks below, which name them.
-const { RECIPIENTS } = vi.hoisted(() => ({
-  RECIPIENTS: "email_outreach_recipients_update",
+// Hoisted with the mocks below, which name them: an admitted tool that is not
+// objects_save and has no input shaper of its own.
+const { OTHER } = vi.hoisted(() => ({
+  OTHER: "objects_classify",
 }));
 
 vi.mock("server-only", () => ({}));
@@ -46,7 +48,9 @@ vi.mock("@cinatra-ai/agents", () => ({
 vi.mock("@/lib/primitive-handlers", () => ({
   collectAllPrimitiveHandlers: async () => ({
     objects_save: h.objectsSave,
-    [RECIPIENTS]: h.recipientsUpdate,
+    [OTHER]: h.otherTool,
+    // A handler under the retired name, so a call that got through would reach it.
+    email_outreach_recipients_update: h.retiredTool,
   }),
 }));
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
@@ -61,12 +65,6 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
     platformRole: "member",
   })),
   resolveRunOwnerMembershipOrgRole: vi.fn(async () => undefined),
-}));
-// The review persist primitive runs after the answered-gate provenance
-// check and the gate task read; both pass here.
-vi.mock("@/app/api/agents/passthrough/answered-gate-provenance", () => ({
-  isRunScopedPersistTool: (tool: string) => tool === RECIPIENTS,
-  enforceAnsweredGateProvenance: async () => ({ ok: true }),
 }));
 vi.mock("@cinatra-ai/a2a", () => ({
   resolveLatestWayflowGateTaskId: async () => "task-echo",
@@ -103,17 +101,14 @@ const SAVED = {
   isNew: true,
 } satisfies Partial<ObjectsSaveResult> & Pick<ObjectsSaveResult, "objectId">;
 
-// What the review persist primitive returns on success: the run id, and
-// the id of the bundle object it wrote as `objectId`, with no `id`.
-const PERSISTED = {
+// What another tool can return: the run id and an `objectId` that names an
+// object it wrote, with no `id`.
+const OTHER_RESULT = {
   ok: true,
   runId: "run-1",
-  agentPackageName: "@cinatra-ai/outreach",
   objectId: "bundle-1",
 };
-const RECIPIENTS_INPUT = {
-  resumePayloadJson: JSON.stringify({ removedRecipients: [], approvedRecipientIds: [] }),
-};
+const OTHER_INPUT = { objectId: "bundle-1" };
 
 const RUN = { id: "run-echo", orgId: "org-1", runBy: "user-1", oboCeiling: null };
 const PLAIN = { typeHint: "@cinatra-ai/campaigns:context", rawData: { name: "Plain" } };
@@ -149,7 +144,8 @@ function toolReq(tool: string, input: Record<string, unknown>, idField?: string)
 beforeEach(() => {
   h.readAgentRunById.mockReset().mockResolvedValue(RUN);
   h.objectsSave.mockReset().mockResolvedValue(SAVED);
-  h.recipientsUpdate.mockReset().mockResolvedValue(PERSISTED);
+  h.otherTool.mockReset().mockResolvedValue(OTHER_RESULT);
+  h.retiredTool.mockReset();
 });
 
 afterAll(() => {
@@ -161,7 +157,6 @@ afterAll(() => {
     "@/lib/authz/bridge-run-binding",
     "@/lib/authz/build-actor-context-from-run",
     "@cinatra-ai/llm/actor-context",
-    "@/app/api/agents/passthrough/answered-gate-provenance",
     "@cinatra-ai/a2a",
     "@/lib/extension-host-context",
   ]) {
@@ -204,7 +199,7 @@ describe("the objects_save passthrough echo carries the saved object's id", () =
 });
 
 describe("a tool that no pinned flow calls any more is not admitted (cinatra#4513)", () => {
-  it.each(["email_outreach_initial_drafts_update", "email_test_delivery_run_send", "email_test_delivery_parse_action", "campaign_test_send_plan"])(
+  it.each(["email_outreach_initial_drafts_update", "email_outreach_recipients_update", "email_test_delivery_run_send", "email_test_delivery_parse_action", "campaign_test_send_plan"])(
     "answers %s with the allowlist refusal",
     async (tool) => {
       const res = await POST(toolReq(tool, {}));
@@ -212,6 +207,20 @@ describe("a tool that no pinned flow calls any more is not admitted (cinatra#451
       expect(((await res.json()) as { error: string }).error).toContain("is not on the deterministic-passthrough allowlist");
     },
   );
+});
+
+describe("a run that started before the recipients write left core (cinatra#4513)", () => {
+  it("answers its apply step with a readable refusal of the tool, and runs no handler", async () => {
+    // The arguments the old recipient selection flow sent from its apply step.
+    const res = await POST(toolReq("email_outreach_recipients_update", { resumePayloadJson: JSON.stringify({ removedRecipients: [] }) }));
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string };
+    // red-first-expect: the refusal is not the allowlist's readable answer
+    expect(body.error, "the refusal is not the allowlist's readable answer").toContain('Tool "email_outreach_recipients_update" is not on the deterministic-passthrough allowlist');
+    expect(h.retiredTool).not.toHaveBeenCalled();
+    expect(h.otherTool).not.toHaveBeenCalled();
+    expect(h.objectsSave).not.toHaveBeenCalled();
+  });
 });
 
 describe("the declared field keeps its precedence over objectId", () => {
@@ -223,23 +232,23 @@ describe("the declared field keeps its precedence over objectId", () => {
     expect(body.campaignId).toBe("declared-1");
   });
 
-  it("echoes the runId of email_outreach_recipients_update for result_id_field runId", async () => {
-    const res = await POST(toolReq(RECIPIENTS, RECIPIENTS_INPUT, "runId"));
+  it("echoes the runId of another tool's result for result_id_field runId", async () => {
+    const res = await POST(toolReq(OTHER, OTHER_INPUT, "runId"));
     expect(res.status).toBe(200);
-    expect(h.recipientsUpdate).toHaveBeenCalledTimes(1);
+    expect(h.otherTool).toHaveBeenCalledTimes(1);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.runId).toBe("run-1");
   });
 
-  it("keeps the ok value of a persist result for result_id_field ok", async () => {
-    const res = await POST(toolReq(RECIPIENTS, RECIPIENTS_INPUT, "ok"));
+  it("keeps the ok value of another tool's result for result_id_field ok", async () => {
+    const res = await POST(toolReq(OTHER, OTHER_INPUT, "ok"));
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
   });
 
   it("does not read objectId for a tool other than objects_save", async () => {
-    const res = await POST(toolReq(RECIPIENTS, RECIPIENTS_INPUT));
+    const res = await POST(toolReq(OTHER, OTHER_INPUT));
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.id).toBeNull();

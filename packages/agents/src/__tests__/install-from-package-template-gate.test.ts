@@ -8,6 +8,13 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 // REAL installAgentFromPackage (and the REAL gate + sdk validators) with the
 // same collaborator mocks as the edge-persistence suite, but with a REAL
 // on-disk extract fixture so the gate's file read is exercised end-to-end.
+//
+// cinatra#4150: the registry install of a root-flow review step passes before
+// the change and with it; it is declared for the red-first check.
+// red-first-pin: the registry installer installs a root-flow review step whose targets the run can supply
+//
+// The two refusals fail before the change because the install resolves.
+// red-first-expect: instead of rejecting
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -133,6 +140,7 @@ vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => (
 
 import { installAgentFromPackage } from "../install-from-package";
 import { ProjectTemplateContractViolationError } from "../project-template-install-gate";
+import { withReviewStep } from "./helpers/review-step-oas-4150";
 
 const template = (workerPackage: string, version: string) => ({
   formatVersion: "cinatra.ai/project-template@1",
@@ -223,4 +231,34 @@ it("refuses an undeclared visible input before the registry installer writes or 
   await expect(installAgentFromPackage({ packageName: "@cinatra-ai/release-announcement-agent" })).rejects.toThrow(/brief/);
   expect(materialize).not.toHaveBeenCalled();
   expect(createLocal).not.toHaveBeenCalled();
+});
+
+describe("cinatra#4150 — the registry installer applies the review-step rule", () => {
+  const install = async (place: "root" | "embedded", surfaced: boolean) => {
+    await writeFile(join(fixture.dir, "cinatra", "oas.json"), JSON.stringify(withReviewStep({}, place, { surfaced })));
+    return installAgentFromPackage({ packageName: "@cinatra-ai/release-announcement-agent" });
+  };
+
+  async function expectRefused(place: "root" | "embedded", surfaced: boolean, finding: string): Promise<void> {
+    await expect(install(place, surfaced)).rejects.toThrow(finding);
+    expect(materialize).not.toHaveBeenCalled();
+    expect(createLocal).not.toHaveBeenCalled();
+  }
+
+  it("the registry installer refuses a review step inside an embedded flow, naming the step", async () => {
+    await expectRefused(
+      "embedded",
+      true,
+      'Review step "embedded-review" names its targets input "reviewTargets" (metadata.cinatra.artifactReview.targetsInput), but it is not an InputMessageNode listed in the root flow',
+    );
+  });
+
+  it("the registry installer refuses a root-flow review step whose targets the run cannot supply", async () => {
+    await expectRefused("root", false, 'Review step "root-review" names its targets input "reviewTargets"');
+  });
+
+  it("the registry installer installs a root-flow review step whose targets the run can supply", async () => {
+    const res = await install("root", true);
+    expect(res.templateId).toBe("tpl-fresh");
+  });
 });

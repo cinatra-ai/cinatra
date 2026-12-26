@@ -85,8 +85,6 @@ const STILL_UNSIZED = {
   // self-hosted class (cinatra#6011).
   "build-image.yml": ["presence-degraded-build"],
   "crm-migration-gate.yml": ["gate"],
-  "design-baselines-refresh.yml": ["refresh"],
-  "design-visual-verify.yml": ["pixel-diff"],
   "dev-lock-auto-bump.yml": ["auto-bump"],
   "extension-head-canary.yml": ["head-canary"],
   "extension-readme-gate.yml": ["tests"],

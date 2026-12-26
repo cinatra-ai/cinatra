@@ -9,12 +9,6 @@ export {
   type FreshnessState,
 } from "./contract";
 
-import { registerFreshnessAdapter } from "./contract";
-import { wordpressFreshnessAdapter } from "./wordpress-adapter";
-
-// Register the reference adapter on first import.
-registerFreshnessAdapter(wordpressFreshnessAdapter);
-
 export {
   resolveExternalFreshness,
   resolveEventFreshness,

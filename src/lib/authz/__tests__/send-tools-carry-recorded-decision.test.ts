@@ -47,7 +47,7 @@
 import "server-only";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // cinatra#6310: these runs are not the private test install of a proposal.
@@ -80,16 +80,6 @@ const HELD_BY_NAME_FILE = "src/lib/authz/__tests__/send-tools-held-by-name.recor
 const { enforceMcpBoundary } = boundary;
 
 const REASON = "outward_effect_requires_recorded_decision";
-
-// The campaign send tools that change state. The core package that once
-// defined them is deleted (cinatra#4856); the names stay in the boundary set.
-const TRIGGER_EMAIL_SEND_MEMBERS = [
-  "email_outreach_send_test_start",
-  "email_outreach_send_initial_start",
-  "email_outreach_send_initial_cancel",
-  "email_outreach_system_jobs_initial_send_run",
-  "email_outreach_system_process_due_follow_ups",
-] as const;
 
 // Core's own members of the set, each a primitive of the authorization inventory.
 const CORE_MEMBERS = [
@@ -127,19 +117,14 @@ function parseHeldByName(text: string): HeldByNameList {
 const HELD_BY_NAME_LIST = parseHeldByName(readFileSync(path.join(REPO_ROOT, HELD_BY_NAME_FILE), "utf8"));
 const HELD_BY_NAME: readonly string[] = HELD_BY_NAME_LIST.entries.map((e) => e.name);
 
-const EXPECTED_MEMBERS: readonly string[] = [...TRIGGER_EMAIL_SEND_MEMBERS, ...CORE_MEMBERS, ...HELD_BY_NAME];
+const EXPECTED_MEMBERS: readonly string[] = [...CORE_MEMBERS, ...HELD_BY_NAME];
 
 // Names this set leaves to later decisions; each keeps its current decision.
 const KEPT_OUTSIDE_THE_SET = [
   "drupal_node_publish",
   "wordpress_site_tool_call",
   "dashboards_publish",
-  "email_outreach_send_initial_status",
 ] as const;
-
-// A classification for the members the host inventory does not list (the
-// campaign send tools), so every member reaches the rule under test.
-const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", status: "enforced" } as const;
 
 const runMemberCtx = () => ({ orgId: "org-1", userId: "user-1", runId: "run-1" });
 const runAdminCtx = () => ({
@@ -235,11 +220,7 @@ describe("outward-effect tools on an agent run's frame", () => {
       .spyOn(augmentModule, "lookupPrimitiveClassification")
       .mockImplementation((name: string) => {
         if (classificationOverride) return classificationOverride;
-        const real = realLookup(name);
-        if (real) return real;
-        return (TRIGGER_EMAIL_SEND_MEMBERS as readonly string[]).includes(name)
-          ? { ...FIXTURE_CLASSIFICATION }
-          : undefined;
+        return realLookup(name);
       });
     extensionSpy = vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
   });
@@ -326,13 +307,6 @@ describe("outward-effect tools on an agent run's frame", () => {
 
     it("holds exactly the listed members", () => {
       expect([...boundary.OUTWARD_EFFECT_TOOL_NAMES].sort()).toEqual([...EXPECTED_MEMBERS].sort());
-    });
-
-    it("holds the campaign send tools, though the core package that defined them is gone (cinatra#4856)", () => {
-      const removedPackage = fileURLToPath(new URL("../../../../packages/trigger-email-send/", import.meta.url));
-      expect(existsSync(`${removedPackage}package.json`)).toBe(false);
-      expect(existsSync(`${removedPackage}src/mcp/metadata.ts`)).toBe(false);
-      for (const name of TRIGGER_EMAIL_SEND_MEMBERS) expect(boundary.OUTWARD_EFFECT_TOOL_NAMES.has(name)).toBe(true);
     });
 
     it.each(CORE_MEMBERS)("holds %s, a core primitive of the authorization inventory", (name) => {

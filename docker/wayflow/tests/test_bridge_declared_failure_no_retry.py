@@ -43,7 +43,7 @@ app: each answer rebuilds the waiting flow from its stored text, and a step of
 the rebuilt flow calls the host as the mounted step does, but only with the url
 its flow was mounted with.
 
-The last test (cinatra#5560) runs a made-up flow, start -> model step -> a second
+The model chain test (cinatra#5560) runs a made-up flow, start -> model step -> a second
 step that uses the model step's answer -> end, through the same mounted app. It is
 the flow-runtime half of "the run goes on with the tool's result", and it starts
 from exact bytes, `{"answer":"vellith:hello"}`, which are also (1) the text the
@@ -57,6 +57,9 @@ the halves meet: the core test ends at the model's answer and the run's stored r
 writes the flow runtime's last answer by hand; the route test turns the text into the
 response; this test takes the response and runs the flow runtime from it. Not proven by
 any of them: one single run through all of it, and the run token over HTTP.
+
+The MapNode cases (cinatra#5571) mount a made-up flow that claims or saves each
+row through passthrough and collects every answer, including a missed claim.
 """
 
 from __future__ import annotations
@@ -251,9 +254,43 @@ def test_declared_failure_without_a_message_names_the_step_code(
 
 
 @pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        (
+            'The step stopped: its answer does not fit the declared output "items": items[0] is an entry without any field.',
+            'The step stopped: its answer does not fit the declared output "items": items[0] is an entry without any field.',
+        ),
+        ("one\nline \x1b[31m\u00e9" + "x" * 2000, ("one?line ?[31m?" + "x" * 2000)[:1000]),
+        (None, "The step's answer does not hold the outputs the step declares."),
+    ],
+    ids=["the bridge's sentence", "one bounded line", "no sentence"],
+)
+@pytest.mark.parametrize("takes_bad_answers", [False, True])
+def test_an_answer_without_the_declared_outputs_is_requested_once_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: _CountingBridge,
+    message: Optional[str],
+    said: str,
+    takes_bad_answers: bool,
+) -> None:
+    """cinatra#7092: without its own stop the model would be asked three times,
+    and the run would end with the raw ``error executing POST request`` text."""
+    bridge.status = 422
+    bridge.body = {"error": "x", "code": "STEP_OUTPUT_MISMATCH", "message": message}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+
+    with pytest.raises(RuntimeError) as raised:
+        _run_step(step_class, ignore_bad_http_requests=takes_bad_answers)
+
+    assert len(bridge.requests) == 1
+    assert str(raised.value) == said
+
+
+@pytest.mark.parametrize(
     ("status", "body"),
     [
         (422, {"error": "Invalid request body"}),
+        (500, {"code": "STEP_OUTPUT_MISMATCH", "message": "wrong status"}),
         (422, {"code": "SOMETHING_ELSE", "message": "not a step failure"}),
         (500, {"error": "Internal error"}),
         (503, {"code": "STEP_DECLARED_FAILURE", "message": "wrong status"}),
@@ -1477,6 +1514,63 @@ def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
     assert json.loads(second.content)["user"] == MODEL_ANSWER
     # The end of the run holds the model step's answer, and the second step's reply.
     assert _end_outputs(run.result) == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+
+
+# The install compiler reads the same document in made-up-agent-map.test.ts.
+# The list contains row ids. MapNode infers both iterated_ ports from the
+# subflow, but only the array edge iterates. The run id stays scalar.
+@pytest.mark.parametrize(
+    ("tool", "answers"),
+    [
+        ("extension_data", [{"updated": 1}, {"updated": 1}, {"updated": 1}]),
+        ("extension_data", [{"updated": 1}, {"updated": 0}, {"updated": 1}]),
+        ("objects_save", [{"objectId": "note-b"}, {"objectId": "note-a"}, {"objectId": "note-c"}]),
+    ],
+    ids=["claim", "miss-middle-claim", "save"],
+)
+def test_a_map_calls_passthrough_once_per_row_and_collects_each_answer(
+    bridge: _CountingBridge, mounted: Any, tool: str, answers: List[Dict[str, Any]]
+) -> None:
+    from pathlib import Path
+
+    doc = json.loads(Path(__file__).with_name("vellith-map.json").read_text(encoding="utf-8"))
+    note = "@example-org/vellith-notes:note"
+    if tool == "objects_save":
+        inner = doc["$referenced_components"]["each"]["subflow"]
+        inner["$referenced_components"]["vellith-call"]["data"] = {
+            "tool": "objects_save",
+            "agent_run_id": "{{ agent_run_id }}",
+            "input": {"typeHint": note, "rawData": {"key": "{{ row_id }}", "text": "Note {{ row_id }}"}},
+        }
+
+    rows = ["stem", "leaf", "twig"]
+    run_id = "vellith-run"
+    bridge.script = [(200, answer) for answer in answers]
+    run = mounted(doc)
+    assert run.send(json.dumps({"rows": rows, "agent_run_id": run_id})) == "completed", run.result
+
+    assert len(bridge.requests) == len(rows)
+    for row, sent in zip(rows, bridge.requests):
+        assert sent.method == "POST"
+        assert str(sent.url) == APP_BASE_URL + "/api/agents/passthrough"
+        assert _cinatra_headers(sent) == HEADERS_OF[PASSTHROUGH]
+        assert sent.headers["X-Cinatra-Bridge-Token"] == BRIDGE_TOKEN
+        assert sent.headers["X-Cinatra-A2A-Context-Id"] == run.context_id
+        assert sent.headers["X-Cinatra-Step-Node"] == "vellith-call"
+        assert sent.headers["X-Cinatra-Execution-Attempt"] == "attempt-1"
+        expected = (
+            {
+                "operation": "updateWhere", "table": "work", "where": {"id": row},
+                "expect": {"state": "open", "deadline": {"beforeOrAtNow": True}},
+                "set": {"holder": run_id, "deadline": {"boundNow": {"plusMs": 1000}}},
+            }
+            if tool == "extension_data"
+            else {"typeHint": note, "rawData": {"key": row, "text": f"Note {row}"}}
+        )
+        assert json.loads(sent.content) == {"tool": tool, "agent_run_id": run_id, "input": expected}
+
+    # ApiNode's http_response is the complete response text for one call.
+    assert [json.loads(value) for value in _end_outputs(run.result)["answers"]] == answers
 
 
 # ---------------------------------------------------------------------------

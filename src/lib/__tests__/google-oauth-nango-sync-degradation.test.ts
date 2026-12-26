@@ -45,6 +45,7 @@ import {
   getGoogleOAuthSettings,
   readGoogleOAuthConfigurationPresenceForPreflight,
   getGoogleOAuthStatus,
+  refreshGoogleOAuthAccessTokenIfNeeded,
   saveGoogleOAuthSettings,
   type GoogleOAuthStoredSettings,
 } from "@cinatra-ai/google-oauth-connection";
@@ -76,6 +77,10 @@ type NangoStubOptions = {
   integrationCredentials?: { clientId?: string; clientSecret?: string } | null | "mirror";
   /** A pre-existing connected Google account. */
   savedConnection?: { email: string; displayName?: string } | null;
+  /** Saved records with their owners; read as the gateway reads a scope. */
+  savedRecords?: { email: string; connectionId: string; scope: "app" | "user"; userId?: string }[];
+  /** Records every `getNangoConnection` call. */
+  getNangoConnection?: (providerConfigKey: string, connectionId: string) => Promise<unknown>;
   preflightState?: "present"|"absent"|"unknown";
   /** Full control over the mirror leg (concurrency tests). */
   ensureImpl?: (input: {
@@ -99,7 +104,15 @@ function installNangoStub(options: NangoStubOptions = {}) {
         options.integrationCredentials === "mirror"
           ? mirrored
           : (options.integrationCredentials ?? null),
-      getPrimarySavedNangoConnection: () => options.savedConnection ?? null,
+      getPrimarySavedNangoConnection: (_key: string, read?: { scope?: string; userId?: string }) =>
+        options.savedRecords
+          ? (options.savedRecords.find(
+              (record) =>
+                !read?.scope ||
+                (record.scope === read.scope && (read.scope !== "user" || record.userId === read.userId)),
+            ) ?? null)
+          : (options.savedConnection ?? null),
+      getNangoConnection: options.getNangoConnection,
       ensureNangoIntegration: async (input: {
         credentials?: { client_id?: string; client_secret?: string };
       }) => {
@@ -469,4 +482,33 @@ describe("Google configuration-only required-start evidence",()=>{
  it("retains valid local fallback across unknown provider state without trusting sync hints",async()=>{installNangoStub({preflightState:"unknown"});localPreflightRead.mockResolvedValue({clientId:"LOCAL_ID_SENTINEL",clientSecret:"LOCAL_SECRET_SENTINEL"});configRows.set("google_oauth_nango_sync",{status:"failed"});const r=await readGoogleOAuthConfigurationPresenceForPreflight();expect(r).toEqual({state:"present"});expect(JSON.stringify(r)).not.toMatch(/SENTINEL/);});
  it("does not fabricate presence or absence when both sources are unavailable",async()=>{installNangoStub({preflightState:"unknown"});localPreflightRead.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({state:"unknown"});});
  it("confirms absent only when provider absence and local absence are known",async()=>{installNangoStub({preflightState:"absent"});localPreflightRead.mockResolvedValue(null);expect(await readGoogleOAuthConfigurationPresenceForPreflight()).toEqual({state:"absent"});});
+});
+
+describe("a Google read that names no person (cinatra#7095)", () => {
+  const ada = { email: "ada@example.test", connectionId: "ada-1", scope: "user" as const, userId: "ada" };
+  const ben = { email: "ben@example.test", connectionId: "ben-1", scope: "user" as const, userId: "ben" };
+  const shared = { email: "ops@example.test", connectionId: "shared-1", scope: "app" as const };
+
+  it("uses neither of two people's own connections for a token", async () => {
+    const getNangoConnection = vi.fn(async () => null);
+    installNangoStub({ savedRecords: [ada, ben], getNangoConnection });
+
+    await expect(refreshGoogleOAuthAccessTokenIfNeeded()).rejects.toThrow("Google OAuth is not connected.");
+    expect(getNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("uses the installation-wide connection that stands behind a person's own", async () => {
+    const getNangoConnection = vi.fn(async () => ({ credentials: { type: "OAUTH2", access_token: "SYNTHETIC" } }));
+    installNangoStub({ savedRecords: [ada, shared], getNangoConnection });
+
+    await expect(refreshGoogleOAuthAccessTokenIfNeeded()).resolves.toMatchObject({
+      accountEmail: "ops@example.test",
+    });
+  });
+
+  it("does not show a person's address as the installation's account", async () => {
+    installNangoStub({ savedRecords: [ada] });
+
+    expect((await getGoogleOAuthStatus()).accountEmail).toBeUndefined();
+  });
 });

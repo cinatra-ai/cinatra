@@ -187,9 +187,13 @@ A job whose `runs-on` reads a runner class variable (`vars.CI_RUNNER_<CLASS>`)
 other than the gate, end-to-end, heavy and pool classes (`GATE`, `E2E`,
 `HEAVY`, `POOL`) runs for every event that is not a pull request, and for pull
 requests from branches of this repository; a pull request from another
-repository skips it. Today these jobs are `pixel-diff` in
-`design-visual-verify.yml` (class `PIXEL`) and `build-and-smoke-worker` in
-`build-exec-images.yml` (class `SMOKE`). When a pull request from another
+repository skips it. Today the one such job is `build-and-smoke-worker` in
+`build-exec-images.yml` (class `SMOKE`). `pixel-diff` in
+`design-visual-verify.yml` carries the same condition but reads no class: it
+names the pinned GitHub-hosted image `ubuntu-26.04`, as the `refresh` job of
+`design-baselines-refresh.yml` does, which draws the committed goldens. Both
+lines change only together and with a re-draw on the new image
+(`__tests__/design-select-workflow.test.mjs`). When a pull request from another
 repository changes the design pages, `pixel-diff` is skipped and the design
 suite verdict reports the selected suite as not passed. The condition is
 written once in `runner-class-own-branches.mjs` and joined with the job's own

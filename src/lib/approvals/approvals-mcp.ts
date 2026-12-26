@@ -1,7 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 
 import { configurationHrefForViewer } from "@/lib/configuration-href";
@@ -86,18 +86,21 @@ const TOOL_META = {
     description:
       "List approvals across every connected source in one federated call. `direction`: 'inbox' (awaiting YOUR decision) or 'mine' (requests you / this instance submitted). Optional `sourceId` restricts to one source; optional `status` is a source-interpreted history filter. Returns `{ ok, direction, rows[], sources[], unavailableSources[] }`: each row is tagged with its `sourceId` (+ an opaque `version` when the source uses a concurrency token); `sources[]` gives the per-source count of returned rows; a source that is not connected / not configured / failing is reported in `unavailableSources[]` (with its availability) and NEVER errors the whole call. Content is filtered to what you are eligible to see. Read-only.",
     inputSchema: listSchema,
+    annotations: { title: "List approvals", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   approvals_get: {
     description:
       "Fetch one approval currently visible to you in a source, with its full detail + available actions. Input `{ sourceId, id }` (sourceId REQUIRED). Returns `{ ok: true, sourceId, item, actions[], availability }` — each action declares `enforcement: 'local' | 'action-time'` — or `{ ok: false, error }` for an unknown source, an unavailable source, or a row not visible to you (`not_found`, which also covers a `sourceId` that does not own the id). `item.version` (when present) is the token to pass to `approvals_decide`. Read-only.",
     inputSchema: getSchema,
+    annotations: { title: "Read an approval", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   approvals_decide: {
     description:
       "Approve or reject one approval AT ITS SOURCE. Input `{ sourceId, id, decision: 'approve'|'reject', reason?, expectedVersion?, accessTarget? }` — sourceId is REQUIRED so an unqualified id can never be routed to the wrong source. `accessTarget` ({ level: 'organization'|'team'|'project', id }) is REQUIRED to approve an agent-creation request (the install-equivalent moment — it refuses `access_scope_required` without it); other sources ignore it. Delegates to the source's own decision helper, so authorization, separation-of-duties (incl. the single-admin bypass), audit writes, and structured errors are IDENTICAL to the UI. `expectedVersion` is the `version` from `approvals_get`: a source that guards edit-after-view (agent creation requests) refuses `version_required` without it and `stale_snapshot` if it changed. A rejection requires `reason`. Returns `{ ok: true, ... }` or a structured `{ ok: false, error: { code, kind, message, httpStatus? } }` refusal (e.g. SoD, conflict) surfaced readably. NOT available to delegated chat.",
     inputSchema: decideSchema,
+    annotations: { title: "Decide an approval", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
-} as const;
+} as const satisfies Record<string, { description: string; inputSchema: z.ZodType; annotations: McpToolMarkings }>;
 
 // ── helpers ────────────────────────────────────────────────────────────────
 

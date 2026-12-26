@@ -50,6 +50,8 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 const RUN_ID = "run-3449";
 const ORG_ID = "org-3449";
 const USER_ID = "user-3449";
+const TEAM_ID = "team-6965";
+const PROJECT_ID = "project-6965";
 
 /** The transcript-denial sentence the issue measured, quoted. */
 const TRANSCRIPT_DENIAL =
@@ -103,7 +105,17 @@ const authSession = vi.hoisted(() => ({
   requireActorContext: vi.fn(async () => VIEWER),
   isPlatformAdmin: vi.fn(() => false),
   resolveOrgRoleForSession: vi.fn(async () => "owner"),
+  resolveActorGrantsForUserInOrg: vi.fn(),
 }));
+
+/** The reader's teams and projects, as the session module resolves them (cinatra#6965). */
+function readerBelongsTo(teamIds: string[], projectIds: string[]) {
+  authSession.resolveActorGrantsForUserInOrg.mockResolvedValue({
+    orgRole: "member",
+    teamIds,
+    projectGrants: projectIds.map((projectId) => ({ projectId, effectiveRole: "read", accessSource: "user" })),
+  });
+}
 
 const store = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -173,6 +185,7 @@ function runUsed(...artifactIds: string[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readerBelongsTo([], []);
   // The run the issue measured: completed, no transcript, ONE step result —
   // the shape that resolved to the transcript-denial sentence.
   store.readAgentRunById.mockResolvedValue({
@@ -389,4 +402,53 @@ describe("the finished run's card draws the output its record carries (cinatra#3
 
     expect(ledger.state.queries[0]?.params).toEqual([ORG_ID, RUN_ID, 40]);
   });
+
+  it.each<[string, string[], string[]]>([
+    ["a team", [TEAM_ID], []],
+    ["a project", [], [PROJECT_ID]],
+  ])(
+    "draws the outputs for a reader who has the run through %s, and none for a person with no access",
+    async (_through, teamIds, projectIds) => {
+      // Someone else's run, opened to one team or project. The store double
+      // lets a reader through only on the memberships the read hands to it;
+      // the access rule itself is proven in run-pages-memberships.test.ts.
+      const { AuthzError } = await import("@/lib/authz");
+      store.readAgentRunById.mockImplementation(
+        async (
+          _runId: string,
+          _actor: unknown,
+          roles?: { teamIds?: string[]; projectGrants?: Array<{ projectId: string }> },
+        ) => {
+          const opened =
+            roles?.teamIds?.some((id) => teamIds.includes(id)) ||
+            roles?.projectGrants?.some((grant) => projectIds.includes(grant.projectId));
+          if (!opened) throw new (AuthzError as unknown as new () => Error)();
+          return {
+            id: RUN_ID,
+            runBy: "user-who-started-the-run",
+            orgId: ORG_ID,
+            status: "completed",
+            stepResults: [{ step: 1 }],
+            streamedText: null,
+          };
+        },
+      );
+      runWrote("art-post-1");
+
+      readerBelongsTo(teamIds, projectIds);
+      await drawSettledCard();
+      expect(drawnOutputIds()).toEqual(["art-post-1"]);
+      expect(authSession.resolveActorGrantsForUserInOrg).toHaveBeenCalledWith(USER_ID, ORG_ID);
+
+      cleanup();
+      artifactService.readArtifactForDetail.mockClear();
+      ledger.state.queries = [];
+      readerBelongsTo([], []);
+      await drawSettledCard();
+      expect(drawnOutputIds()).toEqual([]);
+      // Refused at the run: neither the run's record nor any artifact was read.
+      expect(ledger.state.queries).toEqual([]);
+      expect(artifactService.readArtifactForDetail).not.toHaveBeenCalled();
+    },
+  );
 });

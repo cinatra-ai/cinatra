@@ -44,6 +44,21 @@ vi.mock("@/lib/background-jobs", async (orig) => ({
   enqueueBackgroundJob: vi.fn(async () => undefined),
 }));
 
+// What happens after the completer's first look and before the escalation takes its lock. Everything else is the real store.
+const beforeTheLock = vi.hoisted(() => ({ run: null as null | (() => Promise<void>) }));
+vi.mock("../lifecycle-repair-dispatch-store", async (orig) => {
+  const real = await orig<typeof import("../lifecycle-repair-dispatch-store")>();
+  return {
+    ...real,
+    escalateRepairOfEndedRun: async (...args: Parameters<typeof real.escalateRepairOfEndedRun>) => {
+      const happens = beforeTheLock.run;
+      beforeTheLock.run = null;
+      await happens?.();
+      return real.escalateRepairOfEndedRun(...args);
+    },
+  };
+});
+
 const TEST_SCHEMA = "cinatra_test_repair_run_finishes_5959";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -95,18 +110,18 @@ function producedEvent(over: Partial<ArtifactProducedEvent> & { producerRunId: s
 
 /** The repair run's answer: its object row, substance and representation, marked
  * with the run that wrote it, plus the outbox row that announces it. */
-async function writeRunAnswer(runId: string): Promise<{ artifactId: string; representationRevisionId: string }> {
+async function writeRunAnswer(runId: string, mime: string = CMS_FIELDS_MIME): Promise<{ artifactId: string; representationRevisionId: string }> {
   const artifactId = `art-${randomUUID()}`;
   const revisionId = `rev-${randomUUID()}`;
   const resourceId = `res-${randomUUID()}`;
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, $3::jsonb, $4)`,
-    [artifactId, CMS_SNAPSHOT_TYPE, JSON.stringify({ artifactType: "file", mime: CMS_FIELDS_MIME, latestRepresentationRevisionId: revisionId }), ORG],
+    [artifactId, CMS_SNAPSHOT_TYPE, JSON.stringify({ artifactType: "file", mime, latestRepresentationRevisionId: revisionId }), ORG],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
      VALUES ($1, $2, 'blob', $3, $4, 11, NULL, '{}'::jsonb)`,
-    [resourceId, ORG, `blob:answer-${artifactId}`, CMS_FIELDS_MIME],
+    [resourceId, ORG, `blob:answer-${artifactId}`, mime],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
@@ -131,6 +146,19 @@ async function repairRow(repairId: string) {
     [repairId],
   );
   return r.rows[0] as { status: string; successor_gate_id: string | null; successor_artifact_id: string | null } | undefined;
+}
+
+/** The run's pending reviews that pin `artifactId`, each with every artifact it pins. */
+async function pendingGatesOver(runId: string, artifactId: string) {
+  const r = await pool(
+    `SELECT id, pinned_targets FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
+      WHERE run_id=$1 AND status='pending' AND pinned_targets @> $2::jsonb`,
+    [runId, JSON.stringify([{ artifactId }])],
+  );
+  return (r.rows as Array<{ id: string; pinned_targets: Array<{ artifactId: string }> }>).map((g) => ({
+    id: g.id,
+    pinned: g.pinned_targets.map((t) => t.artifactId),
+  }));
 }
 
 async function gateRow(gateId: string) {
@@ -273,6 +301,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   if (!HAS_DB) return;
   process.env[LIFECYCLE_REVIEW_ORCHESTRATION_ENV] = "on";
+  beforeTheLock.run = null;
   // Each case reads its own repair, so no dispatched repair of an earlier case is
   // left in the completer's scan.
   await pool(`UPDATE "${q(TEST_SCHEMA)}"."lifecycle_repair" SET status='stale' WHERE status='dispatched'`);
@@ -306,7 +335,6 @@ describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work go
     await completion.completeDispatchedProducerRepairs({ limit: 50 });
 
     const repair = await repairRow(ctx.repairId);
-    // red-first-expect: expected 'dispatched' to be 'repaired'
     expect(repair?.status).toBe("repaired");
     expect(repair?.successor_artifact_id).toBe(ctx.baseArtifactId);
     expect(repair?.successor_gate_id).not.toBeNull();
@@ -326,36 +354,26 @@ describe.skipIf(!HAS_DB)("cinatra#5959 — a repair run finishes and its work go
     expect(await runStatus(ctx.repairRunId)).toBe("completed");
   });
 
-  it("SIBLING: a repair run that writes two outputs: the latest is the repair's successor, the other gets an ordinary review, the run does not end before that review is decided, and a rejection of it fails the run", async () => {
-    const ctx = await driveToRunningRepairRun();
+  it("SIBLING: a repair run that writes two outputs: the reviewed artifact's new revision is the repair's successor, the other gets an ordinary review, the run does not end before that review is decided, and a rejection of it fails the run", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
     const sibling = await writeRunAnswer(ctx.repairRunId);
-    await writeRunAnswer(ctx.repairRunId);
-    // The sibling was written first, so the other write is the run's latest.
-    await pool(
-      `UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox" SET created_at = created_at - interval '1 minute' WHERE event_id=$1`,
-      [producedEventId(sibling.artifactId, sibling.representationRevisionId)],
-    );
+    await reviseReviewed(ctx.repairRunId, ctx.baseArtifactId, 2);
 
     expect((await finishLikeTheExecutor(ctx.repairRunId)).held).toBe(true);
     await completion.completeDispatchedProducerRepairs({ limit: 50 });
     const repair = await repairRow(ctx.repairId);
-    // red-first-expect: expected 'dispatched' to be 'repaired'
     expect(repair?.status).toBe("repaired");
     expect(repair?.successor_artifact_id).toBe(ctx.baseArtifactId);
     expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
 
     await orch.sweepReviewOrchestration({ limit: 50 });
-    const siblingGates = await pool(
-      `SELECT id FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
-        WHERE run_id=$1 AND status='pending' AND pinned_targets @> $2::jsonb`,
-      [ctx.repairRunId, JSON.stringify([{ artifactId: sibling.artifactId }])],
-    );
-    expect(siblingGates.rows).toHaveLength(1);
+    const siblingGates = await pendingGatesOver(ctx.repairRunId, sibling.artifactId);
+    expect(siblingGates.map((g) => g.pinned)).toEqual([[sibling.artifactId]]);
     expect((await effectHold.isArtifactEffectHeld(sibling)).held).toBe(true);
     expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: false, reason: "still-held" });
     expect(await runStatus(ctx.repairRunId)).toBe("pending_approval");
 
-    const siblingGateId = (siblingGates.rows[0] as { id: string }).id;
+    const siblingGateId = siblingGates[0]!.id;
     await decidePendingGatesOf(ctx.repairRunId, (gateId) => (gateId === siblingGateId ? "reject" : "approve"));
     expect(await hold.releaseHeldRun(ctx.repairRunId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
     expect(await runStatus(ctx.repairRunId)).toBe("failed");
@@ -454,6 +472,24 @@ async function driveToRepairOfRevisionOne() {
   return ctx;
 }
 
+/** The run's one leg recorded its own end, as the executor leaves it: nothing more is written. */
+async function recordTheRunIsOver(runId: string) {
+  await pool(
+    `UPDATE "${q(TEST_SCHEMA)}"."agent_runs"
+        SET execution_attempt_id = 'att-1', execution_leg = 1, execution_leg_ended_at = now() WHERE id = $1`,
+    [runId],
+  );
+}
+
+async function endingOf(repairId: string) {
+  const r = await pool(
+    `SELECT status, ended_notice, successor_gate_id, change_summary FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" WHERE id=$1`,
+    [repairId],
+  );
+  const { change_summary: changeSummary, ...row } = r.rows[0] as { status: string; change_summary: string | null };
+  return { ...row, reason: dispatchStore.dispatchEscalationReason({ status: row.status, changeSummary }) };
+}
+
 async function completeTheRepair(ctx: { repairId: string; repairRunId: string }) {
   await finishLikeTheExecutor(ctx.repairRunId);
   await completion.completeDispatchedProducerRepairs({ limit: 50 });
@@ -470,7 +506,6 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — the write of the reviewed artifact an
     const other = await writeRunAnswer(ctx.repairRunId);
 
     const { repair, pinned } = await completeTheRepair(ctx);
-    // red-first-expect: expected 'stale' to be 'repaired'
     expect(repair?.status).toBe("repaired");
     expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1, 2]);
     expect(pinned).toMatchObject([{ artifactId: ctx.baseArtifactId, representationRevisionId: own }]);
@@ -501,7 +536,6 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — the write of the reviewed artifact an
     await writeRunAnswer(ctx.repairRunId);
 
     const { repair, pinned } = await completeTheRepair(ctx);
-    // red-first-expect: expected 'stale' to be 'repaired'
     expect(repair?.status).toBe("repaired");
     expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1, 2, 3]);
     expect(pinned).toMatchObject([{ artifactId: ctx.baseArtifactId, representationRevisionId: final }]);
@@ -520,5 +554,127 @@ describe.skipIf(!HAS_DB)("cinatra#6861 — the write of the reviewed artifact an
     expect(revisions[1]?.resource_id).toBe((await revisionsOf(answer.artifactId))[0]?.resource_id);
     expect(pinned).toMatchObject([{ artifactId: ctx.baseArtifactId, representationRevisionId: revisions[1]!.id }]);
     expect(await pointerOf(ctx.baseArtifactId)).toBe(revisions[1]!.id);
+  });
+
+  it("several new artifacts and no write for the reviewed one: none is filed onto it, the repair stays open while the run may still write, then ends as not repaired and says why, and each artifact gets its own review", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    const others = [await writeRunAnswer(ctx.repairRunId), await writeRunAnswer(ctx.repairRunId)];
+
+    // No end of the run's execution is recorded yet: a write may still come.
+    const open = await completeTheRepair(ctx);
+    // red-first-expect: expected 'repaired' to be 'dispatched'
+    expect(open.repair?.status).toBe("dispatched");
+
+    await recordTheRunIsOver(ctx.repairRunId);
+    await completion.completeDispatchedProducerRepairs({ limit: 50 });
+    expect(await endingOf(ctx.repairId)).toEqual({
+      status: "escalated",
+      ended_notice: "owed",
+      successor_gate_id: null,
+      reason: "the repair run wrote several artifacts and none of them is the reviewed one",
+    });
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1]);
+    expect(await pointerOf(ctx.baseArtifactId)).toBe((await revisionsOf(ctx.baseArtifactId))[0]!.id);
+
+    await orch.sweepReviewOrchestration({ limit: 50 });
+    // One review each, pinning that artifact alone: never one review over both.
+    const gates = [
+      ...(await pendingGatesOver(ctx.repairRunId, others[0]!.artifactId)),
+      ...(await pendingGatesOver(ctx.repairRunId, others[1]!.artifactId)),
+    ];
+    expect(gates.map((g) => g.pinned)).toEqual([[others[0]!.artifactId], [others[1]!.artifactId]]);
+    expect(new Set(gates.map((g) => g.id)).size).toBe(2);
+  });
+
+  it.each(["final", "draft"] as const)("one new artifact written twice is one artifact: its highest revision is filed onto the reviewed one, the %s's event being the later one", async (later) => {
+    const ctx = await driveToRepairOfRevisionOne();
+    const answer = await writeRunAnswer(ctx.repairRunId);
+    const final = await reviseReviewed(ctx.repairRunId, answer.artifactId, 2);
+    await ageEvent(answer.artifactId, later === "final" ? answer.representationRevisionId : final);
+
+    const { repair } = await completeTheRepair(ctx);
+    expect(repair?.status).toBe("repaired");
+    const revisions = await revisionsOf(ctx.baseArtifactId);
+    expect(revisions.map((r) => r.revision)).toEqual([1, 2]);
+    const filed = (await revisionsOf(answer.artifactId)).find((r) => r.resource_id === revisions[1]?.resource_id);
+    // red-first-expect: expected 1 to be 2
+    expect(filed?.revision).toBe(2);
+  });
+
+  // red-first-pin: one new artifact of a type the reviewed one does not accept
+  it("one new artifact of a type the reviewed one does not accept: nothing is filed, the refusal is logged and the repair stays open", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    await writeRunAnswer(ctx.repairRunId, "text/html");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { repair } = await completeTheRepair(ctx);
+      expect(repair?.status).toBe("dispatched");
+      expect(repair?.successor_gate_id).toBeNull();
+      expect(errors.mock.calls.map((c) => String(c[0])).filter((m) => m.includes(ctx.repairId) && m.includes("accepts-mismatch"))).toHaveLength(1);
+    } finally {
+      errors.mockRestore();
+    }
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1]);
+  });
+
+  it("one new artifact of an accepted type and one of another type: both count, so the run has no answer and nothing is filed", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    const picture = await writeRunAnswer(ctx.repairRunId, "text/html");
+    await ageEvent(picture.artifactId, picture.representationRevisionId);
+    await writeRunAnswer(ctx.repairRunId);
+    await recordTheRunIsOver(ctx.repairRunId);
+
+    const { repair } = await completeTheRepair(ctx);
+    // red-first-expect: expected 'repaired' to be 'escalated'
+    expect(repair?.status).toBe("escalated");
+    expect((await endingOf(ctx.repairId)).reason).toBe("the repair run wrote several artifacts and none of them is the reviewed one");
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1]);
+  });
+
+  it("a retry writes two other artifacts between the completer's first look and the lock: the reason recorded is what the lock's own reading found", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    await recordTheRunIsOver(ctx.repairRunId);
+    beforeTheLock.run = async () => {
+      await writeRunAnswer(ctx.repairRunId);
+      await writeRunAnswer(ctx.repairRunId);
+      await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET execution_leg = 2, execution_leg_ended_at = now() WHERE id = $1`, [ctx.repairRunId]);
+    };
+
+    await completeTheRepair(ctx);
+    expect(beforeTheLock.run).toBeNull();
+    const ending = await endingOf(ctx.repairId);
+    // red-first-expect: expected null to be 'the repair run wrote
+    expect(ending.reason).toBe("the repair run wrote several artifacts and none of them is the reviewed one");
+    expect(ending).toMatchObject({ status: "escalated", ended_notice: "owed", successor_gate_id: null });
+  });
+
+  // red-first-pin: a retry writes the answer between
+  it("a retry writes the answer between the completer's first look and the lock: the repair is not ended, and the next pass files the answer", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    await recordTheRunIsOver(ctx.repairRunId);
+    beforeTheLock.run = async () => {
+      await writeRunAnswer(ctx.repairRunId);
+    };
+
+    expect((await completeTheRepair(ctx)).repair?.status).toBe("dispatched");
+    expect(beforeTheLock.run).toBeNull();
+    await completion.completeDispatchedProducerRepairs({ limit: 50 });
+    expect((await repairRow(ctx.repairId))?.status).toBe("repaired");
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1, 2]);
+  });
+
+  // red-first-pin: no write at all
+  it("no write at all: the repair ends as not repaired and says that the run ended without new work", async () => {
+    const ctx = await driveToRepairOfRevisionOne();
+    await recordTheRunIsOver(ctx.repairRunId);
+
+    await completeTheRepair(ctx);
+    expect(await endingOf(ctx.repairId)).toEqual({
+      status: "escalated",
+      ended_notice: "owed",
+      successor_gate_id: null,
+      reason: "the repair run ended without new work",
+    });
+    expect((await revisionsOf(ctx.baseArtifactId)).map((r) => r.revision)).toEqual([1]);
   });
 });

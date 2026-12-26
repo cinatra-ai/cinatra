@@ -28,17 +28,7 @@ export type GeneratedFieldRendererBinding = {
 
 export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRendererBinding> = [
   { id: "@cinatra-ai/context-selection-agent:context-selector", kind: "context-selector", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/context-selection-agent" },
-  { id: "@cinatra-ai/email-delivery-agent:output", kind: "send-confirmation", priority: 80, a2uiTranslator: "send-output", declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-delivery-agent:send-confirmation", kind: "send-confirmation", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-drafting-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-drafting-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-follow-up-agent:email-drafts-review", kind: "email-drafts-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-follow-up-agent:follow-up-cadence", kind: "follow-up-cadence", priority: 90, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-outreach-agent:gmail-sender", kind: "gmail-sender", priority: 100, declaredBy: "@cinatra-ai/email-artifacts" },
-  { id: "@cinatra-ai/email-outreach-agent:list-picker", kind: "list-picker", priority: 90, params: {"selection":"multiple","minSelected":1,"question":"Which views or lists in your CRM should this run take its recipients from?","emptyState":"There are no views or lists to pick from yet. Create one in your CRM, then open this step again."}, declaredBy: "@cinatra-ai/email-recipient-selection-agent" },
-  { id: "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review", kind: "campaign-recipients-review", priority: 80, midRunHitl: true, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/email-recipient-selection-agent:output", kind: "campaign-recipients-review", priority: 80, a2uiTranslator: "recipients-output", declaredBy: "@cinatra-ai/email-recipient-selection-agent" },
-  { id: "@cinatra-ai/email-test-delivery-agent:input", kind: "test-delivery-input", priority: 80, declaredBy: "@cinatra-ai/email-artifacts" },
   { id: "@cinatra-ai/list-curator-agent:final-list-review", kind: "final-list-review", priority: 90, declaredBy: "@cinatra-ai/list-curator-agent" },
   { id: "@cinatra-ai/list-curator-agent:scrape-schema-review", kind: "scrape-schema-review", priority: 90, declaredBy: "@cinatra-ai/list-curator-agent" },
 ];
@@ -92,5 +82,5 @@ export type GeneratedNewAgentReviewer = {
 export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [
   { lane: "code-reviewer", packageName: "@cinatra-ai/code-reviewer-agent", skipOneStepFlow: false },
   { lane: "planner", packageName: "@cinatra-ai/planner-agent", skipOneStepFlow: true },
-  { lane: "security-reviewer", packageName: "@cinatra-ai/security-reviewer-agent", skipOneStepFlow: false },
+  { lane: "security-reviewer", packageName: "@cinatra-ai/security-reviewer-agent", skipOneStepFlow: false, kinds: ["agent", "artifact", "skill"] },
 ];

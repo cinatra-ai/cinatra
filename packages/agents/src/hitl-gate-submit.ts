@@ -19,8 +19,6 @@
 import type { FormStep, FormStepEntry } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import {
   GATE_DRAWING_HINT,
-  gateSchemaHasDrawingHintKey,
-  readDrawingHint,
   readGateDrawingHint,
   type GateDrawingHint,
 } from "@cinatra-ai/agent-ui-protocol";
@@ -952,26 +950,16 @@ export function withDeclaredRendererValues(
  * named. A question about one of the outer agent's inputs (a setup question)
  * has none, whatever its schema holds.
  *
- * The host writes the key on every step pause, the hint or null. A step pause
- * without the key was written by the previous version, which put the hint in
- * the values under `presentation`; it is read the way that version read it.
+ * The host writes the key on every step pause, the hint or null. A pause without
+ * the key has no hint: no other place is read (cinatra#5971).
  */
 export function gateDrawingHint(gate: {
   inputSchema: unknown;
   reviewTaskId: string;
+  /** The gate's data. Never read here. */
   currentValues?: unknown;
 }): GateDrawingHint | null {
-  if (isSetupGateTaskId(gate.reviewTaskId)) return null;
-  if (gateSchemaHasDrawingHintKey(gate.inputSchema)) return readGateDrawingHint(gate.inputSchema);
-  if (typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId.startsWith("wayflow-")) return null;
-  // A STEP PAUSE FROM BEFORE THE KEY: the reading the previous version did, kept
-  // only for pauses that were already pending at the upgrade, so that each still
-  // draws its hint and can be continued. It still reads a run input of that name
-  // as a hint, as that version did; a pause the current host writes never comes
-  // here. Remove this branch once no pending run's latest step pause row lacks
-  // the key.
-  if (!isPlainSchemaObject(gate.currentValues)) return null;
-  return readDrawingHint(ownValue(gate.currentValues, "presentation"));
+  return isSetupGateTaskId(gate.reviewTaskId) ? null : readGateDrawingHint(gate.inputSchema);
 }
 
 /** `true` when a gate carries a drawing hint (`gateDrawingHint`). Such a gate is out of the rule above. */

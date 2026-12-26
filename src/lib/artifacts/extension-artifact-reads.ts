@@ -22,12 +22,17 @@ import "server-only";
 // Nothing here re-implements the listing or the fetch: they are the same
 // `listArtifactsPage` / `getArtifact` / `resolveArtifactVersionForServe` the
 // product already serves, called with an admitted type set.
+//
+// The whole bytes of a stored BINARY file go to a connector's tool only, by the
+// separate read at the end of this file (cinatra#4893). No flow call reaches it.
 
+import { createHash } from "node:crypto";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   ArtifactAdmissionRefusal,
   admitsArtifactType,
   admittedArtifactTypes,
+  resolveArtifactDependencyAdmission,
   type ArtifactDependencyAdmission,
 } from "./extension-artifact-admission";
 import {
@@ -690,4 +695,376 @@ export async function extensionArtifactTemplatesList(
     },
   }).catch(() => {});
   return { templates };
+}
+
+// ---------------------------------------------------------------------------
+// THE BYTES OF ONE STORED BINARY FILE, FOR AN AGENT RUN (cinatra#4893).
+//
+// A tool that has to hand a file to an outside system takes a REFERENCE from
+// the model, and the host gives it the bytes, so the model never carries them.
+//
+// WHO IS JUDGED. The run named by the host's caller, never the tool's code and
+// never an argument of the call. Everything the answer rests on is read by ONE
+// function (admittedFile), new from the database each time: the run and that it
+// has not ended, that its person still belongs to its organisation, that
+// person's rights under the run's scope ceiling, the artifact types the run's
+// package declares at its pinned version, the item, and the file of its version.
+// It is asked before the file is opened and again behind the bytes. Nothing is
+// carried from the first answer to the second but the version that was read.
+//
+// WHAT IS HANDED OVER. The recorded file, whole, or a refusal: the caller names
+// the exact media types it takes and its byte limit, the host's own maximum
+// applies on top, a text form is refused because text has its own read, and
+// bytes that cannot be compared with a recorded digest, or differ from it, are
+// refused. Every read is recorded, allowed or refused. The allowed record is
+// written before the bytes are handed over; a read that cannot be recorded
+// hands nothing over.
+//
+// THE REQUEST belongs to the tool, which can change its object at any time. It
+// is read once, at the call, and only that copy is judged, recorded and used.
+// ---------------------------------------------------------------------------
+
+/** What a tool asks for: one item, the exact media types it takes and its limit. */
+export type StoredFileRequest = {
+  artifactId: string;
+  /** One exact version of the item; without it, the latest. */
+  representationRevisionId?: string;
+  mimeTypes: readonly string[];
+  maxBytes: number;
+};
+
+/** The whole recorded file. */
+export type StoredFile = {
+  artifactId: string;
+  representationRevisionId: string;
+  mimeType: string;
+  sizeBytes: number;
+  bytes: Uint8Array;
+};
+
+export type StoredFileRefusalCode =
+  | "invalid-request"
+  | "no-run"
+  | "run-ended"
+  | "no-scope"
+  | "not-member"
+  | "not-found"
+  | "type-not-declared"
+  | "no-file"
+  | "not-binary"
+  | "type-not-accepted"
+  | "too-large"
+  | "damaged"
+  | "not-recorded"
+  | "read-failed";
+
+/** The most bytes one stored-file read hands over, whatever limit the caller names. */
+export const STORED_FILE_MAX_BYTES = 25 * 1024 * 1024;
+
+/** One exact media type, `type/subtype`: no wildcard and no parameter. */
+const EXACT_MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+/** The media type without its parameters, in lower case. */
+const bareMime = (mime: string): string => (mime.split(";")[0] ?? "").trim().toLowerCase();
+
+/** A refused stored-file read: one readable sentence and one stable code. */
+export class StoredFileRefusal extends Error {
+  constructor(
+    readonly code: StoredFileRefusalCode,
+    why: string,
+  ) {
+    super(`The stored file cannot be read: ${why}`);
+    this.name = "StoredFileRefusal";
+  }
+}
+
+/** Whose tool reads the file; it is recorded and never judged by. */
+export type StoredFileReader = { packageName: string; version: string | null };
+
+type CheckedRequest = {
+  artifactId: string;
+  representationRevisionId?: string;
+  mimeTypes: string[];
+  maxBytes: number;
+};
+
+/** The fields of a request as they were at the call, each read once. */
+type RequestFields = Partial<Record<keyof StoredFileRequest, unknown>>;
+
+/** The request of the call: the item it names, and the checked request or its refusal. */
+type TakenRequest = { namedId?: string; checked: CheckedRequest | StoredFileRefusal };
+
+/** Read the caller's request once, before anything is waited for. Never throws. */
+function takeRequest(input: StoredFileRequest): TakenRequest {
+  let fields: RequestFields;
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = (input ?? {}) as RequestFields;
+    fields = { artifactId, representationRevisionId, maxBytes, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : null };
+  } catch {
+    return { checked: new StoredFileRefusal("invalid-request", "the request could not be read.") };
+  }
+  const { artifactId } = fields;
+  const named = typeof artifactId === "string" && artifactId.trim() !== "" ? { namedId: artifactId } : {};
+  try {
+    return { ...named, checked: checkedRequest(fields) };
+  } catch (e) {
+    return { ...named, checked: statedRefusal(e) };
+  }
+}
+
+/** The request as plain checked values. A tool's code is not type-checked at run time. */
+function checkedRequest(fields: RequestFields): CheckedRequest {
+  const { artifactId, representationRevisionId, mimeTypes, maxBytes } = fields;
+  if (typeof artifactId !== "string" || artifactId.trim() === "") {
+    throw new StoredFileRefusal("invalid-request", "the reference names no item.");
+  }
+  if (
+    representationRevisionId !== undefined &&
+    (typeof representationRevisionId !== "string" || representationRevisionId.trim() === "")
+  ) {
+    throw new StoredFileRefusal("invalid-request", "the reference names an empty version.");
+  }
+  if (
+    !Array.isArray(mimeTypes) ||
+    mimeTypes.length === 0 ||
+    !mimeTypes.every((m) => typeof m === "string" && EXACT_MIME_RE.test(m.toLowerCase()))
+  ) {
+    throw new StoredFileRefusal("invalid-request", "the tool must name the exact file types it takes.");
+  }
+  if (typeof maxBytes !== "number" || !Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw new StoredFileRefusal("invalid-request", "the tool must name its size limit in bytes.");
+  }
+  return {
+    artifactId,
+    ...(representationRevisionId !== undefined ? { representationRevisionId } : {}),
+    mimeTypes: (mimeTypes as string[]).map((m) => m.toLowerCase()),
+    maxBytes: Math.min(maxBytes, STORED_FILE_MAX_BYTES),
+  };
+}
+
+/**
+ * What the caller of a refused read is told. An item that does not exist, one of
+ * another organisation and one the run's actor may not read share one answer, so
+ * the answer tells nobody that a foreign item exists. A failure that is no
+ * refusal gets one fixed sentence, never its own text.
+ */
+function statedRefusal(e: unknown): StoredFileRefusal {
+  if (e instanceof StoredFileRefusal) return e;
+  if (e instanceof ArtifactAdmissionRefusal) {
+    return new StoredFileRefusal(
+      "type-not-declared",
+      `the agent of this run does not declare items of the type ${e.objectType}.`,
+    );
+  }
+  if (e instanceof ArtifactContentRefusal && e.reason === "not-found") {
+    return new StoredFileRefusal("not-found", "there is no such item that this run may read.");
+  }
+  return new StoredFileRefusal("read-failed", "the read failed.");
+}
+
+type KnownRun = {
+  runId: string;
+  orgId?: string;
+  actorPrincipalId?: string;
+};
+
+/** The file a run may have at this moment, and where its bytes are. */
+type AdmittedFile = {
+  objectType: string;
+  representationRevisionId: string;
+  orgId: string;
+  storageKey: string;
+  mime: string;
+  sizeBytes: number;
+  sha256: string | null;
+};
+
+async function lookAtRun(known: KnownRun) {
+  known.orgId = undefined;
+  known.actorPrincipalId = undefined;
+  const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+  const run = await readAgentRunById(known.runId);
+  if (run) {
+    known.orgId = run.orgId;
+    known.actorPrincipalId = run.runBy ?? undefined;
+  }
+  return run;
+}
+
+/** A run that is unknown or has ended is given nothing. */
+async function liveRun(known: KnownRun) {
+  const { TERMINAL_RUN_STATUSES } = await import("@cinatra-ai/agents/run-status");
+  const run = await lookAtRun(known);
+  if (!run) throw new StoredFileRefusal("no-run", "the run of this call could not be found.");
+  if ((TERMINAL_RUN_STATUSES as ReadonlySet<string>).has(run.status)) {
+    throw new StoredFileRefusal("run-ended", "the run of this call has ended.");
+  }
+  return run;
+}
+
+/**
+ * MAY THIS RUN HAVE THIS FILE NOW? The one admission of the stored-file read. It
+ * takes the run's id and the item, and reads everything else itself.
+ */
+async function admittedFile(
+  known: KnownRun,
+  item: { artifactId: string; representationRevisionId?: string },
+): Promise<AdmittedFile> {
+  const named = await liveRun(known);
+  const { resolveRunExtensionContext } = await import("@/lib/extension-run-package");
+  const extension = await resolveRunExtensionContext({
+    templateId: named.templateId,
+    packageVersion: named.packageVersion ?? null,
+  });
+  if (!extension) throw new StoredFileRefusal("no-run", "the agent of this run could not be identified.");
+  // The package's manifest can come from the registry and take its time, so the
+  // run is read again behind it.
+  const run = await liveRun(known);
+  if (!run.runBy) throw new StoredFileRefusal("no-run", "this run has no person whose rights could be checked.");
+  // A run without a stored scope is one whose anchor could not be read. It gets
+  // nothing, as on the model road; the person's full rights are not its scope.
+  if (!run.oboCeiling?.length) throw new StoredFileRefusal("no-scope", "the scope of this run is not known.");
+  // The actor below counts a person without a membership as a plain member.
+  const { readOrgsWithTeamsForUser } = await import("@/lib/better-auth-db");
+  if (!(await readOrgsWithTeamsForUser(run.runBy)).some((org) => org.id === run.orgId)) {
+    throw new StoredFileRefusal("not-member", "the person of this run no longer belongs to its organization.");
+  }
+  const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
+  const actor = await buildActorContextFromRun({ id: run.id, runBy: run.runBy, orgId: run.orgId });
+  // The run's scope ceiling narrows the actor, as on the run's other tool calls.
+  actor.oboCeiling = run.oboCeiling;
+  const admission = resolveArtifactDependencyAdmission({ ...extension, orgId: run.orgId });
+  // The admitted row read the other artifact reads go through; this read writes
+  // its own audit event.
+  const { objectType, latestRepresentationRevisionId } = await extensionArtifactGet(
+    { admission, orgId: run.orgId, runId: run.id, actor, actorPrincipalId: run.runBy, audit: async () => {} },
+    { artifactId: item.artifactId },
+  );
+  const representationRevisionId = item.representationRevisionId ?? latestRepresentationRevisionId;
+  if (!representationRevisionId) throw new StoredFileRefusal("no-file", "the item holds no file.");
+  const { resolveArtifactVersionForServe } = await import("./artifact-read");
+  const version = resolveArtifactVersionForServe({
+    orgId: run.orgId,
+    artifactId: item.artifactId,
+    representationRevisionId,
+    liveOnly: true,
+  });
+  if (!version) throw new StoredFileRefusal("no-file", "the named version of the item holds no file.");
+  const { storageKey, mime, sizeBytes, sha256 } = version;
+  return { objectType, representationRevisionId, orgId: run.orgId, storageKey, mime, sizeBytes, sha256: sha256 ?? null };
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const damaged = () => new StoredFileRefusal("damaged", "its stored bytes are not the recorded file.");
+
+/** The admitted file's bytes: what the tool takes, then the bytes, then the same admission again. */
+async function admittedBytes(known: KnownRun, request: CheckedRequest): Promise<{ file: StoredFile; objectType: string }> {
+  const { artifactId } = request;
+  const first = await admittedFile(known, request);
+  const { representationRevisionId, sizeBytes } = first;
+  const mimeType = bareMime(first.mime);
+  if (isExtensionArtifactTextMime(mimeType)) {
+    throw new StoredFileRefusal("not-binary", `its type is ${mimeType}, which is text and not a binary file.`);
+  }
+  if (!request.mimeTypes.includes(mimeType)) {
+    throw new StoredFileRefusal(
+      "type-not-accepted",
+      `its type is ${mimeType}, and the tool takes ${request.mimeTypes.join(", ")}.`,
+    );
+  }
+  if (sizeBytes > request.maxBytes) {
+    throw new StoredFileRefusal(
+      "too-large",
+      `it is ${sizeBytes} bytes large, and the limit is ${request.maxBytes} bytes.`,
+    );
+  }
+  if (!(sizeBytes > 0)) throw new StoredFileRefusal("no-file", "the file is empty.");
+  // Without a recorded digest nobody can tell whether the bytes are the file.
+  if (first.sha256 === null || !SHA256_HEX_RE.test(first.sha256)) throw damaged();
+
+  const { createLocalDiskBlobStore } = await import("./local-disk-blob-store");
+  // The recorded size bounds the read, so a file that grew on the disk is not
+  // read past it.
+  const handle = await createLocalDiskBlobStore().openRangeByStorageKey({
+    orgId: first.orgId,
+    storageKey: first.storageKey,
+    start: 0,
+    end: sizeBytes - 1,
+  });
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of handle.stream) chunks.push(chunk);
+  const bytes = new Uint8Array(Buffer.concat(chunks));
+  if (
+    handle.totalSize !== sizeBytes ||
+    bytes.byteLength !== sizeBytes ||
+    createHash("sha256").update(bytes).digest("hex") !== first.sha256
+  ) {
+    throw damaged();
+  }
+
+  const now = await admittedFile(known, { artifactId, representationRevisionId });
+  const same = (["orgId", "storageKey", "mime", "sizeBytes", "sha256"] as const).every((k) => now[k] === first[k]);
+  if (!same) throw damaged();
+  return { file: { artifactId, representationRevisionId, mimeType, sizeBytes, bytes }, objectType: now.objectType };
+}
+
+/**
+ * The bytes of one stored binary file, for a tool that serves a call of the run
+ * `runId`. The caller must have the run's id from a verified source: this
+ * function judges the run, it does not prove that the call belongs to it.
+ *
+ * Its one exit records the read, allowed or refused, with the strict writer: it
+ * drops no repeated refusal and reports a record that could not be written.
+ */
+export async function readStoredFileForRun(input: {
+  runId: string;
+  reader: StoredFileReader;
+  request: StoredFileRequest;
+}): Promise<StoredFile> {
+  const { namedId, checked } = takeRequest(input.request);
+  const known: KnownRun = { runId: input.runId };
+  const reader = { ...input.reader };
+  const record = async (decision: "allowed" | "denied", facts: Record<string, unknown>) => {
+    const { logAuditEventStrict } = await import("@/lib/authz/audit");
+    await logAuditEventStrict({
+      organizationId: known.orgId,
+      actorPrincipalId: known.actorPrincipalId,
+      actorPrincipalType: "a2a",
+      authSource: "agent",
+      resourceType: "artifact",
+      operation: "stored_file_read",
+      runId: known.runId,
+      ...(namedId !== undefined ? { resourceId: namedId } : {}),
+      decision,
+      metadata: {
+        reader: reader.packageName,
+        readerVersion: reader.version,
+        ...facts,
+      },
+    });
+  };
+  try {
+    if (checked instanceof StoredFileRefusal) {
+      await liveRun(known);
+      throw checked;
+    }
+    const { file, objectType } = await admittedBytes(known, checked);
+    await record("allowed", {
+      objectType,
+      representationRevisionId: file.representationRevisionId,
+      mimeType: file.mimeType,
+      bytesRead: file.sizeBytes,
+    }).catch(() => {
+      throw new StoredFileRefusal("not-recorded", "the read could not be recorded.");
+    });
+    return file;
+  } catch (e) {
+    const stated = statedRefusal(e);
+    // A refusal names only what the run's row says at the time of the refusal.
+    await lookAtRun(known).catch(() => null);
+    await record("denied", { reason: stated.code }).catch(() => {
+      console.warn(`[stored-file-read] a refusal in run ${known.runId} could not be recorded: ${stated.code}`);
+    });
+    throw stated;
+  }
 }

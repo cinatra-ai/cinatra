@@ -11,9 +11,12 @@
 // and the class can only ever be carried by a single runner. That is the
 // ceiling this invariant removes.
 //
-// THE INVARIANT. A `services:` port entry names the CONTAINER port alone
-// (`- "5432"`), which makes the runner publish a RANDOM free host port, and every
-// consumer reads that mapped port out of the `job.services.<id>.ports` context.
+// THE INVARIANT. A `services:` port entry names the loopback address and the
+// CONTAINER port, with no host port between them (`- "127.0.0.1::5432"`). Docker
+// then publishes a RANDOM free host port, and every consumer reads that mapped
+// port out of the `job.services.<id>.ports` context. The address belongs to it
+// (cinatra#6989): the runner hands the entry to `docker create -p` as it stands,
+// and a port without an address is open on every network interface of the machine.
 // The `job` context is NOT available in a job-level `env:` block, so a job-level
 // URL is exported to `$GITHUB_ENV` from the job's first step instead. A
 // step-run container takes the same shape one layer down: `-p 127.0.0.1::4873`
@@ -37,10 +40,12 @@
 // reds a required check instead of silently re-introducing the collision.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { BlockList, isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 
@@ -59,60 +64,59 @@ export const SERVICE_WORKFLOWS = readdirSync(path.join(REPO_ROOT, WORKFLOWS_DIR)
   .sort()
   .map((name) => `${WORKFLOWS_DIR}/${name}`);
 
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK.addAddress("::1", "ipv6");
+
+/** Whether the text is a loopback address, by its value and not by its spelling. */
+function isLoopback(text) {
+  const address = String(text ?? "").replace(/^\[(.*)\]$/, "$1");
+  const family = isIP(address);
+  return family !== 0 && LOOPBACK.check(address, `ipv${family}`);
+}
+
+const mappingEntries = (value) => (value && typeof value === "object" ? Object.entries(value) : []);
+
+/** The jobs of a workflow text, read with the YAML parser: `[id, job]`. */
+const jobsOf = (document) => mappingEntries(document?.jobs).filter(([, job]) => job && typeof job === "object");
+
+/** One whole `${{ }}` expression; a quoted text inside it may hold any character. */
+const EXPRESSION = /\$\{\{(?:'[^']*'|[^'])*?\}\}/g;
+
 /**
- * Every entry inside a `services: ... ports:` list, classified.
+ * The port mappings that a job writes as plain text at `services:` or
+ * `container:`, read from the parsed YAML.
  *
- * `fixed` entries are `[ADDRESS:]HOST:CONTAINER` mappings (the collision
- * shape). `containerOnly` entries name the container port alone (the
- * random-host-port shape). Deliberately line-based rather than a YAML load:
- * the guard has to be able to point at the offending LINE, and these files
- * carry expression syntax a strict loader would have to be taught about
- * anyway.
+ * A mapping is `[[ADDRESS:]HOST:]CONTAINER[/PROTOCOL]`. One expression stands
+ * for one part of it, whatever it contains, and the guard does not judge that
+ * part. A mapping or a list that is nothing but one expression is not read.
  *
- * A YAML sequence may be indented one level in from its key or sit at the SAME
- * column as it — both styles are in this repository — so an entry ends the
- * list only when it is indented LESS than the `ports:` key itself.
+ * - `fixed`: it names a host port (the collision shape).
+ * - `open`: it has no address, or one that is not loopback. A bare container
+ *   port, for one, gets a random host port on EVERY interface.
+ * - `loopback`: everything else, `127.0.0.1::5432` for one.
  */
 export function classifyServicePortEntries(text) {
-  const fixed = [];
-  const containerOnly = [];
-  let portsIndent = -1;
-
-  text.split("\n").forEach((raw, index) => {
-    const lineNumber = index + 1;
-    const portsHeader = /^(\s*)ports:\s*$/.exec(raw);
-    if (portsHeader) {
-      portsIndent = portsHeader[1].length;
-      return;
+  const groups = { fixed: [], loopback: [], open: [] };
+  for (const [job, definition] of jobsOf(parse(text, { merge: true }))) {
+    for (const [service, container] of [...mappingEntries(definition.services), ["container", definition.container]]) {
+      for (const raw of [container?.ports ?? []].flat()) {
+        const entry = String(raw).trim();
+        // Masked before the split: a colon inside an expression separates nothing.
+        const masked = entry.replace(EXPRESSION, "$");
+        if (masked === "$") continue;
+        const parts = masked.split(":");
+        const containerPort = parts.pop().replace(/\/[a-z]+$/i, "");
+        const hostPort = parts.pop() ?? "";
+        const hostAddress = parts.join(":");
+        const fixed = hostPort !== "" && !hostPort.includes("$");
+        const closed = hostAddress.includes("$") || isLoopback(hostAddress);
+        const group = fixed ? "fixed" : closed ? "loopback" : "open";
+        groups[group].push({ at: `${job}/${service}`, entry, hostPort, containerPort });
+      }
     }
-    if (portsIndent < 0) return;
-    if (raw.trim() === "") return;
-    // A comment nested inside the list belongs to the list, and must not be
-    // read as the end of it — every entry these workflows carry is commented.
-    if (raw.trim().startsWith("#") && /^\s*/.exec(raw)[0].length >= portsIndent) return;
-
-    const item = /^(\s*)-\s*(.*)$/.exec(raw);
-    if (!item || item[1].length < portsIndent) {
-      portsIndent = -1;
-      return;
-    }
-
-    const value = item[2].trim().replace(/^['"]|['"]$/g, "");
-    const mapped = /^(?:(\d+\.\d+\.\d+\.\d+):)?(\d+):(\d+)$/.exec(value);
-    if (mapped) {
-      fixed.push({
-        line: lineNumber,
-        entry: value,
-        hostAddress: mapped[1] ?? null,
-        hostPort: mapped[2],
-        containerPort: mapped[3],
-      });
-      return;
-    }
-    if (/^\d+$/.test(value)) containerOnly.push({ line: lineNumber, entry: value });
-  });
-
-  return { fixed, containerOnly };
+  }
+  return groups;
 }
 
 /**
@@ -199,76 +203,93 @@ export function findServiceUrlAssignments(text) {
 }
 
 describe("classifyServicePortEntries", () => {
-  it("flags a HOST:CONTAINER mapping and accepts a bare container port", () => {
-    const text = `    services:
+  /** A workflow whose one service has this text at its `ports` key. */
+  const workflow = (ports) => `jobs:
+  suite:
+    services:
       postgres:
         image: postgres:18
-        ports:
-          - 5434:5432
-        options: >-
-          --health-cmd pg_isready
-      redis:
-        image: redis:8
-        ports:
-          - "6379"
-        options: >-
-          --health-cmd "redis-cli ping"
-`;
-    const { fixed, containerOnly } = classifyServicePortEntries(text);
-    expect(fixed).toHaveLength(1);
-    expect(fixed[0]).toMatchObject({ entry: "5434:5432", hostPort: "5434", containerPort: "5432" });
-    expect(containerOnly.map((e) => e.entry)).toEqual(["6379"]);
-  });
-
-  it("flags an ADDRESS-prefixed mapping in the same-column sequence style", () => {
-    // design-baselines-refresh.yml's generated style: the sequence sits at the
-    // SAME column as its `ports:` key, and the entry carries a bind address.
-    const text = `    services:
-      postgres:
-        image: postgres:18
-        ports:
-        - 127.0.0.1:5434:5432
+        ${ports}
         options: "--health-cmd pg_isready"
-`;
-    const { fixed } = classifyServicePortEntries(text);
-    expect(fixed).toHaveLength(1);
-    expect(fixed[0]).toMatchObject({
-      entry: "127.0.0.1:5434:5432",
-      hostAddress: "127.0.0.1",
-      hostPort: "5434",
-      containerPort: "5432",
-    });
-  });
-
-  it("accepts a bare container port in the same-column sequence style", () => {
-    const text = `        ports:
-        - "5432"
-        options: "--health-cmd pg_isready"
-`;
-    const { fixed, containerOnly } = classifyServicePortEntries(text);
-    expect(fixed).toEqual([]);
-    expect(containerOnly.map((e) => e.entry)).toEqual(["5432"]);
-  });
-
-  it("reads past a comment nested inside the ports list", () => {
-    const text = `        ports:
-          # the runner picks a free host port
-          - "5432"
-        options: >-
-          --health-cmd pg_isready
-`;
-    const { fixed, containerOnly } = classifyServicePortEntries(text);
-    expect(fixed).toEqual([]);
-    expect(containerOnly.map((e) => e.entry)).toEqual(["5432"]);
-  });
-
-  it("stops reading at the end of the ports list (a later mapping-shaped line is not an entry)", () => {
-    const text = `        ports:
-          - "5432"
     env:
       SOME_RANGE: 5432:5432
 `;
-    expect(classifyServicePortEntries(text).fixed).toEqual([]);
+  const classify = (ports) => classifyServicePortEntries(workflow(ports));
+
+  /** The one group that this `ports` text lands in, with its container port. */
+  const outcome = (ports) =>
+    Object.entries(classify(ports)).flatMap(([group, hits]) => hits.map((hit) => `${group} ${hit.containerPort}`));
+
+  // red-first-pin: flags a host port, with and without an address
+  it("flags a host port, with and without an address", () => {
+    for (const entry of ["5434:5432", "127.0.0.1:5434:5432", '"[::1]:5434:5432"', "5434:5432/tcp"]) {
+      expect(outcome(`ports:\n          - ${entry}`), entry).toEqual(["fixed 5432"]);
+    }
+  });
+
+  // red-first-pin: accepts a loopback entry in every way YAML writes it
+  it("accepts a loopback entry in every way YAML writes it", () => {
+    for (const ports of [
+      'ports:\n          - "127.0.0.1::5432"',
+      'ports:\n        - "127.0.0.1::5432"',
+      'ports: ["127.0.0.1::5432"]',
+      "ports: # PostgreSQL\n          # a free host port\n          - 127.0.0.1::5432 # loopback",
+      "ports:\n          - 127.0.0.1::5432/tcp",
+      "ports:\n          - 127.0.0.2::5432",
+      'ports:\n          - "[::1]::5432"',
+      'ports:\n          - "[0:0:0:0:0:0:0:1]::5432"',
+    ]) {
+      expect(outcome(ports), ports).toEqual(["loopback 5432"]);
+    }
+  });
+
+  // red-first-pin: reports an entry that is open to other computers
+  it("reports an entry that is open to other computers", () => {
+    for (const ports of [
+      'ports:\n          - "5432"',
+      "ports:\n          - 5432",
+      "ports: # PostgreSQL\n          - 5432",
+      "ports: [5432]",
+      'ports:\n          - "5432/tcp"',
+      'ports:\n          - "0.0.0.0::5432"',
+      'ports:\n          - "[::]::5432"',
+      "ports:\n          - ${{ matrix.port }}:5432",
+    ]) {
+      expect(outcome(ports), ports).toEqual(["open 5432"]);
+    }
+  });
+
+  // red-first-pin: takes one expression as one part of a mapping, whatever it contains
+  it("takes one expression as one part of a mapping, whatever it contains", () => {
+    for (const [entry, group] of [
+      ["127.0.0.1::${{ matrix.image == 'postgres:18' && '5432' || '6379' }}", "loopback"],
+      ["127.0.0.1::${{ matrix.image == 'a}}:b' && '5432' || '6379' }}/tcp", "loopback"],
+      ["127.0.0.1:${{ matrix.image == 'postgres:18' && '5434' || '' }}:5432", "loopback"],
+      ["${{ matrix.v6 && '[::1]' || '127.0.0.1' }}::5432", "loopback"],
+      ["127.0.0.1:5434:${{ matrix.image == 'postgres:18' && '5432' || '6379' }}", "fixed"],
+      ["0.0.0.0::${{ matrix.image == 'postgres:18' && '5432' || '6379' }}", "open"],
+    ]) {
+      const groups = classify(`ports:\n          - ${JSON.stringify(entry)}`);
+      expect({ ...groups, [group]: groups[group].map((hit) => hit.entry) }, entry).toEqual({
+        fixed: [],
+        loopback: [],
+        open: [],
+        [group]: [entry],
+      });
+    }
+  });
+
+  // red-first-pin: does not read a mapping or a list that is one expression
+  it("does not read a mapping or a list that is one expression", () => {
+    for (const ports of ["ports:\n          - ${{ matrix.mapping }}", "ports: ${{ fromJSON(inputs.ports) }}"]) {
+      expect(outcome(ports), ports).toEqual([]);
+    }
+  });
+
+  // red-first-pin: reads the ports of the job's own container too
+  it("reads the ports of the job's own container too", () => {
+    const text = "jobs:\n  suite:\n    container:\n      image: node:24\n      ports: [8080]\n";
+    expect(classifyServicePortEntries(text).open).toMatchObject([{ at: "suite/container", entry: "8080" }]);
   });
 });
 
@@ -384,7 +405,7 @@ describe("LIVE enforcement (cinatra#3267)", () => {
     for (const rel of SERVICE_WORKFLOWS) {
       const text = read(rel);
       for (const hit of classifyServicePortEntries(text).fixed) {
-        problems.push(`${rel}:${hit.line} publishes a fixed host port (${hit.entry})`);
+        problems.push(`${rel} ${hit.at} publishes a fixed host port (${hit.entry})`);
       }
       for (const hit of findFixedDockerRunPublications(text)) {
         problems.push(`${rel}:${hit.line} docker run pins host port ${hit.hostPort} for container port ${hit.containerPort}`);
@@ -393,19 +414,18 @@ describe("LIVE enforcement (cinatra#3267)", () => {
     expect(problems).toEqual([]);
   });
 
-  it("every declared service still publishes its container port", () => {
+  it("every declared service publishes its container port, on the loopback address only", () => {
     const declared = [];
+    const problems = [];
     for (const rel of SERVICE_WORKFLOWS) {
-      for (const entry of classifyServicePortEntries(read(rel)).containerOnly) {
-        declared.push({ rel, ...entry });
-      }
+      const { loopback, open } = classifyServicePortEntries(read(rel));
+      for (const entry of loopback) declared.push({ rel, ...entry });
+      for (const entry of open) problems.push(`${rel} ${entry.at} is open to other computers (${entry.entry})`);
     }
+    expect(problems, 'write each as "127.0.0.1::<container port>"').toEqual([]);
     // The repository does declare service containers — a guard that passes
     // because it found nothing to guard is not a guard.
     expect(declared.length).toBeGreaterThan(0);
-    for (const entry of declared) {
-      expect(["5432", "6379"]).toContain(entry.entry);
-    }
   });
 
   // The `docker run --name` values in this repository that are still fixed. A

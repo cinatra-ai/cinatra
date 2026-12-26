@@ -36,7 +36,6 @@ const base: ChoiceGateInput = {
   minSelected: 2,
   emptyText: "No zorbels here.",
   read: "ok",
-  errorText: "The zorbels could not be read.",
   retryAction: { name: "evt-retry", label: "Again" },
   submitAction: { name: "evt-go", label: "Go on" },
 };
@@ -101,7 +100,7 @@ describe("the choice surface in its states, drawn from the translator's own outp
 
   it("failed read with a retry: the error text and a retry button that reports an empty context", async () => {
     const { onAction } = await draw(framesOf({ ...base, read: "failed" }));
-    expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
+    expect(screen.getByRole("alert").textContent).toContain("This list could not be read.");
     expect(within(screen.getByRole("alert")).getByRole("button", { name: "Again" })).toBeTruthy();
     expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Again" }));
@@ -110,7 +109,7 @@ describe("the choice surface in its states, drawn from the translator's own outp
 
   it("failed read without a retry: the error text in an alert and only a disabled Continue", async () => {
     await draw(framesOf({ ...base, retryAction: undefined, read: "failed" }));
-    expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
+    expect(screen.getByRole("alert").textContent).toContain("This list could not be read.");
     const buttons = screen.getAllByRole("button") as HTMLButtonElement[];
     expect(buttons.map((b) => b.textContent)).toEqual(["Continue"]);
     expect(buttons[0]!.disabled).toBe(true);
@@ -165,7 +164,7 @@ describe("the list step's drawing (artifact review spec, section I: run-list-ste
     await draw(framesOf({ ...base, read: "failed" }));
     const content = screen.getByRole("alert").querySelector("[data-slot=alert-description]");
     expect(classesOf(content)).toContain("flex-wrap");
-    const message = screen.getByText("The zorbels could not be read.").parentElement;
+    const message = screen.getByText("This list could not be read.").parentElement;
     expect(classesOf(message)).toContain("basis-56");
     expect(classesOf(message)).not.toContain("flex-1");
     expect(message?.parentElement).toBe(content);
@@ -270,7 +269,6 @@ describe("what the reader refuses", () => {
 
   it("a date input, now a component of the catalogue, is drawn instead of the line for a view that cannot be drawn", async () => {
     const { container } = await draw(surfaceWith([{ id: "root", component: "DateTimeInput", label: "Zorbel day", enableDate: true, value: { "@path": "/day" } }], { day: "" }));
-    // red-first-expect: the date input is drawn
     expect(container.textContent, "the date input is drawn").not.toBe("This view could not be rendered");
     expect(screen.getByRole("button", { name: "Zorbel day" }).getAttribute("data-slot")).toBe("date-picker-trigger");
   });

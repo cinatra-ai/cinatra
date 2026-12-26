@@ -261,27 +261,3 @@ export function getConnectorDescriptorByPackageId(packageId) {
 export function getConnectorDescriptorBySlug(slug) {
   return CONNECTOR_DESCRIPTORS.find((d) => d.slug === slug);
 }
-
-/** Existing host compatibility aliases, pure data: safe for readonly discovery. */
-export const HOST_CONNECTOR_KEY_TO_CATALOG_SLUG = Object.freeze({
-  a2aServer: "a2a-server-connector",
-  apify: "apify-connector",
-  apollo: "apollo-connector",
-  claude: "anthropic-connector",
-  drupal: "drupal-mcp-connector",
-  gemini: "gemini-connector",
-  github: "github-connector",
-  gmail: "gmail-connector",
-  googleCalendar: "google-calendar-connector",
-  googleOAuth: "google-oauth-connector",
-  linkedin: "linkedin-connector",
-  openai: "openai-connector",
-  tailscale: "tailscale-connector",
-  tailscaleOauth: "tailscale-connector",
-  wordpress: "wordpress-mcp-connector",
-  youtube: "youtube-connector",
-});
-
-export function connectorKeysForPackageId(packageId) {
- return Object.entries(HOST_CONNECTOR_KEY_TO_CATALOG_SLUG).filter(([,slug]) => getConnectorDescriptorBySlug(slug)?.packageId === packageId).map(([key]) => key);
-}

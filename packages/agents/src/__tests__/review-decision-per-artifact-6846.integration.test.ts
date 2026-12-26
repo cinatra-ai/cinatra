@@ -55,6 +55,8 @@ const ORG = "org-6846";
 const PERSON = "user-6846";
 
 let gateStore: typeof import("../artifact-review-gate-store");
+let declared: typeof import("../lifecycle-declared-review-store");
+let policy: typeof import("../lifecycle-policy-store");
 let repairStore: typeof import("../lifecycle-repair-store");
 let crStore: typeof import("../lifecycle-review-changes-requested-store");
 let resumeDelivery: typeof import("../artifact-review-resume-delivery");
@@ -78,6 +80,8 @@ beforeAll(async () => {
   await admin.end();
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
   gateStore = await import("../artifact-review-gate-store");
+  declared = await import("../lifecycle-declared-review-store");
+  policy = await import("../lifecycle-policy-store");
   repairStore = await import("../lifecycle-repair-store");
   crStore = await import("../lifecycle-review-changes-requested-store");
   resumeDelivery = await import("../artifact-review-resume-delivery");
@@ -115,30 +119,50 @@ afterAll(async () => {
 type Pin = { artifactId: string; representationRevisionId: string };
 type Paused = { runId: string; contextId: string; first: { task: string; pin: Pin }; second: { task: string; pin: Pin } };
 
-/** A made-up agent's run, paused at a review step that names two mails. */
-async function pausedOnTwo(repairCapable: boolean): Promise<Paused> {
+// What takes the review of a mail away: a rule of the organization for its type, or a
+// person's waiver of its type for their own runs, or the agent's own skip where no rule says otherwise.
+type Setting = "reviewed" | "organization" | "person" | "skipped";
+const TYPE_OF: Record<Setting, string> = { reviewed: "document", organization: "made-up-forbidden", person: "made-up-waived", skipped: "made-up-skipped" };
+
+/** The step's artifacts put through the real review decision, and its reviews opened as it says. */
+async function openReviews(runId: string, step: string, templateId: string, targets: Pin[]) {
+  const decision = await declared.decideDeclaredReviewForGate({ orgId: ORG, templateId, packageVersion: null, waivableRunId: runId, targets });
+  if (!decision.review) throw new Error(`no review: ${decision.why}`);
+  // As the run executor hands them on.
+  const { targets: pinned, answerOrder } = decision;
+  await gateStore.emitDeclaredReviewGateFamily({ runId, orgId: ORG, reviewTaskId: step, targets: pinned, answerOrder });
+}
+
+/** A made-up agent's run, paused at a review step that names two mails, and `waivedAt` more at the places it says. */
+async function pausedOnTwo(repairCapable: boolean, waivedAt: Record<number, Exclude<Setting, "reviewed">> = {}, lifecycle: object = {}): Promise<Paused & { named: Pin[] }> {
   const id = randomUUID();
   const [runId, templateId, taskId, contextId] = [`run-${id}`, `tmpl-${id}`, `task-${id}`, `ctx-${id}`];
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
        (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, lifecycle_config)
      VALUES ($1,$2,'organization',$2,'seed','seed','[]','{}','{}',$3,$4)`,
-    [templateId, ORG, `@made-up/${templateId}`, JSON.stringify({ repairCapable })],
+    [templateId, ORG, `@made-up/${templateId}`, JSON.stringify({ repairCapable, ...lifecycle })],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs"
-       (id, template_id, org_id, input_params, status, a2a_task_id, a2a_context_id)
-     VALUES ($1,$2,$3,'{}','pending_approval',$4,$5)`,
-    [runId, templateId, ORG, taskId, contextId],
+       (id, template_id, org_id, input_params, status, a2a_task_id, a2a_context_id, run_by)
+     VALUES ($1,$2,$3,'{}','pending_approval',$4,$5,$6)`,
+    [runId, templateId, ORG, taskId, contextId, PERSON],
   );
   // The ids sort against the order the step names them, so the order in the answer is the step's.
   const pins = ["z", "a"].map((n) => ({ artifactId: `mail-${n}-${id}`, representationRevisionId: `rev-${n}-${id}` }));
-  for (const pin of pins) {
-    await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, 'document', '{}'::jsonb, $2)`, [pin.artifactId, ORG]);
+  const settings: Setting[] = ["reviewed", "reviewed"];
+  const named = [...pins];
+  for (const [place, setting] of Object.entries(waivedAt)) {
+    settings.splice(Number(place), 0, setting);
+    named.splice(Number(place), 0, { artifactId: `mail-m${place}-${id}`, representationRevisionId: `rev-m${place}-${id}` });
+  }
+  for (const [at, pin] of named.entries()) {
+    await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [pin.artifactId, TYPE_OF[settings[at]], ORG]);
   }
   const step = `wayflow-${taskId}`;
-  await gateStore.emitDeclaredReviewGateFamily({ runId, orgId: ORG, reviewTaskId: step, targets: pins });
-  return { runId, contextId, first: { task: step, pin: pins[0] }, second: { task: `${step}#2`, pin: pins[1] } };
+  await openReviews(runId, step, templateId, named);
+  return { runId, contextId, named, first: { task: step, pin: pins[0] }, second: { task: `${step}#2`, pin: pins[1] } };
 }
 
 /** A person continues, through the real decision core and the real commit. */
@@ -184,6 +208,11 @@ async function remakeSecond(p: Paused, repairId: string): Promise<{ task: string
   if (!rr.ok) throw new Error(`repair refused: ${rr.code}`);
   return { task: rr.successorTaskId, pin };
 }
+
+/** The organization's rule that forbids the review of one made-up type. */
+const forbidReview = () => policy.upsertLifecyclePolicyRule({
+  orgId: ORG, checkpoint: "review", artifactType: TYPE_OF.organization, destinationClass: "none", originKind: "agent_produced", bound: "forbidden",
+});
 
 const sweep = () => resumeDelivery.sweepArtifactReviewResumeIntents({ limit: 50 });
 
@@ -253,6 +282,69 @@ describe.skipIf(!HAS_DB)("cinatra#6846 — the flow receives the decision on eac
       { ...again.pin, decision: "approved", comment: "Better" },
     ]);
     expect(handedOn(answer)).toEqual([p.first.pin, again.pin]);
+  });
+
+  it.each(WAYS)("one of three waived, first mail decided $firstDecided, $pace: waived, approved with its revision, not approved with the words", async (way) => {
+    await forbidReview();
+    const p = await pausedOnTwo(false, { 1: "organization" });
+    const between = async () => { if (way.pace === "far apart") await sweep(); };
+    const first = () => continueWith(p.runId, p.first.task, p.first.pin, "Fine as it is");
+    const second = async () => { expect(await typeOnSecond(p, "Do not send this one")).toMatchObject({ status: "escalated" }); };
+    const steps = way.firstDecided === "first" ? [first, second] : [second, first];
+    await steps[0]();
+    await between();
+    expect(sendTaskSpy).not.toHaveBeenCalled();
+    await steps[1]();
+    await sweep();
+
+    const answer = await expectAnswer(p, [
+      { ...p.first.pin, decision: "approved", comment: "Fine as it is" },
+      { ...p.named[1], decision: "waived", comment: null },
+      { ...p.second.pin, decision: "not_approved", comment: "Do not send this one" },
+    ]);
+    expect(handedOn(answer)).toEqual([p.first.pin]);
+  });
+
+  it("waived by an organization rule and by a person, both taken back while the review was open: each is stated as waived at its place", async () => {
+    await forbidReview();
+    await pool(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."artifact_review_waivers" (id, org_id, scope_kind, scope_id, artifact_type, given_by, given_run_id)
+       VALUES ('waiver-6846', $1, 'user', $2, $3, $2, 'run-made-up')`,
+      [ORG, PERSON, TYPE_OF.person],
+    );
+    const p = await pausedOnTwo(true, { 0: "person", 3: "organization" });
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."artifact_review_waivers" SET taken_back_by=$1, taken_back_at=now()`, [PERSON]);
+    await pool(`DELETE FROM "${q(TEST_SCHEMA)}"."lifecycle_policy_rules"`);
+    const cr = await typeOnSecond(p, "Shorter, please");
+    const again = await remakeSecond(p, cr.repairId);
+    await continueWith(p.runId, again.task, again.pin);
+    await continueWith(p.runId, p.first.task, p.first.pin);
+    await sweep();
+
+    await expectAnswer(p, [
+      { ...p.named[0], decision: "waived", comment: null },
+      { ...p.first.pin, decision: "approved", comment: null },
+      { ...again.pin, decision: "approved", comment: null },
+      { ...p.named[3], decision: "waived", comment: null },
+    ]);
+  });
+
+  it("the agent skips the first mail's review, the organization waives the second and requires the others: the answer starts with the waived one", async () => {
+    await forbidReview();
+    await policy.upsertLifecyclePolicyRule({
+      orgId: ORG, checkpoint: "review", artifactType: TYPE_OF.reviewed, destinationClass: "none", originKind: "agent_produced", bound: "required",
+    });
+    const p = await pausedOnTwo(false, { 0: "skipped", 1: "organization" }, { requestedSkips: ["review"] });
+    await pool(`DELETE FROM "${q(TEST_SCHEMA)}"."lifecycle_policy_rules"`);
+    await continueWith(p.runId, p.first.task, p.first.pin);
+    expect(await typeOnSecond(p, "Do not send this one")).toMatchObject({ status: "escalated" });
+    await sweep();
+
+    await expectAnswer(p, [
+      { ...p.named[1], decision: "waived", comment: null },
+      { ...p.first.pin, decision: "approved", comment: null },
+      { ...p.second.pin, decision: "not_approved", comment: "Do not send this one" },
+    ]);
   });
 
   it("a picture's prompt sent beside the note and no remake: the flow receives the note alone", async () => {

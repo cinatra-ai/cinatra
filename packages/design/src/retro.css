@@ -2488,3 +2488,36 @@
 [data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
 }
+
+/* The tile of an extension card without a logo (cinatra#4517): the letter takes
+   the type of the avatar, at 21px. The component holds the type of the default
+   pack in utilities, so this rule sits outside the layers. */
+:where([data-theme="retro"]) [data-slot="extension-card-letter"] {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: var(--font-weight-extrabold);
+  font-size: 21px;
+}
+
+/* The message field of a conversation (cinatra#7076): the 8px corner, the
+   strong edge, the raised ground and the shadow. The component
+   (`PromptField`, its `primary` form) holds the field of the default pack in
+   utilities, so these rules sit outside the layers. The focus is on the field
+   and each control in it, and it draws no ring. */
+:where([data-theme="retro"]) [data-slot="prompt-field-primary"] {
+  border-color: var(--line-strong);
+  border-radius: var(--r-chip);
+  background-color: var(--surface-strong);
+  box-shadow: var(--shadow-sm);
+}
+:where([data-theme="retro"]) [data-slot="prompt-field-primary"]:focus-within {
+  border-color: var(--border);
+  box-shadow: var(--shadow-md);
+}
+
+/* A box that is not a card (a row, a table frame, a banner) keeps its own
+   14px corner in the default theme. The retro theme gives it the corner of
+   the retro card, as before. */
+[data-theme="retro"] [data-corner="box"] {
+  border-radius: var(--radius-card);
+}

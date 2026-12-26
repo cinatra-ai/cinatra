@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { z } from "zod";
 import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
-import { agentOasPath, findAgentDefinition } from "./agent-definition-order";
+import { agentOasPath, findAgentDefinition, OAS_AGENTSPEC_VERSION, OAS_CINATRA_TYPES } from "./agent-definition-order";
 // Operator-aware vendor dir for compile-time probes.
 // Reads the instance-identity store dynamically to avoid a hard import that
 // the unit-test transitive shim cannot stub. Missing store returns null and
@@ -538,7 +538,7 @@ function validateReferencedComponents(
 }
 
 const flowSchema = z.object({
-  agentspec_version: z.literal("26.1.0"),
+  agentspec_version: z.literal(OAS_AGENTSPEC_VERSION),
   component_type: z.literal("Flow"),
   id: z.string(),
   name: z.string(),
@@ -548,7 +548,7 @@ const flowSchema = z.object({
         // Accept both legacy ("leaf"/"orchestrator") and
         // OAS-aligned ("node"/"flow") type values. The TS dispatch layer maps
         // both to the same Python graphs via TYPE_TO_GRAPH.
-        type: z.enum(["orchestrator", "leaf", "node", "flow"]),
+        type: z.enum(OAS_CINATRA_TYPES),
         hitlScreens: z.array(z.string()).optional(),
       })
       .passthrough(),
@@ -599,7 +599,7 @@ export function validateOasFlowStructural(parsed: Record<string, unknown>): stri
 // no repair is reported `changed: false` so the export keeps shipping the
 // original bytes byte-for-byte (the #130 contract).
 
-const OAS_FLOW_TYPE_ENUM = new Set(["orchestrator", "leaf", "node", "flow"]);
+const OAS_FLOW_TYPE_ENUM = new Set<string>(OAS_CINATRA_TYPES);
 
 export type OasExportNormalization = {
   /** The repaired document (a deep copy) — or the original reference when `changed` is false. */

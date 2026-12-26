@@ -2,10 +2,10 @@ import {
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
   clearNangoConnectionRecords,
   deleteNangoConnection,
-  getNangoOAuthCallbackUrl,
+  getNangoSystem,
   getPrimarySavedNangoConnection,
 } from "@/lib/nango-system";
-import { clearGoogleOAuthNangoSyncMarker, writeStoredGoogleOAuthSettings } from "./index";
+import { clearGoogleOAuthNangoSyncMarker, deleteStoredGoogleOAuthSettings } from "./index";
 
 // ---------------------------------------------------------------------------
 // Google OAuth DISCONNECT surface (org-level + per-user), split out of the
@@ -47,14 +47,29 @@ async function softDeleteConnectionIdentity(
   }
 }
 
+/** The ownership decision of the disconnect road (cinatra#5317), asked before
+ * the first of its writes: a refused disconnect changes nothing. */
+async function requireGoogleOAuthKeyOwner(options?: { scope: "user"; userId: string }): Promise<void> {
+  const gateway = getNangoSystem();
+  const { requireConnectionKeyOwner } = await import("@/lib/connection-identity-seam");
+  await requireConnectionKeyOwner(
+    {
+      connectorKey: "googleOAuth",
+      connectionIds: (gateway?.listSavedNangoConnections("googleOAuth", options) ?? []).map((c) => c.connectionId),
+    },
+    gateway,
+  );
+}
+
 export async function clearGoogleOAuthConnection() {
-  writeStoredGoogleOAuthSettings({
-    redirectUri: getNangoOAuthCallbackUrl(),
-  });
+  await requireGoogleOAuthKeyOwner();
+  // The row is removed, not blanked: a write without a secret keeps the sealed one.
+  deleteStoredGoogleOAuthSettings();
   // cinatra#2545 — the client this marker described is gone, so the marker must
   // not outlive it and degrade the status of a later, unrelated save.
   clearGoogleOAuthNangoSyncMarker();
-  const savedConnection = getPrimarySavedNangoConnection("googleOAuth");
+  // The installation-wide connection only: a person's own stays (cinatra#7095).
+  const savedConnection = getPrimarySavedNangoConnection("googleOAuth", { scope: "app" });
   // Revocation ordering (cinatra#952 W2): soft-delete the identity row FIRST
   // so the per-connection use-gate fails closed on the very next resolution,
   // then the upstream token, then the pointer records below.
@@ -63,10 +78,11 @@ export async function clearGoogleOAuthConnection() {
     savedConnection?.providerConfigKey ?? CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth,
     savedConnection?.connectionId ?? "cinatra-google-oauth",
   );
-  await clearNangoConnectionRecords("googleOAuth");
+  await clearNangoConnectionRecords("googleOAuth", { scope: "app" });
 }
 
 export async function clearUserGoogleOAuthConnection(userId: string) {
+  await requireGoogleOAuthKeyOwner({ scope: "user", userId });
   const savedConnection = getPrimarySavedNangoConnection("googleOAuth", {
     scope: "user",
     userId,

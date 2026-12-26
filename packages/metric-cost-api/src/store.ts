@@ -44,8 +44,8 @@ export type CostSummaryRow = {
 export type CostByProviderRow = {
   provider: string;
   /**
-   * Which producer the rows came from — "llm", "apollo", "graphiti"
-   * (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
+   * Which producer the rows came from — "llm", "apollo", "graphiti",
+   * "service" (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
    * graphiti row counts episodes handed to the knowledge-graph indexer, each of
    * which fans out to an unknown number of provider requests, and its cost is
    * unknown rather than zero.
@@ -672,7 +672,9 @@ export async function readModelPricingByModel(modelName: string): Promise<ModelP
 }
 
 /**
- * Insert or update price rows; a row a person entered is never updated.
+ * Insert or update price rows; a row a person entered is never updated. The
+ * counts are of the rows the database reports as written, so a row the guard
+ * refused is in neither.
  *
  * With `keepStoredPrices` (cinatra#5066) a row that would set a stored price to
  * zero updates nothing, and a row without a cached-input price keeps the stored
@@ -721,17 +723,9 @@ export async function upsertModelPricingRows(rows: Array<{
   for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
     const batch = deduped.slice(i, i + BATCH_SIZE);
 
-    // Count before upsert (setWhere may cause some updates to be skipped)
-    for (const row of batch) {
-      const key = pairKey(row.provider, row.modelName);
-      if (existing.has(key)) {
-        updated++;
-      } else {
-        inserted++;
-      }
-    }
-
-    await db
+    // Postgres returns the rows it inserted or updated, never one that the
+    // conflict guard refused (cinatra#5066).
+    const written = await db
       .insert(modelPricing)
       .values(batch)
       .onConflictDoUpdate({
@@ -748,7 +742,16 @@ export async function upsertModelPricingRows(rows: Array<{
         setWhere: keepStoredPrices
           ? sql`${eq(modelPricing.source, "litellm")} AND NOT ${zeroesStoredPrice}`
           : eq(modelPricing.source, "litellm"),
-      });
+      })
+      .returning({ provider: modelPricing.provider, modelName: modelPricing.modelName });
+
+    for (const row of written) {
+      if (existing.has(pairKey(row.provider, row.modelName))) {
+        updated++;
+      } else {
+        inserted++;
+      }
+    }
   }
 
   return { inserted, updated };
