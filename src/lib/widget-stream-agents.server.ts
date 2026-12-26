@@ -296,6 +296,8 @@ function runtimeEntryFromClaim(claim: WidgetStreamMetadataGrantClaim): WidgetStr
     subjectNoun: canon.subjectNoun,
     skillCapability: canon.skillCapability,
     relayAgentPackage: canon.relayAgentPackage ?? undefined,
+    ...(canon.connectCallback !== undefined ? { connectCallback: canon.connectCallback } : {}),
+    ...(canon.remoteChatPath !== undefined ? { remoteChatPath: canon.remoteChatPath } : {}),
     contextFields: canon.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
     auth: {
       tokenConfigKey: canon.auth.tokenConfigKey,

@@ -26,6 +26,7 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "unbounded-host-service-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
@@ -49,7 +50,10 @@
     "vendor-short-name-type-in-core",
     "brand-icon-import-in-core",
     "vendor-provider-name-in-core",
-    "vendor-connection-key-name-in-core"
+    "vendor-connection-key-name-in-core",
+    "vendor-name-in-sdk-member",
+    "vendor-name-in-host-service-id",
+    "vendor-name-in-package-folder"
   ],
   "entries": [
     {
@@ -1734,16 +1738,6 @@
     },
     {
       "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-draft-writer-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
-      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-pipeline-agent",
-      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
-    },
-    {
-      "rule": "pack-slug-in-core-build-text",
       "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/brand-voice-artifact",
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
@@ -1846,6 +1840,16 @@
       "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
+      "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: write ( connectorId : string , value : unknown ) : void",
+      "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
     },
     {
       "rule": "unbounded-port-member",
@@ -2626,6 +2630,326 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/wp-drupal-token-exchange-request.v2.schema.json::file wp-drupal-token-exchange-request.v2.schema carries drupal [vendor-short-name-in-core-name]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/llm/src/tools/anthropic-skill-sync-map.ts::host service id anthropic-skill-sync-map-registered/v1 carries anthropic",
+      "reason": "A host service id for the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id anthropic-connection carries anthropic",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id drupal-mcp carries drupal",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id drupal-widget-auth carries drupal",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id github-connection carries github",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id google-oauth carries googleOAuth",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id linkedin-connection carries linkedin",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id openai-connection carries openai",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id wordpress-content carries wordpress",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id wordpress-mcp carries wordpress",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id wordpress-widget-auth carries wordpress",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::host service id youtube-connection carries youtube",
+      "reason": "A host service id of the SDK named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/anthropic-skill-sync-service.ts::host service id anthropic-skill-sync-map-registered/v1 carries anthropic",
+      "reason": "A host service id for the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/connector-client-providers.ts::host service id drupal-mcp carries drupal",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/connector-client-providers.ts::host service id github-connection carries github",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/connector-client-providers.ts::host service id linkedin-connection carries linkedin",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/connector-client-providers.ts::host service id wordpress-content carries wordpress",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/connector-client-providers.ts::host service id wordpress-mcp carries wordpress",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/connector-client-providers.ts::host service id youtube-connection carries youtube",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/register-host-connector-services.ts::host service id anthropic-skill-config carries anthropic",
+      "reason": "A host service id for the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-host-service-id",
+      "key": "src/lib/widget-auth-provider.ts::host service id wordpress-widget-auth carries wordpress",
+      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-package-folder",
+      "key": "packages/google-oauth-connection::package folder google-oauth-connection carries googleOAuth",
+      "reason": "A core package that holds the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/crm-connector-contract.ts::member CrmAccount.apolloOrganizationId carries apollo",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/crm-connector-contract.ts::member CrmContact.apolloPersonId carries apollo",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/crm-connector-contract.ts::member CrmContact.linkedinUrl carries linkedin",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member BlogSystemProvider.getWordPressContentConverter carries wordpress",
+      "reason": "A member of the SDK blog contract named after one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#5121 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member ExternalMcpServerRowShape.nangoConnectionId carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member HostDrupalMcpService.nangoConnectionId carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member HostExternalMcpRegistryService.nangoProviderConfigKey carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member HostLinkedInConnectionService.linkedinAccountId carries linkedin",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member HostLinkedInConnectionService.linkedinAccountName carries linkedin",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member HostWordPressContentService.wordpressPostId carries wordpress",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::member WordPressContentConverterInputShape.wordpressInstanceId carries wordpress",
+      "reason": "A member of the SDK blog contract named after one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#5121 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-context.ts::member ExtensionHostContext.nango carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/host-context.ts::member HostNangoPort.getNangoOAuthCallbackUrl carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.buildBearerAuthHeaderFromNango carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.clearNangoConnectionRecords carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.createNangoConnectSession carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.deleteNangoConnection carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.ensureNangoConnectorIntegration carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.ensureNangoIntegration carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoConnection carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoCredentials carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoFrontendConfig carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoOAuth2IntegrationCredentials carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoOAuthCallbackUrl carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoSettings carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getNangoStatus carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getPrimarySavedNangoConnection carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.getPrimarySavedNangoConnections carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.handleNangoConnectionSaveRequest carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.handleNangoConnectSessionRequest carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.handleNangoWebhookRequest carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.importNangoConnection carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.isNangoConfigured carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.listNangoConnectionAddresses carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.listSavedNangoConnections carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.readNangoOAuthClientConfigurationPresence carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.removeNangoConnectionRecord carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.saveNangoConnectionAction carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::member NangoSystemSurface.saveNangoConnectionRecord carries nango",
+      "reason": "A member of an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::member NangoManagedApiCardProps.nangoFrontendConfig carries nango",
+      "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::member NangoUserConnectButtonProps.nangoFrontendConfig carries nango",
+      "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-sdk-member",
+      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::member useNangoUserConnect.nangoFrontendConfig carries nango",
+      "reason": "A member of an SDK user interface type named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-provider-name-in-core",
