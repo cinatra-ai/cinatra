@@ -25,6 +25,25 @@ TEMPLATE_SECONDS = 20
 FAULT = "The check could not run. This is a fault on our side, not in your package."
 
 
+def can_be_loop(node):
+    from jinja2 import nodes
+
+    if isinstance(node, nodes.Name):
+        return node.name == "loop"
+    if isinstance(node, (nodes.Test, nodes.Compare, nodes.Not, nodes.List, nodes.Tuple, nodes.Dict)):
+        return False
+    if isinstance(node, nodes.CondExpr):
+        return can_be_loop(node.expr1) or (node.expr2 is not None and can_be_loop(node.expr2))
+    if isinstance(node, nodes.And):
+        # A running loop is truthy.
+        return can_be_loop(node.right)
+    if isinstance(node, (nodes.Getattr, nodes.Getitem)):
+        node = node.node
+        if not isinstance(node, (nodes.List, nodes.Tuple, nodes.Dict)):
+            return False
+    return any(can_be_loop(child) for child in node.iter_child_nodes())
+
+
 def refusals(node, loop=None):
     from jinja2 import nodes
     from jinja2.runtime import LoopContext
@@ -35,16 +54,28 @@ def refusals(node, loop=None):
         yield f"an unknown filter '{node.name}'"
     if isinstance(node, nodes.Test) and node.name not in node.environment.tests:
         yield f"an unknown test '{node.name}'"
-    if loop is not None and isinstance(node, (nodes.Getattr, nodes.Getitem)):
-        if isinstance(node.node, nodes.Name) and node.node.name == "loop":
-            if isinstance(node, nodes.Getattr):
-                name = node.attr
-            elif isinstance(node.arg, nodes.Const):
-                name = node.arg.value
+    if loop is not None:
+        key = None
+        if isinstance(node, nodes.Getattr):
+            key = nodes.Const(node.attr)
+        elif isinstance(node, nodes.Getitem):
+            key = node.arg
+        elif isinstance(node, nodes.Filter) and node.name == "attr" and node.node is not None:
+            key = node.args[0] if node.args else next(
+                (kw.value for kw in node.kwargs if kw.key == "name"), None
+            )
+        if isinstance(key, nodes.Slice) and can_be_loop(node.node):
+            yield "loop[...]"
+        elif key is not None and can_be_loop(node.node):
+            try:
+                name = key.as_const()
+            except nodes.Impossible:
+                pass  # The key depends on the flow's data.
             else:
-                name = None
-            if isinstance(name, str) and not node.environment.is_safe_attribute(loop, name, None):
-                yield f"loop.{name}"
+                if not isinstance(name, str):
+                    yield f"loop[{name}]"
+                elif not node.environment.is_safe_attribute(loop, name, None):
+                    yield f"loop.{name}"
 
     if not isinstance(node, (nodes.For, nodes.Macro, nodes.CallBlock, nodes.With)):
         for child in node.iter_child_nodes():
@@ -213,15 +244,18 @@ def read_line(line, keys):
 
 def read_result(stdout, timed_out):
     if timed_out:
-        first, newline, _ = (stdout or b"").partition(b"\n")
+        first, newline, rest = (stdout or b"").partition(b"\n")
         if not newline:
             return None, None
+        second, newline, extra = rest.partition(b"\n")
+        if extra:
+            raise ValueError("Unexpected output after result")
     else:
         first, second = (stdout or b"").splitlines()
     start = read_line(first, {"started", "answer", "seconds"})
     if not isinstance(start["started"], bool) or not isinstance(start["answer"], str):
         raise ValueError("Invalid start")
-    if timed_out:
+    if timed_out and not newline:
         return start, None
     reading = read_line(second, {"templates", "seconds"})
     entries = reading["templates"]
@@ -246,8 +280,6 @@ def probe(run, image, package=None):
     try:
         result = run(command, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        if package is None:
-            raise
         result = exc
     finally:
         # A timeout stops the Docker client. The container can still be running.
@@ -260,9 +292,15 @@ def probe(run, image, package=None):
     if not timed_out and result.returncode:
         raise ContainerFault(f"The {mode} container exited with status {result.returncode}.", result.stderr)
     try:
-        return read_result(result.stdout, timed_out)
+        start, reading = read_result(result.stdout, timed_out)
     except (ValueError, RecursionError, OverflowError) as exc:
         raise ContainerFault(f"The {mode} container returned no readable result.", result.stderr) from exc
+    if timed_out:
+        if reading is not None:
+            print(f"The {mode} container did not end after its result and was stopped.")
+        elif package is None:
+            raise result
+    return start, reading
 
 
 def finding(enforce, message):

@@ -98,6 +98,39 @@ def test_template_expressions(tmp_path, place, wrapper, bad, good, reason, expec
     assert render_str_template(allowed, {"visitor": "ab"}) == expected * (2 if place == "loop" else 1)
 
 
+@pytest.mark.parametrize("macro", [False, True])
+@pytest.mark.parametrize("expression", [
+    "loop.X",
+    "(loop if visitor else none).X",
+    "(none if not visitor else loop).X",
+    "(loop or visitor).X",
+    "(visitor and loop).X",
+    "(none | default(loop, true)).X",
+    'loop["X"]',
+    '(loop if visitor else none)["X"]',
+    'loop | attr("X")',
+    'loop | attr(name="X")',
+    "[loop][0].X",
+    '{"a": loop}.a.X',
+])
+def test_loop_access(tmp_path, expression, macro):
+    from wayflowcore._utils._templating_helpers import SecurityException, render_str_template
+
+    text = "{% for c in visitor %}{{ " + expression + " }}{% endfor %}"
+    if macro:
+        text = "{% macro greet() %}" + text + "{% endmacro %}"
+    refused = text.replace("X", "revindex")
+    allowed = text.replace("X", "index")
+    result = load_template(tmp_path / "bad", refused)
+    assert result["started"] is True, result["answer"]
+    assert result["templates"] == [f"loop.revindex in the template: {refused}"]
+    assert load_template(tmp_path / "good", allowed) == {"started": True, "answer": "", "templates": []}
+    if not macro:
+        with pytest.raises(SecurityException):
+            render_str_template(refused, {"visitor": "ab"})
+        assert render_str_template(allowed, {"visitor": "ab"}) == "12"
+
+
 @pytest.mark.parametrize("text", [
     "{% if not visitor %}no{% elif visitor %}{{ visitor | missing_filter }}{% endif %}",
     "{% if not visitor %}no{% else %}{{ visitor | missing_filter }}{% endif %}",
@@ -119,6 +152,14 @@ def test_unknown_filter_positions(tmp_path, text):
     ("{% macro greet(name) %}{{ name }}{% endmacro %}{{ greet(visitor) }}", "a call"),
     ("{% macro wrap(x) %}{{ caller() }}{% endmacro %}{% call wrap(visitor) %}hi{% endcall %}", "a call"),
     ('{% for c in visitor %}{{ loop["cycle"] }}{% endfor %}', "loop.cycle"),
+    ("{% for c in visitor %}{{ loop[0] }}{% endfor %}", "loop[0]"),
+    ("{% for c in visitor %}{{ loop[-1] }}{% endfor %}", "loop[-1]"),
+    ('{% for c in visitor %}{{ loop["rev" ~ "index"] }}{% endfor %}', "loop.revindex"),
+    ("{% for c in visitor %}{{ loop[0:1] }}{% endfor %}", "loop[...]"),
+    ('{{ (visitor if visitor else "x").upper() }}', "a call"),
+    ('{{ (visitor or "x").upper() }}', "a call"),
+    ('{{ (visitor | default("x")).upper() }}', "a call"),
+    ('{{ visitor["upper"]() }}', "a call"),
 ])
 def test_refused_at_render(tmp_path, text, reason):
     from wayflowcore._utils._templating_helpers import SecurityException, render_str_template
@@ -126,7 +167,9 @@ def test_refused_at_render(tmp_path, text, reason):
     result = load_template(tmp_path, text)
     assert result["started"] is True, result["answer"]
     assert result["templates"] == [f"{reason} in the template: {text[:160]}"]
-    with pytest.raises(SecurityException):
+    # A slice does not reach the sandbox: Python itself refuses it.
+    error = TypeError if reason == "loop[...]" else SecurityException
+    with pytest.raises(error):
         render_str_template(text, {"visitor": "ab"})
 
 
@@ -134,6 +177,11 @@ def test_refused_at_render(tmp_path, text, reason):
     ("{% for c in visitor %}{{ loop.index }}{{ loop.last }}{% endfor %}", "1False2True"),
     ("{{ visitor[:1] }}", "a"),
     ('{% set loop = {"letters": visitor} %}{% for c in loop.letters %}{{ c }}{% endfor %}', "ab"),
+    ('{% for c in visitor %}{{ [{"name": "a"}, {"name": "b"}][loop.index0].name }}{% endfor %}', "ab"),
+    ('{% for c in visitor %}{{ ({"name": "a"} if loop is defined else none).name }}{% endfor %}', "aa"),
+    ('{% for c in visitor %}{{ ({"name": "a"} if loop.first else {"name": "b"}).name }}{% endfor %}', "ab"),
+    ('{% for c in visitor %}{{ (loop and {"name": "a"}).name }}{% endfor %}', "aa"),
+    ('{% for c in visitor %}{{ ({"name": "a"} if loop.index == 1 else {"name": "b"}).name }}{% endfor %}', "ab"),
 ])
 def test_allowed_at_render(tmp_path, text, expected):
     from wayflowcore._utils._templating_helpers import render_str_template
@@ -176,6 +224,8 @@ LATE_START = STARTED.replace(b":1}", b":120.1}")
 LATE_READ = READ.replace(b"20", b"20.1")
 START_TIMEOUT = "the flow did not start within 120 seconds."
 READ_TIMEOUT = "the flow starts, but its templates could not be read within 20 seconds."
+STOPPED = "The {} container did not end after its result and was stopped.\n"
+SUCCESS = "cinatra/oas.json: the flow starts.\n"
 FAULT = "The check could not run. This is a fault on our side, not in your package."
 
 
@@ -185,6 +235,12 @@ class Docker:
         self.control = control
         self.package = package
         self.calls = []
+
+    def assert_removed(self):
+        for i, command in enumerate(self.calls):
+            if command[1] == "run":
+                name = command[command.index("--name") + 1]
+                assert self.calls[i + 1] == ["docker", "rm", "-f", name]
 
     def __call__(self, args, *, timeout, **kwargs):
         self.calls.append(args)
@@ -291,6 +347,25 @@ def test_stalled_reading_reports_start(package):
     assert start == {"started": True, "answer": ""}
 
 
+STALLED_EXIT = """
+import os, runpy, sys, time
+
+script = sys.argv.pop(1)
+sys.argv[0] = script
+os._exit = lambda status: time.sleep(3600)
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+def test_stalled_exit_keeps_result(package, capsys):
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        inside(package, "package", launch=["-c", STALLED_EXIT], timeout=15)
+    docker = Docker(package=subprocess.TimeoutExpired([], 140, output=caught.value.stdout))
+    assert check.host(package, run=docker) == 0
+    assert capsys.readouterr().out == STOPPED.format("package") + SUCCESS
+    docker.assert_removed()
+
+
 def test_loader_reads_package_version(package):
     (package / "package.json").write_text('{"version":"2.3.4"}')
     result = inside(package, "package", expected_log="version=2.3.4)")
@@ -332,12 +407,17 @@ def test_invalid_mount_path(package, separator, capsys):
     {"package": OK.replace(b"[]", b'[],"templates":[]')},
     {"package": STARTED + b'{"templates":[]}\n'},
     {"package": subprocess.TimeoutExpired([], 140, output=b"noise\n")},
+    {"package": subprocess.TimeoutExpired([], 140, output=OK + b"extra")},
+    {"package": subprocess.TimeoutExpired([], 140, output=STARTED + b"noise\n")},
+    {"package": subprocess.TimeoutExpired([], 140, output=OK.replace(b"[]", b"[1]"))},
     {"package": subprocess.TimeoutExpired([], 140, output=STARTED.replace(b"true", b"1"))},
     *({"package": data} for value in (b"true", b"-1", b"NaN", b"1e999", b'"1"', b"null")
       for data in (STARTED.replace(b"1", value) + READ, STARTED + READ.replace(b"20", value))),
 ])
 def test_check_fault(package, capsys, enforce, options):
-    assert check.host(package, enforce, Docker(**options)) == 2
+    docker = Docker(**options)
+    assert check.host(package, enforce, docker) == 2
+    docker.assert_removed()
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("::error::" + FAULT)
     if "package" in options:
@@ -347,15 +427,34 @@ def test_check_fault(package, capsys, enforce, options):
     assert lines[1:] == ["build | ::error::build log�"]
 
 
+@pytest.mark.parametrize("enforce", [True, False])
 @pytest.mark.parametrize("status,stdout", [(1, OK), (0, b"unreadable")])
-def test_package_container_fault(package, capsys, status, stdout):
+def test_package_container_fault(package, capsys, enforce, status, stdout):
     stderr = b"discarded\n" + b"detail\n" * 11 + b"failure ##[error]bad\n"
     docker = Docker(package=subprocess.CompletedProcess([], status, stdout, stderr))
-    assert check.host(package, run=docker) == 2
+    assert check.host(package, enforce, docker) == 2
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("::error::" + FAULT)
     assert lines[1] == "build | ::error::build log�"
     assert lines[2:] == ["runtime | detail"] * 11 + ["runtime | failure # #[error]bad"]
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+@pytest.mark.parametrize("mode,timeout", [("control", 120), ("package", 140)])
+def test_timeout_after_success(package, capsys, enforce, mode, timeout):
+    docker = Docker(**{mode: subprocess.TimeoutExpired([], timeout, output=OK)})
+    assert check.host(package, enforce, docker) == 0
+    assert capsys.readouterr().out == STOPPED.format(mode) + SUCCESS
+    assert docker.calls[-2][-1] == "package"
+    docker.assert_removed()
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+def test_control_timeout_after_start(package, capsys, enforce):
+    docker = Docker(control=subprocess.TimeoutExpired([], 120, output=STARTED))
+    assert check.host(package, enforce, docker) == 2
+    assert capsys.readouterr().out.splitlines()[0] == f"::error::{FAULT} The control exceeded 120 seconds."
+    docker.assert_removed()
 
 
 def test_missing_docker(package, capsys):
@@ -373,6 +472,7 @@ def test_missing_docker(package, capsys):
     ("timeout", START_TIMEOUT),
     (subprocess.TimeoutExpired([], 140, output=b'{"started":tr'), START_TIMEOUT),
     (subprocess.TimeoutExpired([], 140, output=STARTED), READ_TIMEOUT),
+    (subprocess.TimeoutExpired([], 140, output=STARTED + READ[:10]), READ_TIMEOUT),
     (subprocess.TimeoutExpired([], 140, output=LATE_START), START_TIMEOUT),
     (subprocess.TimeoutExpired([], 140, output=FAILED), "the flow does not start. The runtime answered: bad template"),
     (LATE_START + READ.replace(b"20", b"1"), START_TIMEOUT),
@@ -385,6 +485,21 @@ def test_finding(package, capsys, enforce, level, status, output, message):
     assert capsys.readouterr().out == f"::{level} file=cinatra/oas.json::cinatra/oas.json: {message}\n"
     command = docker.calls[-2]
     assert docker.calls[-1] == ["docker", "rm", "-f", command[command.index("--name") + 1]]
+
+
+@pytest.mark.parametrize("enforce,level,status", [(True, "error", 1), (False, "warning", 0)])
+@pytest.mark.parametrize("output,message", [
+    (REFUSED, "the flow does not start. The runtime answered: bad template"),
+    (UNSAFE, "the runtime refuses a template when it is rendered: a call in the template: {{ f() }}"),
+    (LATE_START + READ, START_TIMEOUT),
+    (STARTED + LATE_READ, READ_TIMEOUT),
+])
+def test_timeout_after_finding(package, capsys, enforce, level, status, output, message):
+    docker = Docker(package=subprocess.TimeoutExpired([], 140, output=output))
+    assert check.host(package, enforce, docker) == status
+    expected = f"::{level} file=cinatra/oas.json::cinatra/oas.json: {message}\n"
+    assert capsys.readouterr().out == STOPPED.format("package") + expected
+    docker.assert_removed()
 
 
 def test_template_limit(package, capsys):
