@@ -10,6 +10,7 @@ import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 
 import { readAdmissibleArtifactTypeIdsForOrg } from "./resolve-bound-artifact-type";
 
+import { refTripleKey } from "./context-route-support";
 import type { RunContextSelectionRow } from "./run-context-selections-store";
 import type { ReferrerKind } from "./artifact-refs-store";
 import { computeClaimDispositionFingerprint } from "./object-content-snapshot";
@@ -63,14 +64,14 @@ const conn = (): string => getPostgresConnectionString();
 const q = (): string => postgresSchema.replaceAll('"', '""');
 
 export class SelectionCoherenceError extends Error {
-  constructor(reason: string) {
+  constructor(reason: string, readonly artifactId?: string, readonly refKey?: string) {
     super(`[context-selection-finalize] ${reason}`);
     this.name = "SelectionCoherenceError";
   }
 }
 
 export class MissingRepresentationError extends Error {
-  constructor(representationRevisionId: string) {
+  constructor(representationRevisionId: string, readonly artifactId?: string, readonly refKey?: string) {
     super(
       `[context-selection-finalize] representation ${representationRevisionId} not found — cannot finalize a pin without its resource`,
     );
@@ -444,7 +445,7 @@ LIMIT 1`,
 function prepareFinalizeArgs(input: FinalizeContextSelectionInput): FinalizeArgs {
   const s = input.selection;
   const backing = resolveResourceForPin(s.orgId, s.artifactId, s.representationRevisionId);
-  if (!backing) throw new MissingRepresentationError(s.representationRevisionId);
+  if (!backing) throw new MissingRepresentationError(s.representationRevisionId, s.artifactId, refTripleKey(s));
   // Deterministic selection id (content-addressed) so a retry of the exact
   // same finalization does not append a duplicate audit row. IDENTITY-COMPLETE
   // over every immutable audit-row field (codex finding): two finalizations
@@ -498,6 +499,8 @@ function toResult(a: FinalizeArgs, out: FinalizeRow | undefined): FinalizeContex
       out && out.resource_alive === false
         ? `resource backing representation ${a.s.representationRevisionId} was reclaimed by GC -- the candidate is gone; re-resolve (a fresh snapshot will remint)`
         : `incoherent triple for artifact ${a.s.artifactId} (rep ${a.s.representationRevisionId}, assertion ${a.s.semanticAssertionId}, extension ${a.s.extension}) -- not a live pinnable generic-or-claimed artifact, or the representation/assertion do not belong to it`,
+      a.s.artifactId,
+      refTripleKey(a.s),
     );
   }
   const pinWritten = (out.pin_written ?? 0) > 0;
@@ -508,6 +511,8 @@ function toResult(a: FinalizeArgs, out: FinalizeRow | undefined): FinalizeContex
     // retention pin.
     throw new SelectionCoherenceError(
       `pin write no-oped without a pre-existing pin for artifact ${a.s.artifactId} rep ${a.s.representationRevisionId} -- invariant broken`,
+      a.s.artifactId,
+      refTripleKey(a.s),
     );
   }
   return {
@@ -608,6 +613,8 @@ export function finalizeContextSelectionPinsAtomic(
           row && row.resource_alive === false
             ? `batch aborted: resource backing representation ${a.s.representationRevisionId} was reclaimed by GC -- re-resolve`
             : `batch aborted: incoherent triple for artifact ${a.s.artifactId} (rep ${a.s.representationRevisionId}, assertion ${a.s.semanticAssertionId}, extension ${a.s.extension})`,
+          a.s.artifactId,
+          refTripleKey(a.s),
         );
       }
     }

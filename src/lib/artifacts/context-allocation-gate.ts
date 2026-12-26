@@ -156,6 +156,47 @@ async function readAssignedArtifactsBySlot(
   return bySlot;
 }
 
+type PoolInput = {
+  actor: ActorContext;
+  slot: AgentContextSlot;
+  projectId: string | undefined;
+};
+
+async function readPool(input: PoolInput, unbound?: ReadonlyMap<string, number> | "all") {
+  // THE POOL, NOT THE SLOT'S OWN CUT. Each slot's resolver trims to
+  // `maxItems` for the per-slot contract the resolve route serves, and
+  // that trim ran BEFORE the manifest-wide dedupe here: the first slot
+  // claimed a ref, the second slot's resolver had already discarded
+  // everything past its own cap, and the slot ended EMPTY where the full
+  // pool would have filled it. The planner applies `maxItems` itself,
+  // after the merge and the dedupe, which is the order the rules state.
+  const request = { ...input, applyMaxItems: false };
+  const candidates = await resolveCandidates(request);
+
+  // A PROJECT run's resolver reads that project's artifacts only. The
+  // screen lets a person assign an artifact bound to no project at the
+  // project, organization or workspace scope (`artifactFitsScopeProject`),
+  // so for such a run the unbound artifacts are resolved too, through the
+  // same resolver and the same actor, and only the ASSIGNED ones join the
+  // pool. Ambient discovery for a project run stays what it was.
+  // The presence check also reads unassigned items without adding them to the plan.
+  if (!unbound || input.projectId === undefined) return candidates;
+
+  const others = await resolveCandidates({ ...request, projectId: undefined });
+  return candidates.concat(
+    unbound === "all" ? others : others.filter((c) => unbound.has(c.artifactId)),
+  );
+}
+
+/** A new item at a narrower scope must not hide a person's earlier pick. */
+export async function presentArtifactIds(input: PoolInput): Promise<Set<string>> {
+  const pool = await readPool({
+    ...input,
+    slot: { ...input.slot, resolutionMode: "accumulate" },
+  }, "all");
+  return new Set(pool.map((c) => c.artifactId));
+}
+
 /**
  * Plan the WHOLE manifest for one gate and content-address the result.
  *
@@ -211,34 +252,10 @@ export async function planAllocationForGate(
         assignedOrder && slot.resolutionMode === "override"
           ? { ...slot, resolutionMode: "accumulate" }
           : slot;
-      const candidates: PlannerCandidate[] = await resolveCandidates({
-        actor: input.actor,
-        slot: resolverSlot,
-        projectId: input.projectId,
-        // THE POOL, NOT THE SLOT'S OWN CUT. Each slot's resolver trims to
-        // `maxItems` for the per-slot contract the resolve route serves, and
-        // that trim ran BEFORE the manifest-wide dedupe here: the first slot
-        // claimed a ref, the second slot's resolver had already discarded
-        // everything past its own cap, and the slot ended EMPTY where the full
-        // pool would have filled it. The planner applies `maxItems` itself,
-        // after the merge and the dedupe, which is the order the rules state.
-        applyMaxItems: false,
-      });
-      // A PROJECT run's resolver reads that project's artifacts only. The
-      // screen lets a person assign an artifact bound to no project at the
-      // project, organization or workspace scope (`artifactFitsScopeProject`),
-      // so for such a run the unbound artifacts are resolved too, through the
-      // same resolver and the same actor, and only the ASSIGNED ones join the
-      // pool. Ambient discovery for a project run stays what it was.
-      if (assignedOrder && input.projectId !== undefined) {
-        const unbound = await resolveCandidates({
-          actor: input.actor,
-          slot: resolverSlot,
-          projectId: undefined,
-          applyMaxItems: false,
-        });
-        candidates.push(...unbound.filter((c) => assignedOrder.has(c.artifactId)));
-      }
+      const candidates = await readPool(
+        { actor: input.actor, slot: resolverSlot, projectId: input.projectId },
+        assignedOrder,
+      );
       // THE ASSIGNED LAYER (cinatra#6458). A candidate whose artifact a person
       // assigned to this slot, for a scope this run belongs to, enters the
       // planner as `assigned`, which places it above everything the resolver

@@ -1,7 +1,7 @@
 """cinatra#1194 — loader-owned context-subflow injection.
 
 Agent authors declare only ``metadata.cinatra.contextSlots``; the loader
-injects the canonical 8-node context-resolution subflow at mount time from
+injects the canonical 9-node context-resolution subflow at mount time from
 the single in-repo template (``context_subflow_template.json``) that versions
 together with the server routes it calls (/api/context-resolve,
 /api/context-finalize) and the server-side verifier
@@ -51,7 +51,7 @@ from typing import Any, Dict, List, Optional, Tuple
 #: Bumped whenever the template content changes. Logged at mount and per run,
 #: exposed on the composed-OAS debug view, so an operator can always tell
 #: WHICH template produced the graph a run executed.
-CONTEXT_SUBFLOW_TEMPLATE_VERSION = "1"
+CONTEXT_SUBFLOW_TEMPLATE_VERSION = "2"
 
 AUTHOR_PLACED_PURPOSE_PREFIX = "author-placed-context-resolution-for-"
 LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
@@ -191,6 +191,7 @@ def _injected_component_ids(slot_id: str) -> List[str]:
         "emit_context_payload",
         "context_select_gate",
         "finalize_interactive",
+        "route_answer",
         "finalize_autonomous",
         "end",
     ]

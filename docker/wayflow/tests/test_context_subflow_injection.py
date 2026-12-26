@@ -5,11 +5,8 @@ stubbed loader globals and an OPTIONAL real pyagentspec deserialization
 smoke (skipped when wayflowcore is not installed — it runs inside the
 Docker image, where the pin is present).
 
-The load-bearing guarantee: for a slim (declaration-only) spec, injection
-produces a graph STRUCTURALLY IDENTICAL to the historical hand-authored
-format — same subflow definition bytes, same control/data-flow topology,
-same input schema — because the server-side attestation minter signs the
-executing node ids and the #907 re-anchor grammar must not drift.
+The hand-authored fixture spells out the current graph for one slot.
+The pinned fixture keeps the older graph for the token fill tests.
 """
 
 from __future__ import annotations
@@ -179,6 +176,20 @@ def test_template_byte_parity_with_hand_authored_subflow() -> None:
     assert build_context_subflow("ideaContext") == hand["subflow"]
 
 
+# red-first-expect: KeyError: 'ctx-notes-route_answer'
+def test_only_choose_again_returns_to_the_context_list() -> None:
+    flow = build_context_subflow("notes")
+    route = "ctx-notes-route_answer"
+    node = flow["$referenced_components"][route]
+    assert node["mapping"] == {"choose_again": "again"}
+    assert node["branches"] == ["default", "again"]
+    assert ("ctx-notes-finalize_interactive", "outcome", route, "outcome") in _data_edges(flow)
+    assert {
+        edge["from_branch"]: _cref(edge["to_node"])
+        for edge in flow["control_flow_connections"] if _cref(edge["from_node"]) == route
+    } == {"again": "ctx-notes-emit_context_payload", "default": "ctx-notes-end"}
+
+
 def test_flow_node_matches_hand_marker_modulo_metadata() -> None:
     hand = _hand_authored()["marker"]
     node = build_context_flow_node("ideaContext")
@@ -271,8 +282,7 @@ def test_slim_leaf_injection_structure() -> None:
 
 
 def test_slim_injection_reproduces_hand_authored_topology() -> None:
-    """Strip the hand-carried machinery out of the REAL hand-format shape and
-    prove injection reproduces the exact original topology."""
+    """A declaration reproduces the fixture and wires its owner."""
     hand = _hand_authored()
     doc = _slim_spec([_slot()])
     composed, _ = inject_context_subflows(doc, "t")
@@ -514,12 +524,14 @@ def test_duplicate_slot_ids_fail() -> None:
         inject_context_subflows(doc, "t")
 
 
-def test_id_collision_fails() -> None:
+# red-first-expect: DID NOT RAISE <class 'context_subflow_injection.ContextInjectionError'>
+@pytest.mark.parametrize("kind", ["resolve_context", "route_answer"])
+def test_id_collision_fails(kind: str) -> None:
     doc = _slim_spec([_slot()])
     # An existing unrelated component already uses an id the injector needs.
-    doc["$referenced_components"]["ctx-ideaContext-resolve_context"] = {
+    doc["$referenced_components"][f"ctx-ideaContext-{kind}"] = {
         "component_type": "ApiNode",
-        "id": "ctx-ideaContext-resolve_context",
+        "id": f"ctx-ideaContext-{kind}",
         "url": "{{CINATRA_BASE_URL}}/api/unrelated",
     }
     with pytest.raises(ContextInjectionError):
@@ -1147,6 +1159,7 @@ def test_3685_pinned_leaf_subflow_gets_the_allocation_token_filled() -> None:
     assert doc == before  # the input is never mutated
     subflow = out["$referenced_components"][_PINNED_SUBFLOW]
     _assert_token_plumbing(subflow)
+    assert "onGone" not in subflow["$referenced_components"][_FINALIZE_INTERACTIVE]["data"]
     assert report == [
         {
             "slot": _PINNED_SLOT,

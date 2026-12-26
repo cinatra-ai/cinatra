@@ -166,6 +166,7 @@ export function recordContextRouteRejection(input: {
 /** A context-route request SUCCEEDED. Bumps the per-kind `ok` counter and
  *  emits a debug-level lifecycle trace (not noisy at default log levels). */
 export function recordContextRouteSuccess(input: {
+  outcome?: "bound" | "choose_again";
   kind: ContextRouteKind;
   servedBy?: ContextRouteServedBy;
   runId?: string | null;
@@ -176,7 +177,8 @@ export function recordContextRouteSuccess(input: {
   console.debug(
     `[context-route] ok kind=${input.kind} via=${id(input.servedBy)} ` +
       `run=${id(input.runId)} ctx=${id(input.contextId)} ` +
-      `slot=${id(input.slotId)} count=${count}`,
+      `slot=${id(input.slotId)} count=${count}` +
+      (input.outcome ? ` outcome=${input.outcome}` : ""),
   );
 }
 

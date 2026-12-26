@@ -4,6 +4,11 @@ import type { ContextCandidate } from "@/lib/artifacts/context-route-support";
 
 vi.mock("server-only", () => ({}));
 
+const readOffer = vi.fn(async () => null);
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readLatestDurableHitlGateArtifact: () => readOffer(),
+}));
+
 const deriveContextRouteContext = vi.fn();
 const loadTrustedSlot = vi.fn();
 const resolveCandidates = vi.fn();
@@ -159,10 +164,15 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     };
     const res = await FINALIZE(finalizeRequest(resolved.allocationToken));
     expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      outcome: "bound", candidates: [], selectedRefs: [], wrote: true,
+      contextSlotBindings: [{ slotId: SLOT_ID, refs: [candidate("a")] }],
+    });
+    expect(readOffer).not.toHaveBeenCalled();
     expect(finalizeContextSelectionPinsAtomic).toHaveBeenCalledTimes(1);
   });
 
-  it("drift between resolve and finalize is a structured conflict and writes NOTHING", async () => {
+  it("drift without a stored offer is a structured conflict and writes NOTHING", async () => {
     planAllocationForGate.mockResolvedValue(
       gateAllocation("ContextAllocationTokenV1.moved", [candidate("a")]),
     );
@@ -209,7 +219,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     expect(planAllocationForGate.mock.calls[0][1]).toEqual({ fresh: true });
   });
 
-  it("accepts ONLY what the allocation the token names contains", async () => {
+  it("without a stored offer only the matching allocation counts", async () => {
     // An override slot resolves several candidates and is allocated exactly
     // one. Submitting the other one used to pass, because the submission was
     // checked against the re-resolved POOL rather than against the allocation
@@ -248,7 +258,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     expect(finalizeContextSelectionPinsAtomic).not.toHaveBeenCalled();
   });
 
-  it("never re-resolves the candidate pool: the allocation is the only authority", async () => {
+  it("a matching allocation needs no second pool read", async () => {
     planAllocationForGate.mockResolvedValue(
       gateAllocation("ContextAllocationTokenV1.same", [candidate("a")]),
     );
