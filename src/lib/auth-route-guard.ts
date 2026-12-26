@@ -1,3 +1,4 @@
+import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
@@ -584,6 +585,14 @@ function applyEmbedFrameAncestors(request: NextRequest): NextResponse {
 
 export async function guardAppRoute(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+
+  if (
+    pathname === "/api/knowledge-graph/indexer-key" &&
+    request.method === "GET" &&
+    isAuthorizedBridgeRequest(request)
+  ) {
+    return NextResponse.next();
+  }
 
   // The embed page is public (below) AND carries a per-request frame-ancestors
   // CSP (§7). Handle it first so the header is set on the response.

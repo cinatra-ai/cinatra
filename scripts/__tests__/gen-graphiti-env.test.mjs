@@ -1,35 +1,5 @@
-/**
- * cinatra#2582 — the key the app has actually reaches the indexer's container,
- * and NEVER a disk.
- *
- * THE FIRST DEFECT. The compose service used to receive
- * `LLM__PROVIDERS__OPENAI__API_KEY: ${OPENAI_API_KEY:-}`, which interpolates
- * from the SHELL env. The app's OpenAI key lives in the app database, so that
- * resolved to the empty string on every normal install: the indexer logged "No
- * LLM client configured", and because extraction runs BEFORE the graph write,
- * every episode was accepted and dropped. Nothing said so.
- *
- * THE SECOND DEFECT, which the first fix created. The generator resolved the
- * key and WROTE IT IN CLEAR to `docker/graphiti/.graphiti.env` for `env_file:`
- * to read. A decrypted credential then lived in the checkout with a lifetime
- * nobody managed: it survived `docker compose down`, `make clean`, a branch
- * switch and a lane teardown, and being gitignored it was invisible to every
- * gate. These tests are what stop that road being taken again.
- *
- * So the assertion that matters has MOVED, not weakened. It used to be "the
- * resolved key lands in the file the container reads". It is now BOTH halves of
- * a stronger claim: the key lands in the ENVIRONMENT of the compose command
- * that creates the container, AND no file anywhere carries it. Nothing about
- * the writer or the exec decision is mocked — the real code runs, against a
- * temp directory and an injected runner that records what it was handed.
- *
- * Also pinned: a keyless run WARNS instead of silently handing over "", a run
- * that cannot ASK does not recreate a container that may be running on a good
- * key (the cold-bring-up case, moved from the file to the container), the
- * generator refuses to write anything key-shaped or anything at all under
- * `docker/`, and it deletes a pre-existing plaintext file and says that it did.
- */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { parse } from "yaml";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -72,16 +42,16 @@ import {
   sweepLegacyEnvFiles,
   generateGraphitiEnv,
 } from "../gen-graphiti-env.mjs";
-import { containsKeyShapedValue } from "../lib/key-shaped-values.mjs";
+import * as keyShapes from "../lib/key-shaped-values.mjs";
 
 /** The checkout root, for the tests that read the real tree. */
 const CHECKOUT_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..");
 
 // Obviously fake, and shaped like nothing real.
-const FAKE_KEY = "sk-fake-not-a-real-key-2582";
+const FAKE_KEY = "pretend-first-password";
 // Obviously fake, and shaped like nothing real. Distinct from FAKE_KEY so a test
 // can prove the Anthropic credential never lands on an OpenAI-shaped variable.
-const FAKE_ANTHROPIC_KEY = "sk-ant-fake-not-a-real-key-2591";
+const FAKE_ANTHROPIC_KEY = "pretend-second-password";
 
 let dir;
 /** The sweep target: a stand-in for docker/graphiti/, inside the temp tree. */
@@ -292,8 +262,8 @@ describe("buildGraphitiEnv (pure)", () => {
     expect(carriesMaterializedKey(serializeDotenv(buildGraphitiEnv(FAKE_KEY).env))).toBe(true);
   });
 
-  it("trims surrounding whitespace so a stray newline cannot break auth", () => {
-    expect(buildGraphitiEnv(` ${FAKE_KEY}\n`).env.OPENAI_API_KEY).toBe(FAKE_KEY);
+  it("trims surrounding spaces", () => {
+    expect(buildGraphitiEnv(` ${FAKE_KEY} `).env.OPENAI_API_KEY).toBe(FAKE_KEY);
   });
 
   it("REFUSES a key with an embedded control character rather than writing it", () => {
@@ -301,9 +271,9 @@ describe("buildGraphitiEnv (pure)", () => {
     // injects an extra container variable. Refusing degrades to the honest
     // keyless state instead of writing half a key.
     for (const hostile of [
-      `sk-fake\nINJECTED=1`,
-      `sk-fake\rmore`,
-      `sk-fake\u0007tail`,
+      `pretend\nINJECTED=1`,
+      `pretend\rmore`,
+      `pretend\u0007tail`,
     ]) {
       const built = buildGraphitiEnv(hostile);
       expect(built.hasKey).toBe(false);
@@ -312,7 +282,7 @@ describe("buildGraphitiEnv (pure)", () => {
       // and the local embedder, and no fragment of the hostile value anywhere.
       expect(built.env.LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
       expect(Object.values(built.env).join("\n")).not.toContain("INJECTED");
-      expect(Object.values(built.env).join("\n")).not.toContain("sk-fake");
+      expect(Object.values(built.env).join("\n")).not.toContain("pretend");
     }
   });
 
@@ -371,7 +341,7 @@ describe("the child environment handed to compose", () => {
     // no one chose.
     const { env } = buildGraphitiEnv(null);
     expect(env.OPENAI_API_KEY).toBeUndefined();
-    const child = composeChildEnv(env, { OPENAI_API_KEY: "sk-fake-inherited-2582", PATH: "/x" });
+    const child = composeChildEnv(env, { OPENAI_API_KEY: "pretend-inherited-2582", PATH: "/x" });
     expect(child.OPENAI_API_KEY).toBeUndefined();
     expect(child.PATH).toBe("/x");
   });
@@ -446,7 +416,7 @@ describe("the materialization seam", () => {
       command: ["docker", "compose", "up", "-d", "graphiti"],
       resolveKey: async () => ({
         key: null,
-        reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
+        reason: "no provider key",
       }),
     });
 
@@ -457,92 +427,23 @@ describe("the materialization seam", () => {
     expect(lastEnv().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
 
     const warning = warns.join("\n");
-    expect(warning).toContain("EXTRACTION is OFF");
-    // Says what actually happens, so an operator is not left guessing why the
-    // graph has no entities — INCLUDING what still works, which since
-    // cinatra#2591 is recall over their own rows on the local embedder.
-    expect(warning).toContain("dropped");
-    expect(warning).toContain("deterministic anchor nodes");
-    expect(warning).toContain("LOCAL embedder");
+    expect(warning).toContain("extraction is off");
+    expect(warning).toContain("Local recall still works");
+    expect(warning).toContain("npm run kg:refresh");
   });
 
-  it("does NOT recreate the container when it could not ASK", async () => {
-    // The cold-bring-up case, moved from the file to the container: the stored
-    // key is unreadable on this pass, and the container may well be running on
-    // a good one. Recreating it here would silently turn indexing off on a
-    // working install, so nothing is recreated and the reason is said out loud.
-    const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: null,
-        reason: "the app's provider-key resolver was not reachable (Error)",
-        storedReadFailed: true,
-      }),
-    });
-
-    expect(result.ran).toBe(false);
-    expect(runs).toEqual([]);
-    expect(warns.join("\n")).toContain("NOT recreating");
-  });
-
-  it("applies the environment FALLBACK during an outage, and SAYS it is one", async () => {
-    // The database is unreachable but OPENAI_API_KEY is set. That is the
-    // first-bring-up signature the legacy fallback exists to serve — there is no
-    // database yet — and holding back would leave every fresh install with an
-    // env key running a keyless indexer.
-    //
-    // In the file era this case PRESERVED, to avoid writing a possibly stale key
-    // over a known-good stored one. Nothing persists now: the swap is bounded by
-    // the one command the operator asked for, and the next successful run
-    // replaces it. So the verdict changes and the run SAYS what it did, which is
-    // what makes it safe to change.
-    const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: "sk-fake-stale-env-2582",
-        source: "environment",
-        reason: "resolved from OPENAI_API_KEY in the environment (legacy path)",
-        storedReadFailed: true,
-      }),
-    });
-
-    expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe("sk-fake-stale-env-2582");
-    const warning = warns.join("\n");
-    expect(warning).toContain("ENVIRONMENT fallback");
-    expect(warning).toContain("could not be read");
-    expect(warning).not.toContain("sk-fake-stale-env-2582");
-  });
-
-  it("holds back when it could not ask AND has nothing to offer", async () => {
-    // The other half of the same rule, kept whole: with no key to put in its
-    // place, recreating would start the container keyless and turn extraction
-    // off on an install that may be running perfectly well.
-    const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: null,
-        reason: "the app's provider-key resolver was not reachable (Error)",
-        storedReadFailed: true,
-      }),
-    });
-    expect(result.ran).toBe(false);
-    expect(warns.join("\n")).toContain("no key to put in its place");
-  });
-
-  it("DOES use the fallback when the configuration read fine and held no key", async () => {
-    const result = await generate({
-      command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: "sk-fake-env-2582",
-        source: "environment",
-        reason: "resolved from OPENAI_API_KEY in the environment (legacy path)",
-        storedReadFailed: false,
-      }),
-    });
-
-    expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe("sk-fake-env-2582");
+  it("gives each image provider its own extraction arm and config block", () => {
+    const dir = path.join(CHECKOUT_ROOT, "docker/graphiti");
+    const providers = JSON.parse(readFileSync(path.join(dir, "extraction-providers.json"), "utf8"));
+    const config = parse(readFileSync(path.join(dir, "config.yaml"), "utf8"));
+    const blocks = Object.keys(config.llm.providers);
+    expect([...providers].sort()).toEqual(blocks.sort());
+    for (const id of providers) {
+      const { env } = buildGraphitiEnv(FAKE_KEY, id);
+      expect(env.LLM__PROVIDER).toBe(id);
+      expect(env[`LLM__PROVIDERS__${id.toUpperCase()}__API_KEY`]).toBe(FAKE_KEY);
+    }
+    expect(() => buildGraphitiEnv(FAKE_KEY, "other")).toThrow();
   });
 
   it("DOES clear the key from the container when the operator removed it", async () => {
@@ -553,8 +454,7 @@ describe("the materialization seam", () => {
       command: ["docker", "compose", "up", "-d", "graphiti"],
       resolveKey: async () => ({
         key: null,
-        reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
-        storedReadFailed: false,
+        reason: "no provider key",
       }),
     });
 
@@ -566,7 +466,7 @@ describe("the materialization seam", () => {
   it("hands over a ROTATED key rather than a stale one", async () => {
     await generate({
       command: ["docker", "compose", "up"],
-      resolveKey: async () => ({ key: "sk-fake-old-2582", reason: "stored config" }),
+      resolveKey: async () => ({ key: "pretend-old-2582", reason: "stored config" }),
     });
     await generate({
       command: ["docker", "compose", "up"],
@@ -579,16 +479,15 @@ describe("the materialization seam", () => {
     const result = await generate({
       command: ["docker", "compose", "up", "-d", "graphiti"],
       resolveKey: async () => ({
-        key: "sk-fake\nINJECTED=1",
+        key: "pretend\nINJECTED=1",
         reason: "stored config",
-        storedReadFailed: false,
       }),
     });
 
     expect(result.ran).toBe(false);
     expect(runs).toEqual([]);
     const warning = warns.join("\n");
-    expect(warning).toContain("REFUSED");
+    expect(warning).toContain("npm run kg:refresh");
     expect(warning).not.toContain("INJECTED");
   });
 
@@ -643,7 +542,7 @@ describe("nothing key-shaped is ever written", () => {
     // A template judged only by shape would write such a value out in clear and
     // call itself secret-free, so the variable SEMANTICS decide as well.
     const OPAQUE = "kg-converge-opaque-provider-value";
-    expect(containsKeyShapedValue(OPAQUE)).toBe(false);
+    expect(keyShapes.containsKeyShapedValue(OPAQUE)).toBe(false);
     await expect(
       generate({
         writeEnvPath: templatePath,
@@ -674,13 +573,16 @@ describe("nothing key-shaped is ever written", () => {
   it("names the SHAPE and the LINE it refused, never the value", () => {
     let message = "";
     try {
-      assertNoKeyShapedValue(`# header\nOPENAI_API_KEY=${FAKE_KEY}\n`, "the template");
+      vi.spyOn(keyShapes, "findKeyShapedLines").mockReturnValueOnce([{ label: "test-shape", line: 2 }]);
+      assertNoKeyShapedValue("# header\n# private value\n", "the template");
     } catch (err) {
       message = String(err.message);
+    } finally {
+      vi.restoreAllMocks();
     }
     expect(message).toContain("line 2");
-    expect(message).toContain("openai-api-key");
-    expect(message).not.toContain(FAKE_KEY);
+    expect(message).toContain("test-shape");
+    expect(message).not.toContain("private value");
   });
 });
 

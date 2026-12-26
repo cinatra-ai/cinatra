@@ -21,8 +21,7 @@ file afterwards.
 ## Why a file was the wrong home
 
 The knowledge-graph indexer needs the provider key as an environment variable at
-container start, and the app keeps that key in the database, not the shell. The
-first fix for that resolved the key and wrote it, decrypted, into a 0600
+container start. The first implementation wrote a decrypted key into a 0600
 gitignored file that the compose service read with `env_file:`.
 
 That file had a lifetime nobody managed:
@@ -35,57 +34,29 @@ That file had a lifetime nobody managed:
 - and being gitignored, no gate could see it — a tracked-tree scan (which is
   what `product-tree-hygiene` is, deliberately) reported a clean tree.
 
-## The road that replaced it
+## Indexer startup
 
-`scripts/gen-graphiti-env.mjs` resolves the key **in memory** and **runs the
-compose command itself**, with the provider variables set in that child
-process's environment:
+`npm run kg:up` asks the running application once over loopback with the bridge
+token. The application asks the connector of the selected provider. A stored
+selection that is not exactly the name of a provider ends the search. Without a
+selection the application tries the image providers in order and stops at one
+whose connection it cannot read. Only the application reads the selection. Only
+the connector reads its credential. The response seals the key with the instance
+key and binds it to the indexer and provider. Neither side saves a copy.
 
-```bash
-npm run kg:up        # resolve, then `docker compose up -d graphiti` with the key set
-npm run kg:refresh   # the same, with this checkout's compose scoping resolved first
-npm run services     # brings the whole stack up, then ends with `kg:up`
-```
+`scripts/gen-graphiti-env.mjs` opens the response and sets the provider variables
+in the compose child's environment. Compose takes the value-less variables from
+that environment. An absent connection or unsupported selection starts the
+indexer without a credential. An unreadable answer or failed request leaves the
+running container alone and exits with an error.
 
-`docker-compose.yml` declares each provider variable **value-less** under the
-graphiti service's `environment:` — `NAME:` with nothing after it. Compose omits
-such a variable from the container when it is unset rather than setting it to
-the empty string, so `docker/graphiti/config.yaml`'s keyless-safe defaults still
-apply to a bare `docker compose up`. Writing `${NAME:-}` instead would set the
-empty string and override those defaults.
+Setup, `make dev` and `npm run services` start the indexer without a key, also
+when it had one before. Run `npm run kg:refresh` with the application running
+after each of them, and after connecting, rotating or disconnecting a provider.
+It scopes compose to the checkout before running `kg:up`. A production
+installation uses `npm run kg:up:prod` instead; its setup names it in the last
+line. The boot note reports connector presence only.
 
-Consequences worth knowing before you are surprised by them:
-
-- **A bare `docker compose up` brings the indexer up KEYLESS.** That is the
-  designed behaviour: extraction is off, nothing reaches a vendor, and the app
-  reports the state. Use `npm run kg:up` to bring it up with a key. There is no
-  file to inspect instead — the state is in the generator's output and in the
-  app.
-- **A run that cannot READ the stored configuration and has NOTHING to offer
-  recreates nothing.** If the database is not up, or the key will not decrypt,
-  and no fallback is available, the generator leaves the running container
-  exactly as it is and says why: recreating there would start it keyless and
-  silently turn extraction off on a working install.
-- **The legacy `OPENAI_API_KEY` fallback is the one exception, and it is
-  announced.** "Could not read the stored configuration, but `OPENAI_API_KEY` is
-  set" is the first-bring-up signature that fallback exists for, so it IS
-  applied and the run says out loud that it used one. The consequence to know:
-  an install that was already running on a stored key has just been moved onto
-  the environment one, and it stays there until the next successful run — so
-  re-run `npm run kg:refresh` once the database is up.
-- **A whole-stack `up` starts the indexer keyless on purpose.** A value-less
-  variable is taken from the environment of the compose process, so every
-  provider name is stripped before that `up` and handed over afterwards by
-  `kg:up`: `scripts/dev-compose-env.mjs` emits an `unset` line into the payload
-  `make dev` and `npm run services` already eval, and `scripts/setup.sh`, which
-  does not use that step, strips them itself with `env -u`. Without it a stray
-  `OPENAI_API_KEY` in `.env.local` would reach the container without ever
-  passing the app's resolver — the wrong vendor on an Anthropic install, or a
-  key the operator disconnected in the app. The window this leaves is worth
-  knowing: the whole-stack `up` recreates the indexer keyless, and if the
-  `kg:up` that follows cannot read the stored configuration (a database that did
-  not come up), it holds back and the indexer stays keyless until the next
-  `npm run kg:refresh`. It says so when that happens.
 - **The residual exposure is a credential in a process environment**, readable
   by the same user: this script, the `docker compose` child, and — because that
   is what handing a container a variable means — the container's own
