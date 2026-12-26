@@ -2309,33 +2309,6 @@ export async function updateAgentRunTitle(
     .where(eq(agentRuns.id, id));
 }
 
-/**
- * update the per-run authPolicy override on agent_runs.auth_policy.
- * Pass `null` to clear the override (causes downstream readers to fall back to
- * the template's agentAuthPolicy or DEFAULT_AGENT_AUTH_POLICY).
- *
- * Authorization is the caller's responsibility. The server action
- * (`saveRunAuthPolicy` in permissions-actions.ts) gates this call with a
- * session check + ownership/admin check before invoking — mirroring the
- * existing pattern of updateAgentRunTitle. Store functions are dumb writers;
- * server actions own authz.
- */
-export async function updateAgentRunAuthPolicy(
-  id: string,
-  policy: AgentAuthPolicy | null,
-): Promise<void> {
-  await db
-    .update(agentRuns)
-    .set({ authPolicy: policy ? JSON.stringify(policy) : null })
-    .where(eq(agentRuns.id, id));
-}
-
-// `updateAgentTemplateAuthPolicy` (admin-parity P4 dual-write, cinatra#1129) is
-// a vertical-slice extraction into ./store-agent-template-policy to keep this
-// hub under the file-size ratchet ceiling; re-exported here so
-// `@cinatra-ai/agents/store` consumers are unchanged.
-export { updateAgentTemplateAuthPolicy } from "./store-agent-template-policy";
-
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
 // Re-exported so `./store` stays the import site every caller already uses;
@@ -2346,9 +2319,7 @@ import { readRunCoOwners } from "./run-co-owners-store";
 export {
   readRunCoOwners,
   resolveRunCoOwnerUserIds,
-  addRunCoOwner,
-  removeRunCoOwner,
-  clearRunRunBy,
+  clearRunOwner,
   type RunCoOwnerRecord,
 } from "./run-co-owners-store";
 

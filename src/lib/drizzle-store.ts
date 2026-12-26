@@ -1515,7 +1515,7 @@ END $$`,
     // Defense-in-depth FK on run_co_owners.user_id
     // and run_co_owners.granted_by referencing the Better Auth public."user"
     // table. PostgreSQL supports cross-schema FKs; this catches non-existent
-    // ids that the runtime org-membership check in addRunCoOwner missed
+    // ids that the runtime user check in addExtensionCoOwner missed
     // (e.g. a user deleted from Better Auth between session resolution and
     // the INSERT). Defensive DO blocks make the add idempotent across
     // re-runs (CREATE TABLE IF NOT EXISTS does not reapply constraints to

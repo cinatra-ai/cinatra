@@ -8,8 +8,9 @@
  * to its job, the worker of that job up to its question about a missing input (it reads the inputs
  * of the agent through the input schema resolver), the answer to it up to its job, and the access
  * decision. Doubles: the database (a handle under the agent store that holds the rows and applies
- * the values a statement names, the canonical policy table that records each write, a driver that
- * answers every other query with no row, and the memberships), the signed-in person, the job queue,
+ * the values a statement names, the canonical policy table that records each write, the save that
+ * writes the row of the agent or of the run together with it, a driver that answers every other
+ * query with no row, and the memberships), the signed-in person, the job queue,
  * the event log of a run and the preflight of the agent runtime. All people and the agent are made up.
  *
  * Limit: the answered question is one about a missing input. A question the agent runtime itself
@@ -62,11 +63,24 @@ vi.mock("pg", () => {
 });
 vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  // A write of the canonical policy table is recorded; every read finds no row.
+  // A write of the canonical policy table is recorded, and the policy a save writes to the row of the
+  // agent or of the run is written there. Like the database, it refuses a row that is gone and a
+  // hand-over of a policy that is no longer the stored one. Every other read finds no row.
   runPostgresQueriesSync: (input: { queries: { text: string; values?: unknown[] }[] }) =>
     input.queries.map(({ text, values }) => {
       if (/^\s*INSERT INTO .*"extension_access_policy"/.test(text)) {
         canonicalWrites.push({ kind: String(values![0]), id: String(values![1]), policy: JSON.parse(String(values![2])) });
+      }
+      if (text.includes("the_access_was_changed_since")) {
+        const [kind, id, policy] = values!;
+        const stored = canonicalWrites.filter((one) => one.kind === kind && one.id === id).at(-1);
+        if (JSON.stringify(stored?.policy) !== policy) throw new Error("the stored policy is another one");
+      }
+      const own = /UPDATE "[^"]+"\."(agent_runs|agent_templates)"\s+SET "(auth_policy|agent_auth_policy)" = \$2/.exec(text);
+      if (own) {
+        const row = tables[own[1]!]!.find((one) => one.id === values![0]);
+        if (!row) throw new Error("the row is gone");
+        row[own[2] === "auth_policy" ? "authPolicy" : "agentAuthPolicy"] = values![1];
       }
       return { rows: [], rowCount: 0 };
     }),

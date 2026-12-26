@@ -29,6 +29,7 @@ import {
   hasAdminStandingOverExtension,
   type ExtensionOwnerContext,
 } from "./enforce-extension-access";
+import type { KindCoOwnerTable } from "./permissions-store";
 
 export type ExtensionKind =
   | "agent_run"
@@ -191,6 +192,28 @@ export type ExtensionKindHooks = {
   ) => Promise<string | null | undefined>;
 
   /**
+   * Saves a policy for a kind whose readers decide access from their own column
+   * (runs and agent templates): the stored policy and that column are written in
+   * ONE transaction. Throws when either was not written, and then neither is.
+   *
+   * A kind with this hook answers a change of access or of co-owners that could
+   * not be written with a failure. An installation (setExtensionInstallAccess)
+   * has stored its policy before and passes `alreadyStored`: it is then only
+   * handed over, and only while no newer one is stored. It logs a throw and goes on.
+   */
+  savePolicy?: (
+    resourceId: string,
+    policy: AgentAuthPolicy,
+    alreadyStored?: boolean,
+  ) => Promise<void>;
+
+  /**
+   * The kind's own co-owner table, for a kind with `savePolicy` whose readers use
+   * one: a co-owner change is written to both tables in one transaction.
+   */
+  ownCoOwnerTable?: KindCoOwnerTable;
+
+  /**
    * Fires AFTER a successful policy write. Used for kind-specific
    * projections — e.g. skills also write (level, scope) into the legacy
    * payload column so matching/visibility readers continue to work until
@@ -254,8 +277,8 @@ export type ExtensionKindHooks = {
 // ---------------------------------------------------------------------------
 
 async function agentRunHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentRunById, updateAgentRunAuthPolicy } = await import("@cinatra-ai/agents/store");
-  const { syncLegacyCoOwnersFromCanonical } = await import("./permissions-store");
+  const { readAgentRunById } = await import("@cinatra-ai/agents/store");
+  const { writeExtensionAccessPolicy } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const run = await readAgentRunById(id);
@@ -278,35 +301,23 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
     // Dual-write so the legacy run-side readers (orchestrator-screens,
     // store enforce-access, MCP handlers — many callers) keep working
     // until they migrate to the polymorphic table.
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentRunAuthPolicy(id, policy);
-    },
-    // Snapshot-sync from canonical instead of mirroring per event.
-    // This eliminates the add/remove reorder race.
-    afterCoOwnerAdd: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
-    afterCoOwnerRemove: async (id) => {
-      await syncLegacyCoOwnersFromCanonical({
-        resourceKind: "agent_run",
-        resourceId: id,
-        legacyTable: "run_co_owners",
-        legacyIdColumn: "run_id",
-      });
-    },
+    savePolicy: (id, policy, alreadyStored) =>
+      writeExtensionAccessPolicy(
+        "agent_run",
+        id,
+        policy,
+        undefined,
+        { table: "agent_runs", column: "auth_policy" },
+        alreadyStored,
+      ),
+    ownCoOwnerTable: { legacyTable: "run_co_owners", legacyIdColumn: "run_id" },
     selfRemoveRedirect: "/agents",
   };
 }
 
 async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentTemplateById, updateAgentTemplateAuthPolicy } = await import(
-    "@cinatra-ai/agents/store"
-  );
+  const { readAgentTemplateById } = await import("@cinatra-ai/agents/store");
+  const { writeExtensionAccessPolicy } = await import("./permissions-store");
   return {
     resourceExists: async (id) => {
       const template = await readAgentTemplateById(id);
@@ -325,11 +336,16 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
     // effective policy from run.authPolicy ?? agent_templates.agent_auth_policy
     // ?? DEFAULT — the legacy template column. Without this mirror an
     // agent_template access-policy edit made through the generic Permissions
-    // surface never reached enforceRunAccess. Must not throw (best-effort
-    // mirror; the polymorphic write is canonical).
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentTemplateAuthPolicy(id, policy);
-    },
+    // surface never reached enforceRunAccess.
+    savePolicy: (id, policy, alreadyStored) =>
+      writeExtensionAccessPolicy(
+        "agent_template",
+        id,
+        policy,
+        undefined,
+        { table: "agent_templates", column: "agent_auth_policy" },
+        alreadyStored,
+      ),
     selfRemoveRedirect: "/configuration/extensions",
   };
 }
