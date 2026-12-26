@@ -26,7 +26,7 @@
 // thing this module says about it is whether one was supplied.
 // -----------------------------------------------------------------------------
 
-import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
+import { withProviderChange } from "@/lib/knowledge-graph-key-refresh";
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 
 import { updateDefaultLlmProviderAtBoot } from "@/lib/admin/default-llm-provider-mutation";
@@ -146,8 +146,7 @@ async function provisionThroughEnvironmentBootstrap(
     if (input.organizationId) process.env[OPENAI_ORG_ENV] = input.organizationId;
     try {
       const [phase] = providerConnectionBootstrapPhases();
-      await phase.run();
-      requestKnowledgeGraphKeyRefresh();
+      await withProviderChange(() => phase.run());
     } finally {
       restore();
     }
@@ -245,12 +244,10 @@ async function provisionAnthropicConnection(
   let claimConsumed = false;
   try {
     // ---- The credential, UNDER the fence ---------------------------------
-    const saved = await saveConnection("anthropic", { apiKey: input.apiKey });
+    const saved = await withProviderChange(() => saveConnection("anthropic", { apiKey: input.apiKey }));
     if (!saved.ok) {
       throw new Error(`The Anthropic connection was not saved: ${saved.sanitizedMessage}`);
     }
-
-    requestKnowledgeGraphKeyRefresh();
 
     // No human took this action, so no human is named on the grant.
     grantSetupConsentWithWorkspaceOptInInDatabase(null);

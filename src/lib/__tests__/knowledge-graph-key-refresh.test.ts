@@ -9,9 +9,10 @@ vi.mock("@/lib/database", async (original) => ({
   ...(await original<typeof import("@/lib/database")>()),
   writeDefaultLlmProviderToDatabase: writeDefault,
 }));
+const raise = vi.hoisted(() => vi.fn());
 const refresh = vi.hoisted(() => vi.fn());
 const probe = vi.hoisted(() => vi.fn(() => ({ providerKey: "configured" })));
-vi.mock("@/lib/knowledge-graph-indexer-key", () => ({ refreshKnowledgeGraphIndexerKey: refresh }));
+vi.mock("@/lib/knowledge-graph-indexer-key", () => ({ refreshKnowledgeGraphIndexerKey: refresh, raiseKnowledgeGraphIndexerKey: raise }));
 vi.mock("@/lib/knowledge-graph-indexing", () => ({
   readKnowledgeGraphProviderKeyState: probe,
   describeKnowledgeGraphIndexing: () => "configured",
@@ -29,24 +30,23 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-it("has a queue and a write that uses it", () => {
-  expect([typeof arm, typeof request, typeof writeDefaultLlmProvider]).toEqual(["function", "function", "function"]);
-});
-
-it("ignores unarmed requests, shares a serial queue across bundles and coalesces a burst", async () => {
+it("raises on arming and on every request across bundles, coalescing only reads", async () => {
   expect(request()).toBeUndefined();
   const gate = Promise.withResolvers<void>();
   const run = vi.fn().mockReturnValueOnce(gate.promise).mockRejectedValueOnce(new Error());
-  arm(run);
+  const start = arm(run, raise);
+  expect(raise).toHaveBeenCalledOnce();
   expect(run).not.toHaveBeenCalled();
-  request();
+  const boot = start();
   vi.resetModules();
   const other = await import("@/lib/knowledge-graph-key-refresh");
   other.requestKnowledgeGraphKeyRefresh();
   other.requestKnowledgeGraphKeyRefresh();
   expect(run).toHaveBeenCalledTimes(1);
+  expect(raise).toHaveBeenCalledTimes(3);
   gate.resolve();
-  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  await boot;
+  expect(run.mock.calls).toEqual([[false], [false]]);
   run.mockImplementation(() => { throw new Error(); });
   expect(request()).toBeUndefined();
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
@@ -59,6 +59,8 @@ it("arms at boot and waits for even a failed refresh before probing", async () =
   const boot = phase.run();
   await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
   expect(probe).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledWith(true);
+  expect(raise).not.toHaveBeenCalled();
   gate.reject(new Error());
   await boot;
   expect(probe).toHaveBeenCalledOnce();
@@ -67,15 +69,33 @@ it("arms at boot and waits for even a failed refresh before probing", async () =
 });
 
 it("follows a write of the default provider", async () => {
-  arm(refresh);
-  writeDefault.mockImplementationOnce(() => { expect(refresh).not.toHaveBeenCalled(); });
+  arm(refresh, raise);
+  writeDefault.mockImplementationOnce(() => {
+    expect(raise).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
+  });
   writeDefaultLlmProvider("demo");
   expect(writeDefault).toHaveBeenCalledWith("demo");
-  await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  expect(raise).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledWith(false);
+});
+
+it("skips the read if the raise still fails and preserves the action error", () => {
+  const failure = new Error();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    arm(refresh, () => { throw new Error(); });
+    writeDefault.mockImplementationOnce(() => { throw failure; });
+    expect(() => writeDefaultLlmProvider("demo")).toThrow(failure);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it("follows the save action of the campaign pages, which ends with a redirect", async () => {
-  arm(refresh);
+  arm(refresh, raise);
   const redirect = new Error("NEXT_REDIRECT");
   registerCapabilityProvider("llm-provider-surface", {
     packageName: "@v/demo-connector",
@@ -83,12 +103,11 @@ it("follows the save action of the campaign pages, which ends with a redirect", 
   });
   const { saveOpenAIConnectionAction } = await import("@/app/campaigns/actions");
   await expect(saveOpenAIConnectionAction(new FormData())).rejects.toBe(redirect);
-  await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  expect(raise).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledWith(false);
 });
 
-it.each<[string, RegExp]>([
-  ["lib/dev-instance-provisioning/provision-provider-connection.ts", /await phase.run\(\);\s*requestKnowledgeGraphKeyRefresh\(\)/],
-  ["lib/dev-instance-provisioning/provision-provider-connection.ts", /if \(!saved\.ok\) \{[^\n]*\n[^\n]*\n\s*\}\s*requestKnowledgeGraphKeyRefresh\(\)/],
-])("requests after the write in %s (%#)", (file, pattern) => {
-  expect(readFileSync(new URL("../../" + file, import.meta.url), "utf8")).toMatch(pattern);
+it("wraps both provisioning writes", () => {
+  const source = readFileSync(new URL("../dev-instance-provisioning/provision-provider-connection.ts", import.meta.url), "utf8");
+  for (const call of ["phase.run", "saveConnection"]) expect(source).toContain(`withProviderChange(() => ${call}(`);
 });

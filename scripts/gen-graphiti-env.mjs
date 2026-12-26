@@ -503,9 +503,20 @@ export function composeChildEnv(env, baseEnv = process.env) {
   return child;
 }
 
-async function resolveKey() {
+async function readKey() {
   const mod = await import("@/lib/knowledge-graph-indexing");
   return mod.resolveKnowledgeGraphProviderKey();
+}
+
+async function resolveKey(read) {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const result = await read();
+    if (!result.pending) return result;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { key: null, reason: "the application did not finish reading the key in 15 seconds" };
+    await new Promise((done) => setTimeout(done, Math.min(500, remaining)));
+  }
 }
 
 /** Compose flags that take a VALUE, so the word after them is not the
@@ -614,7 +625,7 @@ function runCommand(command, args, env) {
  *                    swept: string[], sweptKeyBearing: string[]}>}
  */
 export async function generateGraphitiEnv({
-  resolveKey: resolve = resolveKey,
+  resolveKey: resolve = readKey,
   command = null,
   run = runCommand,
   baseEnv = process.env,
@@ -634,7 +645,7 @@ export async function generateGraphitiEnv({
   let resolved;
   let wiring;
   try {
-    resolved = await resolve();
+    resolved = await resolveKey(resolve);
     if (!resolved.storedReadFailed) wiring = buildGraphitiEnv(resolved.key, resolved.provider);
   } catch {
     // Resolver errors can contain credentials.

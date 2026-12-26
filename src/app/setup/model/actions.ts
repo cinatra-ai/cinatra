@@ -21,7 +21,7 @@
  *                                  unaudited write path.
  */
 
-import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
+import { withProviderChange } from "@/lib/knowledge-graph-key-refresh";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
@@ -124,8 +124,7 @@ export async function selectSetupProviderAction(formData: FormData) {
   if (commitState.kind === "committed" && commitState.commitment.provider !== parsed.data) {
     redirect("/setup/model?stay=1&error=setup-provider-locked");
   }
-  writeConnectorConfigToDatabase(SETUP_PROVIDER_SELECTION_CONFIG_KEY, parsed.data);
-  requestKnowledgeGraphKeyRefresh();
+  withProviderChange(() => writeConnectorConfigToDatabase(SETUP_PROVIDER_SELECTION_CONFIG_KEY, parsed.data));
   redirect("/setup/model?stay=1");
 }
 
@@ -523,7 +522,7 @@ export async function continueSetupModelStepAction(
     if (submittedKey.length > 0) {
       let saved: SetupConnectionSaveResult;
       try {
-        saved = await saveProviderCredential(provider, formData);
+        saved = await withProviderChange(() => saveProviderCredential(provider, formData));
       } catch (err) {
         if (isNextRedirect(err)) throw err; // connector code may redirect
         console.error(`[setup-ai] the provider credential save threw (${errorClass(err)})`);

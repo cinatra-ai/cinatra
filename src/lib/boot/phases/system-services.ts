@@ -117,10 +117,9 @@ export function systemServicesPhases(): BootPhase[] {
       policy: "retryable",
       run: async () => {
         const { armKnowledgeGraphKeyRefresh } = await import("@/lib/knowledge-graph-key-refresh");
-        const initial = armKnowledgeGraphKeyRefresh(async () => {
-          const { refreshKnowledgeGraphIndexerKey } = await import("@/lib/knowledge-graph-indexer-key");
-          await refreshKnowledgeGraphIndexerKey();
-        });
+        const { refreshKnowledgeGraphIndexerKey, raiseKnowledgeGraphIndexerKey } =
+          await import("@/lib/knowledge-graph-indexer-key");
+        const initial = armKnowledgeGraphKeyRefresh(refreshKnowledgeGraphIndexerKey, raiseKnowledgeGraphIndexerKey);
         await initial();
         const { readKnowledgeGraphProviderKeyState, describeKnowledgeGraphIndexing } =
           await import("@/lib/knowledge-graph-indexing");

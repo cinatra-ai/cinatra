@@ -28,7 +28,7 @@
  * generator refuses to write anything key-shaped or anything at all under
  * `docker/`, and it deletes a pre-existing plaintext file and says that it did.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -466,6 +466,24 @@ describe("the materialization seam", () => {
     expect(runs).toEqual([]);
     expect(warns).toEqual([expect.stringContaining("indexer was not changed and may still use an earlier key")]);
     expect([...logs, ...warns].join(" ")).not.toContain(FAKE_KEY);
+  });
+
+  it.each([true, false])("waits for pending before running compose (answered %s)", async (answered) => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn().mockReturnValue({ pending: true, key: null });
+      const result = generate({ command: ["docker", "compose", "up", "-d", "graphiti"], resolveKey: read });
+      await vi.advanceTimersByTimeAsync(14_500);
+      expect(runs).toHaveLength(0);
+      if (answered) read.mockReturnValue({ key: FAKE_KEY, reason: "ready" });
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await result).state).toBe(answered ? "configured" : "absent");
+      expect(runs).toHaveLength(1);
+      expect(Object.values(lastEnv()).includes(FAKE_KEY)).toBe(answered);
+      if (!answered) expect(warns.join(" ")).toContain("15 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts keyless before the first handoff even with an inherited key", async () => {

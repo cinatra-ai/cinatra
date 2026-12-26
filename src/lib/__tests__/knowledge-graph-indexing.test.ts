@@ -21,11 +21,22 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
+function handoff(value: object) {
+  const raw = JSON.stringify({ generation: crypto.randomUUID(), ...value });
+  read.mockImplementation((id) => id === "knowledge_graph_indexer_key" ? raw : null);
+}
+
+it("reports pending without a key", () => {
+  handoff({ provider: "demo", state: "pending" });
+  expect(resolve()).toMatchObject({ key: null, pending: true, storedReadFailed: false });
+  expect(probe()).toMatchObject({ providerKey: "unknown", reason: "the application is reading the key" });
+});
+
 it("opens only the handoff and caches only the state for a minute", () => {
   const apiKey = encryptSecret(key, "knowledge_graph_indexer_key:demo");
-  read.mockReturnValue(JSON.stringify({ provider: "demo", state: "configured", apiKey }));
+  handoff({ provider: "demo", state: "configured", apiKey });
   expect(resolve()).toMatchObject({ provider: "demo", key, storedReadFailed: false });
-  expect(read.mock.calls).toEqual([["knowledge_graph_indexer_key"]]);
+  expect(read).toHaveBeenCalledWith("knowledge_graph_indexer_key");
   const state = probe();
   expect(state).toMatchObject({ providerKey: "configured", provider: "demo" });
   expect(describeState(state)).toContain("demo");
@@ -42,7 +53,7 @@ it("gives first start instructions when there is no handoff", () => {
 });
 
 it.each(["absent", "unsupported", "unreadable"])("reports %s without guessing another provider", (state) => {
-  read.mockReturnValue(JSON.stringify({ provider: "demo", state }));
+  handoff({ provider: "demo", state });
   expect(resolve()).toMatchObject({ key: null, storedReadFailed: false });
   expect(probe()).toMatchObject({ providerKey: state === "unreadable" ? "unknown" : "absent", provider: "demo" });
   expect(describeState(probe())).toContain("demo");
@@ -50,7 +61,7 @@ it.each(["absent", "unsupported", "unreadable"])("reports %s without guessing an
 });
 
 it("hides unsafe provider names and read errors", () => {
-  read.mockReturnValue(JSON.stringify({ provider: "bad\n" + key, state: "unsupported" }));
+  handoff({ provider: "bad\n" + key, state: "unsupported" });
   expect(JSON.stringify([resolve(), probe(), describeState(probe())])).not.toContain(key);
   read.mockImplementation(() => { throw new Error(key); });
   expect(resolve()).toMatchObject({ key: null, storedReadFailed: true });
@@ -61,7 +72,7 @@ it("hides unsafe provider names and read errors", () => {
 
 it("does not open a seal for the probe, but refuses a moved seal for compose", () => {
   const apiKey = encryptSecret(key, "knowledge_graph_indexer_key:other");
-  read.mockReturnValue(JSON.stringify({ state: "configured", provider: "demo", apiKey }));
+  handoff({ state: "configured", provider: "demo", apiKey });
   expect(probe().providerKey).toBe("configured");
   expect(resolve()).toMatchObject({ key: null, storedReadFailed: true });
 });
@@ -80,19 +91,19 @@ async function applyRow() {
 }
 
 it("starts locally when the newly selected provider supplied no readable key", async () => {
-  read.mockReturnValue(JSON.stringify({ provider: "anthropic", state: "unreadable" }));
+  handoff({ provider: "demo", state: "unreadable" });
   const { status, run, warn } = await applyRow();
   expect(status).toBe(0);
   expect(run).toHaveBeenCalledOnce();
   const env = run.mock.calls[0]![2];
   expect(env.LLM__PROVIDERS__OPENAI__API_URL).toBe(NO_EGRESS_LLM_API_URL);
   expect(Object.values(env).includes(key)).toBe(false);
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/anthropic.*retry with npm run kg:refresh/i));
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/demo.*retry with npm run kg:refresh/i));
 });
 
 it.each(["row", "seal"])("fails without replacing the container on a broken %s", async (failure) => {
   if (failure === "row") read.mockImplementation(() => { throw new Error(key); });
-  else read.mockReturnValue(JSON.stringify({ provider: "openai", state: "configured", apiKey: {} }));
+  else handoff({ provider: "demo", state: "configured", apiKey: {} });
   const { status, run, warn } = await applyRow();
   expect(status).not.toBe(0);
   expect(run).not.toHaveBeenCalled();

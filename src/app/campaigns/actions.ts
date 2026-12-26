@@ -10,7 +10,7 @@
 // impls resolved from the openai `llm-provider-surface` capability at
 // invocation time so existing callers keep working.
 
-import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
+import { withProviderChange } from "@/lib/knowledge-graph-key-refresh";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 // Every LLM-connector reader/writer/action below resolves through the
@@ -99,11 +99,7 @@ export async function saveOpenAIConnectionAction(formData: FormData) {
   // freshly on every read (S3 cinatra#2388 removed the completion cache).
   const save = requireLlmProviderSurface("openai").actions?.saveConnection;
   if (!save) throw new Error("The OpenAI connector exposes no save-connection action.");
-  try {
-    await save(formData);
-  } finally {
-    requestKnowledgeGraphKeyRefresh();
-  }
+  await withProviderChange(() => save(formData));
 }
 
 export async function clearOpenAIConnectionAction() {
@@ -111,7 +107,7 @@ export async function clearOpenAIConnectionAction() {
   await requireAdminSession();
   const clear = requireLlmProviderSurface("openai").actions?.clearConnection;
   if (!clear) throw new Error("The OpenAI connector exposes no clear-connection action.");
-  await clear();
+  await withProviderChange(clear);
 }
 
 // ---------------------------------------------------------------------------
@@ -172,7 +168,7 @@ export async function saveAnthropicConnectionAction(formData: FormData) {
   try {
     const save = requireLlmProviderSurface("anthropic").saveAPISettings;
     if (!save) throw new Error("The Anthropic connector exposes no API-settings writer.");
-    await save({ apiKey: parsed.apiKey });
+    await withProviderChange(() => save({ apiKey: parsed.apiKey }));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to save the Anthropic API connection.";
     throw new Error(message);
@@ -184,7 +180,8 @@ export async function clearAnthropicConnectionAction() {
   // `/configuration` surface, and server actions never pass through the
   // segment layout — so the gate is stated here, before any effect.
   await requireAdminSession();
-  await requireLlmProviderSurface("anthropic").clearAPISettings?.();
+  const surface = requireLlmProviderSurface("anthropic");
+  if (surface.clearAPISettings) await withProviderChange(() => surface.clearAPISettings!());
   redirect("/configuration/llm/initial-setup");
 }
 

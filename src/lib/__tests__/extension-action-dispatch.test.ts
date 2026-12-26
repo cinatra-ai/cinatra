@@ -186,8 +186,9 @@ describe("dispatchExtensionUiAction — non-default version-keyed serve (S9)", (
   });
 });
 
-const requestRefresh = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: requestRefresh }));
+import { armKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
+const requestRefresh = vi.fn();
+armKnowledgeGraphKeyRefresh(async () => {}, requestRefresh);
 vi.mock("@/lib/extension-capabilities-registry", () => ({
   resolveCapabilityProviders: (id: string) => id === "llm-provider-surface" ? [LIVE] : [],
 }));
@@ -201,7 +202,7 @@ describe("provider refresh after handler settlement", () => {
       return true;
     };
     await dispatchExtensionUiAction(input, deps({ resolveAction: () => makeAction(handler) }));
-    expect(requestRefresh).toHaveBeenCalledOnce();
+    expect(requestRefresh).toHaveBeenCalledTimes(2);
   });
 
   it("waits for the handler after dispatch times out", async () => {
@@ -211,9 +212,9 @@ describe("provider refresh after handler settlement", () => {
       resolveAction: () => makeAction(() => gate.promise), timeoutMs: 1,
     }));
     expect(result.status).toBe(504);
-    expect(requestRefresh).not.toHaveBeenCalled();
+    expect(requestRefresh).toHaveBeenCalledOnce();
     gate.resolve();
-    await vi.waitFor(() => expect(requestRefresh).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(requestRefresh).toHaveBeenCalledTimes(2));
   });
 
   it("skips other packages", async () => {

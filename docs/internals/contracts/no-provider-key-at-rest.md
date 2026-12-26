@@ -44,11 +44,18 @@ Only an unbound install tries the image providers in order. The list lives in
 
 The application writes one metadata row, `knowledge_graph_indexer_key`. Only
 `configured` carries a key, sealed with the row name and provider ID as
-authenticated data. An unreadable connector preserves its own previous row.
-Disconnecting or switching to an unsupported provider removes the sealed key.
+authenticated data. Each announced change writes a fresh UUID generation,
+the current choice and `pending`, clearing any key immediately. Known writes
+do this before the change and again when it finishes, even on failure.
+A reader can replace only the exact row it started from and keeps its
+generation. At boot a connector that gives no answer can retain its own
+key in an unchanged generation. After a change that failure means `unreadable`.
 The boot log and usage probe read the state without opening the seal.
 
-`scripts/gen-graphiti-env.mjs` opens only this row and passes the key in memory
+`scripts/gen-graphiti-env.mjs` checks the current choice before opening the
+seal. With no choice it accepts the row's provider. A mismatch or a row
+still pending after 15 seconds starts the indexer without a key. An unreadable
+choice stops the command. The script passes the key in memory
 to the compose child. The application never restarts the container. On a new
 installation start the app once, connect a supported provider and run
 `npm run kg:refresh` or `npm run kg:up:prod` in production.

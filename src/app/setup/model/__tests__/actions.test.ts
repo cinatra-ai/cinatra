@@ -20,8 +20,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const requestRefresh = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: requestRefresh }));
+import { armKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
+const requestRefresh = vi.fn();
+armKnowledgeGraphKeyRefresh(async () => {}, requestRefresh);
 
 // `redirect()` reports by THROWING a tagged error — mirror that, or the actions
 // under test would keep executing past a redirect exactly where production
@@ -830,11 +831,12 @@ describe("S3 — selectSetupProviderAction refuses switches under the machine", 
       raw: "{}",
       state: { kind: "committed", commitment: { provider: "anthropic" } },
     };
+    requestRefresh.mockClear();
     const refused = await redirectOf(() => selectSetupProviderAction(providerForm("openai")));
     expect(refused).toBe("/setup/model?stay=1&error=setup-provider-locked");
     const allowed = await redirectOf(() => selectSetupProviderAction(providerForm("anthropic")));
     expect(allowed).toBe("/setup/model?stay=1");
-    expect(requestRefresh).toHaveBeenCalledOnce();
+    expect(requestRefresh).toHaveBeenCalledTimes(2);
   });
 });
 

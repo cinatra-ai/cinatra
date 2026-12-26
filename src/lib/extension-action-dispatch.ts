@@ -21,7 +21,7 @@ import "server-only";
 
 import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
-import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
+import { withProviderChange } from "@/lib/knowledge-graph-key-refresh";
 import type { ExtensionUiAction } from "@/lib/extension-ui-registry";
 import { runBoundedInExtensionEgressScope } from "@/lib/extension-egress-fetch";
 
@@ -230,13 +230,10 @@ export async function dispatchExtensionUiAction(
   const isProvider = resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY)
     .some((entry) => entry.packageName === install.packageName);
   // A timed-out handler can still finish a connection write.
-  const outcome = await runBoundedInExtensionEgressScope(async () => {
-    try {
-      return await run();
-    } finally {
-      if (isProvider) requestKnowledgeGraphKeyRefresh();
-    }
-  }, timeoutMs);
+  const outcome = await runBoundedInExtensionEgressScope(
+    isProvider ? () => withProviderChange(async () => run()) : run,
+    timeoutMs,
+  );
   if (outcome.kind === "value") {
     return { status: 200, result: outcome.value };
   }
