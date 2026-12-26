@@ -108,17 +108,12 @@ vi.mock("../verdaccio/package-contract", async (importOriginal) => {
 });
 vi.mock("../verdaccio/cli-flags", () => ({ buildRegistryAuthArgs: () => [] }));
 
-const createLocal = vi.fn(async (..._a: unknown[]) => ({ templateId: "tpl-fresh", versionId: "ver-fresh" }));
-vi.mock("../import-export-actions", () => ({
-  createLocalAgentTemplateVersion: (...a: unknown[]) => createLocal(...(a as [])),
-}));
-
-const createTemplate = vi.fn(async (..._a: unknown[]) => {});
+const createTemplate = vi.fn(async (input: { id?: string }) => ({ id: input.id ?? "tpl" }));
 const readTemplate = vi.fn(async (): Promise<{ id: string; status: string } | null> => null);
 const updateTemplate = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../store", () => ({
   readAgentTemplateByPackageName: (...a: unknown[]) => readTemplate(...(a as [])),
-  createAgentTemplate: (...a: unknown[]) => createTemplate(...(a as [])),
+  createAgentTemplate: (input: unknown) => createTemplate(input as { id?: string }),
   updateAgentTemplateOrigin: vi.fn(async () => {}),
   // cinatra#2616: the install/import paths now treat a null result as a
   // REFUSAL, so the stub must return the row it "updated".
@@ -208,21 +203,29 @@ const startsWith = (row: Record<string, unknown>) =>
     ).allowed;
   });
 
-/** Who, apart from the person who started it, may do anything with a run of this agent? */
-async function othersOnARun(row: Record<string, unknown>): Promise<string[]> {
+/**
+ * What the people do with a run that `starter` started: the starter has every step of it, and
+ * the answer lists what anybody else reaches.
+ */
+async function othersOnARun(row: Record<string, unknown>, starter: string): Promise<string[]> {
   const reached: string[] = [];
   const effectivePolicy = resolveEffectivePolicy(null, { agentAuthPolicy: (row.agentAuthPolicy ?? null) as never });
   expect(effectivePolicy).toEqual(DEFAULT_AGENT_AUTH_POLICY);
-  for (const id of Object.keys(PEOPLE).filter((one) => one !== "installer")) {
+  for (const id of Object.keys(PEOPLE)) {
     const p = PEOPLE[id]!;
     for (const op of ["list", "read", "execute", "approveHitl", "respondToHitl", "cancel"] as const) {
+      const asked = enforceRunAccess(
+        { id: "run", runBy: starter, orgId: ORG, effectivePolicy, coOwnerUserIds: [] },
+        { actorType: "human", source: "ui", userId: id, platformRole: "member" },
+        op,
+        { platformRole: "member", orgRole: "member", actorOrganizationId: p.org, teamIds: p.teams, projectGrants: grants(p) },
+      );
+      if (id === starter) {
+        await expect(asked).resolves.not.toThrow();
+        continue;
+      }
       try {
-        await enforceRunAccess(
-          { id: "run", runBy: "installer", orgId: ORG, effectivePolicy, coOwnerUserIds: [] },
-          { actorType: "human", source: "ui", userId: id, platformRole: "member" },
-          op,
-          { platformRole: "member", orgRole: "member", actorOrganizationId: p.org, teamIds: p.teams, projectGrants: grants(p) },
-        );
+        await asked;
         reached.push(`${id}: ${op}`);
       } catch (err) {
         expect((err as { name?: string }).name).toBe("AuthzError");
@@ -235,8 +238,8 @@ async function othersOnARun(row: Record<string, unknown>): Promise<string[]> {
 /** The row the registry, repository and upload installs write for a chosen scope. */
 async function installed(ownerLevel: string, ownerId: string): Promise<Record<string, unknown>> {
   await installAgentFromPackage({ packageName: PKG, orgId: ORG, ownerLevel, ownerId, creatorId: "installer" } as never);
-  const { seed } = createLocal.mock.calls[0]![0] as { seed: Record<string, unknown> };
-  return withDeterminateInstallScope(seed as never) as Record<string, unknown>;
+  // What reaches the store; the store itself adds the determinate scope to it.
+  return withDeterminateInstallScope(createTemplate.mock.calls[0]![0] as never) as Record<string, unknown>;
 }
 
 /** The row an import without a setting and the development loader write. */
@@ -264,13 +267,13 @@ describe("an installed agent stores no access setting, and its install scope dec
     const row = await installed(level, id);
     expect({ level: row.ownerLevel, id: row.ownerId, setting: row.agentAuthPolicy ?? null }).toEqual({ level, id, setting: null });
     expect(startsWith(row)).toEqual(who);
-    expect(await othersOnARun(row)).toEqual([]);
+    expect(await othersOnARun(row, who[0]!)).toEqual([]);
   });
 
   it("an import without a setting and the development loader give the organization scope", async () => {
     const row = await imported();
     expect({ level: row.ownerLevel, id: row.ownerId, setting: row.agentAuthPolicy ?? null }).toEqual({ level: "organization", id: ORG, setting: null });
     expect(startsWith(row)).toEqual(EVERYBODY_IN_THE_ORGANIZATION);
-    expect(await othersOnARun(row)).toEqual([]);
+    expect(await othersOnARun(row, "member")).toEqual([]);
   });
 });
