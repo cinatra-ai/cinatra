@@ -119,12 +119,32 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
       servedBy: "run_token",
       projectId: undefined,
-      trustedPackageName: "@example-org/parent-agent",
+      trustedPackageName: "@cinatra-ai/blog-draft-writer-agent",
       trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
     });
     loadTrustedSlot.mockResolvedValue(slot());
     resolveCandidates.mockResolvedValue([candidate("a")]);
     finalizeContextSelectionPinsAtomic.mockReturnValue([{ selectionWritten: true }]);
+  });
+
+  it("reads and plans the embedded slot from the run package on both routes", async () => {
+    const runPackageName = "@example-org/parent";
+    const trustedSlotPackageName = "@example-org/child";
+    deriveContextRouteContext.mockResolvedValue({
+      actor: { sub: "user-1", organizationId: "org-1" },
+      run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
+      servedBy: "run_token",
+      trustedPackageName: runPackageName,
+      trustedSlotPackageName,
+    });
+    const token = "ContextAllocationTokenV1.same";
+    planAllocationForGate.mockResolvedValue(gateAllocation(token, [candidate("a")]));
+    await RESOLVE(resolveRequest());
+    await FINALIZE(finalizeRequest(token));
+    for (const index of [0, 1]) {
+      expect(loadTrustedSlot.mock.calls[index]).toEqual([runPackageName, SLOT_ID, trustedSlotPackageName]);
+      expect(planAllocationForGate.mock.calls[index][0]).toMatchObject({ runPackageName, trustedSlotPackageName });
+    }
   });
 
   it("resolve returns the ContextAllocationTokenV1 and the slot's planned refs", async () => {
@@ -205,14 +225,6 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
       gateAllocation("ContextAllocationTokenV1.same", [candidate("a")]),
     );
     await FINALIZE(finalizeRequest("ContextAllocationTokenV1.same"));
-    const { trustedPackageName: runPackageName, trustedSlotPackageName } =
-      await deriveContextRouteContext.mock.results[0].value;
-    expect(runPackageName).not.toBe(trustedSlotPackageName);
-    expect(loadTrustedSlot).toHaveBeenCalledWith(runPackageName, SLOT_ID, trustedSlotPackageName);
-    expect(planAllocationForGate.mock.calls[0][0]).toMatchObject({
-      runPackageName,
-      trustedSlotPackageName,
-    });
     expect(planAllocationForGate).toHaveBeenCalledTimes(1);
     expect(planAllocationForGate.mock.calls[0][1]).toEqual({ fresh: true });
   });

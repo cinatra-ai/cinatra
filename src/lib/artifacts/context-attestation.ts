@@ -1,6 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifact-binding";
-import { isFlowDefinition } from "./context-route-support";
 
 // ---------------------------------------------------------------------------
 // #907 — per-node context-callback attestation (pure logic).
@@ -307,7 +306,8 @@ const ALLOWED_SLOT_KEYS = new Set([
 ]);
 
 /** Strict single-entry validation mirroring the canonical zod schema in
- *  packages/extensions/src/agent-context-slots-reader.ts. */
+ *  packages/extensions/src/agent-context-slots-reader.ts (kept inline so this
+ *  module stays dependency-light — node:crypto only). */
 function isWellFormedSlotEntry(entry: unknown): entry is Record<string, unknown> {
   if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
     return false;
@@ -354,6 +354,30 @@ function isWellFormedSlotEntry(entry: unknown): entry is Record<string, unknown>
   }
   return true;
 }
+
+function isPlainObject(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Loader/verifier CARRIER-PREDICATE PARITY (Codex round-1): a contextSlots
+ *  declaration counts ONLY on a node the loader's `_is_flow_definition`
+ *  recognizes — string id plus a PLAIN-OBJECT $referenced_components, a
+ *  string-or-plain-object start_node, or a nodes array. The legacy
+ *  isFlowDefinition (above) is looser (`typeof === "object"` admits
+ *  null/arrays) and stays untouched for the #825 walk-boundary attribution;
+ *  the DECLARATION scan must mirror the loader exactly so the server can
+ *  never anchor a "carrier" the loader would not inject. */
+function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
+  return (
+    typeof rec["id"] === "string" &&
+    (isPlainObject(rec["$referenced_components"]) ||
+      typeof rec["start_node"] === "string" ||
+      isPlainObject(rec["start_node"]) ||
+      Array.isArray(rec["nodes"]))
+  );
+}
+
+const payloadKeys = new Set(["metadata", "data", "inputs", "outputs"]);
 
 type DeclarationScan = {
   /** slotId → number of well-formed declaring occurrences across carriers. */
@@ -408,17 +432,34 @@ function scanContextSlotDeclarations(oas: Record<string, unknown>): DeclarationS
     }
     if (typeof node !== "object" || node === null) return;
     const rec = node as Record<string, unknown>;
-    // Only a flow the loader recognizes declares slots. A root that is no flow
-    // but declares some does not mount, so ignoring it here refuses as well.
-    if (isFlowDefinition(rec)) {
+    // Only STRICT carriers declare (loader parity). A contextSlots blob on a
+    // node the loader would not recognize is IGNORED, exactly as the loader
+    // ignores it — it can never affect what executes. (A degenerate ROOT
+    // that declares slots fails the loader's mount outright, so ignoring it
+    // here is equally fail-closed: nothing can run to present a token.)
+    if (isStrictFlowCarrier(rec)) {
       const cin = metadataCinatra(rec);
       if (cin && "contextSlots" in cin) consumeCarrier(cin["contextSlots"]);
     }
-    for (const value of Object.values(rec)) walk(value);
+    for (const [key, value] of Object.entries(rec)) {
+      if (!payloadKeys.has(key)) walk(value);
+    }
   };
 
   walk(oas);
   return { countBySlot, tainted };
+}
+
+/** A Flow definition owns child components — it carries an `id` plus flow
+ *  structure. Mirrors context-route-support.isFlowDefinition so the enclosing-
+ *  definition attribution matches the #825 walk. */
+function isFlowDefinition(node: Record<string, unknown>): boolean {
+  return (
+    typeof node["id"] === "string" &&
+    (typeof node["$referenced_components"] === "object" ||
+      typeof node["start_node"] === "string" ||
+      Array.isArray(node["nodes"]))
+  );
 }
 
 function contextKindForUrl(url: unknown): ContextNodeKind | null {
@@ -478,7 +519,7 @@ export function resolveContextNodeProvenance(
     Array<{ defId: string | null; kind: ContextNodeKind }>
   >();
   // Every slot named by ANY marker family (blocks the declaration anchor).
-  const markerSlots = new Set(readContextMarkers(oas).map((m) => m.slotId));
+  const markerSlots = new Set<string>();
   // Every id / $referenced_components key in the installed bytes (the
   // injector's collision surface — see injectedComponentIds).
   const allIds = new Set<string>();
@@ -493,6 +534,7 @@ export function resolveContextNodeProvenance(
 
     // Owner marker → the context-resolution subflow def it references.
     const marker = readContextMarker(rec);
+    if (marker) markerSlots.add(marker.slotId);
     if (marker?.family === "author-placed" && marker.flowId !== null) {
       const set = slotByContextDef.get(marker.flowId) ?? new Set<string>();
       set.add(marker.slotId);
@@ -518,7 +560,9 @@ export function resolveContextNodeProvenance(
     const nextDefinitionId = isFlowDefinition(rec)
       ? (rec["id"] as string)
       : enclosingDefinitionId;
-    for (const value of Object.values(rec)) walk(value, nextDefinitionId);
+    for (const [key, value] of Object.entries(rec)) {
+      if (!payloadKeys.has(key)) walk(value, nextDefinitionId);
+    }
   };
 
   walk(oas, null);

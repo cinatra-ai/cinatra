@@ -154,11 +154,19 @@ function allocated(gate: Awaited<ReturnType<typeof planAllocationForGate>>) {
 describe("an assigned context reaches the runs of that agent in that scope", () => {
   it("plans the embedded declaration with the child's assigned context", async () => {
     const runPackageName = "@example-org/parent-agent";
-    const child = { id: "child", nodes: [], metadata: { cinatra: { contextSlots: [slot()] } } };
+    const child = {
+      component_type: "Flow", id: "child", nodes: [],
+      metadata: { cinatra: { packageName: AGENT, contextSlots: [slot()] } },
+    };
     readInstalledOasForPackage.mockResolvedValueOnce({
+      metadata: { cinatra: { packageName: runPackageName } },
+      nodes: [{ $component_ref: "caller" }],
       $referenced_components: {
         child,
-        caller: { subflow: { $component_ref: "child" }, metadata: { cinatra: { packageName: AGENT } } },
+        caller: {
+          component_type: "FlowNode", subflow: { $component_ref: "child" },
+          metadata: { cinatra: { packageName: AGENT } },
+        },
       },
     });
     const reader = await vi.importActual<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(

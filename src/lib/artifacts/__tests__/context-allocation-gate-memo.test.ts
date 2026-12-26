@@ -25,13 +25,15 @@ vi.mock("server-only", () => ({}));
 
 const readInstalledOasForPackage = vi.fn();
 const resolveCandidates = vi.fn();
-function manifest(...contextSlots: AgentContextSlot[]) {
-  readInstalledOasForPackage.mockResolvedValue({ metadata: { cinatra: { contextSlots } } });
-}
+const readAgentContextSlotsFromOas = vi.fn();
 
 vi.mock("@/lib/artifacts/context-route-io", () => ({
   readInstalledOasForPackage: (...a: unknown[]) => readInstalledOasForPackage(...a),
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
+}));
+vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(),
+  readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
 vi.mock("@/lib/agent-assigned-context-store", () => ({
   readAssignedContextForAgentScope: async () => [],
@@ -81,15 +83,19 @@ const GATE = {
 beforeEach(() => {
   vi.clearAllMocks();
   __clearContextAllocationGateCache();
-  manifest(slot());
+  readInstalledOasForPackage.mockResolvedValue({});
+  readAgentContextSlotsFromOas.mockReturnValue([slot()]);
   resolveCandidates.mockResolvedValue([candidate("a")]);
 });
 
-it.each([
-  ["parent supplies one of two child slots", "notes"],
-  ["uncalled copy of the child has another slot", "brief"],
-])("allocates the only readable note to the called flow when %s", async (name, slotId) => {
+it("allocates the only readable note to the slot the child still asks for", async () => {
+  const name = "parent supplies one of two child slots";
+  const slotId = "notes";
   const { flow, runPackageName } = ownerCases.find((row) => row.name === name)!;
+  const reader = await vi.importActual<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(
+    "@cinatra-ai/extensions/agent-context-slots-reader",
+  );
+  readAgentContextSlotsFromOas.mockImplementation(reader.readAgentContextSlotsFromOas);
   readInstalledOasForPackage.mockResolvedValue(flow);
   resolveCandidates.mockResolvedValue([{ ...candidate("only"), extension: "@example-org/note" }]);
   const gate = await planAllocationForGate({
@@ -109,7 +115,7 @@ describe("the manifest digest is part of the gate's identity", () => {
   it("MISSES when a slot's bounds change, and the token changes with them", async () => {
     const first = await planAllocationForGate(GATE);
     // Same run, same package, same project, same second. Only the manifest moved.
-    manifest(slot({ minItems: 2, maxItems: 2 }));
+    readAgentContextSlotsFromOas.mockReturnValue([slot({ minItems: 2, maxItems: 2 })]);
     const second = await planAllocationForGate(GATE);
     expect(second.token).not.toBe(first.token);
     expect(resolveCandidates).toHaveBeenCalledTimes(2);
@@ -181,7 +187,7 @@ describe("the gate plans over the FULL eligible pool", () => {
   it("fills a later slot from the pool the earlier slot did not claim", async () => {
     const first = slot({ slotId: "first", maxItems: 1 });
     const second = slot({ slotId: "second", maxItems: 1, minItems: 0 });
-    manifest(first, second);
+    readAgentContextSlotsFromOas.mockReturnValue([first, second]);
     resolveCandidates.mockImplementation(async (input: { slot: { slotId: string } }) =>
       input.slot.slotId === "first" ? [candidate("a")] : [candidate("a"), candidate("b")],
     );

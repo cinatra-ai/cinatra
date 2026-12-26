@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readContextMarker, type ContextMarker } from "@cinatra-ai/agents/artifact-binding";
+import { readContextMarker } from "@cinatra-ai/agents/artifact-binding";
 import {
   readAgentContextSlotsFromOas,
   readParentSatisfiedContextSlotsFromOas,
@@ -368,21 +368,50 @@ export function buildSelectionRows(input: {
 // shared, run-scoped auth), so the trusted slot source is derived from the
 // STRUCTURE of the run package's own installed OAS instead.
 //
-// A child can name its package on the flow, on its callers, or both.
+// Ground truth (verified against blog-pipeline-agent's compiled cinatra/oas.json):
+// an orchestrator's installed OAS inlines each composed child's
+// context-resolution FlowNode carrying `metadata.cinatra.purpose ===
+// "author-placed-context-resolution-for-<slotId>"` INSIDE the child's subflow
+// DEFINITION (a Flow with an `id`), while the child's package identity lives on
+// the REFERENCING FlowNode (`subflow.$component_ref === <definition id>` plus
+// `metadata.cinatra.packageName`). Ownership therefore needs a two-pass join
+// over `$component_ref`, not a nearest-enclosing-metadata walk (which would
+// silently mis-resolve on the real shape).
 // ---------------------------------------------------------------------------
 
-type Flow = Record<string, unknown>;
+function metadataCinatra(
+  node: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const meta = node["metadata"];
+  if (typeof meta !== "object" || meta === null) return null;
+  const cin = (meta as Record<string, unknown>)["cinatra"];
+  return typeof cin === "object" && cin !== null
+    ? (cin as Record<string, unknown>)
+    : null;
+}
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+/** A Flow definition owns child components — it carries an `id` plus flow
+ *  structure. The walk tracks the nearest enclosing one so a marker can be
+ *  attributed to the subflow DEFINITION that contains it. */
+function isFlowDefinition(node: Record<string, unknown>): boolean {
+  return (
+    typeof node["id"] === "string" &&
+    (typeof node["$referenced_components"] === "object" ||
+      typeof node["start_node"] === "string" ||
+      Array.isArray(node["nodes"]))
+  );
+}
+
+function isPlainObject(value: unknown): boolean {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function metadataCinatra({ metadata }: Flow) {
-  return isPlainObject(metadata) && isPlainObject(metadata.cinatra) ? metadata.cinatra : null;
-}
-
-/** Matches the loader's _is_flow_definition. */
-export function isFlowDefinition(rec: Record<string, unknown>): boolean {
+/** cinatra#1194 — loader/verifier CARRIER-PREDICATE PARITY (Codex round-1):
+ *  the declaration JOIN counts a contextSlots declaration only on a node the
+ *  loader's `_is_flow_definition` recognizes (plain-object refs / string-or-
+ *  plain-object start_node / nodes array). The looser legacy isFlowDefinition
+ *  stays untouched for walk-boundary attribution. */
+function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
   return (
     typeof rec["id"] === "string" &&
     (isPlainObject(rec["$referenced_components"]) ||
@@ -392,66 +421,8 @@ export function isFlowDefinition(rec: Record<string, unknown>): boolean {
   );
 }
 
-function indexFlowDefinitions(oas: Flow) {
-  const declarations = new Map<Flow, string[]>();
-  const markers = new Map<Flow, ContextMarker[]>();
-  const callers: { node: Flow; subflow: Flow }[] = [];
+const payloadKeys = new Set(["metadata", "data", "inputs", "outputs"]);
 
-  function walk(value: unknown, enclosing: Flow) {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item, enclosing);
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    const node = value;
-    // A flow's own marker belongs to it, just like those on its nodes.
-    const flow = node === oas || isFlowDefinition(node) ? node : enclosing;
-    if (flow === node) {
-      const slots = metadataCinatra(flow)?.contextSlots;
-      if (Array.isArray(slots)) {
-        const slotIds = slots.flatMap((slot) =>
-          isPlainObject(slot) && typeof slot.slotId === "string" ? [slot.slotId] : [],
-        );
-        if (slotIds.length) declarations.set(flow, slotIds);
-      }
-    }
-    const marker = readContextMarker(node);
-    if (marker) {
-      const local = markers.get(flow) ?? [];
-      local.push(marker);
-      markers.set(flow, local);
-    }
-    if (isPlainObject(node.subflow)) callers.push({ node, subflow: node.subflow });
-    for (const child of Object.values(node)) walk(child, flow);
-  }
-  walk(oas, oas);
-
-  function ownerNames(flow: Flow) {
-    const names = new Set<string>();
-    function add(node: Flow) {
-      const name = metadataCinatra(node)?.packageName;
-      if (typeof name === "string" && name) names.add(name);
-    }
-    add(flow);
-    if (typeof flow.id === "string") {
-      for (const { node, subflow } of callers) {
-        if (subflow === flow || subflow.$component_ref === flow.id) add(node);
-      }
-    }
-    return names;
-  }
-
-  const carriers = Array.from(declarations, ([flow, slotIds]) => ({ flow, slotIds }));
-  function hasDuplicateId(flow: Flow) {
-    return flow.id === oas.id || (declarations.has(flow) &&
-      carriers.some((other) => other.flow !== flow && other.flow.id === flow.id));
-  }
-
-  return { carriers, markers, ownerNames, hasDuplicateId };
-}
-
-// A flow asks for the slots it declares, except those another flow supplies
-// through parentSatisfiedContextSlots. Slots are allocated per declaring flow.
 export function readContextSlotsOfRunFlow(
   oas: Record<string, unknown>,
   { runPackageName, slotPackageName, slotId }: {
@@ -460,62 +431,165 @@ export function readContextSlotsOfRunFlow(
     slotId: string;
   },
 ): AgentContextSlot[] {
-  const { carriers, markers, ownerNames, hasDuplicateId } = indexFlowDefinitions(oas);
-  const asked = runPackageName === slotPackageName ? [oas] : carriers
-    .filter(({ flow, slotIds }) => {
-      if (flow === oas || !slotIds.includes(slotId) || hasDuplicateId(flow)) return false;
-      const names = ownerNames(flow);
-      return names.size === 1 && names.has(slotPackageName);
-    })
-    .map(({ flow }) => flow);
+  if (runPackageName === slotPackageName) return readAgentContextSlotsFromOas(oas);
 
-  return asked.flatMap((flow) => {
-    const slots = readAgentContextSlotsFromOas(flow);
-    const ownPackage = metadataCinatra(flow)?.packageName;
-    if (!ownPackage) return slots;
-    // A line supplies the first other flow that names the package and declares the slot.
-    const supplied = new Set(carriers.flatMap((parent) =>
-      readParentSatisfiedContextSlotsFromOas(parent.flow)
-        .filter(({ childPackage, childSlotId }) => childPackage === ownPackage && flow ===
-          carriers.find((child) => child.flow !== parent.flow && child.slotIds.includes(childSlotId) &&
-            metadataCinatra(child.flow)?.packageName === childPackage)?.flow)
-        .map((line) => line.childSlotId),
-    ));
-    return slots.filter((slot) => !supplied.has(slot.slotId) ||
-      markers.get(flow)?.some((marker) => marker.slotId === slot.slotId));
-  });
+  const matches: AgentContextSlot[][] = [];
+  const supplied = new Set<string>();
+  function walk(value: unknown): void {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (!isPlainObject(value)) return;
+    if (value === oas || isStrictFlowCarrier(value)) {
+      const cinatra = metadataCinatra(value);
+      const owner = cinatra?.packageName;
+      if (typeof owner === "string" && owner && cinatra?.contextSlots) {
+        const slots = readAgentContextSlotsFromOas(value);
+        if (value !== oas && owner === slotPackageName && slots.some((s) => s.slotId === slotId)) {
+          matches.push(slots);
+        }
+        if (slots.length && cinatra.parentSatisfiedContextSlots) {
+          for (const line of readParentSatisfiedContextSlotsFromOas(value)) {
+            if (line.childPackage === slotPackageName) supplied.add(line.childSlotId);
+          }
+        }
+      }
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (!payloadKeys.has(key)) walk(child);
+    }
+  }
+  walk(oas);
+  return matches.length === 1 ? matches[0].filter((s) => !supplied.has(s.slotId)) : [];
 }
 
-/** Only one distinct package may own a marked or declaring child flow. */
+/** Which child package does an ORCHESTRATOR'S OWN installed OAS bind to a
+ *  context slot?
+ *
+ *  Single recursive pass that collects both halves of a join:
+ *   - the Flow definition ids whose subtree carries the author-placed
+ *     context-resolution marker for `slotId`, and
+ *   - the `metadata.cinatra.packageName` of every FlowNode that references a
+ *     definition via `subflow.$component_ref`.
+ *  The slot's owner is the package that references a marked definition.
+ *
+ *  Fail-closed contract — returns null when the slot is unbound in this
+ *  workflow, the enclosing definition has no package-named referencer (e.g. a
+ *  marker sitting in the orchestrator's own root flow), or more than one
+ *  DISTINCT package ends up bound to the same slotId (ambiguity is never
+ *  trusted). Only an EXACT, unambiguous single owner is returned. */
 export function findBoundChildPackageForSlot(
   oas: Record<string, unknown>,
   slotId: string,
   opts?: {
-    /** Allow an unmarked declaration on the run-token path. */
+    /** cinatra#1194 — allow the DECLARATION join for slim (declaration-only)
+     *  compositions: a nested Flow definition whose own
+     *  metadata.cinatra.contextSlots declares `slotId`, owned by the unique
+     *  packageName among its referencing FlowNodes. Enabled by the IO caller
+     *  ONLY on the run-token-authenticated path. ANY marker for the slot
+     *  (either family) keeps the legacy structural join authoritative. */
     allowDeclarationBinding?: boolean;
   },
 ): string | null {
-  const { carriers, markers, ownerNames, hasDuplicateId } = indexFlowDefinitions(oas);
-  // Either marker family blocks declaration binding. Only author steps bind a child.
-  let marked = false;
-  const owners = new Set<string>();
-  for (const [flow, local] of markers) {
-    for (const marker of local) {
-      if (marker.slotId !== slotId) continue;
-      marked = true;
-      if (flow === oas || marker.family !== "author-placed") continue;
-      if (hasDuplicateId(flow)) return null;
-      for (const name of ownerNames(flow)) owners.add(name);
+  const markedDefinitionIds = new Set<string>();
+  const packageByDefinitionId = new Map<string, Set<string>>();
+  // cinatra#1194 — definition ids whose OWN metadata declares `slotId`
+  // (declaration attribution never crosses a nested-definition boundary:
+  // the carrier is the definition node the metadata sits on). The root
+  // document carries no referencing FlowNode, so a root declaration
+  // correctly contributes no owner here (a top-level slot belongs to the
+  // run package itself; this function serves the composed path only).
+  const declaringDefinitionIds = new Set<string>();
+  const declaredCountByDefinition = new Map<string, number>();
+  let markerSeenAnyFamily = false;
+
+  const walk = (node: unknown, enclosingDefinitionId: string | null): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, enclosingDefinitionId);
+      return;
     }
+    if (typeof node !== "object" || node === null) return;
+    const rec = node as Record<string, unknown>;
+    const cin = metadataCinatra(rec);
+
+    // Core's one reader of the marker (cinatra#5996). ANY marker family present
+    // for the slot keeps the legacy structural join authoritative.
+    const marker = readContextMarker(rec);
+    if (marker?.slotId === slotId) {
+      markerSeenAnyFamily = true;
+      if (marker.family === "author-placed" && enclosingDefinitionId) {
+        markedDefinitionIds.add(enclosingDefinitionId);
+      }
+    }
+
+    const subflow = rec["subflow"];
+    const componentRef =
+      typeof subflow === "object" && subflow !== null
+        ? (subflow as Record<string, unknown>)["$component_ref"]
+        : null;
+    if (
+      typeof componentRef === "string" &&
+      typeof cin?.["packageName"] === "string"
+    ) {
+      const set = packageByDefinitionId.get(componentRef) ?? new Set<string>();
+      set.add(cin["packageName"] as string);
+      packageByDefinitionId.set(componentRef, set);
+    }
+
+    const isDefinition = isFlowDefinition(rec);
+    // Declaration recognition uses the STRICT (loader-parity) predicate;
+    // boundary attribution below keeps the legacy predicate.
+    if (isStrictFlowCarrier(rec) && cin) {
+      const rawSlots = cin["contextSlots"];
+      if (Array.isArray(rawSlots)) {
+        const defId = rec["id"] as string;
+        let declaredHere = 0;
+        for (const entry of rawSlots) {
+          const entrySlot =
+            typeof entry === "object" && entry !== null
+              ? (entry as Record<string, unknown>)["slotId"]
+              : null;
+          if (entrySlot === slotId) declaredHere += 1;
+        }
+        if (declaredHere > 0) {
+          declaringDefinitionIds.add(defId);
+          // ACCUMULATE across same-id definitions: two definitions sharing
+          // one id that both declare the slot must read as ambiguous.
+          declaredCountByDefinition.set(
+            defId,
+            (declaredCountByDefinition.get(defId) ?? 0) + declaredHere,
+          );
+        }
+      }
+    }
+
+    const nextDefinitionId = isDefinition
+      ? (rec["id"] as string)
+      : enclosingDefinitionId;
+    for (const [key, value] of Object.entries(rec)) {
+      if (!payloadKeys.has(key)) walk(value, nextDefinitionId);
+    }
+  };
+
+  walk(oas, null);
+
+  // Legacy structural join — authoritative whenever ANY marker family names
+  // the slot (mirrors the loader's injection-skip rule).
+  if (markedDefinitionIds.size > 0 || markerSeenAnyFamily) {
+    const owners = new Set<string>();
+    for (const defId of markedDefinitionIds) {
+      for (const pkg of packageByDefinitionId.get(defId) ?? []) owners.add(pkg);
+    }
+    if (owners.size !== 1) return null;
+    return [...owners][0] ?? null;
   }
-  if (!marked) {
-    if (!opts?.allowDeclarationBinding) return null;
-    const matches = carriers.flatMap(({ flow, slotIds }) =>
-      slotIds.filter((id) => id === slotId).map(() => flow),
-    );
-    const [flow] = matches;
-    if (matches.length !== 1 || flow === oas || hasDuplicateId(flow)) return null;
-    for (const name of ownerNames(flow)) owners.add(name);
-  }
-  return owners.size === 1 ? [...owners][0] : null;
+
+  // cinatra#1194 — declaration join (run-token path only).
+  if (!opts?.allowDeclarationBinding) return null;
+  // Exactly ONE definition declares the slot, exactly ONCE (a duplicate
+  // in-carrier declaration or a multi-carrier slot is ambiguous → null).
+  if (declaringDefinitionIds.size !== 1) return null;
+  const declaringDefId = [...declaringDefinitionIds][0];
+  if (declaredCountByDefinition.get(declaringDefId) !== 1) return null;
+  const owners = packageByDefinitionId.get(declaringDefId);
+  if (!owners || owners.size !== 1) return null;
+  return [...owners][0] ?? null;
 }

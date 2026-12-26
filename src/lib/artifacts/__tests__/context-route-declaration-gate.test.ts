@@ -85,6 +85,7 @@ function slimParentOasFile(): string {
         nodes: [],
         metadata: {
           cinatra: {
+            packageName: CHILD_PKG,
             contextSlots: [
               {
                 slotId: SLOT,
@@ -169,7 +170,6 @@ beforeEach(() => {
   readAgentRunById.mockResolvedValue(RUN);
 });
 
-// red-first-expect: no contextSlot 'ideaContext' on parent package
 describe("trusted slots in a composed run", () => {
   it("reads the embedded slot with only the parent installed", async () => {
     expect(await loadTrustedSlot(PARENT_PKG, SLOT, CHILD_PKG)).toMatchObject({

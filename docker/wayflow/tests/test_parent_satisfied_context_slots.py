@@ -511,7 +511,7 @@ def test_a_hand_down_from_an_already_carried_slot_fails_the_mount():
     }
     with pytest.raises(ContextInjectionError) as err:
         inject_context_subflows(doc, "pipeline")
-    assert "no resolved pick to hand down" in str(err.value)
+    assert "does not ask for slot" in str(err.value)
 
 
 def test_a_hand_down_never_competes_with_existing_wiring():

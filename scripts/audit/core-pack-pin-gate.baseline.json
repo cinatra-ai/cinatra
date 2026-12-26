@@ -1255,7 +1255,7 @@
       "@cinatra-ai/email-delivery-agent": 2
     },
     "src/app/api/context-finalize/__tests__/allocation-token-gate.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 4,
+      "@cinatra-ai/blog-draft-writer-agent": 5,
       "@cinatra-ai/blog-idea-artifact": 2
     },
     "src/app/api/context-finalize/__tests__/finalize-empty-field-reads-as-absent-3692.test.ts": {
