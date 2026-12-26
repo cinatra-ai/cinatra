@@ -368,13 +368,15 @@ export async function deriveContextRouteContext(
   // step and an expiry. A record that does not verify is refused; nothing is looked up instead.
   let trustedSlotPackageName = runPackageName;
   let verifiedSlots: AgentContextSlot[] | null = null;
-  if (record !== undefined) {
+  const attestationHeader = req.headers.get(CONTEXT_ATTESTATION_HEADER);
+  // Even an unreadable v3 proof requires a record. Never fall back to the installed flow.
+  if (record !== undefined || attestationHeader?.startsWith("v3:")) {
     const result = verifyContextRecord({
       key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
       contextId: a2aContextId,
       nodeIdHeader: req.headers.get(CONTEXT_NODE_HEADER),
-      attestationHeader: req.headers.get(CONTEXT_ATTESTATION_HEADER),
-      record,
+      attestationHeader,
+      record: record ?? null,
       packageName: body.parentPackageName,
       slotId: body.slotId,
       expectedKind,

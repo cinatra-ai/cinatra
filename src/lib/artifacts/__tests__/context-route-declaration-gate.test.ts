@@ -81,7 +81,7 @@ const { POST: resolve } = await import("@/app/api/context-resolve/route");
 const { POST: finalize } = await import("@/app/api/context-finalize/route");
 
 const { deriveContextRouteContext } = await import("../context-route-io");
-const { computeContextAttestationV2 } = await import("../context-attestation");
+const { computeContextAttestation, computeContextAttestationV2 } = await import("../context-attestation");
 
 const PARENT_PKG = "@cinatra-ai/parent-agent";
 const CHILD_PKG = "@cinatra-ai/child-agent";
@@ -106,7 +106,7 @@ function slimParentOasFile(): string {
     id: "parent-root",
     start_node: { $component_ref: "start" },
     nodes: [{ $component_ref: "child_flow" }],
-    metadata: { cinatra: { packageName: PARENT_PKG } },
+    metadata: { cinatra: { packageName: PARENT_PKG, contextSlots: [{ ...slot, maxItems: 2 }] } },
     $referenced_components: {
       start: { component_type: "StartNode", id: "start" },
       "child-agent-subflow": {
@@ -143,6 +143,7 @@ beforeAll(() => {
     metadata: { cinatra: { contextSlots: [{ ...slot, maxItems: 9 }] } },
   }));
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+  vi.stubEnv("CINATRA_CONTEXT_ATTEST_ACCEPT_V1", "1");
 });
 
 afterAll(() => {
@@ -199,6 +200,12 @@ beforeEach(() => {
   readAgentRunById.mockResolvedValue(RUN);
 });
 
+function encodedRecord(slots: typeof slot[]) {
+  return Buffer.from(JSON.stringify({
+    packageName: CHILD_PKG, slotId: SLOT, slots,
+  })).toString("base64url");
+}
+
 function signedRequest(
   kind: "resolve" | "finalize",
   parentRunId: string,
@@ -207,9 +214,7 @@ function signedRequest(
 ) {
   const node = kind === "resolve" ? NODE : `ctx-${SLOT}-finalize_interactive`;
   const expiry = Math.floor(Date.now() / 1000) + 60;
-  const encoded = Buffer.from(JSON.stringify({
-    packageName: CHILD_PKG, slotId: SLOT, slots,
-  })).toString("base64url");
+  const encoded = encodedRecord(slots);
   const sig = createHmac("sha256", KEY)
     .update(`v3\n${CTX_ID}\n${node}\n${expiry}\n${encoded}`)
     .digest("hex");
@@ -231,6 +236,80 @@ function signedRequest(
 }
 
 describe("embedded context slots", () => {
+  it.each(["resolve", "finalize"] as const)("checks proof, record and package on %s", async kind => {
+    const packages = { own: PARENT_PKG, child: CHILD_PKG, unknown: "@cinatra-ai/other-agent" };
+    const altered = encodedRecord([{ ...slot, maxItems: 4 }]);
+    const results: Record<string, Record<string, [number, string]>> = {};
+    const unexpectedReads: string[] = [];
+
+    for (const proof of ["none", "v1", "v2", "v3", "v3 unreadable"]) {
+      for (const record of ["missing", "present", "altered"]) {
+        const label = `${proof} / ${record}`;
+        const row: Record<string, [number, string]> = {};
+        results[label] = row;
+        for (const [owner, parentPackageName] of Object.entries(packages)) {
+          const send = async (step: typeof kind, allocationToken?: string) => {
+            const signed = signedRequest(step, RUN.id, allocationToken);
+            const { headers } = signed;
+            const node = headers.get("x-cinatra-context-node")!;
+            const header = "x-cinatra-context-attestation";
+            if (proof === "none") headers.delete(header);
+            if (proof === "v1") headers.set(header, `v1:${computeContextAttestation(KEY, CTX_ID, node)}`);
+            if (proof === "v2") headers.set(header, attestedHeaders({}, node)[header]);
+            if (proof === "v3 unreadable") headers.set(header, "v3:x");
+            const data = await signed.json();
+            if (record === "missing") delete data.contextRecord;
+            if (record === "altered") data.contextRecord = altered;
+            const body = JSON.stringify({ ...data, parentPackageName });
+            const post = step === "resolve" ? resolve : finalize;
+            return post(new Request(signed.url, { method: "POST", headers, body }));
+          };
+
+          mountRoot.mockClear();
+          const needsRecord = proof.startsWith("v3") || record !== "missing";
+          const succeeds = needsRecord
+            ? proof === "v3" && record === "present" && owner === "child"
+            : owner === "own";
+          let token: string | undefined;
+          if (kind === "finalize" && succeeds) {
+            const resolved = await send("resolve");
+            token = (await resolved.json()).allocationToken;
+          }
+          const response = await send(kind, token);
+          row[owner] = [response.status, (await response.json()).error ?? "ok"];
+          if (needsRecord && mountRoot.mock.calls.length) unexpectedReads.push(`${label} / ${owner}`);
+        }
+      }
+    }
+
+    const ok = [200, "ok"];
+    const missing = [403, "attestation_missing"];
+    const unrecognized = [403, "attestation_node_unrecognized"];
+    const mismatch = [403, "package_mismatch"];
+    const invalid = [403, "attestation_invalid"];
+    const allMissing = { own: missing, child: missing, unknown: missing };
+    expect({ results, unexpectedReads }).toEqual({
+      results: {
+        "none / missing": { own: ok, child: missing, unknown: missing },
+        "none / present": allMissing,
+        "none / altered": allMissing,
+        "v1 / missing": { own: ok, child: unrecognized, unknown: unrecognized },
+        "v1 / present": allMissing,
+        "v1 / altered": allMissing,
+        "v2 / missing": { own: ok, child: unrecognized, unknown: unrecognized },
+        "v2 / present": allMissing,
+        "v2 / altered": allMissing,
+        "v3 / missing": allMissing,
+        "v3 / present": { own: mismatch, child: ok, unknown: mismatch },
+        "v3 / altered": { own: invalid, child: invalid, unknown: invalid },
+        "v3 unreadable / missing": allMissing,
+        "v3 unreadable / present": allMissing,
+        "v3 unreadable / altered": allMissing,
+      },
+      unexpectedReads: [],
+    });
+  });
+
   it("a call of an embedded agent's step binds the declaring package and its signed slots on both routes", async () => {
     mountRoot.mockImplementation(() => { throw new Error("unexpected installed flow read"); });
     const signed = signedRequest("resolve", "");

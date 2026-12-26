@@ -747,8 +747,16 @@ def test_context_slot_records(row):
         ) == expected["attestation"]
 
 
+def test_mount_records_share_the_slots_of_one_definition(monkeypatch, tmp_path):
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    records = mounted.server.agent._cinatra_context_records
+    first = records["ctx-first-resolve_context"]
+    second = records["ctx-second-resolve_context"]
+    assert first["slots"] is second["slots"]
+
+
 def test_mount_records_include_declared_author_placed_sibling(monkeypatch, tmp_path):
-    from agent_loader import encode_context_record
     from types import MappingProxyType
 
     doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
@@ -761,7 +769,7 @@ def test_mount_records_include_declared_author_placed_sibling(monkeypatch, tmp_p
     _, _, mounted = _mount(monkeypatch, tmp_path, doc)
     records = mounted.server.agent._cinatra_context_records
     assert isinstance(records, MappingProxyType)
-    expected = encode_context_record(_RECORDS["rows"][1]["steps"][0]["record"])
+    expected = _RECORDS["rows"][1]["steps"][0]["record"]
     assert records == {
         f"ctx-first-{kind}": expected
         for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")

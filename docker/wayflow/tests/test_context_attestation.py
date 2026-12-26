@@ -358,15 +358,17 @@ def test_context_headers_belong_only_to_the_executing_mount(monkeypatch):
         assert not forged.keys() & headers.keys()
         return headers
 
-    for value in ("first-mount", "second-mount"):
-        mount = SimpleNamespace(_cinatra_context_records=MappingProxyType({node: value}))
+    for package in ("first-mount", "second-mount"):
+        record = {"packageName": package, "slotId": "first", "slots": [{"slotId": "first"}]}
+        mount = SimpleNamespace(_cinatra_context_records=MappingProxyType({node: record}))
         token = loader._set_context_records_for(mount)
         try:
-            headers = call(expected=value)
+            encoded = loader.encode_context_record(record)
+            headers = call(expected=encoded)
             assert headers["X-Cinatra-Context-Node"] == node
             proof = headers["X-Cinatra-Context-Attestation"]
             expiry = int(proof.split(":")[1])
-            assert proof == loader.sign_context_attestation(ATTEST_KEY, CTX_ID, node, expiry, value)
+            assert proof == loader.sign_context_attestation(ATTEST_KEY, CTX_ID, node, expiry, encoded)
             malformed = _drive(loader, step, url, ctx_id=CTX_ID, body=[])
             assert malformed["json"] == []
             _parse_v2_header(malformed["headers"]["X-Cinatra-Context-Attestation"])

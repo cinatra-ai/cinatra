@@ -115,14 +115,14 @@ except Exception:  # pragma: no cover — host-side typecheck fallback
 #: cinatra#3745: the source binding of the assistant that executes the current
 #: task (set per task in the patched run_task, read when a step is signed).
 _WAYFLOW_EXECUTED_SOURCE: contextvars.ContextVar[Optional[Mapping[str, str]]] = contextvars.ContextVar("_WAYFLOW_EXECUTED_SOURCE", default=None)
-#: cinatra#5944: node id -> encoded slot record of the executing mount, for the context steps the
-#: loader injected into an embedded agent (set per task like the source binding above).
-_WAYFLOW_CONTEXT_RECORDS: contextvars.ContextVar[Mapping[str, str]] = contextvars.ContextVar(
+#: cinatra#5944: node id -> slot record for steps injected into an embedded agent.
+#: Records from one definition share a slots list. Encode only the record being signed.
+_WAYFLOW_CONTEXT_RECORDS: contextvars.ContextVar[Mapping[str, Dict[str, Any]]] = contextvars.ContextVar(
     "_WAYFLOW_CONTEXT_RECORDS", default=MappingProxyType({})
 )
 
 
-def _set_context_records_for(assistant: Any) -> "contextvars.Token[Mapping[str, str]]":
+def _set_context_records_for(assistant: Any) -> "contextvars.Token[Mapping[str, Dict[str, Any]]]":
     records = getattr(assistant, "_cinatra_context_records", None)
     return _WAYFLOW_CONTEXT_RECORDS.set(
         records if isinstance(records, MappingProxyType) else MappingProxyType({})
@@ -1795,15 +1795,16 @@ def _patch_api_call_step_bridge_token() -> None:
                         del headers[name]
                 node_id = getattr(self, "id", "")
                 if attest_key and _ctx_id and node_id:
-                    record = None
+                    encoded = None
                     if isinstance(body, dict):
                         record = _WAYFLOW_CONTEXT_RECORDS.get().get(node_id)
                         if record is not None:
-                            body["contextRecord"] = record
+                            encoded = encode_context_record(record)
+                            body["contextRecord"] = encoded
                     headers["X-Cinatra-Context-Node"] = node_id
                     headers["X-Cinatra-Context-Attestation"] = sign_context_attestation(
                         attest_key, _ctx_id, node_id,
-                        int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS, record,
+                        int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS, encoded,
                     )
             # cinatra#3745: sign the identity of the executing step, the
             # execution attempt the task's own message named, and the source of
@@ -6674,12 +6675,11 @@ def _mount_one_sync(
         raise ValueError("executed_source_sidecar_unavailable")
 
     if injection_report:
-        records: Dict[str, str] = {}
+        records: Dict[str, Dict[str, Any]] = {}
         for entry in injection_report:
             if "record" in entry:
-                encoded = encode_context_record(entry["record"])
                 for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous"):
-                    records[f"ctx-{entry['slot']}-{kind}"] = encoded
+                    records[f"ctx-{entry['slot']}-{kind}"] = entry["record"]
         if records:
             setattr(agent, "_cinatra_context_records", MappingProxyType(records))
 
