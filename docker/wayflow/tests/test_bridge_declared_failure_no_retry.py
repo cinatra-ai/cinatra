@@ -1571,3 +1571,131 @@ def test_a_map_calls_passthrough_once_per_row_and_collects_each_answer(
 
     # ApiNode's http_response is the complete response text for one call.
     assert [json.loads(value) for value in _end_outputs(run.result)["answers"]] == answers
+
+
+VELLITH_NOTE = "@quorvane/vellith-artifact:note"
+
+
+def test_a_context_pick_reaches_the_typed_content_read(bridge: _CountingBridge, mounted: Any) -> None:
+    pick = [{"artifactId": "vellith-note-a", "representationRevisionId": "vellith-rev-a1",
+             "semanticAssertionId": "vellith-assert-a"}]
+    refs = {"title": "selectedRefs", "type": "array", "items": {"type": "object"}}
+    call = _api_node(PASSTHROUGH, [refs])
+    call["data"] = {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        # The comment names the port: a step's inputs are read from the plain
+        # `{{ name }}` form only, as the pinned flows' steps write it.
+        "input": {
+            "objectType": VELLITH_NOTE,
+            "references": "{# pyagentspec-input-hint (do not remove): {{ selectedRefs }} #}{{ selectedRefs | tojson }}",
+        },
+    }
+    doc = _resumed_flow({"call": call}, ["selectedRefs"])
+    doc["inputs"] = doc["$referenced_components"]["resumed-step-s"]["inputs"] = [refs]
+    bridge.script = [(200, {"contents": []})]
+    run = mounted(doc)
+    assert run.send(json.dumps({"selectedRefs": pick})) == "completed", run.result
+
+    (sent,) = bridge.requests
+    assert str(sent.url) == APP_BASE_URL + "/api/agents/passthrough"
+    body = json.loads(sent.content)
+    assert body == {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        "input": {"objectType": VELLITH_NOTE, "references": json.dumps(pick)},
+    }
+    assert json.loads(body["input"]["references"]) == pick
+
+
+def _vellith_review_flow() -> Dict[str, Any]:
+    def text(title: str) -> Dict[str, str]:
+        return {"title": title, "type": "string"}
+
+    def carry(source: str, output: str, destination: str, port: str) -> Dict[str, Any]:
+        return {"component_type": "DataFlowEdge", "name": f"{source}.{output}>{destination}.{port}",
+                "source_node": {"$component_ref": source}, "source_output": output,
+                "destination_node": {"$component_ref": destination}, "destination_input": port}
+
+    pair = [text("artifactId"), text("representationRevisionId")]
+    gate = dict(_question("review"), message="Approve this note?", inputs=pair)
+    gate["metadata"] = {"cinatra": {"surfaceGateInputs": True}}
+    plugin = {"component_plugin_name": "NodesPlugin", "component_plugin_version": "26.1.0",
+              "branches": ["next"], "input_mapping": {}, "output_mapping": {}}
+    # Keep even a malformed answer intact until jq parses it.
+    wrap = {
+        **plugin, "component_type": "PluginTemplateNode", "id": "wrap", "name": "Wrap",
+        "inputs": [text("answer"), text("expected")], "outputs": [text("output")],
+        "template": '{"answer": {{ answer | tojson }}, "expected": {{ expected | tojson }}}',
+    }
+    parse = '(.answer | try fromjson catch null) as $a | $a.review.targets[0] as $t | '
+    check = {
+        **plugin, "component_type": "PluginExtractNode", "id": "review_answer_check", "name": "Check",
+        "inputs": [text("text")], "outputs": [text("verdict"), *pair], "retry": False,
+        "output_values": {
+            "verdict": parse + 'if $a.approved == true and $a.review.decision == "approved" '
+                       'and $t.artifactId == .expected then "approved" else "stop" end',
+            "artifactId": parse + '($t.artifactId // "")',
+            "representationRevisionId": parse + '($t.representationRevisionId // "")',
+        },
+    }
+    branch = {
+        "component_type": "BranchingNode", "id": "route", "name": "Route",
+        "inputs": [text("verdict")], "outputs": [], "branches": ["approved", "default"],
+        "mapping": {"approved": "approved"},
+    }
+    call = _api_node(PASSTHROUGH, pair)
+    call["data"] = {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        "input": {"objectType": VELLITH_NOTE, "artifactId": "{{ artifactId }}",
+                  "representationRevisionId": "{{ representationRevisionId }}"},
+    }
+    doc = _resumed_flow(
+        {"review": gate, "wrap": wrap, "review_answer_check": check, "route": branch, "call": call},
+        ["artifactId", "representationRevisionId"],
+    )
+    start, end = "resumed-step-s", "resumed-step-e"
+    finish = doc["$referenced_components"][end]
+    doc["outputs"] = finish["inputs"] = finish["outputs"] = [text("verdict")]
+    edges = doc["control_flow_connections"]
+    edges[-2]["from_branch"] = "approved"
+    edges.append({"component_type": "ControlFlowEdge", "name": "stop", "from_branch": "default",
+                  "from_node": {"$component_ref": "route"}, "to_node": {"$component_ref": end}})
+    doc["data_flow_connections"] = [
+        carry(start, "artifactId", "review", "artifactId"),
+        carry(start, "representationRevisionId", "review", "representationRevisionId"),
+        carry(start, "artifactId", "wrap", "expected"),
+        carry("review", "review_answer", "wrap", "answer"),
+        carry("wrap", "output", "review_answer_check", "text"),
+        carry("review_answer_check", "verdict", "route", "verdict"),
+        carry("review_answer_check", "verdict", end, "verdict"),
+        carry("review_answer_check", "artifactId", "call", "artifactId"),
+        carry("review_answer_check", "representationRevisionId", "call", "representationRevisionId"),
+    ]
+    return doc
+
+
+@pytest.mark.parametrize("case", ["approved", "rejected", "malformed", "other"])
+def test_only_the_approved_revision_reaches_the_read(bridge: _CountingBridge, mounted: Any, case: str) -> None:
+    from pathlib import Path
+
+    answers = json.loads(Path(__file__).with_name("vellith-review-answers.json").read_text(encoding="utf-8"))
+    bridge.script = [(200, {"text": "the second text of note a"})]
+    run = mounted(_vellith_review_flow())
+    start = {"artifactId": "vellith-note-a", "representationRevisionId": "vellith-rev-a1"}
+    assert run.send(json.dumps(start)) == "input-required", run.result
+    assert bridge.requests == []
+
+    answer = "not JSON" if case == "malformed" else json.dumps(answers[case])
+    assert run.send(answer) == "completed", run.result
+    if case != "approved":
+        assert bridge.requests == []
+        assert _end_outputs(run.result) == {"verdict": "stop"}
+        return
+
+    assert _end_outputs(run.result) == {"verdict": "approved"}
+    (sent,) = bridge.requests
+    assert str(sent.url) == APP_BASE_URL + "/api/agents/passthrough"
+    assert json.loads(sent.content) == {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        "input": {"objectType": VELLITH_NOTE, "artifactId": "vellith-note-a",
+                  "representationRevisionId": "vellith-rev-a2"},
+    }
