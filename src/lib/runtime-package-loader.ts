@@ -25,11 +25,14 @@ import "server-only";
 // ships the seam with a deny-all default; the installer flow injects the DB-backed
 // resolver. There is no sandbox: admitted code runs in the application process.
 
+import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import {
   runRuntimePackageActivation,
   recordDeclaresHostMigrations,
+  classifyServerEntryArtifact,
+  resolveDeclaredServerEntry,
   type PackageStoreRecord,
   type ActivationResult,
   type HostPortName,
@@ -46,6 +49,7 @@ import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consu
 // the per-record settle hook. The VALUE import is dynamic (see the wiring below)
 // so the serving registry stays off the locked routes' static graphs.
 import type { VersionKeyedRegistrationSink } from "@/lib/extension-version-keyed-serving";
+import type { GeneratedWebhookHandlerEntry } from "@/lib/generated/webhooks.server";
 import {
   verifyMaterializedPackageIntegrity,
   type InstallTrustAnchor,
@@ -188,6 +192,187 @@ export async function importFileFromPackageDirRealpathBound(
     );
   }
   return import(/* webpackIgnore: true */ /* @vite-ignore */ pathToFileURL(realAbs).href);
+}
+
+// ---------------------------------------------------------------------------
+// The inbound webhooks of a connector installed at RUN TIME reach the webhook
+// route (cinatra#5459).
+//
+// The manifest generator reads `cinatra.webhooks` of each connector present at
+// build into the generated map (src/lib/generated/webhooks.server.ts). A
+// connector installed while the app runs never enters it, so `resolveWebhook`
+// (webhook-registry.server.ts) answered nothing for it. This section reads the
+// same field from the INSTALL with the generator's own rule
+// (scripts/extensions/lib/connector-webhook-declarations.mjs) and keeps the hooks
+// in a process-wide registry that `resolveWebhook` reads beside the generated map.
+//
+// It sits in this module, not in a module of its own: the loader is its only
+// caller, and the chat route reaches the loader, so a separate module would grow
+// that route's graph by one (the pattern of recordServingImplementation above).
+// What only this section needs (the manifest rule and the generator's rule) is
+// loaded on call.
+//
+// WHO CALLS IT. Only `loadRuntimePackageExtensions` below, for the DEFAULT store
+// record it activated and that is serving: after the anchor, kind and digest
+// binding, the integrity re-verify, the signature and the trust classifier, at
+// install time and at boot alike. No other road writes here. The capability
+// teardown (extension-capability-teardown.ts) removes a package's hooks where it
+// fires: before an in-process re-activate or update, and on the platform-wide
+// retire paths. An org admin's org-scoped archive or uninstall does not fire it
+// (cinatra#1277). The next activation records the hooks again from the install.
+//
+// NO CROSS-PACKAGE CLAIM. A hook's scope is `<vendor>/<slug>/<hook>` from the
+// package's OWN name (npm scope and package name), so no other package can hold
+// it; where the generated map holds a scope (the same package present at build),
+// its entry answers first. Roles and stream slugs are global names that need an
+// ownership rule across run-time installs; they are not read here.
+//
+// A handler is a BUILT module of the package (`.mjs`, `.cjs`, `.js`), named by the
+// declared subpath or the package's `exports` entry for it (the serverEntry
+// contract), and it must stay inside the package's own tree. It is imported only
+// when the route calls it, through the realpath-bound import seam above.
+//
+// Core names no extension here: every name comes from the installed manifest.
+//
+// THE REGISTRY the webhook route reads. CROSS-COMPILATION SINGLETON: the install
+// activates in one bundler compilation and the route reads in another, so it is
+// anchored on a namespaced, versioned `Symbol.for` key (the pattern of
+// extension-ui-registry.ts). webhook-registry.server.ts reads the key directly
+// rather than import this module, so the locked routes' module graphs do not grow
+// by it; the teardown calls the clear this module publishes on its own key (the
+// pattern of the version-keyed serving teardown): before this module loads,
+// nothing was recorded, so there is nothing to clear.
+// ---------------------------------------------------------------------------
+const RUNTIME_WEBHOOKS_REGISTRY_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-webhooks/v1");
+const RUNTIME_WEBHOOKS_TEARDOWN_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-webhooks-teardown/v1");
+type GlobalSlots = { [k: symbol]: unknown };
+
+/** "<vendor>/<slug>/<hook>" -> the webhook entry of a run-time install. */
+export function runtimeInstalledWebhooks(): Map<string, GeneratedWebhookHandlerEntry> {
+  const g = globalThis as unknown as GlobalSlots;
+  return ((g[RUNTIME_WEBHOOKS_REGISTRY_KEY] as Map<string, GeneratedWebhookHandlerEntry> | undefined) ??=
+    new Map()) as Map<string, GeneratedWebhookHandlerEntry>;
+}
+
+/** Remove every hook a package's install declared; returns the scopes removed. */
+export function clearRuntimeInstalledWebhooksForPackage(packageName: string): string[] {
+  const hooks = runtimeInstalledWebhooks();
+  const removed: string[] = [];
+  for (const [scope, entry] of [...hooks]) {
+    if (entry.packageName === packageName) {
+      hooks.delete(scope);
+      removed.push(scope);
+    }
+  }
+  return removed;
+}
+(globalThis as unknown as GlobalSlots)[RUNTIME_WEBHOOKS_TEARDOWN_KEY] = clearRuntimeInstalledWebhooksForPackage;
+
+const RUNTIME_WEBHOOKS_TAG = "[runtime-installed-webhooks]";
+
+/**
+ * The absolute path of a declared handler inside the package, or null when it is
+ * not a built module of the package's own tree.
+ */
+function webhookHandlerModulePath(
+  storeDir: string,
+  exportsMap: unknown,
+  handler: string,
+  declaredToolModulePathIssue: (rel: string) => unknown,
+): string | null {
+  const resolved = resolveDeclaredServerEntry(exportsMap, handler);
+  if (resolved.kind !== "resolved") return null;
+  if (classifyServerEntryArtifact(resolved.rel) !== "importable") return null;
+  // The declared-module rule of a package's own files (the one `cinatra.tools`
+  // modules meet), then the resolved path must stay under the package root.
+  if (declaredToolModulePathIssue(resolved.rel) !== null) return null;
+  const root = path.resolve(storeDir);
+  const abs = path.resolve(root, resolved.rel.trim().slice(2));
+  return abs.startsWith(root + path.sep) ? abs : null;
+}
+
+/** The loader of a handler module: the realpath-bound import seam above, at call time. */
+function loadWebhookHandlerFromInstall(absPath: string, storeDir: string): () => Promise<unknown> {
+  return async () => importFileFromPackageDirRealpathBound(absPath, storeDir);
+}
+
+export type RecordedRuntimeWebhooks = {
+  webhooks: string[];
+  /** The rule's sentence for each hook that was not taken. */
+  refused: string[];
+};
+
+/**
+ * Read the hooks the installed connector at `storeDir` declares and make them
+ * reach the webhook route, replacing what this package declared before. Called
+ * only by the loader for a record it activated (see the section header). Never
+ * throws for a declaration: a refused hook is named in `refused` and logged.
+ */
+export async function recordRuntimeInstalledWebhooks(input: {
+  packageName: string;
+  kind: string | null;
+  storeDir: string;
+}): Promise<RecordedRuntimeWebhooks> {
+  const { packageName, kind, storeDir } = input;
+  const out: RecordedRuntimeWebhooks = { webhooks: [], refused: [] };
+  // Read first: a failing read keeps the old hooks. The new ones are set only
+  // after the rules are loaded on call, so a short lookup gap remains.
+  const parsed = JSON.parse(await readFile(path.join(storeDir, "package.json"), "utf8")) as unknown;
+  clearRuntimeInstalledWebhooksForPackage(packageName);
+  if (kind !== "connector") return out;
+  const manifest = (parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}) as {
+    name?: unknown;
+    exports?: unknown;
+    cinatra?: { webhooks?: unknown } | null;
+  };
+  if (manifest.name !== packageName) {
+    out.refused.push(`${packageName}: the package.json at the install names ${JSON.stringify(manifest.name)}`);
+  } else if (manifest.cinatra && manifest.cinatra.webhooks !== undefined) {
+    const [{ declaredToolModulePathIssue }, { deriveWebhookLabel, validateWebhooksDeclaration, webhookSegmentsOfPackageName }] =
+      await Promise.all([
+        import("@cinatra-ai/sdk-extensions/manifest"),
+        import("../../scripts/extensions/lib/connector-webhook-declarations.mjs"),
+      ]);
+    const errors = validateWebhooksDeclaration(packageName, manifest.cinatra.webhooks) as string[];
+    const segments = webhookSegmentsOfPackageName(packageName) as { vendor: string; slug: string } | null;
+    if (errors.length > 0) {
+      out.refused.push(...errors);
+    } else if (!segments) {
+      out.refused.push(
+        `${packageName} declares cinatra.webhooks but its package name does not derive a kebab-case @<vendor>/<slug> pair`,
+      );
+    } else {
+      const hooks = runtimeInstalledWebhooks();
+      for (const h of (manifest.cinatra.webhooks as { hooks: Array<Record<string, unknown>> }).hooks) {
+        const hook = h.id as string;
+        const scope = `${segments.vendor}/${segments.slug}/${hook}`;
+        const abs = webhookHandlerModulePath(storeDir, manifest.exports, h.handler as string, declaredToolModulePathIssue);
+        if (abs === null) {
+          out.refused.push(
+            `${packageName} cinatra.webhooks hook "${hook}" handler "${String(h.handler)}" is not a built module ` +
+              `(.mjs, .cjs or .js) inside the package`,
+          );
+          continue;
+        }
+        const label = typeof h.label === "string" && h.label.trim() ? h.label.trim() : (deriveWebhookLabel(hook) as string);
+        hooks.set(scope, {
+          resolution: "guardedOptional",
+          load: loadWebhookHandlerFromInstall(abs, storeDir),
+          packageName,
+          factory: h.factory as string,
+          vendor: segments.vendor,
+          slug: segments.slug,
+          hook,
+          label,
+          ...(Number.isInteger(h.rejectStatus) ? { rejectStatus: h.rejectStatus as number } : {}),
+          ...(Number.isInteger(h.schemaVersion) ? { schemaVersion: h.schemaVersion as number } : {}),
+        });
+        out.webhooks.push(scope);
+      }
+    }
+  }
+  for (const problem of out.refused) console.warn(`${RUNTIME_WEBHOOKS_TAG} not taken: ${problem}`);
+  return out;
 }
 
 export async function loadRuntimePackageExtensions(
@@ -602,6 +787,10 @@ export async function loadRuntimePackageExtensions(
   // Still last-write-wins ACROSS successful registrations, which is the truth:
   // the last one to register owns the package's unversioned global names.
   const servingVersionByPackage = new Map<string, string | null>();
+  // cinatra#5459: the DEFAULT record that registered, per package, so its own
+  // manifest's inbound webhooks reach the webhook route once the record is serving
+  // (the same outcome gate as the serving record below).
+  const servingRecordByPackage = new Map<string, object>();
 
   // PUBLISH the pre-resolved edge maps BEFORE activation (codex S8 round-0
   // #2): a dependent's `register(ctx)` may resolve capabilities during THIS
@@ -758,6 +947,7 @@ export async function loadRuntimePackageExtensions(
       // must not claim a half-activated version is serving.
       if (registered && record.isDefault !== false) {
         servingVersionByPackage.set(record.packageName, record.version ?? null);
+        servingRecordByPackage.set(record.packageName, record);
       }
       // cinatra#3745: a failed attempt retires only the identity it stamped
       // (compare-and-delete), never a newer one of a concurrent attempt. A
@@ -887,6 +1077,7 @@ export async function loadRuntimePackageExtensions(
   //     that failed to register leaves no entry and nothing is written;
   //   - BOOTSTRAP: `bootstrapFailedNames` suppresses a register-passes /
   //     bootstrap-throws default, which must not claim to be serving.
+  const servingNames = new Set<string>();
   for (const result of activationResults) {
     if (
       (result.status === "registered" || result.status === "bootstrapped") &&
@@ -905,6 +1096,32 @@ export async function loadRuntimePackageExtensions(
         origin: "install",
         version: servingVersionByPackage.get(result.packageName) ?? null,
       });
+      servingNames.add(result.packageName);
+    }
+  }
+
+  // cinatra#5459: the inbound webhooks the serving record's own manifest declares
+  // reach the webhook route, read from the install (the store dir this pass
+  // verified and activated). The generated map answers the same for a connector
+  // present at build.
+  if (servingNames.size > 0) {
+    for (const packageName of servingNames) {
+      // The settled record is the discovered store record (its store dir and the
+      // path-derived kind ride on it).
+      const record = servingRecordByPackage.get(packageName) as { storeDir?: unknown; kind?: unknown } | undefined;
+      if (!record || typeof record.storeDir !== "string") continue;
+      try {
+        await recordRuntimeInstalledWebhooks({
+          packageName,
+          kind: typeof record.kind === "string" ? record.kind : null,
+          storeDir: record.storeDir,
+        });
+      } catch (err) {
+        console.warn(
+          `[runtime-package-loader] the webhooks of ${packageName} were not read (non-fatal): ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   }
 

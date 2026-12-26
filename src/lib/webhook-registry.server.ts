@@ -9,9 +9,10 @@ import "server-only";
 // the host's generic /webhook route serves any webhook-bearing extension WITHOUT
 // importing a connector package or branching on vendor/slug.
 //
-// INERT until #343: no extension declares cinatra.webhooks yet, so the generated
-// map is {} and `resolveWebhook` is a clean miss for everything (the route
-// 404s). The empty-registry path is first-class and crash-free.
+// A connector installed at RUN TIME (cinatra#5459) is not in the generated map:
+// its hooks are read from the install (src/lib/runtime-package-loader.ts) and
+// resolve beside the map; their loader imports the installed handler module. An
+// undeclared hook is a clean miss (the route 404s).
 //
 // FAIL LOUDLY: an entry whose loader cannot be imported or whose recorded
 // factory is missing/not a function throws — exactly like the static import it
@@ -21,7 +22,7 @@ import type {
   WebhookHandler,
   WebhookHandlerFactory,
 } from "@cinatra-ai/webhooks";
-import { createWebhookRegistry } from "@cinatra-ai/webhooks";
+import { createWebhookRegistry, webhookScopeKey } from "@cinatra-ai/webhooks";
 import {
   GENERATED_WEBHOOK_HANDLERS,
   type GeneratedWebhookHandlerEntry,
@@ -30,6 +31,17 @@ import {
   ExtensionModuleAbsentError,
   isDegradedExtensionLoad,
 } from "@/lib/extension-load-guard";
+
+// The hooks of connectors installed at RUN TIME (cinatra#5459), kept by
+// src/lib/runtime-package-loader.ts under this key. Read here by the key, not
+// by importing that module, so this module's graph does not grow by it.
+const RUNTIME_INSTALLED_WEBHOOKS_KEY = Symbol.for("@cinatra-ai/host:runtime-installed-webhooks/v1");
+function runtimeInstalledWebhook(scope: string): GeneratedWebhookHandlerEntry | undefined {
+  const held = (globalThis as unknown as {
+    [k: symbol]: Map<string, GeneratedWebhookHandlerEntry> | undefined;
+  })[RUNTIME_INSTALLED_WEBHOOKS_KEY];
+  return held?.get(scope);
+}
 
 export type RegisteredWebhookEntry = GeneratedWebhookHandlerEntry;
 
@@ -46,7 +58,9 @@ export function resolveWebhook(
   slug: string,
   hook: string,
 ): RegisteredWebhookEntry | null {
-  return registry.resolveWebhook(vendor, slug, hook) as RegisteredWebhookEntry | null;
+  const generated = registry.resolveWebhook(vendor, slug, hook) as RegisteredWebhookEntry | null;
+  if (generated) return generated;
+  return runtimeInstalledWebhook(webhookScopeKey(vendor, slug, hook)) ?? null;
 }
 
 /**

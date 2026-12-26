@@ -153,11 +153,15 @@
 //                                   flow runtime (each pause is its answer, written by hand), the card's resolve route
 //                                   (its answer is written by hand), and a person's answer
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
-//   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
-//   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
+//   scripts/extensions/generate-extension-manifest.mjs).
 //   connector.webhook               the connector's `cinatra.webhooks` hook: the webhook route's lookup
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
-//                                   and `buildWebhookHandler` builds the made-up handler
+//                                   and `buildWebhookHandler` builds the made-up handler; for a connector
+//                                   installed at run time the hook is read from the install
+//                                   (cinatra#5459, src/lib/runtime-package-loader.ts); the teardown removes it
+//   Expected failures, the four below until cinatra#5459 (the fields reach core for a package installed at
+//   run time; a stream slug and a role are global names that need an ownership rule across run-time installs,
+//   chat views and field renderer components are client components):
 //   connector.stream                the connector's `cinatra.streams` stream: the stream route's lookup
 //                                   (`resolveStream`, src/lib/stream-registry.server.ts) resolves it
 //                                   and `buildStreamHandler` builds the made-up handler
@@ -428,7 +432,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
   "llm-provider.serves-call": "cinatra#5116",
-  "connector.webhook": "cinatra#5459",
   "connector.stream": "cinatra#5459",
   "artifact.chat-view": "cinatra#5459",
   "agent.field-renderer-component": "cinatra#5459",
@@ -454,10 +457,9 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The adapter registration was refused (see family.llm-provider-adapter), so
   // the runtime's mint point returns null for the made-up id.
   "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
-  // The five lookups below read only their generated build map
+  // The four lookups below read only their generated build map
   // (src/lib/generated/*), which a package installed at run time never enters;
   // each answers its own "nothing" for the made-up package.
-  "connector.webhook": /^the webhook route's entry for "quorvane\/vellith-connector\/vellith-ping": none \(wanted: /,
   "connector.stream": /^the stream route's entry for "vellith-feed": none \(wanted: /,
   "artifact.chat-view": /^the chat view catalog's component for "vellith_note": none \(wanted: /,
   "agent.field-renderer-component": /^the field renderer component of "@quorvane\/vellith-agent:vellith-pick": not-in-map \(wanted: /,
@@ -1325,6 +1327,7 @@ import { resolveStream, buildStreamHandler } from "@/lib/stream-registry.server"
 import { resolveChatViewCatalog } from "@/lib/chat-views-catalog.server";
 import { loadFieldRendererComponent } from "../../../packages/agents/src/field-renderer-components";
 import { resolveExtensionRole } from "@/lib/extension-roles";
+import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -3603,7 +3606,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // package scope and name, as the generator derives them) and builds its
   // handler (`buildWebhookHandler`). The made-up hook must resolve, and the
   // handler built must be the made-up module's.
-  // red-first-pin: connector.webhook — fails as listed
   "connector.webhook": async () => {
     const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
     const entry = resolveWebhook(vendor, slug, WEBHOOK_HOOK);
@@ -4401,5 +4403,21 @@ describe("the expected-failure list only shrinks against the base branch", () =>
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
   it("the transport provider module is gone, so that point asks the generic chooser", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// UNINSTALL REMOVES THE WEBHOOK OF A RUN-TIME INSTALL (cinatra#5459). The teardown
+// of the platform-wide retire paths (archive, uninstall, purge) takes the made-up
+// hook away; an org admin's org-scoped archive or uninstall does not fire it.
+// Runs last: it tears the made-up connector down.
+// ---------------------------------------------------------------------------
+describe("the webhook of a run-time install: uninstall removes it", () => {
+  it("the teardown of uninstall removes the made-up webhook", () => {
+    const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)?.packageName, "installed: the hook resolves").toBe(CONNECTOR);
+    const result = teardownExtensionCapabilities(CONNECTOR);
+    expect(result.removedWebhooks).toEqual([`${vendor}/${slug}/${WEBHOOK_HOOK}`]);
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)).toBeNull();
   });
 });
