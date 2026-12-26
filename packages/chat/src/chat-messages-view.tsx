@@ -128,7 +128,7 @@ import {
   type AssistantMessagePart,
 } from "./assistant-parts";
 import { resolveAssistantDisplayName } from "./assistant-display-name";
-import type { ChatWidgetRuntime, DetectedWidget } from "./widget-runtime";
+import { detectorOfMountedWidgets, type ChatWidgetRuntime, type DetectedWidget } from "./widget-runtime";
 import type { UiMessage, UiThoughtGroup } from "./types";
 
 /**
@@ -2131,6 +2131,12 @@ function updateChatTablePage(frame: Element, requestedPage: number) {
 // these blocks verbatim in chat-page.tsx; they are factored here into local
 // components that emit byte-identical DOM (same keys, same markup).
 
+/** What the text of a message may give way to: the widgets MessageWidgetEmbeds mounts for it (none beside an error). */
+function mountedWidgetsOf(message: UiMessage, widgetRuntime: ChatWidgetRuntime) {
+  const mounted = message.error ? [] : widgetRuntime.detectWidgets(message.content);
+  return detectorOfMountedWidgets(widgetRuntime.detectWidgets, mounted);
+}
+
 function MessageWidgetEmbeds({
   message,
   isLastMessage,
@@ -2981,7 +2987,7 @@ export function ChatMessagesView({
                         parts={message.parts}
                         trimContent={isStreaming(message.id) ? trimIncompleteEmbeds : undefined}
                         theme={theme}
-                        detectWidgets={widgetRuntime.detectWidgets}
+                        detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                         onMarkdownClick={handleAssistantMarkdownClick}
                         onActiveGateChange={onActiveGateChange}
                         onApplyIntent={onApplyIntent}
@@ -3012,7 +3018,7 @@ export function ChatMessagesView({
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
+                          detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                           onActiveGateChange={onActiveGateChange}
                         />
                         <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
@@ -3044,7 +3050,7 @@ export function ChatMessagesView({
                         <FlatAssistantContent
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
+                          detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                           streaming={isStreaming(message.id)}
                           onMarkdownClick={handleAssistantMarkdownClick}
                         />
@@ -3063,7 +3069,7 @@ export function ChatMessagesView({
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
+                          detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                           onActiveGateChange={onActiveGateChange}
                         />
                         <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
@@ -3080,7 +3086,7 @@ export function ChatMessagesView({
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
-                          detectWidgets={widgetRuntime.detectWidgets}
+                          detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                           onActiveGateChange={onActiveGateChange}
                         />
                         <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
@@ -3158,7 +3164,7 @@ export function ChatMessagesView({
                     parts={message.parts}
                     trimContent={isStreaming(message.id) ? trimIncompleteEmbeds : undefined}
                     theme={theme}
-                    detectWidgets={widgetRuntime.detectWidgets}
+                    detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                     onMarkdownClick={handleAssistantMarkdownClick}
                     onActiveGateChange={onActiveGateChange}
                     onApplyIntent={onApplyIntent}
@@ -3187,7 +3193,7 @@ export function ChatMessagesView({
                     <MessageLifecycleSlots
                       message={message}
                       theme={theme}
-                      detectWidgets={widgetRuntime.detectWidgets}
+                      detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                       onActiveGateChange={onActiveGateChange}
                     />
                     <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
@@ -3216,7 +3222,7 @@ export function ChatMessagesView({
                     <FlatAssistantContent
                       message={message}
                       theme={theme}
-                      detectWidgets={widgetRuntime.detectWidgets}
+                      detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                       streaming={isStreaming(message.id)}
                       onMarkdownClick={handleAssistantMarkdownClick}
                     />
@@ -3264,7 +3270,7 @@ export function ChatMessagesView({
                     <MessageLifecycleSlots
                       message={message}
                       theme={theme}
-                      detectWidgets={widgetRuntime.detectWidgets}
+                      detectWidgets={mountedWidgetsOf(message, widgetRuntime)}
                       onActiveGateChange={onActiveGateChange}
                     />
                     <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
