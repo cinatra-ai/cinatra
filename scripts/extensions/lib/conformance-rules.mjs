@@ -803,7 +803,7 @@ export function connectorConnectionProblems(declaration, ownName) {
   // Only install asks whether the sign-in library knows each id.
   if (has("signInMethods")) {
     const methods = declaration.signInMethods;
-    if (!Array.isArray(methods) || methods.length === 0 || !methods.every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(id))) {
+    if (!Array.isArray(methods) || methods.length === 0 || !Array.from(methods).every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(id))) {
       problems.push(`cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(methods)}.`);
     } else if (new Set(methods).size !== methods.length) {
       problems.push(`cinatra.signInMethods must name each id once, but it is ${JSON.stringify(methods)}.`);

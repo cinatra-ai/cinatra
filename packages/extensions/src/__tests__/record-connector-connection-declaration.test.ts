@@ -80,7 +80,9 @@ describe("recordExtensionConnectorConnectionDeclaration", () => {
   });
 
   it("refuses malformed sign-in methods and writes nothing", async () => {
-    await expect(recorder()("ext-1", { signInMethods: [] }, opts)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    for (const signInMethods of [[], new Array(1), ["example"].concat(new Array(1), "probe")]) {
+      await expect(recorder()("ext-1", { signInMethods }, opts)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
     expect(_internalUpdateInstalledExtensionMetadata).not.toHaveBeenCalled();
   });
 
