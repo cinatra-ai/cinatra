@@ -14,7 +14,6 @@
 // in production.
 
 import { revalidatePath } from "next/cache";
-import { DEFAULT_OPENAI_MODEL_ID } from "@cinatra-ai/agents/llm-provider-policy";
 import {
   resolveOpenAIBodyLoggingDefault,
   type StoredOpenAIConnectionRow,
@@ -52,7 +51,10 @@ function getDefaultOpenAIServiceTier(): OpenAIServiceTier {
 
 function defaultConnection(): OpenAIConnection {
   return {
-    defaultModel: DEFAULT_OPENAI_MODEL_ID,
+    // `defaultModel` is left UNSET (cinatra#5115): core keeps no default model
+    // id. A row with none means "the connector's declared default"; the
+    // connector applies it when it serves a call, and the default-model picker
+    // shows it from the connector's activated declaration.
     serviceTier: getDefaultOpenAIServiceTier(),
     availableModels: [],
     // `loggingEnabled` is deliberately left UNSET (cinatra#2581 — it used to be
@@ -129,7 +131,7 @@ export function readOpenAIConnection(): OpenAIConnection | null {
   }
   // Normalize with defaults so callers never need to re-check every optional field.
   return {
-    defaultModel: raw.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: raw.defaultModel,
     apiKey: raw.apiKey,
     projectId: raw.projectId,
     organizationId: raw.organizationId,
@@ -165,7 +167,7 @@ function nonSecretFieldsOf(
   raw: StoredOpenAIConnectionRow | null,
 ): Omit<OpenAIConnection, "apiKey"> {
   return {
-    defaultModel: raw?.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: raw?.defaultModel,
     projectId: raw?.projectId,
     organizationId: raw?.organizationId,
     serviceTier:
@@ -251,7 +253,7 @@ export async function updateOpenAIConnection(input: {
     apiKey: input.apiKey,
     projectId: input.projectId ?? current.projectId,
     organizationId: input.organizationId ?? current.organizationId,
-    defaultModel: input.defaultModel ?? current.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: input.defaultModel ?? current.defaultModel,
     serviceTier: input.serviceTier ?? current.serviceTier ?? getDefaultOpenAIServiceTier(),
     // Only an EXPLICIT choice is persisted (see nonSecretFieldsOf).
     loggingEnabled: input.loggingEnabled ?? current.loggingEnabled,
@@ -268,7 +270,7 @@ export async function clearOpenAIConnection(): Promise<void> {
   // sealed key must be dropped rather than preserved by the absent-field merge.
   mutateOpenAIConnection(
     (current) => ({
-      defaultModel: current.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+      defaultModel: current.defaultModel,
       serviceTier: current.serviceTier ?? getDefaultOpenAIServiceTier(),
       loggingEnabled: current.loggingEnabled,
       promptCachingEnabled: current.promptCachingEnabled ?? isAppDevelopmentMode(),
@@ -298,7 +300,7 @@ export async function updateOpenAILoggingEnabled(loggingEnabled: boolean): Promi
   }
   mutateOpenAIConnection((current) => ({
     ...current,
-    defaultModel: current.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: current.defaultModel,
     serviceTier: current.serviceTier ?? getDefaultOpenAIServiceTier(),
     loggingEnabled,
     promptCachingEnabled: current.promptCachingEnabled ?? isAppDevelopmentMode(),
@@ -311,7 +313,7 @@ export async function updateOpenAILoggingEnabled(loggingEnabled: boolean): Promi
 export async function updateOpenAIPromptCaching(enabled: boolean): Promise<void> {
   mutateOpenAIConnection((current) => ({
     ...current,
-    defaultModel: current.defaultModel ?? DEFAULT_OPENAI_MODEL_ID,
+    defaultModel: current.defaultModel,
     serviceTier: current.serviceTier ?? getDefaultOpenAIServiceTier(),
     // Unrelated toggle — carries the CURRENT body-logging preference forward
     // (never freezing an unexpressed one, never undoing an explicit opt-out).

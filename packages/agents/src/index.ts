@@ -649,7 +649,7 @@ export {
   LLM_CAPABILITIES,
   ALLOWED_MODEL_IDS,
   allowedModelIdsFor,
-  DEFAULT_OPENAI_MODEL_ID,
+  defaultModelIdFor,
   OasCinatraLlmSchema,
   canProviderSatisfyCapability,
   providersForCapability,
