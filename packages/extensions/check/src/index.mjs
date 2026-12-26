@@ -41,10 +41,29 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * - `rules`: the other values the rules compare with; the written ones by
  *   default.
  *
- * A list the rules cannot read (no package.json, a code file that does not
- * parse) is a thrown ScannerError, never an empty result.
+ * This function does not throw for a package and never answers a package it
+ * could not check with an empty result:
+ *
+ * - A list with a path that is no plain path is answered with the findings
+ *   about the list, and no other rule runs.
+ * - Anything that stops the check (no package.json, a manifest that is no
+ *   object, a code file that does not parse, a list that cannot be read) is the
+ *   finding `check.could-not-run`, after the findings about the list.
  */
-export function checkExtensionFiles(files, { expectedKind, llmProviders, rules = builtInRules() } = {}) {
+export function checkExtensionFiles(files, options) {
+  let listed = [];
+  try {
+    listed = fileListFindings(files.map((file) => ({ path: file.path, size: file.size ?? file.bytes.byteLength })));
+    if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed };
+    return { findings: [...listed, ...ruleFindings(files, options)] };
+  } catch (err) {
+    const detail = `The check could not read this package, so its other rules give no result: ${err?.message ?? err}`;
+    return { findings: [...listed, { rule: "check.could-not-run", file: "package.json", detail }] };
+  }
+}
+
+/** The findings of the rules over a list whose paths are all plain. Throws where the list cannot be read. */
+function ruleFindings(files, { expectedKind, llmProviders, rules = builtInRules() } = {}) {
   const used = llmProviders === undefined ? rules : { ...rules, llmProviders: new Set(llmProviders) };
   const tree = packageTree(files);
   if (!tree.isFile("package.json")) throw new ScannerError("the file list holds no package.json");
@@ -65,20 +84,17 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
   // `<path>/` for each exact setup page path that is a folder.
   const setupFolders = SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
 
-  return {
-    findings: [
-      ...fileListFindings(files.map((file) => ({ path: file.path, size: file.size ?? file.bytes.byteLength }))),
-      ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
-      ...checkManifest(tree, hasManifest ? pkg : written, used),
-      ...checkAgentKindRoles(pkg),
-      ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-      ...readmeFindings(pkg, readText),
-      ...uiImportFindings(pkg, regular, readText),
-      ...checkManifestShape(pkg, regular, used),
-      ...hostPeerValueImportFindings(pkg, regular, readText),
-      ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
-      ...checkMoreRoleRules(pkg, regular, readText),
-      ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
-    ],
-  };
+  return [
+    ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
+    ...checkManifest(tree, hasManifest ? pkg : written, used),
+    ...checkAgentKindRoles(pkg),
+    ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
+    ...readmeFindings(pkg, readText),
+    ...uiImportFindings(pkg, regular, readText),
+    ...checkManifestShape(pkg, regular, used),
+    ...hostPeerValueImportFindings(pkg, regular, readText),
+    ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
+    ...checkMoreRoleRules(pkg, regular, readText),
+    ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
+  ];
 }

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, FILE_LIST_LIMITS, fileListFindings, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, FILE_LIST_LIMITS, fileListFindings, isInScope, packageTree, readmeBlocks, readmeContractProblems } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
@@ -267,10 +267,10 @@ describe("the entry checks a package that has no folder", () => {
     expect(findings.map((f) => f.rule)).toEqual(expected);
   });
 
-  it("throws a scanner error for a null package.json", () => {
-    const check = () => checkExtensionFiles(fileList({ "package.json": "null" }));
-    expect(check).toThrow(ScannerError);
-    expect(check).toThrow("package.json is not a JSON object");
+  it("answers a null package.json with a finding", () => {
+    expect(checkExtensionFiles(fileList({ "package.json": "null" })).findings).toEqual([
+      { rule: "check.could-not-run", file: "package.json", detail: expect.stringContaining("package.json is not a JSON object") },
+    ]);
   });
 
   const missing = ["manifest.missing"];
@@ -290,9 +290,26 @@ describe("the entry checks a package that has no folder", () => {
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });
 
-  it("throws for a list it cannot read, never an empty result", () => {
-    expect(() => checkExtensionFiles([])).toThrow(ScannerError);
-    expect(() => checkExtensionFiles(fileList({ "package.json": "{" }))).toThrow(ScannerError);
+  const unreadable = { path: "package.json", size: 2, get bytes() { throw new Error("made-up read failure"); } };
+  const sound = JSON.stringify({ name: "@example-org/x", version: "1.0.0", license: "MIT", cinatra: { kind: "skill" } });
+  it.each([
+    ["no list", undefined],
+    ["a list that is no list", {}],
+    ["an entry that is nothing", [null]],
+    ["an entry without bytes or size", [{ path: "package.json" }]],
+    ["a file whose bytes cannot be read", [unreadable]],
+    ["no file at all", []],
+    ["a folder in place of package.json", fileList({ "package.json/a": "" })],
+    ["a manifest that does not parse", fileList({ "package.json": "{" })],
+    ["a manifest that is a list", fileList({ "package.json": "[]" })],
+    ["a manifest that is a text", fileList({ "package.json": '"x"' })],
+    ["a code file that does not parse", fileList({ "package.json": sound, "src/a.ts": "import {" })],
+  ])("answers %s with a finding, never a throw and never an empty result", (_, files) => {
+    expect(rulesOf(checkExtensionFiles(files))).toContain("check.could-not-run");
+  });
+
+  it("answers options that are no options with a finding", () => {
+    expect(rulesOf(checkExtensionFiles(fileList({ "package.json": sound }), null))).toEqual(["check.could-not-run"]);
   });
 });
 
@@ -506,7 +523,7 @@ describe("the limits of a file list", () => {
     expect(checkExtensionFiles([...files, unused])).toEqual(checkExtensionFiles(files));
   });
 
-  it("is part of the result of the entry", () => {
-    expect(rulesOf(checkExtensionFiles(fileList({ ...connector, "../out.txt": "" })))).toEqual(["files.unsafe-path"]);
+  it.each(["../out.ts", "/etc/out.ts", "src\\out.ts", "C:/out.ts"])("is the whole result of the entry for %j, and no other rule runs", (path) => {
+    expect(rulesOf(checkExtensionFiles(fileList({ ...connector, [path]: "import x from 'react';" })))).toEqual(["files.unsafe-path"]);
   });
 });
