@@ -30,7 +30,15 @@
         "src/index.{ts,tsx,mjs,mts}",
         "vitest.config.ts",
         "src/**/__tests__/**/*.test.{ts,tsx}",
-        "src/**/__tests__/__mocks__/**/*.ts"
+        "src/__tests__/__mocks__/auth.ts",
+        "src/__tests__/__mocks__/extension-protection-host.ts",
+        "src/__tests__/__mocks__/mcp-instructions.ts",
+        "src/__tests__/__mocks__/mcp-server.ts",
+        "src/__tests__/__mocks__/modelcontextprotocol-server.ts",
+        "src/__tests__/__mocks__/primitive-handlers.ts",
+        "src/__tests__/__mocks__/server-only.ts",
+        "src/__tests__/__mocks__/toast.ts",
+        "src/__tests__/__mocks__/verdaccio-config.ts"
       ]
     },
     "packages/agent-ui-protocol": {

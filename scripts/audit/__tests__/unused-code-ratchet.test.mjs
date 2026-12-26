@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { matchesGlob } from "node:path";
 import { expect, test } from "vitest";
+import { parse } from "yaml";
 import { check, readBase, scan } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
@@ -11,6 +13,38 @@ const report = (...issues) => scan(() => ({ ...clean, stdout: JSON.stringify({ i
 const file = "src/example.ts";
 const entry = ["exports", file, "example"];
 const current = report({ file, exports: [{ name: "example" }] });
+
+function readRepoFile(path) {
+  return readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+}
+
+test("the unused code ratchet compares against the commit fixed by each event", () => {
+  const workflow = parse(readRepoFile(".github/workflows/gates.yml"));
+  const step = workflow.jobs["gates-pnpm"].steps.find(({ name }) => name === "Unused code ratchet");
+  const base = step.env.UNUSED_CODE_RATCHET_BASE;
+  expect(base).not.toContain("steps.border-base");
+  expect(base).toBe(
+    "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || " +
+    "github.event_name == 'pull_request' && github.event.pull_request.base.sha || " +
+    "github.event_name == 'push' && github.event.before || 'origin/main' }}",
+  );
+});
+
+const agentEntries = JSON.parse(readRepoFile("knip.json")).workspaces["packages/agents"].entry;
+
+test("agents mock entries are exactly the Vitest alias targets", () => {
+  const config = readRepoFile("packages/agents/vitest.config.ts");
+  const targets = config.matchAll(/path\.join\(\s*__dirname,\s*["'](src\/__tests__\/__mocks__\/[^"']+)["']/g);
+  const mocks = new Set(Array.from(targets, (match) => match[1]));
+  expect(mocks.size).toBeGreaterThan(0);
+  expect(agentEntries.filter((pattern) => pattern.includes("__mocks__")).sort())
+    .toEqual([...mocks].sort());
+});
+
+test("an unreferenced agents mock is eligible for unused file detection", () => {
+  const abandoned = "src/__tests__/__mocks__/abandoned-mock.ts";
+  expect(agentEntries.filter((pattern) => matchesGlob(abandoned, pattern))).toEqual([]);
+});
 
 for (const kind of [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",

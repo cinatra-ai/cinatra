@@ -471,9 +471,11 @@ jobs:
           CORE_EXTENSION_BORDER_BASE: ${{ steps.border-base.outputs.base }}
         run: node scripts/ci/core-extension-border-gate.mjs
 
+      # Use the merge group or PR base SHA, or the pre-push SHA on main.
+      # A moving branch can lose baseline entries after the merge commit is built.
       - name: Unused code ratchet
         env:
-          UNUSED_CODE_RATCHET_BASE: ${{ steps.border-base.outputs.base }}
+          UNUSED_CODE_RATCHET_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || 'origin/main' }}
         run: |
           pnpm exec next typegen
           node scripts/audit/unused-code-ratchet.mjs
