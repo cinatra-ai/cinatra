@@ -120,9 +120,17 @@ export async function upsertBuiltInAssistantAgentTemplate(input: {
   return templateId;
 }
 
+/** What an assistant's own template record says about it. */
+export type AssistantRecord = {
+  /** The RAW `assistant_config` column (JSON-as-text); the caller validates it. */
+  assistantConfig: string;
+  /** The assistant's own package: the key its assigned skills are stored under. */
+  packageName: string;
+};
+
 /**
- * Resolve the persisted `assistant_config` (JSON-as-text) for the assistant
- * template linked 1:1 to a principal id (cinatra#1037 P1.3). This is the lookup
+ * Resolve the persisted `assistant_config` (JSON-as-text) and the package of
+ * the assistant template linked 1:1 to a principal id (cinatra#1037 P1.3). This is the lookup
  * behind the generalized assistant-MCP surface's handle-generic config
  * resolution (resolveTemplateLinkedAssistantConfig) — a principal with no linked
  * assistant template returns null (the surface then fails closed for a non-
@@ -130,11 +138,14 @@ export async function upsertBuiltInAssistantAgentTemplate(input: {
  * built-in handle). Returns the RAW column string; the caller validates it
  * (safeParseAssistantConfig) so a malformed persisted row can fail closed.
  */
-export async function readAssistantConfigByPrincipalId(
+export async function readAssistantRecordByPrincipalId(
   assistantUserId: string,
-): Promise<string | null> {
+): Promise<AssistantRecord | null> {
   const rows = await db
-    .select({ assistantConfig: agentTemplates.assistantConfig })
+    .select({
+      assistantConfig: agentTemplates.assistantConfig,
+      packageName: agentTemplates.packageName,
+    })
     .from(agentTemplates)
     .where(
       and(
@@ -143,5 +154,7 @@ export async function readAssistantConfigByPrincipalId(
       ),
     )
     .limit(1);
-  return rows[0]?.assistantConfig ?? null;
+  const row = rows[0];
+  if (!row || row.assistantConfig === null) return null;
+  return { assistantConfig: row.assistantConfig, packageName: row.packageName };
 }

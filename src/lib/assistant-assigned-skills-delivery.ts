@@ -79,8 +79,9 @@ export type ThreadAssignmentScope = {
 export function readThreadAssignmentScope(
   threadId: string,
 ): ThreadAssignmentScope | null {
-  const id = typeof threadId === "string" ? threadId.trim() : "";
-  if (id === "") return null;
+  // The id is used exactly as the caller checked it. A changed id could name a
+  // thread that nobody checked.
+  if (typeof threadId !== "string" || threadId === "") return null;
   try {
     ensurePostgresSchema();
     const schema = postgresSchema.replaceAll('"', '""');
@@ -90,14 +91,14 @@ export function readThreadAssignmentScope(
         {
           text: `SELECT assignment_scope_snapshot, org_id
                    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
-          values: [id],
+          values: [threadId],
         },
       ],
     });
     const row = res?.rows?.[0] as Record<string, unknown> | undefined;
     if (!row) return null;
     const orgId =
-      typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id.trim() : null;
+      typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id : null;
     return { snapshot: row.assignment_scope_snapshot ?? null, orgId };
   } catch (err) {
     console.warn(
@@ -119,6 +120,14 @@ export type AssistantAssignedSkillsDeps = {
 /**
  * The assigned skill ids one assistant turn receives.
  *
+ * `agentId` is the assistant's own package, read from its own record
+ * (`AssistantRuntimeConfig.assistantPackageName`): already the key the
+ * assignments are stored under. It is therefore handed to the tier as
+ * resolved. The tier's own lookup turns a run's raw agent reference into a
+ * package through the INSTALLED agents, and the built-in assistant is not one
+ * of them (its boot-seeded record is a draft with no install row), so that
+ * lookup would refuse the very name its settings page writes.
+ *
  * `sessionId` is the session the surface vetted. When it names a durable thread
  * the thread's frozen snapshot is what the chain walks; when it names a
  * per-turn binding (the runtime mints one when the surface bound no thread)
@@ -131,13 +140,14 @@ export async function resolveAssistantAssignedSkillIds(
   input: { agentId: string; sessionId: string },
   deps: AssistantAssignedSkillsDeps = {},
 ): Promise<string[]> {
-  const agentId = typeof input?.agentId === "string" ? input.agentId.trim() : "";
-  const sessionId = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
-  if (agentId === "" || sessionId === "") return [];
+  // Blank names are refused; every other id goes on exactly as it was checked.
+  const { agentId, sessionId } = input;
+  if (!agentId?.trim() || !sessionId?.trim()) return [];
 
   const scope = (deps.readThreadScope ?? readThreadAssignmentScope)(sessionId);
 
   const outcome = await (deps.resolveTier ?? resolveAssignedSkillTier)(agentId, null, {
+    resolveAgentPackage: async () => ({ ok: true, packageName: agentId, via: "exact" }),
     runScope: {
       snapshot: scope?.snapshot ?? undefined,
       // The thread's own organization is the fallback's organization floor —

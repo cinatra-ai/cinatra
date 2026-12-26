@@ -226,13 +226,6 @@ export type RunChatTurnArgs = {
    *  promptly instead of running to completion with nobody listening. */
   signal?: AbortSignal;
   /**
-   * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
-   * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
-   * config's skill-id namespace, which is the assistant's own stable package
-   * identity (`@cinatra-ai/chat`, `@cinatra-ai/wordpress`, …).
-   */
-  assistantId?: string;
-  /**
    * The session this turn belongs to (cinatra#2091 S4). Absent ⇒ the runtime
    * mints a per-turn server-side binding so the intent subject is complete; the
    * load-bearing authorization checks are the assistant identity and the
@@ -1147,7 +1140,9 @@ export async function runAssistantTurn(
   // assembly + the dead-ingress reachability probe is skipped for them.
   // Tool-capable providers (OpenAI/Anthropic) assemble the full array,
   // byte-identical to before.
-  const assistantAgentId = args.assistantId ?? runtimeConfig.skillIdNamespace;
+  // The injection intent's subject, and the name the assigned skills are asked
+  // under: the assistant's own package, where its settings page stores them.
+  const assistantAgentId = runtimeConfig.assistantPackageName;
   const assistantSessionId = args.sessionId ?? `assistant-turn:${randomUUID()}`;
   // cinatra#2932 (lifecycle-b W5a) — declared at TURN scope because two places
   // read it: the tool assembly, which puts the grant on the self-MCP reference,

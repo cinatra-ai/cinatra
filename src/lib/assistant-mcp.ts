@@ -8,6 +8,7 @@ import { xaddRunEvent, readRecentRunEventsReverse, expireRunStream } from "@cina
 import { resolveAssistantHandles, lookupAssistantHandlesByIds } from "@/lib/better-auth-db";
 import {
   createAssistantThread,
+  freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread,
   listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo,
@@ -25,7 +26,7 @@ import {
   type AssistantConfig,
   type AssistantMcpPolicy,
 } from "@/lib/assistant-config";
-import { readAssistantConfigByPrincipalId } from "@cinatra-ai/agents";
+import { readAssistantRecordByPrincipalId } from "@cinatra-ai/agents";
 import {
   buildAssistantRuntimeConfig,
   type AssistantRuntimeConfig,
@@ -305,7 +306,7 @@ type ResolvedAssistantTarget = {
 /**
  * The P1.3 template-linked config lookup (cinatra#1037 P1.3 — LANDED). Resolves a
  * persisted assistant sidecar from a principal id through the 1:1
- * `agent_templates.assistant_user_id` link (readAssistantConfigByPrincipalId).
+ * `agent_templates.assistant_user_id` link (readAssistantRecordByPrincipalId).
  * Three outcomes drive the handle-generic binding below:
  *   - `ok`      — a linked assistant template with a VALID sidecar; the surface
  *                 binds it (this is now the forward path for the built-in Cinatra
@@ -319,27 +320,27 @@ type ResolvedAssistantTarget = {
  *                 fails closed.
  */
 type LinkedConfigResolution =
-  | { kind: "ok"; config: AssistantConfig }
+  | { kind: "ok"; config: AssistantConfig; packageName: string }
   | { kind: "invalid" }
   | { kind: "none" };
 
 async function resolveTemplateLinkedAssistantConfig(
   assistantUserId: string,
 ): Promise<LinkedConfigResolution> {
-  let raw: string | null;
+  let record: Awaited<ReturnType<typeof readAssistantRecordByPrincipalId>>;
   try {
-    raw = await readAssistantConfigByPrincipalId(assistantUserId);
+    record = await readAssistantRecordByPrincipalId(assistantUserId);
   } catch (err) {
-    sanitize(`readAssistantConfigByPrincipalId(${assistantUserId})`, err, "");
+    sanitize(`readAssistantRecordByPrincipalId(${assistantUserId})`, err, "");
     return { kind: "none" };
   }
-  if (raw == null) return { kind: "none" };
-  const parsed = safeParseAssistantConfig(raw);
+  if (record == null) return { kind: "none" };
+  const parsed = safeParseAssistantConfig(record.assistantConfig);
   if (!parsed.ok) {
     sanitize(`assistant_config parse(${assistantUserId})`, parsed.error, "");
     return { kind: "invalid" };
   }
-  return { kind: "ok", config: parsed.config };
+  return { kind: "ok", config: parsed.config, packageName: record.packageName };
 }
 
 /** Resolve the effective MCP target policy for a resolved principal. An
@@ -367,7 +368,12 @@ async function resolveRuntimeConfigForTarget(
   const linked = await resolveTemplateLinkedAssistantConfig(target.assistantUserId);
   if (linked.kind === "ok") {
     // P1.3 forward path: build from the persisted sidecar with defaults.
-    return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(linked.config) };
+    return {
+      ok: true,
+      runtimeConfig: buildAssistantRuntimeConfig(linked.config, {
+        assistantPackageName: linked.packageName,
+      }),
+    };
   }
   if (linked.kind === "invalid") {
     // A corrupt linked sidecar fails CLOSED — never fall back to the reference
@@ -569,17 +575,32 @@ async function handleSend(input: unknown) {
     return notFound();
   }
 
+  // The caller's FULL actor context (teams, project grants), resolved
+  // server-side from the verified identity. It is read BEFORE the thread is
+  // created: a new conversation freezes its person and teams once, at creation,
+  // so a caller whose teams cannot be read creates none.
+  const userCtx = await resolveUserContextForUserId(caller.userId, {
+    activeOrganizationId: caller.orgId,
+    platformRole: caller.platformRole,
+  });
+
   // Resolve or create the structured thread (owner = the verified caller).
   let thread = auth.thread;
   let priorTurns: AssistantTurn[] = [];
   if (thread) {
     priorTurns = listAssistantTurns(thread.id);
+    // A row without frozen scopes records them from its own columns before the
+    // turn reads them, as the HTTP chat road does.
+    freezeAssistantThreadAssignmentScopeIfAbsent(thread.id);
   } else {
     thread = createAssistantThread({
       assistantUserId: target.assistantUserId,
       ownerUserId: caller.userId,
       orgId: caller.orgId,
       title: message.slice(0, 60),
+      // The scopes this conversation is created under, as the HTTP chat road
+      // hands them in: the person and their teams.
+      scopeActor: userCtx.actorContext,
     });
   }
 
@@ -617,8 +638,10 @@ async function handleSend(input: unknown) {
     turnPromise = driveTurn({
       runId,
       turnId: assistantTurn.id,
+      threadId: thread.id,
       runtimeConfig: configRes.runtimeConfig,
       caller,
+      userCtx,
       messages: [...history, { role: "user", content: message }],
     });
   } catch (err) {
@@ -680,22 +703,17 @@ type TurnOutcome =
 async function driveTurn(args: {
   runId: string;
   turnId: string;
+  threadId: string;
   runtimeConfig: AssistantRuntimeConfig;
   caller: ResolvedCaller;
+  userCtx: Awaited<ReturnType<typeof resolveUserContextForUserId>>;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
 }): Promise<TurnOutcome> {
-  const { runId, turnId, runtimeConfig, caller, messages } = args;
+  const { runId, turnId, threadId, runtimeConfig, caller, userCtx, messages } = args;
   let text = "";
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   try {
-    // The caller's FULL actor context (teams, project grants) — resolved
-    // server-side from the verified identity, exactly like the legacy MCP
-    // send path (packages/chat/src/mcp/handlers.ts step 5).
-    const userCtx = await resolveUserContextForUserId(caller.userId, {
-      activeOrganizationId: caller.orgId,
-      platformRole: caller.platformRole,
-    });
     await runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,
@@ -707,6 +725,9 @@ async function driveTurn(args: {
       // skill-delivery record so an MCP-driven chat turn is as auditable as a
       // browser one.
       turnIdentity: { turnId, runId },
+      // The durable thread, so the assigned skills are read in this
+      // conversation's own scopes, as the HTTP chat road does.
+      sessionId: threadId,
       send: (event, data) => {
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {

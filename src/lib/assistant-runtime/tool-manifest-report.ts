@@ -33,6 +33,9 @@ export class ToolManifestError extends Error {
 
 export type ToolManifestEntry = {
   ref: LlmToolReference;
+  /** The catalog ids of the skills this tool delivers, in order: ids only.
+   *  Absent for a tool that delivers none. */
+  skillIds?: string[];
   schemaHash: string;
 };
 
@@ -99,6 +102,25 @@ export function toolReferenceOf(tool: LlmTool): LlmToolReference {
       return { type: "sandbox_execution" };
     default:
       throw new ToolManifestError("assembly_failed", `unknown tool kind ${JSON.stringify(kind)}`);
+  }
+}
+
+/** The catalog ids of the skills a tool delivers, in the tool's own order. */
+function deliveredSkillIds(tool: LlmTool): string[] {
+  switch (toolKind(tool)) {
+    case "shell":
+      return ((tool as Extract<LlmTool, { type: "shell" }>).stagedSkills ?? []).map((s) => s.skillId);
+    case "sandbox_execution":
+      return ((tool as Extract<LlmTool, { type: "sandbox_execution" }>).stagedSkills ?? []).map(
+        (s) => s.skillId,
+      );
+    case "container_skills":
+      // `skillId` is the provider's own copy; the catalog id names the skill.
+      return ((tool as Extract<LlmTool, { type: "container_skills" }>).skills ?? []).flatMap((s) =>
+        s.catalogSkillId === undefined ? [] : [s.catalogSkillId],
+      );
+    default:
+      return [];
   }
 }
 
@@ -191,7 +213,8 @@ export function createToolManifestHashKey(): Buffer {
 }
 
 /**
- * The report of one road: each tool's reference and schema hash, in the
+ * The report of one road: each tool's reference, the ids of the skills it
+ * delivers and its schema hash, in the
  * order of the assembled array, and the manifest hash over
  * `{ conversationOnly, tools }`. A conversation-only provider takes no tools,
  * so its list is empty; the kind of every given tool is still checked first,
@@ -208,10 +231,14 @@ export function buildToolManifestReport(input: {
   for (const tool of input.tools) toolKind(tool);
   const tools: ToolManifestEntry[] = input.conversationOnly
     ? []
-    : input.tools.map((tool) => ({
-        ref: toolReferenceOf(tool),
-        schemaHash: keyedHash(projectToolForManifest(tool), input.key),
-      }));
+    : input.tools.map((tool) => {
+        const skillIds = deliveredSkillIds(tool);
+        return {
+          ref: toolReferenceOf(tool),
+          ...(skillIds.length > 0 ? { skillIds } : {}),
+          schemaHash: keyedHash(projectToolForManifest(tool), input.key),
+        };
+      });
   return {
     conversationOnly: input.conversationOnly,
     tools,

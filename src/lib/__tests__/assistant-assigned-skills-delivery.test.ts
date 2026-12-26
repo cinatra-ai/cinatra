@@ -21,7 +21,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { resolveAssistantAssignedSkillIds } from "../assistant-assigned-skills-delivery";
 import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assignment-scope-snapshot";
 
-const AGENT = "@cinatra-ai/chat";
+const AGENT = "@cinatra-ai/cinatra-assistant";
 const THREAD = "thread_abc";
 const ORG = "org_1";
 
@@ -102,6 +102,23 @@ describe("the assistant's scope comes from the THREAD's immutable snapshot", () 
       { readThreadScope: () => ({ snapshot: null, orgId: ORG }), resolveTier },
     );
     expect(seen[0].runScope).toEqual({ snapshot: undefined, durableOrgId: ORG });
+  });
+});
+
+describe("the assistant's package is taken as it is", () => {
+  it("hands the tier the package as resolved, with no lookup among the installed agents", async () => {
+    let resolution: unknown;
+    await resolveAssistantAssignedSkillIds(
+      { agentId: AGENT, sessionId: THREAD },
+      {
+        readThreadScope: () => null,
+        resolveTier: (async (agentId: string, _population: unknown, deps: { resolveAgentPackage?: (id: string) => Promise<unknown> }) => {
+          resolution = await deps.resolveAgentPackage?.(agentId);
+          return { skillIds: [] };
+        }) as never,
+      },
+    );
+    expect(resolution).toEqual({ ok: true, packageName: AGENT, via: "exact" });
   });
 });
 

@@ -394,7 +394,7 @@ export { readAgentTemplateByPackageName, setAgentTemplatePackageName, seedCodeBa
 // Built-in assistant-agent registration (#1037 P1.3).
 export {
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
   BUILT_IN_CINATRA_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME,

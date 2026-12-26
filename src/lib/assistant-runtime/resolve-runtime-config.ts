@@ -3,7 +3,7 @@ import "server-only";
 // Handle-generic assistant runtime-config resolution (cinatra#1823, epic #1037
 // P4.1). Resolves the AssistantRuntimeConfig for a registered assistant PRINCIPAL
 // from its PERSISTED `assistant_config` sidecar via the `assistant_user_id` link
-// (readAssistantConfigByPrincipalId) — the same resolution ladder the generalized
+// (readAssistantRecordByPrincipalId) — the same resolution ladder the generalized
 // assistant-MCP surface uses (resolveRuntimeConfigForTarget in assistant-mcp.ts),
 // lifted to a shared module so the AG-UI `/api/assistants/chat` HTTP endpoint can
 // serve ANY registered assistant (WordPress / Drupal / @cinatra) by its own
@@ -16,7 +16,7 @@ import "server-only";
 //   3. NO linked template       -> the built-in @cinatra handle keeps the
 //      in-code reference config (transitional); any other principal fails closed.
 
-import { readAssistantConfigByPrincipalId } from "@cinatra-ai/agents";
+import { readAssistantRecordByPrincipalId } from "@cinatra-ai/agents";
 import { safeParseAssistantConfig } from "@/lib/assistant-config";
 import {
   BUILT_IN_CINATRA_ASSISTANT_USERNAME,
@@ -41,15 +41,15 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
 }): Promise<ResolveRuntimeConfigResult> {
   const { assistantUserId, handle } = params;
 
-  let raw: string | null;
+  let record: Awaited<ReturnType<typeof readAssistantRecordByPrincipalId>>;
   try {
-    raw = await readAssistantConfigByPrincipalId(assistantUserId);
+    record = await readAssistantRecordByPrincipalId(assistantUserId);
   } catch {
     return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
   }
 
-  if (raw != null) {
-    const parsed = safeParseAssistantConfig(raw);
+  if (record != null) {
+    const parsed = safeParseAssistantConfig(record.assistantConfig);
     if (parsed.ok) {
       // Forward path: build from the persisted sidecar (schema defaults applied).
       // buildAssistantRuntimeConfig throws on a schema-VALID-but-degenerate sidecar
@@ -58,7 +58,12 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
       // failure fails CLOSED here rather than escaping as an unstructured 500 — this
       // resolver's contract is "never throws; structured result" (the caller 404-hides).
       try {
-        return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(parsed.config) };
+        return {
+          ok: true,
+          runtimeConfig: buildAssistantRuntimeConfig(parsed.config, {
+            assistantPackageName: record.packageName,
+          }),
+        };
       } catch {
         return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
       }
