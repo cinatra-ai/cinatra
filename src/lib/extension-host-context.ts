@@ -78,14 +78,7 @@ import {
   CONNECTION_SERVICE_SETUP_CAPABILITY,
   SIGN_IN_CLIENT_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
-// The FIRST-PARTY host-build extension set — the packages COMPILED INTO the host
-// image (static bundle). Pure DATA (the connector `import()`s are lazy `load()`
-// thunks in GENERATED_EXTENSION_SERVER_ENTRIES, not this map), so importing it is
-// boot-safe and pulls no connector onto the boot path. Membership is the
-// host-owned, build-time first-party trust root that keys reserved-capability
-// access (a package compiled into the host is first-party regardless of whether
-// it activates via the static bundle OR the runtime package store — cinatra#161
-// republishes first-party connectors through the store).
+// The packages this image holds. Pure data, boot-safe: no connector code is reached through it.
 import {
   STATIC_EXTENSION_MANIFEST,
   GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
@@ -317,19 +310,26 @@ function bindProviderIdentity(
 }
 
 /**
- * Whether `packageName` is a FIRST-PARTY extension — one COMPILED INTO the host
- * build (a key of `STATIC_EXTENSION_MANIFEST`). This is a build-time trust root
- * (a third party cannot inject itself into the host image, and the marketplace
- * publish gate reserves the first-party package names), NOT a vendor/scope
- * heuristic. It holds regardless of the activation LOADER: a first-party
- * connector activates the same whether via the static bundle OR the runtime
- * package store (cinatra#161 republishes first-party connectors through the
- * store, and the runtime loader's own trust classification gates the source),
- * so keying on the package identity — not the loader — is what preserves
- * first-party behavior while fencing arbitrary third-party marketplace code.
+ * Why a copy from the runtime package store may not run under this name, or
+ * `null` when it may (cinatra#6790). A pinned extension (`resolution:
+ * "required"`) runs only the code compiled into the image, so a store copy with
+ * code under its name is never imported: it would replace part of what the image
+ * copy registered and fail at the first reserved capability. A pinned package
+ * without code of its own is served from its files and is not affected, unless
+ * its store copy brings a server entry.
+ *
+ * The text is read by `classifyActivationFailure`: it must stay a configuration
+ * refusal, so that no install is archived over it.
  */
-function isFirstPartyPackage(packageName: string): boolean {
-  return Object.prototype.hasOwnProperty.call(STATIC_EXTENSION_MANIFEST, packageName);
+export function storeCopyRefusal(packageName: string, storeServerEntry: string | null | undefined): string | null {
+  const pinned = Object.prototype.hasOwnProperty.call(STATIC_EXTENSION_MANIFEST, packageName)
+    ? STATIC_EXTENSION_MANIFEST[packageName]
+    : undefined;
+  if (pinned?.resolution !== "required" || !(pinned.serverEntry || storeServerEntry)) return null;
+  return (
+    `"${packageName}" runs only the copy built into this image; its store copy is not loaded. ` +
+    `It updates with a new image`
+  );
 }
 
 /**
@@ -397,12 +397,13 @@ const RESERVED_SYSTEM_CAPABILITIES: ReadonlySet<string> = new Set<string>([
 
 /** True when `capability` is a host-internal system credential surface that a
  * NON-first-party extension may neither resolve nor register through the
- * `ctx.capabilities` port. First-party packages are never denied. */
+ * `ctx.capabilities` port. First-party is code compiled into the image, stated
+ * by the caller that runs it; the package name decides nothing (cinatra#6790). */
 function isReservedSystemCapabilityDeniedFor(
-  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
   capability: string,
 ): boolean {
-  return RESERVED_SYSTEM_CAPABILITIES.has(capability) && !isFirstPartyPackage(packageName);
+  return RESERVED_SYSTEM_CAPABILITIES.has(capability) && identity?.imageCode !== true;
 }
 
 /** Fail-loud denial for a non-first-party attempt to REGISTER a reserved system
@@ -458,6 +459,12 @@ export type ExtensionRecordIdentityInput = {
    * `GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS`.
    */
   llmProviderDeclaration?: unknown;
+  /**
+   * cinatra#6790: `true` = the code that gets this context is compiled into the
+   * host image. Only the caller that runs that code states it, and it is what
+   * makes an extension first-party. Omitted = not first-party.
+   */
+  imageCode?: boolean;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -836,7 +843,7 @@ function makeCapabilities(
 ): ExtensionHostContext["capabilities"] {
   return {
     registerProvider: (capability, provider) => {
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
         denyReservedSystemCapabilityRegister(packageName, capability);
       }
       registerCapabilityProvider(capability, bindProviderIdentity(packageName, provider));
@@ -845,7 +852,7 @@ function makeCapabilities(
       }
     },
     resolveProviders: (capability) => {
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
         console.warn(
           `[capabilities] "${packageName}" (not a first-party host-build extension) attempted to ` +
             `resolve the host-internal system capability "${capability}" via the extension port — ` +
@@ -858,7 +865,7 @@ function makeCapabilities(
       // fail-closed (torn retention throws; no pins = the global set unchanged).
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
-    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(identity, capability),
   };
 }
 
@@ -868,8 +875,11 @@ function makeCapabilities(
  * host's own facades use), as a provider id only. A capability this package
  * may not resolve on the port answers "none", as `resolveProviders` answers [].
  */
-function resolveChosenProviderFor(packageName: string, capability: string): HostChosenCapabilityProvider {
-  if (typeof capability !== "string" || isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+function resolveChosenProviderFor(
+  identity: ExtensionRecordIdentityInput | undefined,
+  capability: string,
+): HostChosenCapabilityProvider {
+  if (typeof capability !== "string" || isReservedSystemCapabilityDeniedFor(identity, capability)) {
     return { kind: "none" };
   }
   return chosenCapabilityProviderId(capability);
@@ -1766,7 +1776,7 @@ export function createExtensionProbeHostContext(
       // register — so apply the same bind+reservation as the live port. The
       // reserved-system-capability guard applies identically (a non-first-party
       // digest must not pass pre-verify by registering a shadow `nango-system`).
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
         denyReservedSystemCapabilityRegister(packageName, capability);
       }
       recorder.capabilityProviders.push({
@@ -1782,12 +1792,12 @@ export function createExtensionProbeHostContext(
     // capability (e.g. the email/blog facades' `@cinatra-ai/host:*` routing)
     // still sees the same live providers the real activation would.
     resolveProviders: (capability) => {
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) return [];
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) return [];
       // Same edge-bound substitution as the live port (cinatra#1392 S8) — the
       // pre-verify must resolve what the real activation would.
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
-    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(identity, capability),
   };
   const probeObjects: ExtensionHostContext["objects"] = granted.has("objects")
     ? {
@@ -1980,7 +1990,7 @@ export function createNonDefaultVersionHostContext(
           // non-default sibling must not register a reserved host-system
           // capability, and its provider identity is FORCED to the host-injected
           // packageName (caller-supplied provider.packageName is untrusted).
-          if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+          if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
             denyReservedSystemCapabilityRegister(packageName, capability);
           }
           sink.retainCapabilityProvider(
@@ -2241,8 +2251,7 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   try {
     const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
       proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow };
-    // cinatra#5649: only a call whose text is read from the item's pinned revision may act on an item the run did not
-    // make (a run with no review of its own, every item approved by a person in an earlier run).
+    // Without pinned text, an external item needs both a release on the run's own review and current approval.
     values = bound.bind.revisionText !== null
       ? await readBoundRunActionValues(read, { contentFromRevision: true })
       : await readBoundRunActionValues(read);

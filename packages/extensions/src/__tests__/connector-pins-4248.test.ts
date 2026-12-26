@@ -25,20 +25,21 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 describe("connector pins for the Community Management change (cinatra#4248)", () => {
   it("pins nango-connector in the required lock to its merged commit", () => {
     // cinatra#4517: this commit ships the vendor's own logo.
+    // cinatra#7095: and it keeps each person's saved connection.
     expect(shaOf(readLock("cinatra-required-extensions.lock.json"), "@cinatra-ai/nango-connector")).toBe(
-      "21ff318b0c8d72f6057e36837a61e0ef7f0fb1b3",
+      "c3114994c121a2e76d5cc0cf3a2625a7ca41bde0",
     );
   });
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "418e2057de6819e38e8ed7949f97af29e94ce928",
+      "b570a95afdbf41aad9db167d5921c1c88616cdd1",
     );
   });
 
   it("pins linkedin-oauth-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
-      "d4dfad4c4a7c996c1c0376ffe5c81cc9278c32b7",
+      "1e424234f4aa303a8f3b602751674d3d79edfa1f",
     );
   });
 });

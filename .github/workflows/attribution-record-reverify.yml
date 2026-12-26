@@ -150,7 +150,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cinatra-ai/ci
-          ref: b2e09461cb44437e1ea2eb46481582e4e39bd3ce
+          ref: b04160fe6696b25c7229b39a26afd321c92b5dba
           path: .truthful-attribution-gate
           persist-credentials: false
 

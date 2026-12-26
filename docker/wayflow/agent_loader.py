@@ -1237,9 +1237,18 @@ class StepDeclaredFailureError(RuntimeError):
     never enters ``str()`` / ``repr()``: those, and so every log line and
     traceback that prints this error (``_print_task_exception``), show only the
     step's error code, JSON-escaped (printable ASCII, no newline), and bounded.
+
+    ``host_sentence`` is the one exception: a sentence of the bridge's own that
+    holds no model text (``_step_output_mismatch_answer``) and is shown instead.
     """
 
-    def __init__(self, step_error_code: Optional[str], sentence: str) -> None:
+    def __init__(
+        self,
+        step_error_code: Optional[str],
+        sentence: str,
+        host_sentence: Optional[str] = None,
+    ) -> None:
+        self._host_sentence = host_sentence
         self.step_error_code = (
             step_error_code[:_STEP_FAILURE_CODE_MAX] if step_error_code else None
         )
@@ -1247,6 +1256,8 @@ class StepDeclaredFailureError(RuntimeError):
         super().__init__(self._log_text())
 
     def _log_text(self) -> str:
+        if self._host_sentence:
+            return self._host_sentence
         if self.step_error_code:
             # JSON escaping leaves DEL (0x7f) as is; escape it too.
             shown = _json_escape(self.step_error_code).replace("\x7f", "\\u007f")
@@ -1267,9 +1278,42 @@ class _StepDeclaredFailureAnswer(Exception):
     ``StepDeclaredFailureError`` at once. Its text is the code only too.
     """
 
-    def __init__(self, step_error_code: Optional[str], sentence: str) -> None:
-        self.failure = StepDeclaredFailureError(step_error_code, sentence)
+    def __init__(
+        self,
+        step_error_code: Optional[str],
+        sentence: str,
+        host_sentence: Optional[str] = None,
+    ) -> None:
+        self.failure = StepDeclaredFailureError(step_error_code, sentence, host_sentence)
         super().__init__(str(self.failure))
+
+
+#: The step error code of an answer that does not hold the declared outputs.
+_STEP_OUTPUT_MISMATCH_CODE = "output_mismatch"
+
+
+def _step_output_mismatch_answer(response: Any) -> Optional[str]:
+    """The sentence of a 422 STEP_OUTPUT_MISMATCH answer; None for every other.
+
+    The model's answer does not hold the outputs the step declares
+    (cinatra#7092). The step ends as one that answered a failure: it is not
+    asked again, and a step declared optional tolerates it where it tolerates a
+    reported failure. The bridge's sentence names the output and holds no model
+    text. It is kept to one bounded line of printable ASCII, whatever the answer
+    holds: it reaches the run's error and the logs.
+    """
+    if getattr(response, "status_code", None) != 422:
+        return None
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 — any decode/parse error → not that answer
+        return None
+    if not isinstance(body, dict) or body.get("code") != "STEP_OUTPUT_MISMATCH":
+        return None
+    message = body.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return "The step's answer does not hold the outputs the step declares."
+    return re.sub(r"[^ -~]", "?", message.strip()[:_STEP_FAILURE_SENTENCE_MAX])
 
 
 def _step_declared_failure_answer(
@@ -1335,6 +1379,11 @@ def _step_declared_failure_auth(own_auth: Any = None) -> Any:
             answer = _step_declared_failure_answer(response)
             if answer is not None:
                 raise _StepDeclaredFailureAnswer(*answer)
+            mismatch = _step_output_mismatch_answer(response)
+            if mismatch is not None:
+                raise _StepDeclaredFailureAnswer(
+                    _STEP_OUTPUT_MISMATCH_CODE, mismatch, mismatch
+                )
 
         class _CallableAuth(httpx.Auth):
             # httpx's own reading of a callable auth: it rewrites the request.
@@ -4704,6 +4753,14 @@ def _read_bridge_token() -> Optional[str]:
 # AGENT's own OAS (`json_schema.items` / `json_schema.properties`), which is the
 # other branch the issue itself names, and this pass then carries it without
 # further change.
+#
+# A STEP OF PLAIN OUTPUTS WITH AN OPEN LEVEL is the exception (cinatra#7092): the
+# closed empty object made such a step report success with an empty output. It
+# carries its outputs, the open levels left open, under `open_output_schema`
+# INSTEAD of `output_schema`. No provider enforces that: the bridge describes it
+# in the request and checks the answer (`src/app/api/llm-bridge/_open-outputs.ts`).
+# `_plain_schema` decides which declarations are plain; one list holds both sides
+# to it: `docker/wayflow/tests/fixtures/plain_outputs.json`.
 # ---------------------------------------------------------------------------
 
 #: The host route the derivation applies to. Mirrors `targetsLlmBridge` in
@@ -4915,6 +4972,78 @@ def _output_property_json_schema(
     return shape
 
 
+#: Every keyword of a PLAIN declaration (cinatra#7092). A closed list: whatever
+#: else is written (a branch, a condition, a pattern of names, a reference, a
+#: positional item) makes the output one that is sent as before. The bridge has
+#: the same list (`src/app/api/llm-bridge/_open-outputs.ts`).
+_PLAIN_KEYWORDS = frozenset(
+    "type title description default examples format pattern enum const properties "
+    "required additionalProperties items minItems maxItems uniqueItems minLength "
+    "maxLength minimum maximum".split()
+)
+_PLAIN_TYPES = frozenset("object array string number integer boolean null".split())
+
+
+def _plain_schema(node: Any, path: str, open_levels: List[str]) -> Optional[Dict[str, Any]]:
+    """A PLAIN declaration as the schema of an open step; None if it is not plain.
+
+    Both agentspec spellings are read as one. An object level is OPEN, and its
+    path is added to ``open_levels``, when it admits fields it does not name:
+    `additionalProperties` is `true` or a schema, or it names none and does not
+    close itself. Every other object level is closed.
+
+    A member is required only where the author wrote it into `required`.
+    ``_strict_declared_subschema`` widens that list because an enforcing provider
+    knows no optional key, and then makes the model write every one. Nobody makes
+    it write them here, and the bridge stops the step on a missing one.
+    """
+    nested = node.get("json_schema", {}) if isinstance(node, dict) else None
+    if not isinstance(nested, dict):
+        return None
+    shape = {**nested, **{key: value for key, value in node.items() if key != "json_schema"}}
+    types = shape.get("type")
+    types = types if isinstance(types, list) else [types]
+    members = shape.get("properties", {})
+    required = shape.get("required", [])
+    extra = shape.get("additionalProperties")
+    if (
+        not _PLAIN_KEYWORDS.issuperset(shape)
+        or not types
+        or not all(isinstance(entry, str) and entry in _PLAIN_TYPES for entry in types)
+        or not isinstance(members, dict)
+        or not (isinstance(required, list) and all(isinstance(name, str) for name in required))
+        or ("additionalProperties" in shape and not isinstance(extra, (bool, dict)))
+        or ("properties" in shape and "object" not in types)
+    ):
+        return None
+    plain = {
+        name: _plain_schema(member, f"{path}.{name}", open_levels)
+        for name, member in members.items()
+    }
+    parts = list(plain.values())
+    if isinstance(extra, dict) and extra:
+        shape["additionalProperties"] = _plain_schema(extra, f"{path}.*", open_levels)
+        parts.append(shape["additionalProperties"])
+    if "items" in shape:
+        shape["items"] = _plain_schema(shape["items"], f"{path}[]", open_levels)
+        parts.append(shape["items"])
+    if any(part is None for part in parts):
+        return None
+    if "object" in types:
+        if extra not in (None, False) or (extra is None and not members):
+            open_levels.append(path)
+        else:
+            shape["additionalProperties"] = False
+            # A closed level cannot hold a field it does not name.
+            required = [name for name in required if name in members]
+        if "properties" in shape:
+            shape["properties"] = plain
+        shape.pop("required", None)
+        if required:
+            shape["required"] = required
+    return shape
+
+
 def _derive_bridge_output_schemas(
     doc: Any, label: str
 ) -> List[Dict[str, Any]]:
@@ -4940,6 +5069,9 @@ def _derive_bridge_output_schemas(
     members (emitted as the closed EMPTY object, cinatra#3133); such a level is
     still named in that node's report entry (and printed), because the request
     can then promise nothing about its contents.
+
+    A node whose outputs are all plain and hold an open level gets
+    ``open_output_schema`` instead (cinatra#7092, ``_plain_schema``).
     """
     report: List[Dict[str, Any]] = []
 
@@ -4959,7 +5091,7 @@ def _derive_bridge_output_schemas(
         data = node.get("data")
         if not isinstance(data, dict):
             return
-        if data.get("output_schema") is not None:
+        if data.get("output_schema") is not None or data.get("open_output_schema") is not None:
             return  # authored override — never overwritten
         outputs = node.get("outputs")
         if not isinstance(outputs, list) or not outputs:
@@ -4977,17 +5109,31 @@ def _derive_bridge_output_schemas(
                 )
                 return
             properties[shape["title"]] = shape
-        data["output_schema"] = {
+        open_levels: List[str] = []
+        plain = {
+            prop["title"]: _plain_schema(prop, prop["title"], open_levels)
+            for prop in outputs
+        }
+        is_open = bool(open_levels) and None not in plain.values()
+        data["open_output_schema" if is_open else "output_schema"] = {
             "type": "object",
-            "properties": properties,
+            "properties": plain if is_open else properties,
             # Every declared output, and nothing else — the strict
-            # structured-output contract the real provider enforces.
+            # structured-output contract the real provider enforces. An open step
+            # keeps this at its root: the flow reads each output by its name.
             "required": list(properties),
             "additionalProperties": False,
         }
         node_id = node.get("id") or node.get("name")
         free_form = sorted(set(free_form))
-        if free_form:
+        if is_open:
+            free_form = sorted({*free_form, *open_levels})
+            print(
+                f"[agent_loader] NOTE: {label}: bridge ApiNode {_quote_node_id(node_id)} "
+                f"does not name what is inside {', '.join(free_form)}; no "
+                f"provider enforces its outputs, the bridge checks the answer."
+            )
+        elif free_form:
             # Not a defect in this pass: the agent declared no members here, so
             # the request cannot promise what is inside. Said out loud because
             # it is exactly what an answer will come back EMPTY inside — and

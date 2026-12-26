@@ -10,6 +10,11 @@
   },
   "excluded": [
     {
+      "context": "/design-fixtures pixel-diff + axe, shard ${{ matrix.shard }} of 2",
+      "workflow": ".github/workflows/design-visual-verify.yml",
+      "reason": "dynamic-name: the job name is a ${{ }} expression (a matrix leg), so the check-run name is not knowable statically"
+    },
+    {
       "context": "${{ matrix.name }}",
       "workflow": ".github/workflows/execution-plane-e2e.yml",
       "reason": "dynamic-name: the job name is a ${{ }} expression (a matrix leg), so the check-run name is not knowable statically"
@@ -18,6 +23,11 @@
       "context": "merge-readiness / merge-readiness",
       "workflow": ".github/workflows/merge-readiness.yml",
       "reason": "self: the merge-readiness context itself — the job never waits on itself"
+    },
+    {
+      "context": "Presence-degraded root integration suites, shard ${{ matrix.shard }} of 2 (required-only universe)",
+      "workflow": ".github/workflows/build-image.yml",
+      "reason": "dynamic-name: the job name is a ${{ }} expression (a matrix leg), so the check-run name is not knowable statically"
     }
   ],
   "expected": [
@@ -39,7 +49,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 90
+      "timeoutMinutes": 5
     },
     {
       "context": "A2A protocol unit tests",
@@ -59,7 +69,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "actions-pinned-gate / actions-pinned-gate",
@@ -70,6 +80,36 @@
       ],
       "skippable": false,
       "timeoutMinutes": null
+    },
+    {
+      "context": "Agent validation queue path selection",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 10
     },
     {
       "context": "Agents integration — gated set (+ full-tier report)",
@@ -99,7 +139,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Better Auth schema parity",
@@ -119,7 +159,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Canonical extension invariants",
@@ -159,7 +199,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Create GitHub Release",
@@ -289,7 +329,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Detect CI impact (e2e-app-suites)",
@@ -299,7 +339,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Detect upgrade-relevant changes",
@@ -337,7 +377,7 @@
         ".github/workflows/execution-plane-e2e.yml"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Execution-plane battery tier",
@@ -455,7 +495,7 @@
         ".github/workflows/extension-conformance-gate.yml"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Extension-anchor lifecycle DB tests",
@@ -625,7 +665,27 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 61
+      "timeoutMinutes": 5
+    },
+    {
+      "context": "Presence-degraded agents unit suite, shard 1 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
+    },
+    {
+      "context": "Presence-degraded agents unit suite, shard 2 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
     },
     {
       "context": "Presence-degraded build (required-only universe)",
@@ -655,7 +715,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 55
+      "timeoutMinutes": 5
     },
     {
       "context": "Presence-degraded root unit suite (required-only universe)",
@@ -733,7 +793,7 @@
         ".github/workflows/execution-plane-e2e.yml"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "RBAC authz unit tests",
@@ -833,7 +893,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 10
+      "timeoutMinutes": 15
     },
     {
       "context": "Trigger prod deploy in ops",
@@ -884,6 +944,96 @@
       ],
       "skippable": true,
       "timeoutMinutes": 30
+    },
+    {
+      "context": "Validate agent definitions (cinatra/oas.json) and pin-advance host tools",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 10
+    },
+    {
+      "context": "Validate OAS runtime invariants",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 10
+    },
+    {
+      "context": "WayFlow mount guard (standalone + orchestrated, pinned tree)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/validate-agents.yml",
+      "paths": [
+        "scripts/ci-validate-agents.mjs",
+        "scripts/ci/pin-advance-host-tools.mjs",
+        "scripts/ci/__tests__/pin-advance-host-tools.test.mjs",
+        "scripts/ci/__tests__/__fixtures__/pin-advance-host-tools/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/audit/lib/assert-extensions-cloned.mjs",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        ".github/actions/clone-extensions/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        "package.json",
+        "packages/agents/src/validate-agent-json.ts",
+        "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
+        "docker/wayflow/**",
+        "packages/agents/src/__tests__/__fixtures__/**",
+        "packages/agents/vitest.config.ts",
+        "packages/agents/package.json",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/validate-agents.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 10
     },
     {
       "context": "Workspace package unit suites",
@@ -1024,6 +1174,14 @@
     ".github/workflows/ui-design-system-gate.yml": {
       "pull_request": {
         "branches": null,
+        "branches-ignore": null
+      }
+    },
+    ".github/workflows/validate-agents.yml": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
         "branches-ignore": null
       }
     },

@@ -21,7 +21,6 @@ import {
 import { deletePmLinkByRunId } from "./pm-link-store";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { markTriggerReleased } from "./trigger-gate";
-import { laterStartJobId } from "./later-start-job";
 
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across the dynamic
@@ -35,6 +34,8 @@ import {
   readAgentRunById,
   readAgentTemplateById,
 } from "./store";
+import { runSetupIsOpen } from "./run-waits-for-schedule";
+import { firstScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
 import {
   advanceAgentRun,
   clearRunLifecycleMoment,
@@ -69,7 +70,8 @@ import { readOrgArchivedAtForDispatch } from "@/lib/org-write/dispatch-freeze";
 //     Each cron tick creates a NEW pending run (clone of the schedule-defining
 //     run's templateId + inputParams + runBy) and arms it as immediate. The
 //     original schedule-defining run stays in its current status. The
-//     JobScheduler refires automatically on the next cron tick.
+//     JobScheduler refires automatically on the next cron tick. While that
+//     run's setup is still open a tick starts nothing.
 //
 //   trigger.enabled === false at fire time:
 //     Unschedule (recurring) and skip release. Re-read enabled at fire time;
@@ -83,17 +85,22 @@ export async function runAgentRunTriggerReleaseJob(
   data: { runId: string },
   jobId: string,
 ): Promise<void> {
-  // THE JOB OF A LATER START ANSWERS TO THE ROW THAT NAMES IT (cinatra#6834).
-  // That start hands its job to the queue first and writes its row last, under
-  // the claim. So its job waits for the claim here, and starts nothing when no
-  // row names it: the start reported a failure, or a person set another time.
-  // No other schedule has a job with this id, so none is read differently.
-  const ofLaterStart = jobId === laterStartJobId(data.runId);
-  const trigger = ofLaterStart
+  // A JOB STARTS SOMETHING ONLY WHILE THE ROW NAMES IT (cinatra#6834, cinatra#6981). Its
+  // writer hands it to the queue first and writes the row last, under the claim. So a job
+  // with an id of its own waits for the claim here, and starts nothing when the row does
+  // not name it: the change reported a failure, or another change replaced it since.
+  const scheduleId = scheduleIdOfJob(data.runId, jobId);
+  const hasItsOwnId = scheduleId !== null && scheduleId !== firstScheduleId(data.runId);
+  const trigger = hasItsOwnId
     ? await withTriggerClaim(data.runId, async (live) => live)
     : await readRunTriggerByRunId(data.runId);
-  if (ofLaterStart && trigger?.jobSchedulerId !== jobId) {
-    console.warn("[trigger-release] no schedule names the job of this later start — skipping run", data.runId);
+  if (scheduleId !== null && !rowNamesJob(trigger, data.runId, scheduleId)) {
+    console.warn("[trigger-release] no schedule names this job — skipping run", data.runId);
+    // One time of a recurring schedule nobody names any more: end the whole of it.
+    if (jobId.startsWith("repeat:")) {
+      const runtime = await ensureBackgroundJobRuntime();
+      await runtime.queue.removeJobScheduler(scheduleId);
+    }
     return;
   }
   if (!trigger) {
@@ -272,44 +279,8 @@ export async function runAgentRunTriggerReleaseJob(
     const releaseAuthority = mintTriggerReleaseAuthority(sourceRun.orgId);
     try {
       await withTriggerClaim(data.runId, async (stillLive) => {
-        // THE CLAIMED ROW DECIDES, INCLUDING ITS KIND (cinatra#2981). This
-        // tick chose the recurring branch from the row
-        // it read at the top of the job; a save can have replaced that schedule
-        // with a one-off while this tick waited for the claim, and firing a
-        // recurring COPY from a row that is now a one-off would start a run
-        // nobody's schedule asks for. A tick whose kind no longer matches is
-        // stale, and a stale tick does nothing.
-        if (
-          !stillLive ||
-          stillLive.stoppedAt ||
-          !stillLive.enabled ||
-          stillLive.triggerType !== "recurring"
-        ) {
-          console.log(
-            `[trigger-release] recurring schedule for run ${data.runId} was stopped or replaced while this tick was preparing — not firing`,
-          );
-          // AND THE ORPHAN REMOVES ITSELF. Two ways a scheduler outlives its
-          // stop: its cancel failed inside `stopRecurringTriggerForActor`
-          // (which stamps the row first and treats the cancel as best-effort),
-          // or a Save changes held the claim and installed a fresh one before
-          // the stop could take it. Either way THIS tick is the first thing to
-          // notice, so it tears the scheduler down rather than leaving it to
-          // tick forever into a skip. Best-effort and never fatal: the refusal
-          // above is the safety property, and this is only tidying.
-          if (stillLive?.stoppedAt && stillLive.jobSchedulerId) {
-            try {
-              const runtime = await ensureBackgroundJobRuntime();
-              await runtime.queue.removeJobScheduler(stillLive.jobSchedulerId);
-            } catch (err) {
-              console.warn(
-                "[trigger-release] could not unschedule the orphan of a stopped schedule for run",
-                data.runId,
-                err,
-              );
-            }
-          }
-          return;
-        }
+        const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId);
+        if (!source) return;
         // A RECURRING TICK IS A LAUNCH, not a release (cinatra#2928): each tick is a
         // FRESH copy of the run, so it goes through the coordinator's launch entry
         // like every other way of starting an agent. It stays headless — nobody is
@@ -326,7 +297,7 @@ export async function runAgentRunTriggerReleaseJob(
               templateId: sourceRun.templateId,
               runBy: sourceRun.runBy,
               orgId: sourceRun.orgId,
-              inputParams: sourceRun.inputParams ?? {},
+              inputParams: source.inputParams ?? {},
               projectId: sourceRun.projectId,
             },
           },
@@ -452,7 +423,7 @@ export async function runAgentRunTriggerReleaseJob(
         live.stoppedAt ||
         !live.enabled ||
         live.triggerType === "recurring" ||
-        (ofLaterStart && live.jobSchedulerId !== jobId)
+        !rowNamesJob(live, data.runId, scheduleId)
       ) {
         console.log(
           `[trigger-release] one-off schedule for run ${data.runId} reads stopped, disabled or replaced — not releasing`,
@@ -610,6 +581,67 @@ export async function runAgentRunTriggerReleaseJob(
   // should keep the record of what it was waiting at.
   await clearRunLifecycleMoment(data.runId, releaseAuthority);
   console.log(`[trigger-release] enqueued execution for run ${data.runId}`);
+}
+
+// ---------------------------------------------------------------------------
+// sourceOfRecurringStart — may this time of a recurring schedule start a copy?
+// ---------------------------------------------------------------------------
+/**
+ * The one place where a tick decides that under the trigger claim: it answers the run
+ * the copy is made from, as it is now, or `null` when this time starts nothing.
+ */
+async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | null, scheduleId: string | null) {
+  // THE CLAIMED ROW DECIDES, INCLUDING ITS KIND (cinatra#2981). This
+  // tick chose the recurring branch from the row
+  // it read at the top of the job; a save can have replaced that schedule
+  // with a one-off while this tick waited for the claim, and firing a
+  // recurring COPY from a row that is now a one-off would start a run
+  // nobody's schedule asks for. A tick whose kind no longer matches is
+  // stale, and a stale tick does nothing.
+  if (
+    !stillLive ||
+    stillLive.stoppedAt ||
+    !stillLive.enabled ||
+    stillLive.triggerType !== "recurring" ||
+    !rowNamesJob(stillLive, runId, scheduleId)
+  ) {
+    console.log(
+      `[trigger-release] recurring schedule for run ${runId} was stopped or replaced while this tick was preparing — not firing`,
+    );
+    // AND THE ORPHAN REMOVES ITSELF. Two ways a scheduler outlives its
+    // stop: its cancel failed inside `stopRecurringTriggerForActor`
+    // (which stamps the row first and treats the cancel as best-effort),
+    // or a Save changes held the claim and installed a fresh one before
+    // the stop could take it. Either way THIS tick is the first thing to
+    // notice, so it tears the scheduler down rather than leaving it to
+    // tick forever into a skip. Best-effort and never fatal: the refusal
+    // above is the safety property, and this is only tidying.
+    if (stillLive?.stoppedAt && stillLive.jobSchedulerId) {
+      try {
+        const runtime = await ensureBackgroundJobRuntime();
+        await runtime.queue.removeJobScheduler(stillLive.jobSchedulerId);
+      } catch (err) {
+        console.warn(
+          "[trigger-release] could not unschedule the orphan of a stopped schedule for run",
+          runId,
+          err,
+        );
+      }
+    }
+    return null;
+  }
+  // THE COPY CARRIES THE ANSWERS OF THE SETUP (cinatra#6940), so the run is read
+  // again under the claim, which its setup's end takes too. While the setup is
+  // open, a copy would carry unfinished inputs and ask its own setup of nobody:
+  // this time starts nothing, and the schedule stays for the next one.
+  const source = await readAgentRunById(runId);
+  if (!source || runSetupIsOpen(source)) {
+    console.log(
+      `[trigger-release] the setup of recurring source run ${runId} is not finished — skipping tick`,
+    );
+    return null;
+  }
+  return source;
 }
 
 // ---------------------------------------------------------------------------
@@ -874,6 +906,8 @@ async function checkPmStateBeforeFire(
               triggerType: "recurring",
               cronExpression: pm.cronExpression!,
               timezone: trigger.timezone,
+              // The same job, so the queue replaces its times and no second one stands.
+              jobSchedulerId: live.jobSchedulerId ?? undefined,
             });
             await createOrUpdateRunTrigger({
               runId,

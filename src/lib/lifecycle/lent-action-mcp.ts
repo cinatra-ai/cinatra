@@ -101,7 +101,7 @@
 import "server-only";
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 // THE CARD'S OWN PATHS ARE IMPORTED LAZILY, AND THAT IS A MEASUREMENT, NOT A
 // STYLE CHOICE. This module is registered on the MCP server, which is reachable
@@ -1350,6 +1350,7 @@ export function registerLentActionPrimitive(server: McpRuntimeToolServer): void 
       title: LENT_ACTION_PRIMITIVE,
       description: LENT_ACTION_TOOL_DESCRIPTION,
       inputSchema,
+      annotations: { title: "Answer a card", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } satisfies McpToolMarkings,
     },
     (async (input: unknown) => handleLentAction(input)) as never,
   );

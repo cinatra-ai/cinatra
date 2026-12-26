@@ -1,3 +1,4 @@
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
 import { and, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
   withAssistantNamespaceLock,
@@ -1117,7 +1118,11 @@ export async function readTeamCreatableOrganizationsForUser(
     );
 
   return rows
-    .filter((row) => isPlatformAdmin || row.role === "owner" || row.role === "admin")
+    .filter(
+      (row) =>
+        isPlatformAdmin ||
+        storedMembershipRoles(row.role).some((role) => role === "owner" || role === "admin"),
+    )
     .map((row) => ({ id: row.id, name: row.name ?? "" }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
