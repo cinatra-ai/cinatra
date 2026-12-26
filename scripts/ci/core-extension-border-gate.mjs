@@ -5569,25 +5569,29 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
   return out;
 }
 
-// cinatra#7328: keep the entry and its line fixed below the second level.
+function stackPart(value, id = false) {
+  if (typeof value !== "string") return `(${value})`;
+  if (id && /^\p{Nd}+$/u.test(value)) return JSON.stringify(value);
+  return /^[\p{L}\p{Nd}_-]+$/u.test(value) ? value : JSON.stringify(value);
+}
+
 function vendorStackPositions(file, text, combined) {
   const rule = VENDOR_STACK_RULE;
   const message = "core's stack file names an outside system of an extension; the extension brings its own service declaration";
-  const found = new Map();
-  const add = (label, line, value) => {
-    for (const name of namesInText(value, combined)) {
-      const f = finding(rule, file, line, `${label} carries ${name}`, message);
-      if (!found.has(f.detail)) found.set(f.detail, f);
-    }
-  };
   if (file === "Dockerfile" || file === "Makefile") {
+    const counts = new Map();
+    const out = [];
     text.split(/\r?\n/).forEach((line, i) => {
       if (/^\s*#/.test(line)) return;
-      add("text", i + 1, line);
+      for (const name of namesInText(line, combined)) {
+        out.push(finding(rule, file, i + 1, occurrenceDetail(counts, rule, `text carries ${name}`), message));
+      }
     });
-    return [...found.values()];
+    return out;
   }
 
+  const found = new Map();
+  let prefix = "";
   const matrix = file.endsWith(".json");
   const lineCounter = new LineCounter();
   const lineOf = (node) => node?.range ? lineCounter.linePos(node.range[0]).line : 1;
@@ -5596,21 +5600,31 @@ function vendorStackPositions(file, text, combined) {
     if (isScalar(node)) {
       const value = node.value;
       if (typeof value === "string" && (key || !matrix || !/\s/.test(value))) {
-        add(`entry ${entry}`, line, value);
+        for (const name of namesInText(value, combined)) {
+          const detail = `${prefix}entry ${entry} carries ${name}`;
+          if (!found.has(detail)) found.set(detail, finding(rule, file, line, detail, message));
+        }
       }
     } else if (isMap(node)) {
-      for (const pair of node.items) {
-        const name = isScalar(pair.key) ? keyPart(String(pair.key.value)) : "?";
+      for (const [i, pair] of node.items.entries()) {
+        const name = isScalar(pair.key) ? stackPart(pair.key.value) : `?${i + 1}`;
         const place = depth === 0 ? name : depth === 1 ? `${entry}.${name}` : entry;
         const at = depth < 2 ? lineOf(pair.key) : line;
         visit(pair.key, place, at, depth + 1, true);
         visit(pair.value, place, at, depth + 1);
       }
     } else if (isSeq(node)) {
+      const counts = new Map();
       node.items.forEach((item, i) => {
-        const id = matrix && depth < 2 && isMap(item) ? item.get("id") : null;
-        const place = depth < 2 ? `${entry}[${typeof id === "string" ? id : i}]` : entry;
-        visit(item, place, depth < 2 ? lineOf(item) : line, depth + 1);
+        if (depth >= 2) return visit(item, entry, line, depth + 1);
+        const id = matrix && isMap(item) ? item.get("id") : null;
+        let place = `${entry}[${i}]`;
+        if (typeof id === "string") {
+          const n = (counts.get(id) ?? 0) + 1;
+          counts.set(id, n);
+          place = `${entry}[${stackPart(id, true)}]${n > 1 ? `#${n}` : ""}`;
+        }
+        visit(item, place, lineOf(item), depth + 1);
       });
     }
   };
@@ -5620,9 +5634,10 @@ function vendorStackPositions(file, text, combined) {
     // Use the same node walk for the parsed JSON, with no source ranges.
     visit(new Document(doc).contents);
   } else {
-    for (const doc of parseAllDocuments(text, { lineCounter })) {
+    for (const [i, doc] of parseAllDocuments(text, { lineCounter }).entries()) {
       const error = doc.errors[0];
       if (error) return [finding(rule, file, 1, `form not read yet (the file does not parse as YAML: ${compact(error.message)})`, message)];
+      prefix = i === 0 ? "" : `document ${i + 1} `;
       visit(doc.contents);
     }
   }

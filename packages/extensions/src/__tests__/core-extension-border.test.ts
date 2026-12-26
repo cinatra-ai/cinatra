@@ -8937,7 +8937,7 @@ describe("vendor names in stack files", () => {
 
   it.each([
     [compose, "command: run quill sable", "entry command", "command: run qui ll"],
-    [matrix, '{"quill sable":true}', "entry quill sable", '{"qui ll":true}'],
+    [matrix, '{"quill sable":true}', 'entry "quill sable"', '{"qui ll":true}'],
     [matrix, '{"image":"quill/sable"}', "entry image", '{"image":"qui/ll"}'],
     ["Dockerfile", "RUN build --with=quill,sable", "text", "RUN build --with=quills,libquill"],
   ])("reports both names in %s with %s", (file, text, label, accepted) => {
@@ -8963,8 +8963,46 @@ describe("vendor names in stack files", () => {
     expect(scan(matrix, JSON.stringify({ services: [{ notes: "Move quill to local storage" }] }))).toEqual([]);
   });
 
-  it.each(["Dockerfile", "Makefile"])("reads download hosts once at the first line in %s", (file) => {
-    expect(scan(file, "  # quill\nRUN fetch https://quill.example/pkg\nRUN quill")).toEqual([["text carries quill", 2]]);
+  it("counts YAML documents including empty ones", () => {
+    const first = "services: { worker: quill }\n---\n";
+    const key = `${compose}::entry services.worker carries quill`;
+    const inspect = (next: string) => inspectVendorPositions({ [compose]: first + next }, [{ rule, key }]);
+    expect(inspect("services: { worker: quill }")).toMatchObject({
+      violations: [{ rule, detail: "document 2 entry services.worker carries quill" }], stale: [],
+    });
+    expect(inspect("services: { worker: {} }")).toMatchObject({ violations: [], stale: [] });
+    expect(inspect("---\nservices: { worker: quill }").violations)
+      .toMatchObject([{ rule, detail: "document 3 entry services.worker carries quill" }]);
+  });
+
+  it.each([
+    [compose, '"a.b": quill\na: { b: quill }', '"a.b"', "a.b"],
+    [compose, '"services[0]": quill\nservices: [quill]', '"services[0]"', "services[0]"],
+    [compose, '1: quill\n"1": quill', "(1)", "1"],
+    [compose, '? [a]\n: quill\n"?1": quill', "?1", '"?1"'],
+    [compose, '"": quill\né: quill', '""', "é"],
+    [matrix, '{"services":["quill",{"id":"0","image":"quill"}]}', "services[0]", 'services["0"]'],
+    [matrix, '{"services":[{"id":"a","image":"quill"},{"id":"a","image":"quill"}]}', "services[a]", "services[a]#2"],
+    [matrix, '{"services":[{"id":"a]","image":"quill"},{"id":"a","image":"quill"}]}', 'services["a]"]', "services[a]"],
+  ])("distinguishes entries in %s with %s", (file, text, first, second) => {
+    const { violations } = inspectVendorPositions({ [file]: text });
+    expect(violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`)).toEqual([
+      `${file}::entry ${first} carries quill`, `${file}::entry ${second} carries quill`,
+    ]);
+  });
+
+  it("refuses duplicate services in one YAML document", () => {
+    expect(scan(compose, "services:\n  worker: quill\n  worker: quill"))
+      .toEqual([[expect.stringMatching(/^form not read yet \(the file does not parse as YAML:/), 1]]);
+  });
+
+  it.each(["Dockerfile", "Makefile"])("counts a name once per matching line in %s", (file) => {
+    const text = "  # quill\nRUN fetch https://quill.example/pkg quill";
+    expect(scan(file, text)).toEqual([["text carries quill", 2]]);
+    const key = `${file}::text carries quill`;
+    expect(inspectVendorPositions({ [file]: `${text}\nRUN quill` }, [{ rule, key }])).toMatchObject({
+      violations: [{ rule, detail: "text carries quill (occurrence 2)", line: 3 }], stale: [],
+    });
     expect(scan(file, "  # quill\nrun-local:")).toEqual([]);
   });
 

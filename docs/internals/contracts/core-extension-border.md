@@ -1707,7 +1707,9 @@ when present.
   keys and values in each YAML document. It reads anchored content where it is written
   and leaves aliases unexpanded.
 - In `config/upgrade/upgrade-matrix.json`, it reads every key and each string value
-  without whitespace. It treats values containing whitespace as prose.
+  without whitespace. It treats values containing whitespace as prose. If a key
+  appears twice in one JSON object, the parser keeps only the last value, so the
+  rule reads only that occurrence.
 
 The rule splits each string or build line at every character except Unicode letters,
 decimal digits, `.`, `_` and `-`. It reads the text as written and again with
@@ -1716,16 +1718,29 @@ name gets its own ledger entry. For example, `quill-login` carries both `quill` 
 `quillLogin`. The rule misses names glued to other letters in one word, such as
 `libquill`, and never assembles a name from separate pieces or across lines.
 
-The key is `<file>::entry <entry> carries <vendor>`. The second level identifies the
-entry, for example `services.<name>` or `volumes.<name>`. A top-level key with a plain
-value is its own entry. A matrix list item uses its string `id`, as in `services[<id>]`,
-or its zero-based index. A name that holds a dot is quoted. Repeated matches for the same entry and name count once.
+In YAML and JSON, a place is the first two levels of a path, such as
+`services.worker`. A top-level scalar has its own entry. Each name counts once
+per entry, including everything below it. The key is `<file>::entry <entry> carries <vendor>`.
+From the second YAML document on, it is `<file>::document <n> entry <entry> carries <vendor>`.
+Documents start at 1 in file order, including empty documents.
+
+- A nonempty string key made only of Unicode letters, decimal digits, `_` and `-`
+  appears as written. Other strings use JSON quoting, including `""`. Numbers,
+  booleans and null use parentheses, as in `(1)`. A list, map or alias key uses
+  `?<n>`, its position in the map starting at 1.
+- A list item uses its zero-based index, as in `services[0]`. A matrix item with
+  a string `id` uses that string under the same quoting rules, with digits alone
+  always quoted, as in `services["0"]`. Repeated IDs in one list get a suffix
+  after the bracket, as in `services[a]#2` and `services[a]#3`.
+
 The finding points to the entry line in YAML and line 1 in JSON. A parse error in
-either format produces a finding.
+either format produces a finding, including a duplicate service key in one YAML map.
 
 In the root `Dockerfile` and `Makefile`, the rule reads each line except those whose
 first nonblank character is `#`. This includes host names in download addresses.
-Each name gets one key, `<file>::text carries <vendor>`, at its first matching line.
+Each line is a place. A name counts once per line. Its first matching line gets
+`<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
+` (occurrence 3)` and so on.
 
 The next stage covers files under `docker/`, other JSON files under `config/` and
 systems whose names no connector declares as a host, provider or connection key.
