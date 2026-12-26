@@ -202,7 +202,8 @@ describe("the outward declaration leaves the delegated-chat declaration as it is
 // `outward.bind`, valid only beside `subject`, names which tool arguments the
 // host fills: `fromRow` maps an argument to a publish row the card draws (a
 // text row by its input, or one column of a list row), and `revisionText`
-// names the argument that receives the pinned revision's text. Every other
+// names the argument that receives the pinned revision's text. An optional
+// belongsTo names the input for the undrawn reference. Every other
 // shape reads as a malformed subject, so the outward run call is refused. A
 // key the reader does not know is malformed too: that is what makes a host
 // that does not know `bind` (or any later key) refuse instead of ignoring it.
@@ -226,6 +227,47 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
       .toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: {}, revisionText: "content" } });
     expect(readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind: { fromRow: BIND.fromRow } } }))
       .toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: BIND.fromRow, revisionText: null } });
+  });
+
+  // red-first-expect: expected undefined to be 'reference'
+  it("plans belongsTo as a frozen copy of the input name", () => {
+    const belongsTo = { input: "reference" };
+    const bind = readDeclaredOutward({ outward: { subject: SUBJECT_FIELDS, bind: { ...BIND, belongsTo } } })?.bind;
+    belongsTo.input = "other";
+    expect(bind?.belongsTo?.input).toBe("reference");
+    expect(Object.isFrozen(bind)).toBe(true);
+    expect(Object.isFrozen(bind?.belongsTo)).toBe(true);
+  });
+
+  // red-first-pin: keeps belongsTo available as a row argument without the optional source
+  it("keeps belongsTo available as a row argument without the optional source", () => {
+    const fromRow = { belongsTo: { input: "title" } };
+    const bind = readDeclaredOutward({ outward: { subject: SUBJECT_FIELDS, bind: { fromRow } } })?.bind;
+    expect(bind).toEqual({ fromRow, revisionText: null });
+    expect(bind).not.toHaveProperty("belongsTo");
+  });
+
+  // red-first-pin: rejects a malformed or lone belongsTo source
+  it("rejects a malformed or lone belongsTo source", () => {
+    for (const belongsTo of ["reference", null, { input: "reference", field: "extra" }, { input: "" },
+      { input: 1 }, withThrowingAccessor({}, "input"), Object.defineProperty({}, "input", { value: "reference" })]) {
+      expect(readDeclaredOutward({ outward: { subject: SUBJECT_FIELDS, bind: { ...BIND, belongsTo } } }))
+        .toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+    for (const bind of [{ belongsTo: { input: "reference" } }, withThrowingAccessor({ ...BIND }, "belongsTo")]) {
+      expect(readDeclaredOutward({ outward: { subject: SUBJECT_FIELDS, bind } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+  });
+
+  // red-first-pin: rejects a second use of the fixed belongsTo argument
+  it("rejects a second use of the fixed belongsTo argument", () => {
+    const bind = { ...BIND, belongsTo: { input: "reference" } };
+    for (const outward of [
+      { subject: SUBJECT_FIELDS, bind: { ...bind, fromRow: { belongsTo: { input: "title" } } } },
+      { subject: SUBJECT_FIELDS, bind: { ...bind, revisionText: "belongsTo" } },
+      { subject: { ...SUBJECT_FIELDS, artifactId: "belongsTo" }, bind },
+      { subject: { ...SUBJECT_FIELDS, representationRevisionId: "belongsTo" }, bind },
+    ]) expect(readDeclaredOutward({ outward })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
   });
 
   // red-first-pin: plans bind without a subject as a malformed subject

@@ -4,8 +4,8 @@
  * A tool that declares `outward.bind` beside `outward.subject` takes from the
  * model only the item and its revision. Before the boundary, in the run call's
  * preparation (where its arguments are frozen), the host refuses any other
- * argument, reads the decision the frame names, takes each bound value from a
- * row the publish card draws, reads the pinned revision's text, and hands the
+ * argument, reads the decision the frame names, takes the drawn row values
+ * and optional reference, reads the pinned revision's text, and hands the
  * tool exactly those arguments. A tool without `bind` is prepared as before.
  *
  * These cases drive the real `createMcpRuntimeServer` choke point, the real
@@ -364,5 +364,98 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(server.received).toEqual([{ name: UNBOUND, args }]);
     expect(store.readBound).not.toHaveBeenCalled();
     expect(texts.read).not.toHaveBeenCalled();
+  });
+});
+
+describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
+  const belongsTo = { input: "reference" };
+  const outward = { subject: SUBJECT, bind: { ...BIND, belongsTo } };
+  const drawn = { heading: "Heading", target: "second" };
+  const handler = vi.fn(async (_args: unknown) => ({ content: [{ type: "text", text: "sent" }] }));
+
+  beforeEach(() => {
+    handler.mockClear();
+    store.readBound.mockReset().mockResolvedValue(drawn);
+    store.consume.mockReset().mockImplementation(async ({ action }: { action: unknown }) => ({
+      consumptionKey: "key-1", decisionId: "decision-1", decidedBy: "person-1",
+      stepId: SOURCE.stepId, decisionNodeId: SOURCE.stepId, action,
+    }));
+    texts.read.mockReset().mockResolvedValue(textRead());
+    vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    vi.spyOn(augmentModule, "lookupPrimitiveClassification").mockReturnValue({ ...FIXTURE_CLASSIFICATION });
+    vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  async function call(args: unknown) {
+    const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
+    const runtime = await createMcpRuntimeServer({
+      name: "reference-test", version: "test",
+      registerCapabilities: (server) => {
+        const register = server.registerTool as unknown as (name: string, config: unknown, fn: typeof handler) => unknown;
+        register(BOUND, { title: BOUND, description: BOUND, outward }, handler);
+      },
+    });
+    const registry = (runtime as unknown as {
+      _registeredTools: Record<string, { handler: (...args: unknown[]) => unknown }>;
+    })._registeredTools;
+    return await mcpRequestContextStorage.run(runFrame(), () => registry[BOUND]!.handler(args, {})) as ToolResult;
+  }
+
+  async function refusal(args: unknown) {
+    try {
+      await mcpRequestContextStorage.run(runFrame(), () =>
+        prepareDeclaredRunToolArguments(BOUND, args, { outward: readDeclaredOutward({ outward }) }));
+      return null;
+    } catch (err) {
+      return runActionRefusalClassCode(err);
+    }
+  }
+
+  // red-first-expect: expected true to be falsy
+  it("asks the store for belongsTo and hands the reference to the tool", async () => {
+    store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
+    expect((await call(ITEM)).isError).toBeFalsy();
+    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({ belongsTo }), { contentFromRevision: true });
+    expect(handler.mock.calls[0]?.[0]).toEqual({ ...ITEM, ...drawn, content: REVISION_TEXT, belongsTo: "ref-2" });
+  });
+
+  // red-first-expect: expected true to be falsy
+  it("leaves belongsTo out of the tool arguments when the store omits it", async () => {
+    expect((await call(ITEM)).isError).toBeFalsy();
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler.mock.calls[0]?.[0]).not.toHaveProperty("belongsTo");
+  });
+
+  // red-first-expect: expected null to be 'action_bound_value_not_text'
+  it("refuses a non-string belongsTo from the store", async () => {
+    store.readBound.mockResolvedValue({ ...drawn, belongsTo: 1 });
+    expect(await refusal(ITEM)).toBe("action_bound_value_not_text");
+  });
+
+  // red-first-pin: refuses an undeclared belongsTo from the store
+  it("refuses an undeclared belongsTo from the store", async () => {
+    store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
+    expect(await prepareRefusal(ITEM)).toBe("action_bound_value_not_text");
+  });
+
+  // red-first-expect: expected null to be 'action_bound_argument_refused'
+  it("refuses a model-supplied belongsTo with the declaration before the handler runs", async () => {
+    const args = { ...ITEM, belongsTo: "other" };
+    expect(await refusal(args)).toBe("action_bound_argument_refused");
+    expect((await call(args)).isError).toBe(true);
+    expect(handler).not.toHaveBeenCalled();
+    expect(store.readBound).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: refuses a model-supplied belongsTo without the declaration before the handler runs
+  it("refuses a model-supplied belongsTo without the declaration before the handler runs", async () => {
+    const args = { ...ITEM, belongsTo: "other" };
+    expect(await prepareRefusal(args)).toBe("action_bound_argument_refused");
+    const server = await buildServer();
+    expect((await server.call(BOUND, runFrame(), args)).isError).toBe(true);
+    expect(server.received).toEqual([]);
+    expect(store.readBound).not.toHaveBeenCalled();
   });
 });

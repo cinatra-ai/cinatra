@@ -936,7 +936,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
 // cinatra#4860: a tool that declares `outward.bind` gets its arguments from the released decision. The host reads the
 // decision the call's frame names through the consumption's own checks (run, attempt, bound source, the step's declared
 // tool, the decision node, the named decision, its status and organization), finds the one entry of its artifacts rows
-// that is the call's item, and takes each bound value from a row the card draws: a text row's value, or one column of a
+// that is the call's item, and takes each fromRow value from a row the card draws: a text row's value, or one column of a
 // list row at the item's position in that artifacts row. It uses nothing up. A made-up tool and made-up rows.
 describe("the values a bound outward call takes from the released decision (cinatra#4860)", () => {
   const BOUND_TOOL = "example_bound_send";
@@ -978,6 +978,56 @@ describe("the values a bound outward call takes from the released decision (cina
     h.revisions = [{ id: "rev-1", orgId: "org-1", artifactId: "item-1", createdByRunId: "run-1" },
       { id: "rev-2", orgId: "org-1", artifactId: "item-2", createdByRunId: "run-1" }];
     h.revisionWhere = [];
+  });
+
+  const belongsTo = { input: "reference" };
+
+  // red-first-expect: expected undefined to be 'ref-2'
+  it("reads belongsTo from the stored input without a declared row", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
+    const values = await readBound(readInput({ belongsTo })) as Record<string, string>;
+    expect(values.belongsTo).toBe("ref-2");
+  });
+
+  // red-first-pin: omits belongsTo for an absent, null or blank reference
+  it("omits belongsTo for an absent, null or blank reference", async () => {
+    for (const reference of [undefined, null, "  \t "]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
+      expect(await readBound(readInput({ belongsTo }))).not.toHaveProperty("belongsTo");
+    }
+  });
+
+  // red-first-expect: expected null to be 'action_bound_value_not_text'
+  it("refuses an object or list as the stored reference", async () => {
+    for (const reference of [{ id: "ref-2" }, ["ref-2"]]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference })]);
+      expect(await refusal(readInput({ belongsTo }))).toBe("action_bound_value_not_text");
+    }
+  });
+
+  // red-first-expect: expected null to be 'action_decision_input_invalid'
+  it("refuses malformed reference sources and duplicate belongsTo arguments", async () => {
+    for (const source of [null, { input: "" }, { input: "reference", extra: true },
+      { get input() { throw new Error("unreadable"); } }]) {
+      expect(await refusal(readInput({ belongsTo: source }))).toBe("action_decision_input_invalid");
+    }
+    expect(await refusal(readInput({ belongsTo, fromRow: { belongsTo: { input: "title" } } })))
+      .toBe("action_decision_input_invalid");
+  });
+
+  // red-first-pin: refuses a parked or declined decision before reading belongsTo
+  it("refuses a parked or declined decision before reading belongsTo", async () => {
+    const surfaced = { ...SURFACED, reference: [] };
+    h.tables.set(agentRunPublishDecisions, [row(surfaced, ROWS, { status: "parked", decidedBy: null, decidedAt: null })]);
+    expect(await refusal(readInput({ belongsTo }))).toBe("action_person_decision_open");
+    h.tables.set(agentRunPublishDecisions, [row(surfaced, ROWS, { status: "declined" })]);
+    expect(await refusal(readInput({ belongsTo }))).toBe("action_person_decision_not_affirmative");
+  });
+
+  // red-first-pin: refuses a fromRow argument over the undrawn reference input
+  it("refuses a fromRow argument over the undrawn reference input", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, reference: "ref-2" })]);
+    expect(await refusal(readInput({ belongsTo, fromRow: { heading: belongsTo } }))).toBe("action_bound_source_missing");
   });
 
   it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {
