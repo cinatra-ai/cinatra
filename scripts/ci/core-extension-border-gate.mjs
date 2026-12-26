@@ -5448,8 +5448,10 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = [];
   const seen = new Set();
+  // A part that holds a dot is quoted, so an owner and its member never read as another pair.
+  const part = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
   const add = (node, rule, kind, name) => {
-    const label = kind + name;
+    const label = kind + part(name);
     if (seen.has(label)) return;
     seen.add(label);
     const names = positionMatches(name, combined);
@@ -5481,7 +5483,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
         if (!n.isExportEquals) readValue(n.expression, prefix + "default");
         break;
       case ts.SyntaxKind.ModuleDeclaration: {
-        const scope = prefix + n.name.text + ".";
+        const scope = prefix + part(n.name.text) + ".";
         if (n.body && ts.isModuleBlock(n.body)) {
           for (const statement of n.body.statements) readDeclaration(statement, scope);
         } else if (n.body) readDeclaration(n.body, scope);

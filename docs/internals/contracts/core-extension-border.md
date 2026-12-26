@@ -1662,8 +1662,8 @@ place in the ledger takes priority. Among equally ranked matches the longest nam
 measured after joining its word parts. Ties go to the first original spelling in plain
 string order.
 
-A place consists of the rule, file and named item, plus the owner for a member. Repetitions
-share a place. The code roots are `src/` and `packages/<name>/src/`.
+A place consists of the rule, file and named item, plus the owner for a member. A name that
+holds a dot is quoted, so owner and member stay apart. Repetitions share a place. The code roots are `src/` and `packages/<name>/src/`.
 
 - `vendor-name-in-sdk-member` reads top-level declarations in product files under
   `packages/sdk-*/src/`, whether exported or local. Interfaces, type aliases, classes,

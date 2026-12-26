@@ -8801,6 +8801,20 @@ describe("core/extension border — three more vendor name positions", () => {
     expect(scan(MEMBER, { [memberFile]: neutral })).toEqual([]);
   });
 
+  it("keeps an owner and its member apart, in both orders", () => {
+    const nested = "namespace Events { export interface Quill { ready: boolean } }";
+    const dotted = 'interface Events { "Quill.ready": boolean }';
+    const both = ["namespace Events { export interface Port { quill: boolean } }", 'interface Events { "Port.quill": boolean }'];
+    for (const source of [`${nested}\n${dotted}`, `${dotted}\n${nested}`]) {
+      expect(scan(MEMBER, { [memberFile]: source })).toEqual([`${memberFile}::member Events."Quill.ready" carries quill`]);
+    }
+    for (const source of [both.join("\n"), [...both].reverse().join("\n")]) {
+      expect(scan(MEMBER, { [memberFile]: source })).toEqual([
+        `${memberFile}::member Events."Port.quill" carries quill`, `${memberFile}::member Events.Port.quill carries quill`,
+      ]);
+    }
+  });
+
   it.each([
     "{} as { quillId: string }",
     "value satisfies { quillId: string }",
@@ -8819,6 +8833,8 @@ describe("core/extension border — three more vendor name positions", () => {
       .toEqual([`${file}::host service id sable-sync carries sable`]);
     expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:sable-sync/v1";' }))
       .toEqual([`${file}::host service id sable-sync/v1 carries sable`]);
+    expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:sable-sync`;" })).toEqual([`${file}::host service id sable-sync carries sable`]);
+    expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:local`;" })).toEqual([]);
     expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:local", "use @cinatra-ai/host:sable", "@cinatra-ai/host:sable here"];' })).toEqual([]);
   });
 
