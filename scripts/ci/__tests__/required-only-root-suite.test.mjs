@@ -8,9 +8,9 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 // The module is loaded inside each test.
-let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseCall, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseCall, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -1353,6 +1353,16 @@ describe("the workflow jobs", () => {
   };
   const header = (block, key) => block.match(new RegExp(`^    ${key}: (.+)$`, "m"))?.[1];
   const runs = (block) => [...block.matchAll(/^        run: (.+)$/gm)].map((m) => m[1]);
+  function call(line) {
+    const words = line.trim().split(/\s+/);
+    const at = words.findIndex((word) => /(?:^|\/)required-only-root-suite\.mjs$/.test(word));
+    if (at < 0 || line.trimStart().startsWith("#")) return line;
+    try {
+      return { command: words.slice(0, at + 1), ...parseCall(words.slice(at + 1)) };
+    } catch (error) {
+      throw new Error(`${line}: ${error.message}`, { cause: error });
+    }
+  }
   const prune = [
     "node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt",
     "rm -rf extensions/cinatra-ai/media-feeds-connector",
@@ -1503,20 +1513,59 @@ describe("the workflow jobs", () => {
         return Array.from({ length: parts }, (_, i) => `${RI}-${i + 1}`);
       };
 
-      it("runs every part exactly once across all jobs", async () => {
-        await load();
-        const ids = expectedIds();
-        expect([...partIds].sort()).toEqual([...ids].sort());
-        const commands = [];
-        for (const [id, { steps }] of Object.entries(jobs)) {
-          for (const { run = "" } of steps ?? []) {
-            for (const [, name, args] of run.matchAll(/required-only-root-suite\.mjs\s+--run\s+--suite\s+([^\s;&|]+)([^\n;&|]*)/g)) {
-              if (name === suite) commands.push([id, args.trim()]);
+      const condition = "${{ needs.detect.outputs.skip_runtime != 'true' }}";
+      function checkParts(text, suite) {
+        const jobs = parseYaml(text).jobs;
+        const parts = SUITES[suite].parts;
+        const runs = [];
+        for (const [id, job] of Object.entries(jobs)) {
+          for (const step of job.steps ?? []) {
+            for (const line of (step.run ?? "").replace(/\\\r?\n/g, "").split("\n")) {
+              const { mode, name, shard } = call(line);
+              if (name !== suite) continue;
+              expect(["--check", "--run"], line).toContain(mode);
+              expect(step, line).not.toHaveProperty("if");
+              expect(step, line).not.toHaveProperty("continue-on-error");
+              expect(job, id).not.toHaveProperty("strategy");
+              expect(job, id).not.toHaveProperty("continue-on-error");
+              expect(job.needs, id).toBe("detect");
+              expect(job.if, id).toBe(condition);
+              if (mode === "--run") runs.push([id, shard]);
             }
           }
         }
-        const byId = ([a], [b]) => a.localeCompare(b, "en", { numeric: true });
-        expect(commands.sort(byId)).toEqual(ids.map((id, i) => [id, `--shard ${i + 1}/${SUITES[suite].parts}`]));
+        const ids = expectedIds();
+        expect(Object.keys(jobs).filter((id) => new RegExp(`^${RI}-[0-9]+$`).test(id)).sort()).toEqual([...ids].sort());
+        expect(runs).toHaveLength(parts);
+        ids.forEach((id, i) => expect(runs).toContainEqual([id, { index: i + 1, count: parts }]));
+      }
+
+      it("runs every part exactly once across all jobs", async () => {
+        await load();
+        checkParts(workflow, suite);
+      });
+
+      const first = `  ${RI}-1:`;
+      const step = suite === "root-integration"
+        ? "      - name: Root integration tiers with only the required extensions (listed files must still fail)"
+        : "      - name: Root integration test files with only the required extensions (listed files must still fail)";
+      it.each([
+        ["a disabled step", step, "$&\n        if: false"],
+        ["an extra run", /^jobs:$/m, `jobs:
+  extra:
+    needs: detect
+    if: ${condition}
+    runs-on: ubuntu-latest
+    steps:
+      - run: node scripts/ci/required-only-root-suite.mjs --run --shard 1/2 --suite ${suite}`],
+        ["a matrix", first, "$&\n    strategy:\n      matrix: { copy: [1, 2] }"],
+        ["a disabled job", new RegExp(`(${first}\\n    name: .*\\n    needs: detect\\n    if: ).+`), "$1false"],
+      ])("rejects %s", async (_, target, replacement) => {
+        await load();
+        checkParts(workflow, suite);
+        expect(workflow).toMatch(target);
+        const changed = workflow.replace(target, replacement);
+        expect(() => checkParts(changed, suite)).toThrow();
       });
 
       it("covers every listed member exactly once", async () => {
@@ -1563,7 +1612,7 @@ exit "$fail"
         for (const key of ["needs", "if"]) expect(header(block, key), key).toBe(header(build, key));
         expect(header(block, "runs-on")).toBe(header(job(INT), "runs-on"));
         expect(block).toMatch(/^          fetch-depth: 0$/m);
-        expect(runs(block)).toEqual([
+        expect(runs(block).map(call)).toEqual([
           "|", // the port export (its own test below)
           'node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"',
           ...prune.slice(1),
@@ -1573,7 +1622,7 @@ exit "$fail"
           "node --import tsx scripts/ci/apply-store-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files",
           `node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files --shard ${index}/${SUITES["root-integration-files"].parts}`,
-        ]);
+        ].map(call));
         expect(block).not.toContain("/tmp/");
       });
 
