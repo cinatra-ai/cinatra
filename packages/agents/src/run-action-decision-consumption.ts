@@ -770,14 +770,14 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
 
 /**
  * The arguments of a publishing call, built by the host from the bound flow's written step and the released decision's
- * frozen values (see the module note).
- * `shownItems` counts distinct artifact revisions on the card. It is zero unless all are shown.
+ * frozen values (see the module note). `itemsShown`: the card shows every stored item it releases, at least one.
+ * `oneItemShown`: it shows them all and they are one artifact revision. Left out, no value of an extract step is served.
  * Refuses with `passthrough_step_argument_unreadable` (a form this cannot read), `passthrough_step_argument_not_released`
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
-  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; shownItems: number }): Json {
-  const { stepId, declared, surfaced, shownItems } = input;
+  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; itemsShown: boolean; oneItemShown?: boolean }): Json {
+  const { stepId, declared, surfaced, itemsShown, oneItemShown } = input;
   const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
   if (!isRecord(data.input)) return refuse("passthrough_step_argument_unreadable");
   return reviewedValue(data.input, input.sent, (name) => {
@@ -785,8 +785,8 @@ export function reviewedStepArguments(input: { source: string; stepId: string; t
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !(shownItems > 0 && comesFromCodeSteps(flow, stepId, name)) &&
-        !(shownItems === 1 && comesFromReviewedExtract(flow, stepId, name))) {
+    if (!drawn && !(itemsShown && comesFromCodeSteps(flow, stepId, name)) &&
+        !(oneItemShown === true && comesFromReviewedExtract(flow, stepId, name))) {
       refuse("passthrough_step_argument_not_shown");
     }
     return value;
@@ -828,7 +828,8 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
           for (const target of list.targets) targets.add(reviewTargetKey(target));
         }
       }
-      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, shownItems: targets.size });
+      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced,
+        itemsShown: targets.size > 0, oneItemShown: targets.size === 1 });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;

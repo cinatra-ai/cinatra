@@ -10,7 +10,7 @@ vi.mock("../agent-run-serde", () => ({
   RunStepToolPolicyRefusal: class extends Error { constructor(readonly code: string) { super(code); } },
 }));
 
-type Args = { source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; shownItems: number };
+type Args = { source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; itemsShown: boolean; oneItemShown?: boolean };
 let mod: { reviewedStepArguments: (i: Args) => unknown; assertPassthroughStepTool: (s: string, id: string, tool: string) => unknown };
 beforeAll(async () => {
   // Through a name, so a tree without the module fails by the assertions below and not by the import.
@@ -24,14 +24,14 @@ const edge = (from: string, input: string) =>
   ({ source_node: { $component_ref: from }, destination_node: { $component_ref: "w" }, destination_input: input });
 
 /** What the host sends for the step's argument written as `written` when `sent` came in, or the refusal's code. */
-function args(written: unknown, sent: unknown, over: { surfaced?: object; shownItems?: number; edges?: unknown[]; from?: object } = {}) {
+function args(written: unknown, sent: unknown, over: { surfaced?: object; itemsShown?: boolean; edges?: unknown[]; from?: object } = {}) {
   expect(typeof mod.reviewedStepArguments).toBe("function");
   const source = JSON.stringify({ component_type: "Flow", data_flow_connections: over.edges ?? [edge("r", "x"), edge("r", "y")],
     $referenced_components: { w: { ...api({ tool: "t", input: { a: written } }), id: "w" }, r: over.from ?? api({ tool: "code" }) } });
   try {
     return (mod.reviewedStepArguments({ source, stepId: "w", toolName: "t", sent: { a: sent },
       surfaced: over.surfaced ?? { x: "one", y: { b: [1, "é<"] } }, declared: [{ label: "x", input: "x" }],
-      shownItems: over.shownItems ?? 1 }) as { a: unknown }).a;
+      itemsShown: over.itemsShown ?? true }) as { a: unknown }).a;
   } catch (err) { return (err as { code?: string }).code; }
 }
 const UNREADABLE = "passthrough_step_argument_unreadable";
@@ -56,7 +56,7 @@ describe("values from the step that made the reviewed item", () => {
 
   function publish(over: { nodes?: Record<string, object>; extra?: unknown[]; draftFrom?: string;
     writeOutput?: string | null; draftOutput?: string | null; reviewFrom?: string; output?: string; shownItems?: number; sent?: object } = {}) {
-    const { writeOutput = "title", draftOutput = "item" } = over;
+    const { writeOutput = "title", draftOutput = "item", shownItems = 1 } = over;
     const nodes = {
       make: extract, other: extract, file: file(), review,
       w: api({ tool: "write", input: { title: "{{ title }}", text: "{{ text }}",
@@ -74,7 +74,7 @@ describe("values from the step that made the reviewed item", () => {
       ] });
     return mod.reviewedStepArguments({ source, stepId: "w", toolName: "write", sent: over.sent ?? sent,
       declared: [{ kind: "artifacts", input: "items", label: "Items" }], surfaced: frozen,
-      shownItems: over.shownItems ?? 1 });
+      itemsShown: shownItems > 0, oneItemShown: shownItems === 1 });
   }
 
   it("serves the frozen title and text directly and as JSON", () => {
@@ -151,8 +151,7 @@ describe("the arguments of a publishing step's own call", () => {
     const sent = '{"b":[1,"é<"]}';
     const y = (over: Parameters<typeof args>[2]) => args("{{ y | tojson }}", sent, over);
     expect(y({})).toBe(sent);
-    expect(y({ shownItems: 2 })).toBe(sent);
-    expect(y({ shownItems: 0 })).toBe(NOT_SHOWN);
+    expect(y({ itemsShown: false })).toBe(NOT_SHOWN);
     expect(y({ edges: [] })).toBe(NOT_SHOWN);
     expect(y({ edges: [edge("r", "y"), edge("start", "y")] })).toBe(NOT_SHOWN);
     expect(y({ edges: [edge("r", "y"), { odd: true }] })).toBe(NOT_SHOWN);
@@ -160,7 +159,7 @@ describe("the arguments of a publishing step's own call", () => {
     expect(y({ from: { component_type: "AgentNode" } })).toBe(NOT_SHOWN);
     expect(y({ from: api({ tool: "code", result_input_passthrough: ["y"] }) })).toBe(NOT_SHOWN);
     // A text row that is blank draws nothing.
-    expect(args("{{ x }}", "  ", { surfaced: { x: "  " }, shownItems: 0 })).toBe(NOT_SHOWN);
+    expect(args("{{ x }}", "  ", { surfaced: { x: "  " }, itemsShown: false })).toBe(NOT_SHOWN);
   });
 
   it("the step lists a tool only by its own fixed call of the host's route", () => {

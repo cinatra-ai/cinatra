@@ -365,7 +365,7 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
     const sent = { text: ITEMS[0]!.text };
     const publish = () => reviewedStepArguments({ source, stepId: "write", toolName: "write", sent,
       declared: [{ kind: "artifacts", input: "items", label: "Items" }],
-      surfaced: { ...sent, items: targets }, shownItems: targets.length });
+      surfaced: { ...sent, items: targets }, itemsShown: targets.length > 0, oneItemShown: targets.length === 1 });
     if (count === 1) expect(publish()).toEqual(sent);
     else expect(publish).toThrow("passthrough_step_argument_not_shown");
   });
