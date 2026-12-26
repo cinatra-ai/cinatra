@@ -34,9 +34,9 @@ if command -v timeout >/dev/null 2>&1; then
   pull=(timeout --kill-after=5s "$limit" docker pull)
 fi
 
-permanent='(^|[[:space:]])(401|403)([^[:alnum:]]|$)
-(^|[[:space:]])(not found|manifest unknown|no matching manifest|no space left on device|failed to verify certificate|invalid reference format|authentication required)([[:space:]:.]|$)
-(^|: )(denied|unauthorized|x509)(: |$)
+# Final only for the fixed phrases of a refusal or an unknown image. No status numbers: a number in the text can be a byte count.
+permanent='(^|[[:space:]])(unauthorized|not found|manifest unknown|no matching manifest|no space left on device|failed to verify certificate|invalid reference format|authentication required)([[:space:]:.]|$)
+(^|: )(denied|x509)(: |$)
 pull access denied|requested access to the resource is denied'
 
 for ref in "$@"; do
