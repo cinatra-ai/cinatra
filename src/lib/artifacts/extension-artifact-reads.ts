@@ -884,7 +884,11 @@ async function liveRun(known: KnownRun) {
   const { readAgentRunById } = await import("@cinatra-ai/agents/store");
   const { TERMINAL_RUN_STATUSES } = await import("@cinatra-ai/agents/run-status");
   const run = await readAgentRunById(known.runId);
-  if (!run) throw new StoredFileRefusal("no-run", "the run of this call could not be found.");
+  if (!run) {
+    known.orgId = undefined;
+    known.actorPrincipalId = undefined;
+    throw new StoredFileRefusal("no-run", "the run of this call could not be found.");
+  }
   known.orgId = run.orgId;
   known.actorPrincipalId = run.runBy ?? undefined;
   if ((TERMINAL_RUN_STATUSES as ReadonlySet<string>).has(run.status)) {

@@ -556,11 +556,11 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     const recorded = async () =>
       (
         await admin.query(
-          `SELECT organization_id AS org, resource_id AS item, decision, metadata FROM "${s}"."audit_events"
+          `SELECT organization_id AS org, actor_principal_id AS actor, resource_id AS item, decision, metadata FROM "${s}"."audit_events"
             WHERE run_id = $1 AND operation = 'stored_file_read' ORDER BY created_at`,
           [runId],
         )
-      ).rows as { org: string | null; item: string | null; decision: string; metadata: Record<string, unknown> }[];
+      ).rows as { org: string | null; actor: string | null; item: string | null; decision: string; metadata: Record<string, unknown> }[];
 
     it("hands over the stored bytes, unchanged, of the latest and of an older version", async () => {
       const older = Buffer.from([...PNG.subarray(0, 8), 7, 7]);
@@ -577,6 +577,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       expect(await recorded()).toEqual(
         ["rev-file-ok-older", "rev-file-ok", "rev-file-ok"].map((representationRevisionId) => ({
           org: ORG,
+          actor: PERSON,
           item: "file-ok",
           decision: "allowed",
           metadata: {
@@ -636,7 +637,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       await expect(readFile(id)).rejects.toMatchObject({ code });
       expect(opened).toBe(false);
     });
-    it.each(ENDINGS)("gives nothing when %s while the file is read", async (_name, id, change, code) => {
+    it.each(ENDINGS)("gives nothing when %s while the file is read", async (name, id, change, code) => {
       let opened = false;
       h.whileReading = async () => {
         opened = true;
@@ -644,7 +645,13 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
       };
       await expect(readFile(id)).rejects.toMatchObject({ code });
       expect(opened).toBe(true);
-      expect((await recorded()).map((r) => `${r.decision} ${String(r.metadata.reason)}`)).toEqual([`denied ${code}`]);
+      const gone = name === "the run is gone";
+      expect(await recorded()).toMatchObject([{
+        org: gone ? null : ORG,
+        actor: gone || name === "the run has no person" ? null : PERSON,
+        decision: "denied",
+        metadata: { reason: code },
+      }]);
     });
 
     it("gives nothing when the item was removed while its file is read", async () => {
