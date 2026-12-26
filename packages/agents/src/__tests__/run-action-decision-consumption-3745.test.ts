@@ -769,8 +769,8 @@ describe("the decision of the call's own visit (cinatra#3745)", () => {
 
   it("a delayed call of the first visit, after the second release, never uses the second visit's decision", async () => {
     await loadModule();
-    await (await consume(bound("decision-1"))).recordOutcome();
-    h.tables.get(agentRunPublishDecisions)!.push(secondVisit());
+    await consume(bound("decision-1"));
+    h.tables.get(agentRunPublishDecisions)!.push(secondVisit({ surfacedValues: JSON.stringify({ subject: "Goodbye" }) }));
     await expect(consume(bound("decision-1"))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
     expect(consumptions().map((c) => c.gateId)).toEqual(["publish_decision:decision-1"]);
     // The second visit's own call is served once.
@@ -882,6 +882,7 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
   const visitCall = (publishDecisionId: string) => input({ proof: loopProof, publishDecisionId });
   const park = (gateTaskId: string, surfaced: Record<string, unknown>) => insertParkedDecision({
     orgId: "org-1", runId: "run-1", nodeId: SEND_STEP, gateTaskId, a2aContextId: "ctx", surfacedValues: surfaced,
+    declaredRows: [{ input: "planJson", label: "Plan" }],
   });
   const release = (id: string) => {
     const row = h.tables.get(agentRunPublishDecisions)!.find((r) => r.id === id)!;
@@ -902,7 +903,6 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     release(first.decision.id);
     const firstCall = await consume(visitCall(first.decision.id));
     expect(firstCall).toMatchObject({ decisionId: first.decision.id });
-    await firstCall.recordOutcome();
     await expect(consume(visitCall(first.decision.id))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
 
     const second = await park("publish-gate-task-2", { planJson: "plan-2" });
@@ -919,6 +919,18 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     expect(h.tables.get(agentRunPublishDecisions)!.map((r) => r.gateTaskId)).toEqual(["publish-gate-task-1", "publish-gate-task-2"]);
     expect(consumptions().map((c) => c.gateId)).toEqual([
       `publish_decision:${first.decision.id}`, `publish_decision:${second.decision.id}`]);
+  });
+
+  it("refuses a second approval of plan-1 and leaves plan-2 open", async () => {
+    const first = await park("gate-1", { planJson: "plan-1" });
+    release(first.decision.id);
+    await consume(visitCall(first.decision.id));
+    const repeat = await park("gate-2", { planJson: "plan-1" });
+    release(repeat.decision.id);
+    await expect(consume(visitCall(repeat.decision.id))).rejects.toMatchObject({ code: "action_already_used_in_run" });
+    const changed = await park("gate-3", { planJson: "plan-2" });
+    release(changed.decision.id);
+    expect(await consume(visitCall(changed.decision.id))).toMatchObject({ decisionId: changed.decision.id });
   });
 
   it("a call that names no visit is refused once the step has two decisions", async () => {
@@ -1212,7 +1224,68 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(await codeOf(itemInput({ ...again, subject: changed }))).toBeNull();
     });
 
-    it("keeps an itemless step closed without closing another publishing step", async () => {
+    const values = { title: SURFACED.title, people: SURFACED.people };
+    it.each([
+      { name: "items then values", first: row(), next: row(values) },
+      { name: "values then items", first: row(values), next: row() },
+      { name: "only one list entry changed", first: row(values),
+        next: row({ ...values, people: [values.people[0], { ...values.people[1], item: "changed" }] }) },
+      { name: "no own value for the declared row", first: row({ title: "First" }),
+        next: row({ extra: "First" }, [{ label: "Missing", input: "toString" }]), skipHistory: true },
+      { name: "nothing comparable on either card", first: row({}, []), next: row({}, []), skipHistory: true },
+      { name: "nothing comparable on the earlier card", first: row({}, []), next: row(values) },
+    ])("allows a different release with $name", async ({ first, next, skipHistory }) => {
+      h.tables.set(agentRunPublishDecisions, [first]);
+      await consume(wholeInput());
+      const again = restart(next);
+      const reads = h.decisionWhere.length;
+      expect(await codeOf(wholeInput(again))).toBeNull();
+      if (skipHistory) expect(h.decisionWhere).toHaveLength(reads + 1); // Only the call's own decision read.
+      expect(await codeOf(wholeInput(again))).toBe("action_person_decision_already_consumed");
+    });
+
+    it("ignores a declared row with no own value and undeclared data when comparing the remaining values", async () => {
+      h.tables.set(agentRunPublishDecisions, [row({ ...values, extra: "unused" }, ROWS.slice(0, 2))]);
+      await consume(wholeInput());
+      const again = restart(row(values, [...ROWS, { label: "Absent", input: "toString" }]));
+      expect(await codeOf(wholeInput(again))).toBe("action_already_used_in_run");
+      h.tables.get(agentRunPublishDecisions)!.push(row({ ...values, title: "Changed" }, ROWS,
+        { runGeneration: 1, id: "changed", gateTaskId: "changed" }));
+      expect(await codeOf(wholeInput({ ...again, publishDecisionId: "changed" }))).toBeNull();
+    });
+
+    it.each([
+      { name: "named then unnamed", first: row(), firstSubject: ITEM,
+        next: row({ items: [ITEMS[0]] }), nextSubject: null },
+      { name: "unnamed then named", first: row({ items: [ITEM] }), firstSubject: null,
+        next: row(), nextSubject: ITEMS[0] },
+      { name: "both named", first: row(), firstSubject: ITEM, next: row(), nextSubject: ITEMS[0] },
+    ])("compares whole calls by the items they cover ($name)", async ({ first, firstSubject, next, nextSubject }) => {
+      h.tables.set(agentRunPublishDecisions, [first]);
+      await consume(wholeInput({ subject: firstSubject }));
+      const again = restart(next);
+      h.tables.get(agentRunPublishDecisions)!.push(row(SURFACED, ROWS,
+        { runGeneration: 1, id: "repeat", gateTaskId: "repeat" }));
+      expect(await codeOf(wholeInput({ ...again, publishDecisionId: "repeat", subject: nextSubject ? ITEM : null })))
+        .toBe("action_already_used_in_run");
+      expect(await codeOf(wholeInput({ ...again, subject: nextSubject }))).toBeNull();
+    });
+
+    it("an earlier whole call naming one item leaves the other item open", async () => {
+      await consume(wholeInput({ subject: ITEM }));
+      const again = restart();
+      expect(await codeOf(itemInput(again))).toBe("action_already_used_in_run");
+      expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBeNull();
+    });
+
+    it("a new whole call naming one item compares only that item", async () => {
+      await consume(itemInput());
+      const again = restart();
+      expect(await codeOf(wholeInput({ ...again, subject: ITEM }))).toBe("action_already_used_in_run");
+      expect(await codeOf(wholeInput({ ...again, subject: ITEMS[0] }))).toBeNull();
+    });
+
+    it("keeps equal approved values used without closing another publishing step", async () => {
       h.tables.set(agentRunPublishDecisions, [decision()]);
       await consume(wholeInput());
       const again = restart(decision());

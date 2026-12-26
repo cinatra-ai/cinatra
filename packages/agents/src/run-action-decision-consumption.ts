@@ -51,7 +51,7 @@
 // with a fixed code; a store failure is refused with a fixed code too and never
 // passes its own text on.
 //
-// A later decision of the same publishing node may reuse a revision only
+// A later decision of the same publishing node may repeat an item or approved value map only
 // after the application recorded a refusal before the handler ran.
 // ---------------------------------------------------------------------------
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -229,8 +229,7 @@ function readDecisionNode(source: string, stepId: string): string {
   return ancestor.nodeId;
 }
 
-// A whole call covers every artifact on the frozen card. Without item identity
-// we cannot establish disjointness, so reserve the publishing node itself.
+// A call without a named subject covers all artifact revisions on the frozen card.
 function cardSubjects(decision: PublishDecisionRow): RunActionSubject[] {
   const surfaced = decision.surfacedValues;
   if (!surfaced || typeof surfaced !== "object") return [];
@@ -246,10 +245,36 @@ function cardSubjects(decision: PublishDecisionRow): RunActionSubject[] {
   return readable ? subjects : [];
 }
 
-// Called under readCallDecision's run lock. Include earlier attempts and visits.
-// Only a recorded refusal before dispatch allows reuse. NULL keeps the call used.
+// A named subject takes precedence over the card even when the call consumes the whole decision.
+// With no items, compare all declared, present values together, before any display formatting.
+type Coverage = { items: Set<string>; values?: never } | { values: Record<string, unknown>; items?: never };
+
+function cardCoverage(decision: PublishDecisionRow): Coverage | null {
+  const items = cardSubjects(decision);
+  if (items.length) return { items: new Set(items.map(itemPair)) };
+  const surfaced = decision.surfacedValues;
+  if (!surfaced || typeof surfaced !== "object") return null;
+  const rows = (decision.declaredRows ?? []).filter((row) =>
+    publishRowKind(row) !== null && Object.prototype.hasOwnProperty.call(surfaced, row.input));
+  if (!rows.length) return null;
+  return { values: Object.fromEntries(rows.map(({ input }) => [input, surfaced[input]])) };
+}
+
+function storedSubjectPair(identity: unknown): string | null {
+  const subject = isRecord(identity) ? ownValue(identity, "subject") : null;
+  if (!isRecord(subject)) return null;
+  const { artifactId, representationRevisionId } = subject;
+  return typeof artifactId === "string" && typeof representationRevisionId === "string"
+    ? itemPair({ artifactId, representationRevisionId }) : null;
+}
+
+// Under the run lock, compare other releases of this node across visits and attempts.
+// Only overlapping item sets or deeply equal nonempty value maps repeat. A refusal before
+// dispatch leaves no use across releases. A missing outcome still counts as used.
 async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecisionRow,
-  item: RunActionSubject | null, rows: { gateId: string; outcome: string | null }[]) {
+  subject: RunActionSubject | null, rows: { gateId: string; outcome: string | null; toolIdentity: unknown }[]) {
+  const current: Coverage | null = subject ? { items: new Set([itemPair(subject)]) } : cardCoverage(decision);
+  if (!current) return;
   const own = PUBLISH_DECISION_CONSUMPTION_PREFIX + decision.id;
   const prior = rows.filter(({ gateId, outcome }) => outcome !== "refused_before_run" &&
     gateId.startsWith(PUBLISH_DECISION_CONSUMPTION_PREFIX) && gateId !== own &&
@@ -258,19 +283,23 @@ async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecision
   const d = agentRunPublishDecisions;
   const history = await tx.select().from(d).where(and(eq(d.runId, decision.runId), eq(d.nodeId, decision.nodeId)));
   const keys = new Map(history.map((row) => [PUBLISH_DECISION_CONSUMPTION_PREFIX + row.id, row]));
-  const targets = item ? [item] : cardSubjects(decision);
-  const pairs = new Set(targets.map(itemPair));
-  for (const { gateId } of prior) {
+  for (const { gateId, toolIdentity } of prior) {
     const split = gateId.indexOf(PUBLISH_DECISION_ITEM_SEPARATOR);
     const previous = keys.get(split < 0 ? gateId : gateId.slice(0, split));
     if (!previous) continue; // Another publishing node.
-    if (targets.length && split >= 0) {
-      if (!pairs.has(gateId.slice(split + PUBLISH_DECISION_ITEM_SEPARATOR.length))) continue;
-    } else if (targets.length) {
-      const covered = cardSubjects(decodeStoredPublishDecision(previous));
-      if (covered.length && !covered.some((t) => pairs.has(itemPair(t)))) continue;
+    // An item key is authoritative. A whole key can still have a subject in its stored identity.
+    const pair = split >= 0 ? gateId.slice(split + PUBLISH_DECISION_ITEM_SEPARATOR.length) : storedSubjectPair(toolIdentity);
+    const earlier: Coverage | null = pair === null
+      ? cardCoverage(decodeStoredPublishDecision(previous))
+      : { items: new Set([pair]) };
+    if (!earlier) continue;
+    if (current.items && earlier.items) {
+      for (const item of earlier.items) {
+        if (current.items.has(item)) refuse("action_already_used_in_run");
+      }
+    } else if (current.values && earlier.values && isDeepStrictEqual(current.values, earlier.values)) {
+      refuse("action_already_used_in_run");
     }
-    refuse("action_already_used_in_run");
   }
 }
 
@@ -381,6 +410,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *     is absent or not a string;
  *   - `action_subject_not_released`: the call's item and revision are not among the items the released decision
  *     surfaced;
+ *   - `action_already_used_in_run`: another release of this node used a covered revision or the same approved values;
  *   - `action_person_decision_already_consumed`: it was used before (by this or any other action); for a call that
  *     is not per item, also when any of its items was used by a per-item call; for a per-item call, when the whole
  *     decision was used by a call that is not per item;
@@ -393,7 +423,7 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  * Two consumptions of one run never interleave: both lock the run row FOR UPDATE first (`readCallDecision`), so the
  * second reads the first's committed consumption rows (READ COMMITTED). The primary key of the consumption row is a
  * second fence for the same key. A consumption stays used under its own decision for every outcome.
- * Under a different decision, a recorded refusal before dispatch permits another call for the same revision.
+ * Under a different decision, a recorded refusal before dispatch permits another call for the same revision or approved values.
  */
 export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption> {
   const orgId = input?.orgId;
@@ -433,7 +463,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
       const consumptionKey = perItem ? publishDecisionItemConsumptionKey(decision.id, subject as RunActionSubject) : decisionKey;
       const c = artifactReviewActionConsumptions;
-      const rows = await tx.select({ gateId: c.gateId, outcome: c.outcome }).from(c).where(eq(c.runId, runId));
+      const rows = await tx.select({ gateId: c.gateId, outcome: c.outcome, toolIdentity: c.toolIdentity }).from(c).where(eq(c.runId, runId));
       const used = rows.map((u) => u.gateId);
       if (used.includes(decisionKey)) refuse("action_person_decision_already_consumed");
       if (perItem) {
@@ -441,7 +471,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       } else if (used.some((key) => typeof key === "string" && key.startsWith(decisionKey + PUBLISH_DECISION_ITEM_SEPARATOR))) {
         refuse("action_person_decision_already_consumed");
       }
-      await assertNoPriorUse(tx, decision, perItem ? subject : null, rows);
+      await assertNoPriorUse(tx, decision, subject, rows);
       const inserted = await tx.insert(artifactReviewActionConsumptions).values({
         gateId: consumptionKey, runId, orgId, stepId: p.stepId,
         // A plain copy: the frozen identity is stored as its fields, never as the object. The step column holds the
