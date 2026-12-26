@@ -6,16 +6,6 @@ import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/ext
 export const packageId = "@cinatra-ai/sample-connector";
 export const actor = { user: "first", org: "workspace" as string | null, boot: false };
 
-// Only a compiled-in connector may resolve the connection service.
-vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
-  const actual = await importOriginal<{ STATIC_EXTENSION_MANIFEST: Record<string, unknown> }>();
-  const packageName = "@cinatra-ai/sample-connector";
-  return {
-    ...actual,
-    STATIC_EXTENSION_MANIFEST: { ...actual.STATIC_EXTENSION_MANIFEST, [packageName]: { packageName, kind: "connector" } },
-  };
-});
-
 vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: () => true,
   resolveOrgRoleForSession: async () => "org_admin",
@@ -75,7 +65,8 @@ export function setupConnector() {
     },
   };
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, { packageName: "@made-up/connection-gateway", impl });
-  const ctx = createExtensionHostContext(packageId, ["capabilities"]);
+  // Only code compiled into the host image may resolve the connection service.
+  const ctx = createExtensionHostContext(packageId, ["capabilities"], {}, { imageCode: true });
   const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as unknown as typeof impl;
   return {
     surface, definition, delays,
