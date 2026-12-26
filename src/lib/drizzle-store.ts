@@ -1429,32 +1429,6 @@ END $$`,
       PRIMARY KEY (run_id, node_id)
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_trigger_waits_expected_release_at_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_trigger_waits" (expected_release_at) WHERE expected_release_at IS NOT NULL` },
-    // email_send_events: append-only ledger of every
-    // delivery attempt. Keyed by (org_id, recipient_email_normalized, ...)
-    // so recipient-selection can apply a configurable cooldown filter
-    // (default 30 days, configurable via cinatra.json) to prevent
-    // re-spamming contacts who were emailed recently in any campaign.
-    // Status enum: attempted (started), sent (delivered), skipped (filtered
-    // by cooldown or dev-mode redirect), failed (provider error), replied
-    // (reply received within cooldown window). idempotency_key UNIQUE
-    // prevents twin-fire writes from the send executor.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."email_send_events" (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      org_id text NOT NULL,
-      agent_package_name text NOT NULL,
-      agent_template_id text NOT NULL,
-      campaign_id text,
-      channel text NOT NULL DEFAULT 'email',
-      recipient_email_normalized text NOT NULL,
-      contact_id text,
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      status text NOT NULL CHECK (status IN ('attempted','sent','skipped','failed','replied')),
-      provider_send_id text,
-      idempotency_key text UNIQUE,
-      created_at timestamptz NOT NULL DEFAULT now()
-    )` },
-    { text: `CREATE INDEX IF NOT EXISTS email_send_events_cooldown_lookup_idx ON "${schemaName.replaceAll('"', '""')}"."email_send_events" (org_id, recipient_email_normalized, created_at DESC)` },
-    { text: `CREATE INDEX IF NOT EXISTS email_send_events_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."email_send_events" (run_id, created_at DESC)` },
     // agent_run_skills_used: per-run snapshot of which
     // skills were actually invoked. Snapshot at run start (skills_installed_
     // resolve_for_agent populates the row set with invocation_count=0); the

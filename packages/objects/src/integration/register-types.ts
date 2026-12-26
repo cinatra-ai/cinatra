@@ -271,9 +271,8 @@ function registerEmailObjectTypes(): void {
     },
   });
 
-  // 2. sent-email — semantic record of a meaningful send. References the
-  // email_send_events audit row by `audit_id`. Written by the facade after
-  // a successful provider.send(). Identity = audit row idempotency_key.
+  // 2. sent-email — written after a successful send. Its identity is
+  // the `idempotencyKey`.
   objectTypeRegistry.register({
     type: "@cinatra-ai/email:sent-email",
     // Type-driven disposition (epic #1785): relocated from the
