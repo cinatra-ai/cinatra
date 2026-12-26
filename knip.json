@@ -30,6 +30,7 @@
         "src/index.{ts,tsx,mjs,mts}",
         "vitest.config.ts",
         "src/**/__tests__/**/*.test.{ts,tsx}",
+        "src/**/*.integration.test.ts",
         "src/__tests__/__mocks__/auth.ts",
         "src/__tests__/__mocks__/extension-protection-host.ts",
         "src/__tests__/__mocks__/mcp-instructions.ts",

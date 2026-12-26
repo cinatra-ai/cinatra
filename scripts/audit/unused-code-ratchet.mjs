@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
+import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
@@ -71,12 +71,12 @@ function baselineKeys(doc) {
   return keys;
 }
 
-function knipVersions(read) {
-  const manifest = JSON.parse(read("package.json"));
+function knipVersion(read) {
   const root = parseYaml(read("pnpm-lock.yaml")).importers["."];
-  const declared = manifest.devDependencies?.knip ?? manifest.dependencies?.knip;
   const resolved = root.devDependencies?.knip ?? root.dependencies?.knip;
-  return { declared, resolved: resolved?.version.split("(")[0] };
+  const version = resolved?.version.split("(")[0];
+  if (!version) throw new Error("Missing resolved knip version in pnpm-lock.yaml");
+  return version;
 }
 
 function readLocal(file) {
@@ -97,14 +97,24 @@ export function readBase(ref, git = (args) => execFileSync("git", args, options)
   const doc = JSON.parse(show(path));
   if (doc === null) throw new Error(`Invalid ${path} at ${ref}`);
   const changes = [];
-  const before = knipVersions(show);
-  const after = knipVersions(read);
-  if (before.declared !== after.declared || before.resolved !== after.resolved) {
-    changes.push("knip version");
+  if (knipVersion(show) !== knipVersion(read)) changes.push("knip version");
+  const config = exists("knip.json") ? JSON.parse(show("knip.json")) : null;
+  if (!isDeepStrictEqual(JSON.parse(read("knip.json")), config)) changes.push("knip.json");
+  if (!changes.length) return { ...doc, changes };
+
+  const touched = new Set(git(["diff", "--name-only", "--no-renames", "-z", commit, "--"]).split("\0"));
+  const manifests = new Map();
+  function canAdd(key) {
+    const [kind, file, name] = JSON.parse(key);
+    if (!["dependencies", "devDependencies", "optionalPeerDependencies"].includes(kind)) {
+      return !touched.has(file);
+    }
+    if (!manifests.has(file)) manifests.set(file, exists(file) ? JSON.parse(show(file)) : {});
+    const manifest = manifests.get(file);
+    return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+      .some((section) => Object.hasOwn(manifest[section] ?? {}, name));
   }
-  const config = exists("knip.json") ? show("knip.json") : null;
-  if (read("knip.json") !== config) changes.push("knip.json");
-  return { ...doc, changes };
+  return { ...doc, changes, canAdd };
 }
 
 export function check(doc, current, base, mode) {
@@ -117,19 +127,22 @@ export function check(doc, current, base, mode) {
   let notice;
   if (base !== null) {
     const added = findings.difference(baselineKeys(base));
-    if (added.size && changes.length) {
-      notice = `Allowed ${added.size} baseline addition${added.size === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`;
-    } else {
-      for (const key of added) {
+    for (const key of added) {
+      if (!changes.length) {
         errors.push(`Baseline grew ${key}. Only a change to the knip version or knip.json may add entries.`);
+      } else if (!base.canAdd(key)) {
+        errors.push(`Baseline grew with changed code or a new dependency ${key}. Remove it or use it.`);
       }
+    }
+    if (added.size && !errors.length) {
+      notice = `Allowed ${added.size} baseline addition${added.size === 1 ? "" : "s"} because ${changes.join(" and ")} changed.`;
     }
   }
   const unlisted = current.difference(findings);
   for (const key of unlisted) {
     errors.push(`New unused ${key}. Remove it or use it.`);
   }
-  if (unlisted.size && changes.length) {
+  if (unlisted.size && changes.length && [...unlisted].every(base.canAdd)) {
     errors.push("Run node scripts/audit/unused-code-ratchet.mjs --init to regenerate the list.");
   }
   const stale = findings.difference(current);

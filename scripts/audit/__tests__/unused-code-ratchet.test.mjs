@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { matchesGlob } from "node:path";
+import ts from "typescript";
 import { expect, test } from "vitest";
 import { parse } from "yaml";
 import { check, readBase, scan } from "../unused-code-ratchet.mjs";
@@ -20,7 +21,12 @@ function readRepoFile(path) {
 
 test("the unused code ratchet compares against the commit fixed by each event", () => {
   const workflow = parse(readRepoFile(".github/workflows/gates.yml"));
-  const step = workflow.jobs["gates-pnpm"].steps.find(({ name }) => name === "Unused code ratchet");
+  const steps = workflow.jobs["gates-pnpm"].steps.filter(({ run }) => run?.includes("unused-code-ratchet.mjs"));
+  expect(steps).toHaveLength(1);
+  const [step] = steps;
+  expect(step.run.trim()).toBe("pnpm exec next typegen\nnode scripts/audit/unused-code-ratchet.mjs");
+  expect(step.if).toBeUndefined();
+  expect(step["continue-on-error"]).toBeUndefined();
   const base = step.env.UNUSED_CODE_RATCHET_BASE;
   expect(base).not.toContain("steps.border-base");
   expect(base).toBe(
@@ -30,7 +36,44 @@ test("the unused code ratchet compares against the commit fixed by each event", 
   );
 });
 
-const agentEntries = JSON.parse(readRepoFile("knip.json")).workspaces["packages/agents"].entry;
+const knip = JSON.parse(readRepoFile("knip.json"));
+const agentEntries = knip.workspaces["packages/agents"].entry;
+
+test("agents entries cover every Vitest config's includes and local setup files", () => {
+  const configs = globSync("vitest*.config.*", { cwd: new URL("../../../packages/agents/", import.meta.url) });
+  expect(configs.length).toBeGreaterThan(0);
+  for (const config of configs) {
+    const source = ts.createSourceFile(config, readRepoFile(`packages/agents/${config}`), ts.ScriptTarget.Latest);
+    const properties = [];
+    function visit(node) {
+      if (ts.isPropertyAssignment(node) && ["include", "setupFiles", "globalSetup"].includes(node.name.text)) {
+        properties.push(node);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+    expect(properties.map(({ name }) => name.text), config).toContain("include");
+    for (const { name, initializer } of properties) {
+      const items = ts.isArrayLiteralExpression(initializer) ? initializer.elements : [initializer];
+      for (const item of items) {
+        expect(ts.isStringLiteralLike(item), config).toBe(true);
+        if (name.text !== "include" && item.text.startsWith("../")) continue;
+        expect(agentEntries, config).toContain(item.text.replace(/^\.\//, ""));
+      }
+    }
+  }
+});
+
+test("Knip ignores remain outside the report even when a file or dependency is unused", () => {
+  expect(knip.ignore.some((pattern) => matchesGlob("src/components/ui/unused.ts", pattern))).toBe(true);
+  expect(knip.ignoreDependencies).toContain("katex");
+  expect(knip.ignoreWorkspaces).toContain("extensions/**");
+  expect(knip.ignoreBinaries).toContain("python3");
+  expect(knip.ignoreExportsUsedInFile).toBe(true);
+  const base = compare({ "knip.json": JSON.stringify({ ignore: [file] }) });
+  expect(check(list(), current, base).errors).toContainEqual(expect.stringContaining("New unused"));
+  expect(check(list(), report(), base).errors).toEqual([]);
+});
 
 test("agents mock entries are exactly the Vitest alias targets", () => {
   const config = readRepoFile("packages/agents/vitest.config.ts");
@@ -97,18 +140,20 @@ test("the base permits shrinkage and refuses even an equal-size replacement", ()
 });
 
 const inputs = {
-  "package.json": '{"devDependencies":{"knip":"^6.17.0"}}',
+  "package.json": '{"devDependencies":{"knip":"6.17.1"}}',
   "pnpm-lock.yaml": "importers:\n  .:\n    devDependencies:\n      knip:\n        version: 6.17.1\n",
   "knip.json": "{}",
 };
 
-function compare(edits = {}, original = inputs) {
+function compare(edits = {}, original = inputs, commands = []) {
   const files = {
     ...original,
     "scripts/audit/unused-code-ratchet.baseline.json": JSON.stringify(list()),
   };
   const local = { ...inputs, ...edits };
   return readBase("base", (args) => {
+    commands.push(args);
+    if (args[0] === "diff") return Object.keys(edits).join("\0") + "\0";
     if (args[0] === "rev-parse") return "abc";
     if (args[0] === "ls-tree") return Object.hasOwn(files, args.at(-1)) ? args.at(-1) : "";
     const name = args[1].slice("abc:".length);
@@ -117,11 +162,11 @@ function compare(edits = {}, original = inputs) {
   }, (name) => local[name]);
 }
 
-test.each([
-  ["package.json", '{"devDependencies":{"knip":"^6.18.0"}}'],
-  ["pnpm-lock.yaml", inputs["pnpm-lock.yaml"].replace("6.17.1", "6.17.2")],
-])("allows growth when the knip version changes in %s", (name, content) => {
-  const base = compare({ [name]: content });
+const upgrade = { "pnpm-lock.yaml": inputs["pnpm-lock.yaml"].replace("6.17.1", "6.17.2") };
+const reconfigure = { "knip.json": '{"ignore":["vendor/**"]}' };
+
+test("allows growth when the resolved knip version changes", () => {
+  const base = compare(upgrade);
   const result = check(list(entry), current, base);
   expect(result.errors).toEqual([]);
   expect(result.notice).toContain("Allowed 1 baseline addition because knip version changed");
@@ -129,7 +174,7 @@ test.each([
 });
 
 test("a knip.json edit allows growth but still requires an up-to-date list", () => {
-  const base = compare({ "knip.json": "{}\n" });
+  const base = compare(reconfigure);
   const result = check(list(entry), current, base);
   expect(result.errors).toEqual([]);
   expect(result.notice).toContain("Allowed 1 baseline addition because knip.json changed");
@@ -146,10 +191,74 @@ test("unchanged knip inputs forbid growth and omit the regeneration hint", () =>
   expect(check(list(), current, base).errors.join("\n")).not.toContain("--init");
 });
 
-test("an unrelated package.json edit cannot authorize growth", () => {
-  const base = compare({ "package.json": '{"name":"new-name","devDependencies":{"knip":"^6.17.0"}}' });
+test("changing only the manifest range cannot authorize growth", () => {
+  const base = compare({ "package.json": '{"devDependencies":{"knip":"^6.17.1"}}' });
   expect(check(list(entry), current, base).errors.join("\n"))
     .toContain("Only a change to the knip version or knip.json may add entries");
+});
+
+test.each(['{"a":1,"b":2}\n', '{"b":2,"a":1}'])("reformatting knip.json cannot authorize growth: %s", (config) => {
+  const base = compare({ "knip.json": config }, { ...inputs, "knip.json": '{"a":1,"b":2}' });
+  expect(check(list(entry), current, base).errors).toEqual([expect.stringContaining("Baseline grew")]);
+});
+
+test("removing the last import during an upgrade can still expose an untouched export", () => {
+  const consumer = "src/consumer.ts";
+  const base = compare({ ...upgrade, [consumer]: "" }, { ...inputs, [consumer]: 'import { example } from "./example";' });
+  expect(check(list(entry), current, base).errors).toEqual([]);
+});
+
+test.each([
+  ["upgrade", upgrade, {}],
+  ["configuration change", reconfigure, { [file]: "export const used = 1" }],
+])("a Knip %s cannot excuse an export in an added or modified file", (_, change, original) => {
+  const commands = [];
+  const base = compare({ ...change, [file]: "export const example = 1" }, { ...inputs, ...original }, commands);
+  const result = check(list(entry), current, base);
+  expect(result.errors).toEqual([expect.stringContaining("Remove it or use it.")]);
+  expect(result.notice).toBeUndefined();
+  expect(commands).toContainEqual(["diff", "--name-only", "--no-renames", "-z", "abc", "--"]);
+  expect(check(list(), current, base, "--init").errors).toEqual(result.errors);
+  expect(check(list(), current, base).errors.join("\n")).not.toContain("--init");
+});
+
+test("a changed file cannot hide among legitimate additions", () => {
+  const base = compare({ ...reconfigure, "new.ts": "" });
+  const findings = report({ file, exports: [{ name: "example" }] }, { file: "new.ts", files: [{}] });
+  const result = check(list(entry, ["files", "new.ts", "new.ts"]), findings, base);
+  expect(result.errors).toEqual([expect.stringMatching(/new\.ts.*Remove it or use it/)]);
+  expect(result.notice).toBeUndefined();
+});
+
+test.each([
+  ["dependencies", "dependencies"],
+  ["devDependencies", "devDependencies"],
+  ["optionalPeerDependencies", "peerDependencies"],
+])("an upgrade only excuses %s already declared in the same manifest", (kind, section) => {
+  const manifest = "packages/example/package.json";
+  const declaration = JSON.stringify({ [section]: { example: "1" } });
+  const edits = { ...upgrade, [manifest]: declaration };
+  const doc = list([kind, manifest, "example"]);
+  const findings = report({ file: manifest, [kind]: [{ name: "example" }] });
+  for (const original of [inputs, { ...inputs, [manifest]: "{}", "package.json": declaration }]) {
+    expect(check(doc, findings, compare(edits, original)).errors)
+      .toEqual([expect.stringMatching(/example.*Remove it or use it/)]);
+  }
+  const base = compare(edits, { ...inputs, [manifest]: declaration.replace("1", "0") });
+  expect(check(doc, findings, base).errors).toEqual([]);
+});
+
+test("a listed export replaced under the same name and path keeps its identity", () => {
+  const base = compare({ [file]: "export function example() {}" }, { ...inputs, [file]: "export const example = 1" });
+  base.findings = [entry];
+  expect(check(list(entry), current, base).errors).toEqual([]);
+});
+
+test("without a base, local --init can seed the list but a normal run still checks it", () => {
+  expect(check(list(), current, null, "--init")).toMatchObject({ errors: [], findings: [entry] });
+  expect(check(list(entry), current, null).errors).toEqual([]);
+  expect(check(list(), current, null).errors).toEqual([expect.stringContaining("New unused")]);
+  expect(() => readBase(" ")).toThrow("Missing base ref");
 });
 
 test("distinguishes a new knip.json from an unreadable base file", () => {
