@@ -1386,6 +1386,16 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
+  it("excludes only pull_request from every presence-degraded job, including the gathering jobs", () => {
+    const jobs = Object.entries(parseYaml(workflow).jobs).filter(([id]) => id.startsWith("presence-degraded-"));
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const [id, job] of jobs) {
+      const gather = Array.isArray(job.needs) && job.needs.some((need) => need.startsWith("presence-degraded-"));
+      const guard = "github.event_name != 'pull_request' && needs.detect.outputs.skip_runtime != 'true'";
+      expect(job.if, id).toBe("${{ " + (gather ? "always() && " : "") + guard + " }}");
+    }
+  });
+
   // The packages suite (cinatra#5310) runs the same way in its own job (cinatra#3477).
   const PACKAGES = "presence-degraded-packages-suite";
   it.each([
