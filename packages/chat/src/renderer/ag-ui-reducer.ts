@@ -171,6 +171,13 @@ export type ConversationViewState = {
   sealedMessageIds: string[];
   /** Set by TOOL_CALL_END; the next applied text delta gets a paragraph break. */
   pendingRoundSeparator: boolean;
+  /**
+   * cinatra#6324: the pending-call ids of the tool calls this run's server HELD
+   * for the person's confirmation — the confirmation interrupts its
+   * RUN_FINISHED ended on. Absent unless the run ended on one. The view reloads
+   * the confirmation cards when they appear (the wire carries no held text).
+   */
+  confirmationInterruptIds?: string[];
 };
 
 // ---------------------------------------------------------------------------
@@ -651,7 +658,31 @@ function reduceStateSnapshot(
       ? s.sealedMessageIds.filter((x): x is string => typeof x === "string")
       : [],
     pendingRoundSeparator: Boolean(s.pendingRoundSeparator),
+    ...(Array.isArray(s.confirmationInterruptIds) && s.confirmationInterruptIds.length > 0
+      ? { confirmationInterruptIds: s.confirmationInterruptIds.filter((x): x is string => typeof x === "string") }
+      : {}),
   };
+}
+
+/**
+ * The ids of the confirmation interrupts a RUN_FINISHED ended its run on
+ * (cinatra#6324: `outcome: { type: "interrupt" }`, reason `confirmation`).
+ * A LOCAL reading of the protocol shape (`readRunFinishedInterrupts` in the
+ * protocol package) so this reducer adds no module to the locked /chat route
+ * graph; anything that does not read is no interrupt.
+ */
+function confirmationInterruptIdsOf(event: unknown): string[] {
+  const outcome = (event as { outcome?: unknown }).outcome;
+  if (outcome === null || typeof outcome !== "object") return [];
+  const { type, interrupts } = outcome as { type?: unknown; interrupts?: unknown };
+  if (type !== "interrupt" || !Array.isArray(interrupts)) return [];
+  const ids: string[] = [];
+  for (const interrupt of interrupts) {
+    if (interrupt === null || typeof interrupt !== "object") continue;
+    const { id, reason } = interrupt as { id?: unknown; reason?: unknown };
+    if (reason === "confirmation" && typeof id === "string" && id.length > 0 && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 // ---------------------------------------------------------------------------
@@ -703,7 +734,8 @@ export function agUiReduce(
       return reduceStateSnapshot(state, event);
     case "RUN_ERROR":
       return reduceRunError(state, event);
-    case "RUN_FINISHED":
+    case "RUN_FINISHED": {
+      const held = confirmationInterruptIdsOf(event);
       return {
         ...state,
         status: "finished",
@@ -712,7 +744,11 @@ export function agUiReduce(
         // form outstanding (see the HitlInterruptSlice doc).
         interrupt: null,
         message: { ...state.message, liveStatus: undefined },
+        // cinatra#6324: a run that ended on confirmation interrupts keeps their
+        // ids (the held tool calls' cards must appear at once).
+        ...(held.length > 0 ? { confirmationInterruptIds: held } : {}),
       };
+    }
     default: {
       // Exhaustiveness guard — a new event type must add a transition here.
       const _never: never = event;

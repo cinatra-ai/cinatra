@@ -167,11 +167,25 @@ export async function decidePendingToolCallFor(input: {
   }
   const { userId, orgId, sessionId } = input.principal;
   if (!orgId || !userId || !sessionId) return { outcome: "refused" };
-  return decidePendingCall({
-    pendingCallId: input.pendingCallId,
-    action,
-    token: input.token,
-    session: { userId, orgId, sessionId },
-    actor: input.actor,
-  });
+  // cinatra#6324: a confirmed plain tool call (a held chat call of a tool that
+  // declares an outward effect) runs through the host's in-process primitive
+  // door, which this caller passes to the executor; the executor itself loads
+  // no part of the MCP server. Loaded only for a confirmation.
+  const hostPrimitives =
+    action === "confirm"
+      ? await import("@/lib/extension-self-mcp").then(({ callHostPrimitive, readCallerBoundToolPlan }) => ({
+          callHostPrimitive,
+          readCallerBoundToolPlan,
+        }))
+      : undefined;
+  return decidePendingCall(
+    {
+      pendingCallId: input.pendingCallId,
+      action,
+      token: input.token,
+      session: { userId, orgId, sessionId },
+      actor: input.actor,
+    },
+    hostPrimitives ? { hostPrimitives } : {},
+  );
 }

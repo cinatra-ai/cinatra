@@ -16,7 +16,10 @@ vi.mock("../pending-call-actions", () => ({
     decidePendingToolCall(id as never, action as never, token as never),
 }));
 
-import { PendingToolConfirmationCards as RawPendingToolConfirmationCards } from "../pending-tool-confirmation-card";
+import {
+  PendingToolConfirmationCards as RawPendingToolConfirmationCards,
+  pendingConfirmationSignalOf,
+} from "../pending-tool-confirmation-card";
 import { LifecycleCardSurfaceProvider } from "@cinatra-ai/agents/lifecycle-card-runtime";
 
 /**
@@ -68,6 +71,41 @@ describe("PendingToolConfirmationCards", () => {
     const { container } = render(<PendingToolConfirmationCards />);
     await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalled());
     expect(container.firstChild).toBeNull();
+  });
+
+  // red-first-expect: Unable to find an element with the text
+  it.each([
+    ["saved_not_published", "Saved, but not published. Do not send it again."],
+    ["review_blocked", "Not executed — a check found problems that must be corrected first. Ask in the chat what they are."],
+    ["tool_changed", "Not executed — the tool changed after this confirmation was asked for. Ask for it again in the chat."],
+    ["target_changed", "Not executed — the tool changed after this confirmation was asked for. Ask for it again in the chat."],
+    ["tool_not_found", "Not executed — the tool is no longer available."],
+    ["args_missing", "Not executed — this call can no longer be run. Ask for it again in the chat."],
+    ["surface_not_resumable", "Not executed — this call can no longer be run. Ask for it again in the chat."],
+    ["tool_executor_unavailable", "Not executed — this call can no longer be run. Ask for it again in the chat."],
+    ["error", "The tool failed. Check the result before you send it again."],
+    ["tool_refused", "Not executed — the tool refused this call."],
+    ["agent_creation_limit_reached", "Not executed — the tool refused this call."],
+  ])("says in a plain sentence how a plain tool call failed: %s", async (failureCode, sentence) => {
+    listPendingToolConfirmations.mockResolvedValue({
+      rows: [pendingRow({ serverId: "tool:host", status: "failed", failureCode, confirmToken: null, rejectToken: null })],
+    });
+    const { container } = render(<PendingToolConfirmationCards />);
+    await screen.findByText(sentence);
+    expect(container.textContent).not.toContain(failureCode === "error" ? "— error" : failureCode);
+  });
+
+  it("keeps the line of a failed connector call and of an interrupted tool call", async () => {
+    const decided = { status: "failed", confirmToken: null, rejectToken: null };
+    listPendingToolConfirmations.mockResolvedValue({
+      rows: [
+        pendingRow({ ...decided, id: "a", failureCode: "tool_changed" }),
+        pendingRow({ ...decided, id: "b", serverId: "tool:host", failureCode: "execution_interrupted" }),
+      ],
+    });
+    render(<PendingToolConfirmationCards />);
+    await screen.findByText("Not executed — tool_changed.");
+    expect(screen.getByText(/^Outcome unknown/)).toBeDefined();
   });
 
   it("renders a pending card with tool/server/label, the redacted preview, and the three actions", async () => {
@@ -182,5 +220,49 @@ describe("PendingToolConfirmationCards", () => {
     await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalledTimes(1));
     rerender(<PendingToolConfirmationCards pollSignal={1} />);
     await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalledTimes(2));
+  });
+});
+
+// cinatra#6324 review finding 2: a turn whose run ended on a confirmation
+// interrupt (a held tool call) moves the cards' signal, so the cards reload at
+// once in a focused tab; the live wire carries neither the held text nor the
+// result label.
+// Before the change the function does not exist:
+// red-first-expect: is not a function
+describe("pendingConfirmationSignalOf", () => {
+  it("counts a turn that ended on a confirmation interrupt", () => {
+    const held = { id: "a1", role: "assistant" as const, content: "Please confirm.", pendingConfirmationIds: ["cipc_1"] };
+    const quiet = { id: "a2", role: "assistant" as const, content: "Done." };
+    expect(pendingConfirmationSignalOf([quiet])).toBe(0);
+    expect(pendingConfirmationSignalOf([quiet, held])).toBe(1);
+    expect(pendingConfirmationSignalOf([held, { ...held, id: "a3", pendingConfirmationIds: ["cipc_2", "cipc_3"] }])).toBe(3);
+  });
+
+  it("still counts the held text and a held result label", () => {
+    expect(pendingConfirmationSignalOf([{ id: "a1", role: "assistant", content: "pending_confirmation: parked" }])).toBe(1);
+    expect(
+      pendingConfirmationSignalOf([
+        {
+          id: "a1",
+          role: "assistant",
+          content: "",
+          parts: [{ kind: "tool_call", id: "c1", name: "x", status: "completed", resultLabel: "pending_confirmation: parked" }],
+        } as never,
+      ]),
+    ).toBe(1);
+  });
+
+  it("reloads the cards when the signal moves, without a focus change", async () => {
+    listPendingToolConfirmations.mockResolvedValue({ rows: [] });
+    const { rerender } = render(<PendingToolConfirmationCards pollSignal={0} />);
+    await waitFor(() => expect(listPendingToolConfirmations).toHaveBeenCalledTimes(1));
+    listPendingToolConfirmations.mockResolvedValue({ rows: [pendingRow()] });
+    rerender(
+      <PendingToolConfirmationCards
+        pollSignal={pendingConfirmationSignalOf([{ id: "a1", role: "assistant", content: "", pendingConfirmationIds: ["cipc_1"] }])}
+      />,
+    );
+    await screen.findByRole("button", { name: "Confirm" });
+    expect(listPendingToolConfirmations).toHaveBeenCalledTimes(2);
   });
 });

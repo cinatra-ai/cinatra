@@ -12,5 +12,5 @@
     { "item": "@cinatra-ai/drupal-mcp-connector: drupal_node_read_for_edit", "issue": "cinatra#6423" },
     { "item": "@cinatra-ai/drupal-mcp-connector: drupal_node_update", "issue": "cinatra#6423" }
   ],
-  "core": { "unstated": 183, "issue": "cinatra#6423" }
+  "core": { "unstated": 181, "issue": "cinatra#6423" }
 }

@@ -416,13 +416,28 @@ export async function createMcpRuntimeServer(input: {
           // a released decision is used only for the item and revision it named.
           outwardSubject: planned.declaredOutward?.subject ?? null,
           toolArguments: cbArgs[0],
+          // cinatra#6324: what a held chat call parks with — the planned
+          // declaration and owner, never re-read here.
+          outwardDeclaration: planned.declaredOutward,
+          heldCallOwner: planned.identityFailure === null ? planned.dispatchTarget : null,
         });
         if (!decision.allowed && decision.shouldBlock) {
+          // cinatra#6324: a held call is parked, not failed, so its answer is no
+          // error: a provider's hosted MCP road hands back an error answer apart
+          // from the call's output, and the chat reads the hold from the output.
+          // (A tool with an output schema may answer text only as an error.)
+          const held = decision.reason === "pending_confirmation" &&
+            (config as { outputSchema?: unknown } | undefined)?.outputSchema === undefined;
           return {
             content: [
-              { type: "text", text: `Authorization denied for ${name}: ${decision.reason}` },
+              {
+                type: "text",
+                // cinatra#6324: a held call answers with its pending-confirmation
+                // text; every refusal keeps its own wording.
+                text: decision.message ?? `Authorization denied for ${name}: ${decision.reason}`,
+              },
             ],
-            isError: true,
+            ...(held ? {} : { isError: true }),
           };
         }
       } catch (err) {

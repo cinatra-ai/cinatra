@@ -66,8 +66,14 @@
 // ---------------------------------------------------------------------------
 
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
-import { LIFECYCLE_CARD_REPLACEMENT_PART_KIND } from "@cinatra-ai/agent-ui-protocol";
 import {
+  LIFECYCLE_CARD_REPLACEMENT_PART_KIND,
+  buildConfirmationInterrupt,
+  buildInterruptedRunFinished,
+  type AgUiInterrupt,
+} from "@cinatra-ai/agent-ui-protocol";
+import {
+  LIFECYCLE_PRODUCER_SERVER_LABEL,
   recognizeLifecycleReplacementAnnouncement,
   recognizeLifecycleViewEnvelope,
   type LifecycleViewDataPart,
@@ -235,8 +241,15 @@ export function createAgUiSinkAdapter(params: {
    *  run). Lets the route abort the runtime + the log tail immediately
    *  instead of discovering the failure only at drain(). */
   onPublishFailure?: (error: unknown) => void;
+  /**
+   * cinatra#6324: the store reading that confirms a held tool call — true only
+   * when a stored park record names this pending call for this tool, made by
+   * this turn's person during this turn (`heldToolCallRecordMatches`). Without
+   * it no hold is recognised: a tool result's text alone never makes one.
+   */
+  verifyHeldToolCall?: VerifyHeldToolCall;
 }): AgUiSinkAdapter {
-  const { runId, threadId, publish, onPublishFailure } = params;
+  const { runId, threadId, publish, onPublishFailure, verifyHeldToolCall } = params;
 
   let openMessageId: string | null = null;
   let segmentCounter = 0;
@@ -258,16 +271,22 @@ export function createAgUiSinkAdapter(params: {
   /** Positionally aligned with `contentDataParts` — see `dataPartProvenance`. */
   const contentDataPartProvenance: Array<string | null> = [];
   let openContentTextPart: { type: "text"; text: string } | null = null;
+  // cinatra#6324: the confirmation interrupts of this turn — one per tool call
+  // the cinatra server held for the person's confirmation, each confirmed by
+  // its stored park record (the checks run while the turn goes on; the terminal
+  // frame waits for them). A turn that has any ends with the AG-UI interrupt
+  // outcome instead of success.
+  const heldChecks: Array<Promise<AgUiInterrupt | null>> = [];
   // Separate broken flag: a thrown `null`/`undefined` must still trip the
   // sentinel (never keyed on the error VALUE).
   let broken = false;
   let publishError: unknown = null;
 
-  function emit(event: AgUiEvent): void {
+  function emit(event: AgUiEvent | (() => Promise<AgUiEvent>)): void {
     chain = chain.then(async () => {
       if (broken) return; // broken wire — stop appending
       try {
-        await publish(event);
+        await publish(typeof event === "function" ? await event() : event);
       } catch (err) {
         broken = true;
         publishError = err;
@@ -345,12 +364,21 @@ export function createAgUiSinkAdapter(params: {
       });
     } else {
       outcome = "completed";
-      emit({
-        type: "RUN_FINISHED",
-        threadId,
-        runId,
-        status: "completed",
-        timestamp: Date.now(),
+      const checks = [...heldChecks];
+      emit(async () => {
+        const interrupts: AgUiInterrupt[] = [];
+        for (const interrupt of await Promise.all(checks)) {
+          if (interrupt && !interrupts.some((known) => known.id === interrupt.id)) interrupts.push(interrupt);
+        }
+        return interrupts.length > 0
+          ? buildInterruptedRunFinished({ threadId, runId, interrupts, timestamp: Date.now() })
+          : {
+              type: "RUN_FINISHED",
+              threadId,
+              runId,
+              status: "completed",
+              timestamp: Date.now(),
+            };
       });
     }
   }
@@ -418,6 +446,24 @@ export function createAgUiSinkAdapter(params: {
           ...(d.result !== undefined ? { result: d.result } : {}),
         });
         emit({ type: "TOOL_CALL_END", toolCallId: id, timestamp: Date.now() });
+        // cinatra#6324: a call the cinatra server HELD for the person's
+        // confirmation becomes a confirmation interrupt of this turn. The
+        // result text only names a CANDIDATE pending call (bound to the cinatra
+        // server label, so another server's result names none); the hold is
+        // recognised only when its stored park record confirms it for this
+        // tool, so ordinary tool output that imitates the text mints nothing.
+        const heldCallId = recognizeHeldToolCall(d.serverLabel, d.result);
+        const heldToolName = typeof d.name === "string" ? d.name : "";
+        if (heldCallId && heldToolName && verifyHeldToolCall) {
+          heldChecks.push(
+            Promise.resolve()
+              .then(() => verifyHeldToolCall({ pendingCallId: heldCallId, toolName: heldToolName, toolCallId: id }))
+              .then(
+                (confirmed) => (confirmed === true ? buildConfirmationInterrupt({ id: heldCallId, toolCallId: id }) : null),
+                () => null,
+              ),
+          );
+        }
         // agent_run results carry the spawned run's id — pinned client-side on
         // the tool_call part via DATA_PART (the reducer contract's only
         // sanctioned source for the inline-run-card runId).
@@ -610,3 +656,54 @@ export function createAgUiSinkAdapter(params: {
     },
   };
 }
+
+/** Confirms a candidate held tool call against its stored park record (cinatra#6324). */
+export type VerifyHeldToolCall = (input: {
+  pendingCallId: string;
+  toolName: string;
+  toolCallId: string;
+}) => Promise<boolean>;
+
+/** The fields of a stored park record the hold check reads. */
+export type HeldToolCallRecord = {
+  id: string;
+  callKind?: string;
+  toolName: string;
+  surface: string;
+  userId: string;
+  status: string;
+  createdAt: string;
+};
+
+/** Tolerance between the app's clock (the turn start) and the store's (the
+ * record's creation time). */
+const HELD_RECORD_CLOCK_SKEW_MS = 30_000;
+
+/**
+ * True when the stored record is the park of this held call: a plain tool call
+ * of exactly this tool, parked on the chat surface for this turn's person,
+ * still pending, and made during this turn (cinatra#6324).
+ */
+export function heldToolCallRecordMatches(
+  record: HeldToolCallRecord | null | undefined,
+  expected: { pendingCallId: string; toolName: string; userId: string; turnStartedAt: number },
+): boolean {
+  if (!record || record.id !== expected.pendingCallId) return false;
+  if (record.callKind !== "tool" || record.toolName !== expected.toolName) return false;
+  if (record.surface !== "chat" || record.userId !== expected.userId || record.status !== "pending") return false;
+  const createdAt = Date.parse(record.createdAt);
+  return Number.isFinite(createdAt) && createdAt >= expected.turnStartedAt - HELD_RECORD_CLOCK_SKEW_MS;
+}
+
+/** The CANDIDATE pending-call id a cinatra tool call's result names, or null
+ * (cinatra#6324). Never a hold by itself: `verifyHeldToolCall` confirms it
+ * against the stored park record. */
+export function recognizeHeldToolCall(serverLabel: unknown, result: unknown): string | null {
+  if (serverLabel !== LIFECYCLE_PRODUCER_SERVER_LABEL || typeof result !== "string") return null;
+  const at = result.indexOf(HELD_RESULT_PREFIX);
+  if (at < 0 || at > 64) return null;
+  const match = /\bpending call (cipc_[0-9a-f]{32})\b/.exec(result.slice(at));
+  return match ? match[1]! : null;
+}
+
+const HELD_RESULT_PREFIX = "pending_confirmation:";

@@ -10,16 +10,21 @@ const seams = {
   frames: [] as unknown[],
   plan: null as null | { dispatchTarget: Record<string, string>; declaredOutward: unknown },
   calls: [] as Array<{ name: string; input: unknown; frame: unknown }>,
+  errorAnswer: undefined as unknown,
 };
 const hostPrimitives = {
   readCallerBoundToolPlan: async () => {
     seams.frames.push(mcpRequestContextStorage.getStore());
     return seams.plan;
   },
-  callHostPrimitive: async (name: string, input: unknown) => {
+  callHostPrimitive: async (name: string, input: unknown, options?: { onErrorAnswer?: () => void }) => {
     const frame = mcpRequestContextStorage.getStore();
     seams.frames.push(frame);
     seams.calls.push({ name, input, frame });
+    if (seams.errorAnswer !== undefined) {
+      options?.onErrorAnswer?.();
+      return seams.errorAnswer;
+    }
     return { sent: true };
   },
 } as never;
@@ -34,10 +39,11 @@ import {
   readPendingCall,
   runWithOutwardHoldRelease,
   takeOutwardHoldRelease,
+  wasOutwardHoldReleaseRefused,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStoreQuery,
 } from "@/lib/connector-instance-pending-call-store";
-import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { decidePendingCall, readToolAnswer, REFUSAL_TEXT_MAX_BYTES, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
 
 // cinatra#6324 step 2 — the chat's pending-call record holds a plain tool call
 // (a tool whose registration declares an outward effect), not only a
@@ -136,17 +142,44 @@ describe("parkPendingToolCall", () => {
 });
 
 describe("the single-use release", () => {
+  const REGISTRATION = { owner: OWNER, declaredOutward: OUTWARD, generation: 3 };
+  const RELEASE = {
+    pendingCallId: "cipc_1",
+    toolName: "mail_send",
+    args: ARGS,
+    toolFingerprint: computeOutwardToolFingerprint({ name: "mail_send", declaredOutward: OUTWARD }),
+    targetFingerprint: computeOutwardTargetFingerprint(OWNER),
+    generation: 3,
+  };
+
   it("lets exactly the released call through, once", async () => {
-    await runWithOutwardHoldRelease({ pendingCallId: "cipc_1", toolName: "mail_send", args: ARGS }, async () => {
-      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" })).toBeNull();
-      expect(takeOutwardHoldRelease("other_tool", ARGS)).toBeNull();
-      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" })).toBe("cipc_1");
-      expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    await runWithOutwardHoldRelease(RELEASE, async () => {
+      expect(takeOutwardHoldRelease("mail_send", { to: "b@example.com", body: "hi" }, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("other_tool", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+      expect(takeOutwardHoldRelease("mail_send", { body: "hi", to: "a@example.com" }, REGISTRATION))
+        .toEqual({ kind: "released", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
     });
   });
 
   it("releases nothing outside its scope", () => {
-    expect(takeOutwardHoldRelease("mail_send", ARGS)).toBeNull();
+    expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+  });
+
+  // cinatra#6324 review finding 1: the release is bound to the registration.
+  it.each([
+    ["another owner version", { ...REGISTRATION, owner: { ...OWNER, version: "2.0.0" } }],
+    ["another declaration", { ...REGISTRATION, declaredOutward: { subject: "recipient" } }],
+    ["no declaration", { ...REGISTRATION, declaredOutward: null }],
+    ["no owner", { ...REGISTRATION, owner: null }],
+    ["another generation", { ...REGISTRATION, generation: 4 }],
+  ])("refuses the released call on %s and uses the release up", async (_label, registration) => {
+    const release = { ...RELEASE };
+    await runWithOutwardHoldRelease(release, async () => {
+      expect(takeOutwardHoldRelease("mail_send", ARGS, registration)).toEqual({ kind: "registration_changed", pendingCallId: "cipc_1" });
+      expect(takeOutwardHoldRelease("mail_send", ARGS, REGISTRATION)).toEqual({ kind: "none" });
+    });
+    expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
   });
 });
 
@@ -166,9 +199,13 @@ describe("decidePendingCall on a parked tool call", () => {
 
   function makeDeps(overrides: Partial<PendingCallExecutorDeps> = {}) {
     const taken: Array<string | null> = [];
+    const take = (input: { toolName: string; args: Record<string, unknown> }) => {
+      const result = takeOutwardHoldRelease(input.toolName, input.args, { owner: OWNER, declaredOutward: OUTWARD });
+      return result.kind === "released" ? result.pendingCallId : null;
+    };
     const invokeTool = vi.fn<NonNullable<PendingCallExecutorDeps["invokeTool"]>>(async (input) => {
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
-      taken.push(takeOutwardHoldRelease(input.toolName, input.args));
+      taken.push(take(input));
+      taken.push(take(input));
       return { sent: true };
     });
     const deps: PendingCallExecutorDeps = {
@@ -229,6 +266,80 @@ describe("decidePendingCall on a parked tool call", () => {
   it("records a failure when the tool throws", async () => {
     const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw new Error("smtp down"); }) });
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "error" });
+  });
+
+  // Every way a confirmed call can end without having done what was confirmed.
+  it.each([
+    ["a returned refusal", { code: "review_blocked", error: "Two problems: a; b." }, "review_blocked", "Two problems: a; b."],
+    ["a returned refusal without a code", { error: "not the author" }, "tool_refused", "not the author"],
+    ["a refusal object", { error: { code: "LIMIT", message: "too many" } }, "LIMIT", "too many"],
+    ["an Error object", { error: new Error("no quota") }, "tool_refused", "no quota"],
+    ["ok: false", { ok: false, code: "TURN_FAILED", message: "no turn" }, "TURN_FAILED", "no turn"],
+    ["a refusal inside a whole tool result", { content: [], structuredContent: { code: "x_y", error: "no" } }, "x_y", "no"],
+    ["a code that is no code", { code: "two words", error: "no" }, "tool_refused", "no"],
+    ["a code that has a meaning of its own here", { code: "execution_interrupted", error: "no" }, "tool_refused", "no"],
+    ["saved, not published", { content: [], structuredContent: { request: { id: "acr_1" }, buildError: { code: "proposal_build_failed", error: "no license" } } }, "saved_not_published", "no license"],
+  ])("records %s as failed and keeps the tool's own words", async (_label, answer, failureCode, refusal) => {
+    const { deps } = makeDeps({ invokeTool: vi.fn(async () => answer) });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode });
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(1);
+    expect(deps.recordOutcome).toHaveBeenCalledWith(
+      "cipc_t1", expect.objectContaining({ status: "failed", failureCode, resultSummary: expect.objectContaining({ ok: false, refusal }) }), undefined,
+    );
+    const audits = JSON.stringify(vi.mocked(deps.audit!).mock.calls);
+    expect(audits).toContain("pending_call_execution_failed");
+    expect(audits).not.toContain("pending_call_executed");
+    expect(audits).not.toContain(refusal);
+  });
+
+  it.each([
+    ["words only", "mailbox closed", "tool_refused", "mailbox closed"],
+    ["a coded answer", { code: "quota", message: "limit reached" }, "quota", "limit reached"],
+    ["nothing to read", { content: [] }, "tool_refused", undefined],
+  ])("records an answer marked isError as failed on the default road: %s", async (_label, answer, failureCode, refusal) => {
+    seams.plan = { dispatchTarget: { ...OWNER }, declaredOutward: OUTWARD };
+    seams.errorAnswer = answer;
+    try {
+      const { deps } = makeDeps({ hostPrimitives });
+      delete deps.readToolIdentity;
+      delete deps.invokeTool;
+      expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode });
+      const recorded = vi.mocked(deps.recordOutcome!).mock.calls[0]![1];
+      expect((recorded.resultSummary as { refusal?: string }).refusal).toBe(refusal);
+    } finally {
+      seams.errorAnswer = undefined;
+    }
+  });
+
+  it("keeps the words of a thrown error for the next turn", async () => {
+    const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw new Error("smtp down"); }) });
+    await decide("confirm", deps);
+    expect(deps.recordOutcome).toHaveBeenCalledWith(
+      "cipc_t1", expect.objectContaining({ failureCode: "error", resultSummary: { ok: false, refusal: "smtp down" } }), undefined,
+    );
+  });
+
+  it("records a refusal that arrives after the deadline as that refusal", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const { deps } = makeDeps({ executeTimeoutMs: 5, invokeTool: vi.fn(() => new Promise((resolve) => { finish = resolve; })) });
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+    finish({ code: "review_blocked", error: "b" });
+    await vi.waitFor(() => expect(deps.recordOutcome).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(deps.recordOutcome!).mock.calls[1]![1]).toMatchObject({ status: "failed", failureCode: "review_blocked" });
+  });
+
+  it("reads an answer that reports no failure, an empty one included, as executed", () => {
+    for (const answer of [null, undefined, "", "done", {}, { content: [] }, { error: null, ok: true }, { error: {} }, { error: [] }, { buildError: {} }, { code: "sent" }, [{ error: "row" }]]) {
+      expect(readToolAnswer(answer)).toMatchObject({ status: "executed", resultSummary: { ok: true } });
+    }
+  });
+
+  it("bounds the refusal text and keeps it on one line", () => {
+    const { resultSummary } = readToolAnswer({ error: `a\n\u2028b ${"é".repeat(5000)}` });
+    const refusal = (resultSummary as { refusal: string }).refusal;
+    expect(refusal.startsWith("a b é")).toBe(true);
+    expect(refusal).not.toContain("\uFFFD");
+    expect(Buffer.byteLength(refusal)).toBeLessThanOrEqual(REFUSAL_TEXT_MAX_BYTES + 3);
   });
 
   it("never runs a denied or cancelled call", async () => {

@@ -135,6 +135,8 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        // The tool's own outward statement, where its meta declares one.
+        ...("outward" in meta && meta.outward !== undefined ? { outward: meta.outward } : {}),
         ...(meta.annotations ? { annotations: meta.annotations } : {}),
       },
       (async (input: unknown) => {

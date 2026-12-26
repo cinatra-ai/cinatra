@@ -34,6 +34,7 @@ import {
 // door — see the note there.
 import type { PendingToolConfirmationRow } from "@/lib/chat/pending-tool-call-surface";
 import type { PendingCallDecisionResult } from "@/lib/connector-instance-pending-call-executor";
+import type { UiMessage } from "./types";
 
 /** The widget's door onto the SAME server module the action reaches. */
 const PENDING_CALLS_ROUTE = "/api/chat/pending-tool-calls";
@@ -94,6 +95,28 @@ async function submitDecision(
  */
 export const PENDING_CONFIRMATION_RESULT_PREFIX = "pending_confirmation:";
 
+/**
+ * The cards' refresh signal for a message list: one per turn text and tool
+ * label that carries the parked-call prefix, plus one per held tool call a
+ * turn's run ended on (cinatra#6324: the confirmation interrupts the reducer
+ * keeps as `pendingConfirmationIds`; the live wire carries neither the held
+ * text nor the result label, so this is what moves the signal in a focused
+ * tab). The cards reload whenever it changes.
+ */
+export function pendingConfirmationSignalOf(
+  messages: readonly UiMessage[],
+): number {
+  let parked = 0;
+  for (const message of messages) {
+    if (message.content?.includes(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
+    parked += message.pendingConfirmationIds?.length ?? 0;
+    for (const part of message.parts ?? []) {
+      if (part.kind === "tool_call" && part.resultLabel?.startsWith(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
+    }
+  }
+  return parked;
+}
+
 /** Terminal cards stay visible this long after their decision (then only the
  * audit/history retains them — the list itself keeps 30 days server-side). */
 const TERMINAL_VISIBLE_MS = 15 * 60 * 1000;
@@ -115,6 +138,34 @@ function expiresInLabel(expiresAt: string): string {
   return `expires in ${minutes} min`;
 }
 
+/**
+ * What a failed plain tool call says (cinatra#6324). Its code may be any code
+ * the tool answered with, so it never reaches the screen; a connector call
+ * (null here) keeps its line.
+ */
+function toolCallFailureLine(row: PendingToolConfirmationRow): string | null {
+  if (!row.serverId.startsWith("tool:")) return null;
+  switch (row.failureCode) {
+    case "saved_not_published":
+      return "Saved, but not published. Do not send it again.";
+    case "review_blocked":
+      return "Not executed — a check found problems that must be corrected first. Ask in the chat what they are.";
+    case "tool_changed":
+    case "target_changed":
+      return "Not executed — the tool changed after this confirmation was asked for. Ask for it again in the chat.";
+    case "tool_not_found":
+      return "Not executed — the tool is no longer available.";
+    case "args_missing":
+    case "surface_not_resumable":
+    case "tool_executor_unavailable":
+      return "Not executed — this call can no longer be run. Ask for it again in the chat.";
+    case "error":
+      return "The tool failed. Check the result before you send it again.";
+    default:
+      return "Not executed — the tool refused this call.";
+  }
+}
+
 function statusLine(row: PendingToolConfirmationRow): string | null {
   switch (row.status) {
     case "executing":
@@ -126,7 +177,7 @@ function statusLine(row: PendingToolConfirmationRow): string | null {
       // not have run — never present it as an ordinary failure.
       return row.failureCode === "execution_interrupted"
         ? "Outcome unknown — the confirmation was processed but the result did not come back in time. Verify on the site before retrying."
-        : `Not executed — ${row.failureCode ?? "failed"}.`;
+        : (toolCallFailureLine(row) ?? `Not executed — ${row.failureCode ?? "failed"}.`);
     case "denied":
       return "Denied — not executed.";
     case "cancelled":

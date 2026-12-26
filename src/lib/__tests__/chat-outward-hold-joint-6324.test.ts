@@ -1,0 +1,330 @@
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// cinatra#6324: the whole road of a held chat call, in one process —
+// a chat request calls a tool that declares an outward effect through the
+// in-process `callHostPrimitive` (directly, and nested inside another tool's
+// handler) → the REAL boundary holds it (park) → the person confirms →
+// the REAL executor rebuilds the chat frame and calls the REAL
+// `callHostPrimitive` → the REAL boundary lets exactly that call through once
+// (single-use release) → the tool runs once; a later identical call is held
+// again. Changed rights or a changed owner between park and confirm run nothing.
+//
+// Replaced here: the host's primitive map (one counting handler per tool), the
+// delegated-chat admission reading (a switch), the park write, the store reads
+// the executor makes (from the parked input), the audit sink and the
+// classification of the invented nesting tool. The tool name is the real
+// `agent_creation_request_edit`, with its real classification and chat
+// carve-out; its declaration is the one `outward: {}` (ACTS_OUTWARD) gives.
+//
+// Before the hold exists the outward call is not held, so the first call of
+// each case resolves where the test expects it to be refused:
+// red-first-expect: instead of rejecting
+
+const hoisted = vi.hoisted(() => ({
+  runs: 0,
+  admitted: true,
+  version: "2817.1.0",
+  parks: [] as Array<Record<string, unknown>>,
+  // The registration that replaces the outward tool's when the activation
+  // changes (null: none; the original registration stays).
+  replacement: null as null | { declaredOutward: unknown },
+  replacementRuns: 0,
+  // What the outward tool answers instead of its success (null: its success).
+  answer: null as null | Record<string, unknown>,
+}));
+
+vi.mock("@/lib/mcp-server", () => {
+  const planned = (name: string, declaredOutward: unknown) => ({
+    name,
+    registeredName: name,
+    order: 0,
+    declaredClass: undefined,
+    declarationMalformed: false,
+    declaredOutward,
+    outwardStatement: declaredOutward ? "acts-outward" : "unstated",
+    ownerPackage: "@cinatra-ai/host",
+    resolvedVersion: hoisted.version,
+    capabilityKey: null,
+    dispatchTarget: { kind: "host", packageName: "@cinatra-ai/host", version: hoisted.version, name },
+    identityFailure: null,
+    reserved: false,
+  });
+  return {
+    buildHostSelfPrimitiveHandlers: async () =>
+      new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown }>([
+        [
+          "agent_creation_request_edit",
+          hoisted.replacement
+            ? {
+                handler: (input: unknown) => {
+                  hoisted.replacementRuns += 1;
+                  return { structuredContent: { ok: true, input } };
+                },
+                planned: planned("agent_creation_request_edit", hoisted.replacement.declaredOutward),
+              }
+            : {
+                handler: (input: unknown) => {
+                  hoisted.runs += 1;
+                  return hoisted.answer ?? { structuredContent: { ok: true, input } };
+                },
+                planned: planned("agent_creation_request_edit", { subject: null }),
+              },
+        ],
+        [
+          "example_nesting_tool",
+          {
+            // A tool without the declaration whose handler calls the outward
+            // tool in-process, inside the same chat request.
+            handler: async (input: unknown) => {
+              const { callHostPrimitive } = await import("@/lib/extension-self-mcp");
+              return { structuredContent: await callHostPrimitive("agent_creation_request_edit", input) };
+            },
+            planned: planned("example_nesting_tool", null),
+          },
+        ],
+      ]),
+  };
+});
+vi.mock("@cinatra-ai/mcp-server", async () => ({
+  mcpRequestContextStorage: (await import("@cinatra-ai/mcp-server/request-context")).mcpRequestContextStorage,
+}));
+vi.mock("@cinatra-ai/mcp-server/delegated-chat-admission", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  evaluateDelegatedChatAdmission: () =>
+    hoisted.admitted ? { allowed: true } : { allowed: false, reason: "admission_revoked" },
+}));
+vi.mock("@/lib/delegated-chat-admission-store", () => ({
+  loadDelegatedChatAdmissionSnapshot: async () => ({}),
+}));
+vi.mock("@/lib/connector-instance-pending-call-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  parkPendingToolCall: async (input: Record<string, unknown>) => {
+    hoisted.parks.push(input);
+    return {
+      outcome: "parked",
+      id: `cipc_${String(hoisted.parks.length).padStart(32, "0")}`,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      reused: false,
+    };
+  },
+}));
+
+import * as auditModule from "@/lib/authz/audit";
+import * as augmentModule from "@/lib/authz/inventory-augment";
+import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { callHostPrimitive, readCallerBoundToolPlan, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
+import {
+  computeArgsDigest,
+  computeOutwardTargetFingerprint,
+  computeOutwardToolFingerprint,
+  type ConnectorInstancePendingCallRecord,
+  type PendingToolCallOwner,
+} from "@/lib/connector-instance-pending-call-store";
+import { decidePendingCall, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
+import { buildPendingConfirmationContext } from "@/lib/assistant-runtime/pending-confirmation-context";
+import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
+
+const SESSION = { userId: "u1", orgId: "org1", sessionId: "s1" };
+const ACTOR = { principalType: "HumanUser", principalId: "u1", platformRole: "member" } as never;
+
+function chatFrame() {
+  return {
+    userId: SESSION.userId,
+    orgId: SESSION.orgId,
+    platformRole: "member" as const,
+    delegatedActor: { delegation: "chat" as const, userId: SESSION.userId, orgId: SESSION.orgId, platformRole: "member" as const },
+    delegatedRestricted: true,
+  };
+}
+
+function inChat<T>(fn: () => Promise<T>): Promise<T> {
+  return mcpRequestContextStorage.run(chatFrame(), fn);
+}
+
+/** The pending row the store would hold for the last park. */
+function rowFromLastPark(status: "pending" | "executing"): ConnectorInstancePendingCallRecord {
+  const park = hoisted.parks.at(-1)!;
+  const owner = park.owner as PendingToolCallOwner;
+  const args = park.args as Record<string, unknown>;
+  return {
+    id: `cipc_${String(hoisted.parks.length).padStart(32, "0")}`,
+    callKind: "tool",
+    connectorKey: owner.packageName,
+    instanceId: `tool:${owner.version}`,
+    serverId: `tool:${owner.kind}`,
+    toolName: String(park.toolName),
+    args: { ...args },
+    argsHash: computeArgsDigest(args).hash,
+    argsBytes: 10,
+    argsPreview: "{…}",
+    toolFingerprint: computeOutwardToolFingerprint({ name: String(park.toolName), declaredOutward: park.declaredOutward }),
+    targetFingerprint: computeOutwardTargetFingerprint(owner),
+    derivedClass: "outward",
+    surface: String(park.surface),
+    userId: String(park.userId),
+    orgId: String(park.orgId),
+    primitiveName: String(park.toolName),
+    intent: null,
+    causation: null,
+    context: null,
+    status,
+    failureCode: null,
+    resultSummary: null,
+    decidedBy: null,
+    decidedAt: null,
+    consumedAt: null,
+    executingDeadline: null,
+    executedAt: null,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+    createdAt: "2026-12-19T00:00:00.000Z",
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  };
+}
+
+function confirm(options: { afterIdentityRead?: () => void } = {}) {
+  const pending = rowFromLastPark("pending");
+  const executing = rowFromLastPark("executing");
+  const deps: PendingCallExecutorDeps = {
+    verifyToken: (() => ({ pendingCallId: pending.id, userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
+    readPendingCall: async () => pending,
+    consumePendingCall: async () => executing,
+    recordOutcome: async (_id, input) => ({
+      record: { ...executing, status: input.status, failureCode: input.failureCode ?? null, resultSummary: input.resultSummary ?? null, args: null },
+      lateUpgrade: false,
+    }),
+    audit: async () => {},
+    hostPrimitives: {
+      callHostPrimitive,
+      readCallerBoundToolPlan: options.afterIdentityRead
+        ? (async (name: string) => {
+            const plan = await readCallerBoundToolPlan(name);
+            options.afterIdentityRead!();
+            return plan;
+          }) as typeof readCallerBoundToolPlan
+        : readCallerBoundToolPlan,
+    },
+  };
+  return decidePendingCall(
+    { pendingCallId: pending.id, action: "confirm", token: "t", session: SESSION, actor: ACTOR },
+    deps,
+  );
+}
+
+describe("a held chat call, end to end in one process", () => {
+  beforeEach(() => {
+    hoisted.runs = 0;
+    hoisted.admitted = true;
+    hoisted.version = "2817.1.0";
+    hoisted.parks.length = 0;
+    hoisted.replacement = null;
+    hoisted.replacementRuns = 0;
+    hoisted.answer = null;
+    __resetHostSelfPrimitiveHandlers();
+    vi.restoreAllMocks();
+    const realLookup = augmentModule.lookupPrimitiveClassification;
+    vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    vi.spyOn(augmentModule, "lookupPrimitiveClassification").mockImplementation(
+      (name: string) => realLookup(name) ?? { resourceType: "agent_run", action: "execute", status: "enforced" },
+    );
+    vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+  });
+
+  afterAll(() => {
+    __resetHostSelfPrimitiveHandlers();
+  });
+
+  it("holds the call, runs it once after the confirmation, and holds an identical later call again", async () => {
+    const args = { requestId: "acr_1", packageName: "@acme/agent" };
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", args))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(hoisted.runs).toBe(0);
+    expect(hoisted.parks).toHaveLength(1);
+    expect(hoisted.parks[0]).toMatchObject({ toolName: "agent_creation_request_edit", surface: "chat", args });
+
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
+    expect(hoisted.runs).toBe(1);
+
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", args))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(hoisted.runs).toBe(1);
+    expect(hoisted.parks).toHaveLength(2);
+  });
+
+  it.each([
+    ["returned", { structuredContent: { code: "review_blocked", error: "Step 2 has no text." } }, "review_blocked"],
+    ["marked isError", { isError: true, content: [{ type: "text", text: "Step 2 has no text." }] }, "tool_refused"],
+  ])("does not report a confirmed call as executed when the tool refuses it (%s), and the next turn is told why", async (_label, answer, code) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_6" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.answer = answer;
+    const result = await confirm();
+    expect(hoisted.runs).toBe(1);
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: code });
+    const now = Date.now();
+    const section = await buildPendingConfirmationContext(SESSION, {
+      now: () => now,
+      listForViewer: async () => [{
+        ...rowFromLastPark("executing"), status: "failed", failureCode: code, args: null,
+        resultSummary: (result as { resultSummary: unknown }).resultSummary, decidedAt: new Date(now).toISOString(),
+      }],
+    });
+    expect(section).toContain(`failed (${code})`);
+    expect(section).toContain("Step 2 has no text.");
+    expect(section).not.toContain("→ executed");
+  });
+
+  it("holds the outward call when another tool's handler makes it inside the chat request", async () => {
+    const args = { requestId: "acr_2" };
+    await expect(inChat(() => callHostPrimitive("example_nesting_tool", args))).rejects.toThrow(/pending_confirmation: /);
+    expect(hoisted.runs).toBe(0);
+    expect(hoisted.parks).toHaveLength(1);
+    expect(hoisted.parks[0]).toMatchObject({ toolName: "agent_creation_request_edit", surface: "chat", args });
+  });
+
+  it("runs nothing when the chat admission was withdrawn between the park and the confirmation", async () => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_3" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.admitted = false;
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed" });
+    expect(hoisted.runs).toBe(0);
+  });
+
+  it("runs nothing when the tool's owner moved to another version between the park and the confirmation", async () => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_4" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.version = "2817.2.0";
+    __resetHostSelfPrimitiveHandlers();
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "target_changed" });
+    expect(hoisted.runs).toBe(0);
+  });
+
+  // Review finding 1: the activation changes between the executor's identity
+  // read and its invocation. The invocation reads the host's map again, so it
+  // would reach the replacement registration under the old confirmation; the
+  // release is bound to the registration read at the identity check and at the
+  // park, so nothing runs.
+  it.each([
+    ["the replacement drops the outward statement", null],
+    ["the replacement keeps the same owner and declaration (only the registration changed)", { subject: null }],
+    ["the replacement declares another outward effect", { subject: "recipient" }],
+  ])("runs nothing when the registration is replaced between the identity read and the run: %s", async (_label, declaredOutward) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_5" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    const result = await confirm({
+      afterIdentityRead: () => {
+        hoisted.replacement = { declaredOutward };
+        bumpActivationGeneration("hot-update");
+      },
+    });
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_changed" });
+    expect(hoisted.runs).toBe(0);
+    expect(hoisted.replacementRuns).toBe(0);
+  });
+});

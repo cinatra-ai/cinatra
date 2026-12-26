@@ -33,7 +33,7 @@ import { Textarea } from "@/components/ui/textarea";
 // scroll position. The prefix match on tool results is the poll trigger.
 import {
   PendingToolConfirmationCards,
-  PENDING_CONFIRMATION_RESULT_PREFIX,
+  pendingConfirmationSignalOf,
 } from "./pending-tool-confirmation-card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { avatarAccentProps, userAvatarAccent, userInitials } from "@cinatra-ai/sdk-ui/lib/user-avatar";
@@ -2743,21 +2743,9 @@ export function ChatMessagesView({
   // over the text surfaces this view holds (assistant text + tool-part
   // labels); the cards' own open/focus polling is the designed self-healing
   // fallback, and the deciding client gets its outcome synchronously.
-  const pendingConfirmationSignal = useMemo(() => {
-    let parked = 0;
-    for (const message of messages) {
-      if (message.content?.includes(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
-      for (const part of message.parts ?? []) {
-        if (
-          part.kind === "tool_call" &&
-          part.resultLabel?.startsWith(PENDING_CONFIRMATION_RESULT_PREFIX)
-        ) {
-          parked += 1;
-        }
-      }
-    }
-    return parked;
-  }, [messages]);
+  // cinatra#6324: a turn whose run ended on a held tool call's confirmation
+  // interrupt counts too, so the cards appear at once in a focused tab.
+  const pendingConfirmationSignal = useMemo(() => pendingConfirmationSignalOf(messages), [messages]);
 
   // Hydrate shiki placeholders after render — replace fallback <pre> blocks with
   // syntax-highlighted HTML loaded lazily from shiki. (Moved with the view: the

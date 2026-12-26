@@ -1154,12 +1154,23 @@ export async function setConfirmationPolicy(
 // A chat call of a tool whose registration declares an outward effect is held
 // in the pending-call record until the person confirms it. On the confirmation
 // the resume executor runs the PARKED arguments itself, inside
-// `runWithOutwardHoldRelease`. The hold asks `takeOutwardHoldRelease` before it
-// parks a call: the answer is the released pending-call id for exactly the
-// released tool with exactly the released arguments, the first time only, and
-// null for every other call — another tool, changed arguments, a second call,
-// or any call outside the executor's scope. A null answer parks the call again,
-// so a change of arguments needs a new confirmation.
+// `runWithOutwardHoldRelease`. The boundary asks `takeOutwardHoldRelease`
+// before it decides a call of the released tool.
+//
+// The release is BOUND TO A REGISTRATION: the owner and outward declaration the
+// call was parked against (the park's fingerprints) and the registration
+// generation the executor read when it checked them. The executor's identity
+// check and the run are two reads of the host's primitive map, so an activation
+// between them could otherwise run a replacement registration (another owner,
+// another declaration, or none) under the old confirmation. The boundary passes
+// the registration the call is ABOUT TO RUN (read from the same map entry as the
+// handler); a mismatch refuses the call and uses the release up.
+//
+// Exactly the released tool with exactly the released arguments on the bound
+// registration is let through, the first time only. Another tool, or the same
+// tool with changed arguments, is not this release's call: it is decided (and,
+// when outward in a chat request, parked) as any other call, so a change of
+// arguments needs a new confirmation.
 //
 // The release lives in its own async scope, never on the MCP request frame, so
 // no caller-built frame can carry one. Kept in this store module (already
@@ -1170,36 +1181,94 @@ type ReleaseState = {
   readonly pendingCallId: string;
   readonly toolName: string;
   readonly argsHash: string;
+  readonly toolFingerprint: string;
+  readonly targetFingerprint: string;
+  /** The registration generation the executor read; null when its reading named none. */
+  readonly generation: number | null;
+  /** The caller's release object, marked when the boundary refused its call. */
+  readonly source: object;
   used: boolean;
 };
 
 const releaseStorage = new AsyncLocalStorage<ReleaseState>();
+const refusedReleases = new WeakSet<object>();
+
+/** True once the boundary refused the released call because its registration
+ * changed (`registration_changed`), for the release object given to
+ * `runWithOutwardHoldRelease`. */
+export function wasOutwardHoldReleaseRefused(release: object): boolean {
+  return refusedReleases.has(release);
+}
 
 /** Run `fn` with the release of one confirmed pending call in scope. */
 export function runWithOutwardHoldRelease<T>(
-  release: { pendingCallId: string; toolName: string; args: Record<string, unknown> },
+  release: {
+    pendingCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    /** The park's fingerprints (`computeOutwardToolFingerprint` / `computeOutwardTargetFingerprint`). */
+    toolFingerprint: string;
+    targetFingerprint: string;
+    /** The registration generation the executor's identity check read. */
+    generation?: number | null;
+  },
   fn: () => Promise<T>,
 ): Promise<T> {
   const state: ReleaseState = {
     pendingCallId: release.pendingCallId,
     toolName: release.toolName,
     argsHash: computeArgsDigest(release.args).hash,
+    toolFingerprint: release.toolFingerprint,
+    targetFingerprint: release.targetFingerprint,
+    generation: typeof release.generation === "number" ? release.generation : null,
+    source: release,
     used: false,
   };
   return releaseStorage.run(state, fn);
 }
 
+/** The registration a call of the released tool is about to run. */
+export type OutwardHoldRegistration = {
+  owner: PendingToolCallOwner | null;
+  declaredOutward: unknown;
+  generation?: number | null;
+};
+
+export type OutwardHoldReleaseTake =
+  /** No unused release in scope for this exact call. */
+  | { kind: "none" }
+  /** This is the released call on the bound registration: let it through. */
+  | { kind: "released"; pendingCallId: string }
+  /** This is the released call, but on another registration: refuse it (the release is used up). */
+  | { kind: "registration_changed"; pendingCallId: string };
+
 /**
- * Use up the release in scope for this call. Returns the released pending-call
- * id when the call is exactly the released one and the release is unused;
- * otherwise null.
+ * Use up the release in scope for this call. `released` when the call is
+ * exactly the released one, on the registration the release is bound to, and
+ * the release is unused; `registration_changed` (and the release is used up)
+ * when it is the released call on another registration; otherwise `none`.
  */
-export function takeOutwardHoldRelease(toolName: string, args: unknown): string | null {
+export function takeOutwardHoldRelease(
+  toolName: string,
+  args: unknown,
+  registration: OutwardHoldRegistration,
+): OutwardHoldReleaseTake {
   const state = releaseStorage.getStore();
-  if (!state || state.used || state.toolName !== toolName) return null;
+  if (!state || state.used || state.toolName !== toolName) return { kind: "none" };
   const record =
     args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
-  if (!record || computeArgsDigest(record).hash !== state.argsHash) return null;
+  if (!record || computeArgsDigest(record).hash !== state.argsHash) return { kind: "none" };
   state.used = true;
-  return state.pendingCallId;
+  const owner = registration.owner;
+  const declared = registration.declaredOutward;
+  const sameRegistration =
+    owner !== null &&
+    declared !== null &&
+    declared !== undefined &&
+    computeOutwardTargetFingerprint(owner) === state.targetFingerprint &&
+    computeOutwardToolFingerprint({ name: toolName, declaredOutward: declared }) === state.toolFingerprint &&
+    (state.generation === null || registration.generation === state.generation);
+  if (sameRegistration) return { kind: "released", pendingCallId: state.pendingCallId };
+  refusedReleases.add(state.source);
+  return { kind: "registration_changed", pendingCallId: state.pendingCallId };
 }

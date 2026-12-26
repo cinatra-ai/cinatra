@@ -9,8 +9,25 @@ import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
 import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
-// `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; annotations?: McpToolMarkings };
+export type ToolMeta = {
+  description: string;
+  inputSchema: z.ZodTypeAny;
+  /**
+   * The registration's statement that the tool acts outward on a person's
+   * behalf (`{}`), passed through to `registerTool` as `outward`. A chat call
+   * of such a tool is held until the person confirms it (cinatra#6324).
+   */
+  outward?: Record<string, never>;
+  // `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
+  annotations?: McpToolMarkings;
+};
+
+/**
+ * The outward statement `{}` ("this tool acts outward on a person's behalf"),
+ * named so a tool's meta reads `outward: ACTS_OUTWARD` (the tool-table scanner
+ * of the authz inventory reads every `key: {` line of a meta block as a tool).
+ */
+export const ACTS_OUTWARD: Record<string, never> = Object.freeze({});
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -711,6 +728,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Delete an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_creation_request_propose": {
+    // Files a proposal into the admins' approval list (a chat call never takes
+    // the admin instant grant; an admin decides it there): it acts on the
+    // person's behalf, so a chat call is held until the person confirms it
+    // (cinatra#6324).
+    outward: ACTS_OUTWARD,
     description:
       "Chat authoring entry for the agent-creation workflow. Captures the agent " +
       "OAS + package.json as an isolated agent_creation_request row at status 'proposed' " +
@@ -765,6 +787,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Propose a new agent", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_edit": {
+    // Re-files a rejected request with new content into the admins' approval
+    // list: it acts on the person's behalf, so a chat call is held until the
+    // person confirms it (cinatra#6324).
+    outward: ACTS_OUTWARD,
     description:
       "Author re-snapshots a REJECTED agent creation request and resubmits. Reruns the review and " +
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +

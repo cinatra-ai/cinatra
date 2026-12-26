@@ -24,8 +24,8 @@
 //     package).
 //
 // The composition below puts every fragment that can vary AFTER every fragment
-// that cannot. The stable head — persona, skill context, instance IDENTITY,
-// confirmation policy — is byte-identical across turns, so a varying tail costs
+// that cannot. The stable head — persona, skill context, instance IDENTITY —
+// is byte-identical across turns, so a varying tail costs
 // only its own bytes instead of the whole prompt.
 //
 // SEMANTICS ARE PRESERVED, NOT TRADED. The explicit-dispatch directive states
@@ -87,8 +87,6 @@ export type ChatSystemPromptFragments = {
    * `instanceFreezeState` below, because it MUTATES (convergence round 2, finding 2).
    */
   instanceContext: string;
-  /** The constant extension-implementation confirmation policy. */
-  extensionConfirmationPolicy: string;
   // ---- volatile tail ----
   /**
    * Connector sections + live wizard/staging state + formatting rules.
@@ -198,7 +196,6 @@ export const CHAT_SYSTEM_STABLE_FRAGMENTS = [
   "systemPrompt",
   "skillSystemContext",
   "instanceContext",
-  "extensionConfirmationPolicy",
 ] as const satisfies readonly (keyof ChatSystemPromptFragments)[];
 
 /**
