@@ -8,8 +8,8 @@ Docker image, where the pin is present).
 The load-bearing guarantee: for a slim (declaration-only) spec, injection
 produces a graph STRUCTURALLY IDENTICAL to the historical hand-authored
 format — same subflow definition bytes, same control/data-flow topology,
-same input schema — because the server-side attestation minter signs the
-executing node ids and the #907 re-anchor grammar must not drift.
+same input schema. The runtime signs the executing node id and the server
+checks its grammar.
 """
 
 from __future__ import annotations
@@ -648,6 +648,11 @@ def test_nested_definition_injection_with_referencer_package() -> None:
             "definition": "child-agent-subflow",
             "packageName": "@cinatra-ai/child-agent",
             "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
+            "record": {
+                "packageName": "@cinatra-ai/child-agent",
+                "slotId": "childSlot",
+                "slots": [_slot("childSlot")],
+            },
         }
     ]
     child_def = composed["$referenced_components"]["child-agent-subflow"]
@@ -716,6 +721,51 @@ def _mount(monkeypatch, tmp_path: Path, doc: Dict[str, Any]):
         fake_loader, "cinatra-ai", "under-test", oas_path, fingerprint, "http://x"
     )
     return raw, fake_loader, mounted
+
+
+_RECORDS = json.loads((FIXTURES / "context_slot_records.json").read_text())
+
+
+@pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
+def test_context_slot_records(row):
+    from agent_loader import encode_context_record, sign_context_attestation
+
+    _, report = inject_context_subflows(row["flow"], row["name"])
+    steps = [
+        (f"ctx-{entry['slot']}-{kind}", entry.get("record"))
+        for entry in report
+        if "satisfies" not in entry and "filled" not in entry
+        for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")
+    ]
+    assert all("record" not in entry for entry in report if "satisfies" in entry or "filled" in entry)
+    assert steps == [(s["nodeId"], s["record"]) for s in row["steps"]]
+    for (node_id, record), expected in zip(steps, row["steps"]):
+        header = encode_context_record(record) if record is not None else None
+        assert (header or "") == expected["header"]
+        assert sign_context_attestation(
+            _RECORDS["key"], _RECORDS["contextId"], node_id, _RECORDS["expiry"], header
+        ) == expected["attestation"]
+
+
+def test_mount_records_include_declared_author_placed_sibling(monkeypatch, tmp_path):
+    from agent_loader import encode_context_record
+    from types import MappingProxyType
+
+    doc = copy.deepcopy(_RECORDS["rows"][1]["flow"])
+    child = doc["$referenced_components"]["leaf"]
+    marker = build_context_flow_node("second")
+    marker["metadata"]["cinatra"]["purpose"] = "author-placed-context-resolution-for-second"
+    child["$referenced_components"][marker["id"]] = marker
+    child["$referenced_components"]["context-second-subflow"] = build_context_subflow("second")
+    child["nodes"].append({"$component_ref": marker["id"]})
+    _, _, mounted = _mount(monkeypatch, tmp_path, doc)
+    records = mounted.server.agent._cinatra_context_records
+    assert isinstance(records, MappingProxyType)
+    expected = encode_context_record(_RECORDS["rows"][1]["steps"][0]["record"])
+    assert records == {
+        f"ctx-first-{kind}": expected
+        for kind in ("resolve_context", "finalize_interactive", "finalize_autonomous")
+    }
 
 
 def test_mount_legacy_doc_reaches_load_json_byte_identical(

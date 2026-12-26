@@ -1,14 +1,20 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readContextMarker } from "@cinatra-ai/agents/artifact-binding";
-import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import {
+  constantTimeHexEqual,
+  contextExpiryFailure,
+  parseContextAttestationHeader,
+  parseInjectedContextNodeId,
+  type ContextNodeKind,
+} from "./context-attestation";
+import { readAgentContextSlotsFromOas, type AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import type { ResolvedContextRef } from "./context-resolver";
 
 // ---------------------------------------------------------------------------
 // Pure support logic for /api/context-resolve and /api/context-finalize.
 //
-// This module is intentionally dependency-light (type-only imports, and the
-// flow grammar of @cinatra-ai/agents/artifact-binding) so it can
-// be unit-tested in isolation. The heavy IO (auth, run, actor, resolver,
+// Verification uses the shared marker reader and slot schema.
+// The heavy IO (auth, run, actor, resolver,
 // installed-extension discovery, OAS load) lives in `context-route-io.ts`.
 //
 // Per the frozen contract:
@@ -360,12 +366,7 @@ export function buildSelectionRows(input: {
 // ---------------------------------------------------------------------------
 // #822/#825 — compiled-workflow slot binding.
 //
-// An orchestrator agent composes context-using child agents. At
-// /api/context-resolve callback time there is no execution-state signal for
-// WHICH child is active (children run inside the parent's WayFlow on a
-// shared, run-scoped auth), so the trusted slot source is derived from the
-// STRUCTURE of the run package's own installed OAS instead.
-//
+// Author-placed steps use the installed marker to bind their package.
 // Ground truth (verified against blog-pipeline-agent's compiled cinatra/oas.json):
 // an orchestrator's installed OAS inlines each composed child's
 // context-resolution FlowNode carrying `metadata.cinatra.purpose ===
@@ -400,25 +401,6 @@ function isFlowDefinition(node: Record<string, unknown>): boolean {
   );
 }
 
-function isPlainObject(value: unknown): boolean {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** cinatra#1194 — loader/verifier CARRIER-PREDICATE PARITY (Codex round-1):
- *  the declaration JOIN counts a contextSlots declaration only on a node the
- *  loader's `_is_flow_definition` recognizes (plain-object refs / string-or-
- *  plain-object start_node / nodes array). The looser legacy isFlowDefinition
- *  stays untouched for walk-boundary attribution. */
-function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
-  return (
-    typeof rec["id"] === "string" &&
-    (isPlainObject(rec["$referenced_components"]) ||
-      typeof rec["start_node"] === "string" ||
-      isPlainObject(rec["start_node"]) ||
-      Array.isArray(rec["nodes"]))
-  );
-}
-
 /** Which child package does an ORCHESTRATOR'S OWN installed OAS bind to a
  *  context slot?
  *
@@ -437,27 +419,9 @@ function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
 export function findBoundChildPackageForSlot(
   oas: Record<string, unknown>,
   slotId: string,
-  opts?: {
-    /** cinatra#1194 — allow the DECLARATION join for slim (declaration-only)
-     *  compositions: a nested Flow definition whose own
-     *  metadata.cinatra.contextSlots declares `slotId`, owned by the unique
-     *  packageName among its referencing FlowNodes. Enabled by the IO caller
-     *  ONLY on the run-token-authenticated path. ANY marker for the slot
-     *  (either family) keeps the legacy structural join authoritative. */
-    allowDeclarationBinding?: boolean;
-  },
 ): string | null {
   const markedDefinitionIds = new Set<string>();
   const packageByDefinitionId = new Map<string, Set<string>>();
-  // cinatra#1194 — definition ids whose OWN metadata declares `slotId`
-  // (declaration attribution never crosses a nested-definition boundary:
-  // the carrier is the definition node the metadata sits on). The root
-  // document carries no referencing FlowNode, so a root declaration
-  // correctly contributes no owner here (a top-level slot belongs to the
-  // run package itself; this function serves the composed path only).
-  const declaringDefinitionIds = new Set<string>();
-  const declaredCountByDefinition = new Map<string, number>();
-  let markerSeenAnyFamily = false;
 
   const walk = (node: unknown, enclosingDefinitionId: string | null): void => {
     if (Array.isArray(node)) {
@@ -468,14 +432,9 @@ export function findBoundChildPackageForSlot(
     const rec = node as Record<string, unknown>;
     const cin = metadataCinatra(rec);
 
-    // Core's one reader of the marker (cinatra#5996). ANY marker family present
-    // for the slot keeps the legacy structural join authoritative.
     const marker = readContextMarker(rec);
-    if (marker?.slotId === slotId) {
-      markerSeenAnyFamily = true;
-      if (marker.family === "author-placed" && enclosingDefinitionId) {
-        markedDefinitionIds.add(enclosingDefinitionId);
-      }
+    if (marker?.slotId === slotId && marker.family === "author-placed" && enclosingDefinitionId) {
+      markedDefinitionIds.add(enclosingDefinitionId);
     }
 
     const subflow = rec["subflow"];
@@ -493,32 +452,6 @@ export function findBoundChildPackageForSlot(
     }
 
     const isDefinition = isFlowDefinition(rec);
-    // Declaration recognition uses the STRICT (loader-parity) predicate;
-    // boundary attribution below keeps the legacy predicate.
-    if (isStrictFlowCarrier(rec) && cin) {
-      const rawSlots = cin["contextSlots"];
-      if (Array.isArray(rawSlots)) {
-        const defId = rec["id"] as string;
-        let declaredHere = 0;
-        for (const entry of rawSlots) {
-          const entrySlot =
-            typeof entry === "object" && entry !== null
-              ? (entry as Record<string, unknown>)["slotId"]
-              : null;
-          if (entrySlot === slotId) declaredHere += 1;
-        }
-        if (declaredHere > 0) {
-          declaringDefinitionIds.add(defId);
-          // ACCUMULATE across same-id definitions: two definitions sharing
-          // one id that both declare the slot must read as ambiguous.
-          declaredCountByDefinition.set(
-            defId,
-            (declaredCountByDefinition.get(defId) ?? 0) + declaredHere,
-          );
-        }
-      }
-    }
-
     const nextDefinitionId = isDefinition
       ? (rec["id"] as string)
       : enclosingDefinitionId;
@@ -527,25 +460,82 @@ export function findBoundChildPackageForSlot(
 
   walk(oas, null);
 
-  // Legacy structural join — authoritative whenever ANY marker family names
-  // the slot (mirrors the loader's injection-skip rule).
-  if (markedDefinitionIds.size > 0 || markerSeenAnyFamily) {
-    const owners = new Set<string>();
-    for (const defId of markedDefinitionIds) {
-      for (const pkg of packageByDefinitionId.get(defId) ?? []) owners.add(pkg);
-    }
-    if (owners.size !== 1) return null;
-    return [...owners][0] ?? null;
+  const owners = new Set<string>();
+  for (const defId of markedDefinitionIds) {
+    for (const pkg of packageByDefinitionId.get(defId) ?? []) owners.add(pkg);
+  }
+  return owners.size === 1 ? [...owners][0] : null;
+}
+
+/** Verify the executing mount's embedded slot declarations before using them. */
+export function verifyContextRecord(input: {
+  key: string | undefined | null;
+  contextId: string | null;
+  nodeIdHeader: string | null;
+  attestationHeader: string | null;
+  recordHeader: string | null;
+  packageName: string;
+  slotId: string;
+  expectedKind: ContextNodeKind;
+  nowMs?: number;
+}): { ok: true; slots: AgentContextSlot[] } | { ok: false; code: string; message: string } {
+  const { key, contextId, nodeIdHeader: node, recordHeader: encoded, slotId } = input;
+  if (!contextId) {
+    return { ok: false, code: "attestation_context_required", message: "missing context id" };
+  }
+  if (!key) {
+    return { ok: false, code: "attestation_unconfigured", message: "missing context attestation key" };
+  }
+  const proof = parseContextAttestationHeader(input.attestationHeader);
+  if (!node || !encoded || proof?.version !== "v3") {
+    return { ok: false, code: "attestation_missing", message: "missing v3 context record or proof" };
+  }
+  const signature = createHmac("sha256", key)
+    .update(["v3", contextId, node, proof.expiryEpochSeconds, encoded].join("\n"))
+    .digest("hex");
+  if (!constantTimeHexEqual(proof.sigHex, signature)) {
+    return { ok: false, code: "attestation_invalid", message: "context attestation signature did not verify" };
+  }
+  const failure = contextExpiryFailure(proof.expiryEpochSeconds, input.nowMs ?? Date.now());
+  if (failure) return failure;
+
+  const parsed = parseInjectedContextNodeId(node);
+  if (!parsed) {
+    return { ok: false, code: "attestation_node_unrecognized", message: "unknown context node" };
+  }
+  if (parsed.slotId !== slotId) {
+    return { ok: false, code: "attestation_slot_mismatch", message: "context node owns a different slot" };
+  }
+  if (parsed.kind !== input.expectedKind) {
+    return { ok: false, code: "attestation_kind_mismatch", message: "wrong context endpoint" };
   }
 
-  // cinatra#1194 — declaration join (run-token path only).
-  if (!opts?.allowDeclarationBinding) return null;
-  // Exactly ONE definition declares the slot, exactly ONCE (a duplicate
-  // in-carrier declaration or a multi-carrier slot is ambiguous → null).
-  if (declaringDefinitionIds.size !== 1) return null;
-  const declaringDefId = [...declaringDefinitionIds][0];
-  if (declaredCountByDefinition.get(declaringDefId) !== 1) return null;
-  const owners = packageByDefinitionId.get(declaringDefId);
-  if (!owners || owners.size !== 1) return null;
-  return [...owners][0] ?? null;
+  const invalid = { ok: false, code: "context_record_invalid", message: "invalid context record" } as const;
+  let record: Record<string, unknown>;
+  try {
+    const bytes = Buffer.from(encoded, "base64url");
+    if (bytes.toString("base64url") !== encoded) return invalid;
+    record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return invalid;
+  }
+  if (
+    !record || typeof record !== "object" || Array.isArray(record) ||
+    Object.keys(record).length !== 3 ||
+    !["packageName", "slotId", "slots"].every((key) => Object.hasOwn(record, key))
+  ) {
+    return invalid;
+  }
+  if (record.packageName !== input.packageName) {
+    return { ok: false, code: "package_mismatch", message: "context record names a different package" };
+  }
+  if (record.slotId !== slotId) {
+    return { ok: false, code: "attestation_slot_mismatch", message: "context record names a different slot" };
+  }
+  const slots = readAgentContextSlotsFromOas({
+    metadata: { cinatra: { contextSlots: record.slots } },
+  });
+  const ids = new Set(slots.map((slot) => slot.slotId));
+  if (ids.size !== slots.length || !ids.has(slotId)) return invalid;
+  return { ok: true, slots };
 }

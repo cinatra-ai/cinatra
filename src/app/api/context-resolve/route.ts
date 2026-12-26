@@ -33,7 +33,7 @@ import {
 //
 // Called by the context-selection-agent subflow's resolve_context ApiNode.
 // Derives actor/org/run server-side (reuses the /api/llm-bridge auth pattern),
-// loads the slot from the TRUSTED on-disk OAS, resolves eligible candidates,
+// loads the verified slot, resolves eligible candidates,
 // and returns { candidates, slotMeta, selectedRefs, selectionMode, resolutionMode }
 // — the last two are top-level mirrors of slotMeta required by the context-
 // selection-agent OAS (BranchingNode + finalize_* DFE-bind both fields).
@@ -63,7 +63,8 @@ async function isRegenerateSegmentContextRun(run: {
 }
 
 const RequestSchema = z.object({
-  parentRunId: z.string().min(1),
+  // "" only with the signed record of an embedded step (deriveContextRouteContext).
+  parentRunId: z.string(),
   parentPackageName: z.string().min(1),
   slotId: z.string().min(1),
   projectId: z.string().optional(),
@@ -95,11 +96,10 @@ export async function POST(req: Request): Promise<Response> {
   let ctx: DerivedContext | undefined;
   try {
     ctx = await deriveContextRouteContext(req, parsed.data, "resolve");
-    // Load the slot from the VERIFIED owner (the run package, or the composed
-    // child that the run package's own OAS binds to this slotId), never the body.
     const slot = await loadTrustedSlot(
       ctx.trustedSlotPackageName,
       parsed.data.slotId,
+      ctx.verifiedSlots,
     );
     const candidates = await resolveCandidates({
       actor: ctx.actor,
@@ -127,6 +127,7 @@ export async function POST(req: Request): Promise<Response> {
         actor: ctx.actor,
         runId: ctx.run.id,
         trustedSlotPackageName: ctx.trustedSlotPackageName,
+        verifiedSlots: ctx.verifiedSlots,
         projectId: ctx.projectId,
         assignmentScope: {
           snapshot: ctx.run.assignmentScopeSnapshot,

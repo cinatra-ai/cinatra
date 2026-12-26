@@ -5,8 +5,7 @@ injects the canonical 8-node context-resolution subflow at mount time from
 the single in-repo template (``context_subflow_template.json``) that versions
 together with the server routes it calls (/api/context-resolve,
 /api/context-finalize) and the server-side verifier
-(src/lib/artifacts/context-attestation.ts — the declaration re-anchor keys
-off the SAME deterministic id grammar rendered here).
+(src/lib/artifacts/context-attestation.ts).
 
 Replaces the hand-copied per-agent subflow (``context-<slotId>-subflow`` +
 the ``author-placed-context-resolution-for-<slotId>`` marker FlowNode) whose
@@ -36,9 +35,8 @@ Fail posture (converged with Codex, 2026-07-10):
 
 All ids follow the EXISTING grammar (``context-<slotId>-subflow``,
 ``context_<slotId>``, ``ctx-<slotId>-<kind>``): the runtime attestation
-minter signs the executing ApiCallStep's OWN id, and the server re-anchors
-that id either to the legacy marker structure or — for declaration-only
-specs on the run-token path — to this grammar + the declaration.
+minter signs the executing ApiCallStep's own id and, for injected embedded
+steps, the owning definition's remaining slots.
 """
 
 from __future__ import annotations
@@ -1028,6 +1026,7 @@ def _inject_into_definition(
 
     report: List[Dict[str, Any]] = []
     consumer_edges: List[Dict[str, Any]] = []
+    requested = [s for s in slots if s["slotId"] not in satisfied]
     prev_node_id = start_ref
     for slot in pending:
         slot_id = slot["slotId"]
@@ -1084,14 +1083,19 @@ def _inject_into_definition(
                 definition, slot_id, single_slot, injected_ids, def_label
             )
         )
-        report.append(
-            {
-                "slot": slot_id,
-                "definition": def_id if isinstance(def_id, str) else "<root>",
+        entry: Dict[str, Any] = {
+            "slot": slot_id,
+            "definition": def_id if isinstance(def_id, str) else "<root>",
+            "packageName": owner_package,
+            "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
+        }
+        if definition is not doc:
+            entry["record"] = {
                 "packageName": owner_package,
-                "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
+                "slotId": slot_id,
+                "slots": requested,
             }
-        )
+        report.append(entry)
 
     # Retarget the original start successors to run AFTER the last injected
     # context node (all other edge attributes preserved).

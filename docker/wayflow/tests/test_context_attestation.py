@@ -11,9 +11,9 @@ executing composed child so the server can prove WHICH child is calling.
     when the ApiNode call targets the configured CINATRA_BASE_URL host:port. A
     call to any OTHER host — even one whose PATH contains a context substring —
     receives NOTHING (internal callback headers stay on the configured base URL).
-  - REPLAY WINDOW: the attestation is now v2 — the material carries a short-lived
+  - REPLAY WINDOW: v2 and v3 carry a short-lived
     expiry (`v2\\n<ctx>\\n<node>\\n<expiryEpoch>`; header `v2:<expiryEpoch>:<hex>`)
-    so a captured (node, attestation) pair is bounded to a short lifetime.
+    and v3 also binds the executing mount's embedded slot record.
 
 These tests stub `wayflowcore.steps.ApiCallStep` (the real package is not
 installed in the unit env), mirroring test_bridge_token.py.
@@ -93,7 +93,7 @@ def _install(
     return FakeApiCallStep, agent_loader
 
 
-def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str) -> Dict[str, Any]:
+def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str, headers=None) -> Dict[str, Any]:
     token = loader._WAYFLOW_CONTEXT_ID.set(ctx_id)
     try:
         instance = FakeApiCallStep()
@@ -103,7 +103,7 @@ def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str) -> Dict[str, Any]:
         base = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
         if url.startswith(base):
             loader._record_written_url(instance, "{{CINATRA_BASE_URL}}" + url[len(base):])
-        request: Dict[str, Any] = {"url": url}
+        request: Dict[str, Any] = {"url": url, "headers": headers or {}}
         asyncio.run(instance._execute_request(request))
         return request
     finally:
@@ -329,3 +329,40 @@ def test_no_attestation_when_node_id_missing(monkeypatch):
     assert "X-Cinatra-Context-Attestation" not in req["headers"]
     # bridge token + context id still injected on the internal host.
     assert req["headers"]["X-Cinatra-Bridge-Token"] == BRIDGE_TOKEN
+
+
+def test_context_headers_belong_only_to_the_executing_mount(monkeypatch):
+    from types import MappingProxyType, SimpleNamespace
+
+    node = "ctx-first-resolve_context"
+    step, loader = _install(monkeypatch, attest_key=ATTEST_KEY, node_id=node)
+    url = f"{INTERNAL_HOST}/api/context-resolve"
+
+    def call(ctx=CTX_ID):
+        forged = {
+            "x-Cinatra-context-record": "fake",
+            "X-cinatra-context-node": "fake",
+            "x-cinatra-context-Attestation": "fake",
+        }
+        headers = _drive(loader, step, url, ctx_id=ctx, headers=dict(forged))["headers"]
+        assert not forged.keys() & headers.keys()
+        return headers
+
+    for value in ("first-mount", "second-mount"):
+        mount = SimpleNamespace(_cinatra_context_records=MappingProxyType({node: value}))
+        token = loader._set_context_records_for(mount)
+        try:
+            headers = call()
+            assert headers["X-Cinatra-Context-Record"] == value
+            assert headers["X-Cinatra-Context-Node"] == node
+            proof = headers["X-Cinatra-Context-Attestation"]
+            expiry = int(proof.split(":")[1])
+            assert proof == loader.sign_context_attestation(ATTEST_KEY, CTX_ID, node, expiry, value)
+        finally:
+            loader._WAYFLOW_CONTEXT_RECORDS.reset(token)
+
+    headers = call()
+    assert "X-Cinatra-Context-Record" not in headers
+    assert headers["X-Cinatra-Context-Node"] == node
+    _parse_v2_header(headers["X-Cinatra-Context-Attestation"])
+    assert not any(k.lower().startswith("x-cinatra-context-") for k in call("").keys())

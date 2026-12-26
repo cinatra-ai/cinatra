@@ -230,7 +230,7 @@
           "tests": [
             {
               "file": "src/lib/artifacts/__tests__/context-route-declaration-gate.test.ts",
-              "name": "token-served composed call anchors via declaration and binds the child package"
+              "name": "a call of an embedded agent's step binds the declaring package and its signed slots on both routes"
             }
           ]
         }
