@@ -286,6 +286,31 @@ function sameSelection(
 }
 
 // ---------------------------------------------------------------------------
+// The owner of the connection's key (cinatra#5317).
+// ---------------------------------------------------------------------------
+
+/**
+ * The rows of one connection key that the package they were saved for may still
+ * use: no OTHER installed connector declares the key. With two declarers the key
+ * has no owner, so none of its rows is usable; when another connector is the
+ * only declarer, the rows of the earlier one are not usable through the key. A
+ * key no installed connector declares leaves its rows with the package they name.
+ * Read from the install records on each call. External-MCP rows are host rows:
+ * their key is the host's, whatever a connector declares.
+ */
+export async function rowsNoOtherConnectorClaims(
+  connectorKey: string,
+  rows: readonly NangoConnectionIdentity[],
+): Promise<NangoConnectionIdentity[]> {
+  const isHostRow = (row: NangoConnectionIdentity) =>
+    row.connectorPackageId === EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL;
+  if (rows.every(isHostRow)) return [...rows];
+  const { readConnectionKeyDeclarers } = await import("@/lib/static-bundle-lifecycle");
+  const declarers = await readConnectionKeyDeclarers(connectorKey);
+  return rows.filter((row) => isHostRow(row) || declarers.every((p) => p === row.connectorPackageId));
+}
+
+// ---------------------------------------------------------------------------
 // Decision (no audit, no throw) — shared by the gate AND the resolver's
 // candidate DISCOVERY so a candidate the gate would deny can never inflate
 // the shared-candidate count into a spurious ambiguity hard-fail.
@@ -296,6 +321,8 @@ export type ConnectionUseDecision = ExtensionAccessDecision & {
   clampApplied?: ClampedMaterial[];
   /** True when the actor was admitted as the connection's owner (subject match). */
   asOwner?: boolean;
+  /** True when another installed connector declares the connection's key. */
+  keyConflict?: boolean;
 };
 
 export async function decideConnectionUse(input: {
@@ -304,6 +331,16 @@ export async function decideConnectionUse(input: {
   subjectUserId: string | undefined;
 }): Promise<ConnectionUseDecision> {
   const { identity, actor, subjectUserId } = input;
+
+  // 0. The key's ownership comes before every grant, the owner's own use included.
+  if ((await rowsNoOtherConnectorClaims(identity.connectorKey, [identity])).length === 0) {
+    // A person of another organization learns nothing about the connection.
+    const own = subjectUserId != null && identity.ownerUserId === subjectUserId;
+    if (!own && identity.organizationId !== null && actor?.organizationId !== identity.organizationId) {
+      return { allowed: false, reason: "cross_org" };
+    }
+    return { allowed: false, reason: "not_visible", keyConflict: true };
+  }
 
   // 1. Gate-level OWN short-circuit (round-2 finding 1): the evaluator
   // owner-matches HumanUser principals only; the explicit subject covers
@@ -482,6 +519,7 @@ export async function enforceConnectionUse(input: {
       ...(decision.allowed === false && "clampApplied" in decision && decision.clampApplied
         ? { clampApplied: decision.clampApplied }
         : {}),
+      ...(decision.keyConflict ? { keyConflict: true } : {}),
       ...(decision.allowed === false ? { reason: decision.reason } : {}),
     },
   };
@@ -507,6 +545,15 @@ export async function enforceConnectionUse(input: {
       statusCode: 404,
       reason: "hidden",
       message: "Connection not found.",
+    });
+  }
+  if (decision.keyConflict) {
+    throw new ConnectionUseDeniedError({
+      statusCode: 403,
+      reason: "forbidden",
+      message:
+        `This ${identity.connectorKey} connection cannot be used: another installed connector ` +
+        `declares the same connection key. An admin can archive one of the two connectors.`,
     });
   }
   const clampNote =
@@ -641,10 +688,11 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       return state === "present" ? true : await missing();
     }
     const packageId = descriptor?.packageId ?? input.packageId;
-    const aliases = new Set(catalog.connectorKeysForPackageId(packageId));
     const { listNangoConnectionsForScopeFilter } = await import("@cinatra-ai/extensions/connection-identity-store");
     const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
-    const candidates = [...new Map(discovered.filter(row => !row.deletedAt && (row.connectorPackageId === packageId || aliases.has(row.connectorKey))).map(row => [row.id,row])).values()];
+    // Only the package's OWN rows: a connection saved for another package never
+    // counts, also when both declare its key (the decision below then refuses it).
+    const candidates = [...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()];
     const authorized: NangoConnectionIdentity[] = [];
     for (const row of candidates) {
       // Row grants, org and only:user ceilings remain load-bearing for admins.

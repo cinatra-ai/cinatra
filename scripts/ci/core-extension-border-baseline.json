@@ -253,11 +253,6 @@
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connection-identity-seam.ts::reads the hand catalog",
-      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
-    },
-    {
-      "rule": "hand-catalog-reader-in-core",
       "key": "src/lib/connection-use-gate.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
@@ -668,53 +663,8 @@
     },
     {
       "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
-      "reason": "Core registers this recipient-set primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_recipients_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update",
-      "reason": "The passthrough allowlist admits this standing recipient-set primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update (occurrence 2)",
-      "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_cancel",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_start",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name; the email delivery agent's manifest still names it as consumed. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_test_start",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_jobs_initial_send_run",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_process_due_follow_ups",
-      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -722,14 +672,6 @@
       "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
       "files": {
         "packages/agents/src/campaign-recipients-review-renderer.tsx": 669
-      }
-    },
-    {
-      "rule": "pack-shaped-core-domain",
-      "key": "packages/agents/src/email-drafts-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
-      "files": {
-        "packages/agents/src/email-drafts-review-renderer.tsx": 500
       }
     },
     {
@@ -853,11 +795,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/agents/src/verdaccio/package-contract.ts::anthropic, gemini, openai (array literal)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::apify, apollo, drupal, gemini, github, gmail, linkedin, openai, tailscale, wordpress, youtube (object keys)",
-      "reason": "standing debt: the hand list of the connector catalog; cinatra#5317 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -1221,17 +1158,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::a2a-server-connector (@cinatra-ai/a2a-server-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::anthropic-connector (@cinatra-ai/anthropic-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::anthropic-connector (@cinatra-ai/anthropic-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1241,17 +1168,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::apify-connector (@cinatra-ai/apify-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::apollo-connector (@cinatra-ai/apollo-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::apollo-connector (@cinatra-ai/apollo-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1266,17 +1183,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::gemini-connector (@cinatra-ai/gemini-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::gemini-connector (@cinatra-ai/gemini-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1286,17 +1193,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::github-connector (@cinatra-ai/github-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::gmail-connector (@cinatra-ai/gmail-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::gmail-connector (@cinatra-ai/gmail-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1316,27 +1213,12 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::google-calendar-connector (@cinatra-ai/google-calendar-connector) (occurrence 3)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::google-oauth-connector (@cinatra-ai/google-oauth-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::linkedin-connector (@cinatra-ai/linkedin-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::linkedin-connector (@cinatra-ai/linkedin-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1361,27 +1243,12 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::openai-connector (@cinatra-ai/openai-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::plane-connector (@cinatra-ai/plane-connector)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
       "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::tailscale-connector (@cinatra-ai/tailscale-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::tailscale-connector (@cinatra-ai/tailscale-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::tailscale-connector (@cinatra-ai/tailscale-connector) (occurrence 3)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1401,17 +1268,7 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) (occurrence 2)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/connectors-catalog/src/descriptors.mjs::youtube-connector (@cinatra-ai/youtube-connector)",
-      "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/connectors-catalog/src/descriptors.mjs::youtube-connector (@cinatra-ai/youtube-connector) (occurrence 2)",
       "reason": "The connector catalog keys each connector descriptor by the connector package's unscoped name. It stood in core when this rule landed. cinatra#5317 removes it."
     },
     {
@@ -1940,26 +1797,6 @@
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
     },
     {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::email-drafts-review (@cinatra-ai/email-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::follow-up-cadence (@cinatra-ai/email-follow-up-agent)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::gmail-sender (@cinatra-ai/gmail-connector)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::test-delivery-input (@cinatra-ai/email-test-delivery-agent)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table."
-    },
-    {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/drupal:node",
       "reason": "retired tombstone: the pack moved its pointer type into its own namespace, and the host keeps the former id registered and read-only, so stored rows of it stay listed and fail closed on writes. cinatra#4523 removes it."
@@ -2013,11 +1850,6 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
-    },
-    {
-      "rule": "pack-type-id-in-core",
-      "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble. cinatra#4523 removes it."
     },
     {
       "rule": "single-family-step-kind-in-core",

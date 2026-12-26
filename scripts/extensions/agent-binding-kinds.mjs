@@ -26,14 +26,9 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
   "campaign-recipients-review",
   "context-selector",
   "cta",
-  "email-drafts-review",
   "final-list-review",
-  "follow-up-cadence",
-  "gmail-sender",
   "list-picker",
   "scrape-schema-review",
-  "send-confirmation",
-  "test-delivery-input",
   "wayflow-setup-form",
 ]);
 

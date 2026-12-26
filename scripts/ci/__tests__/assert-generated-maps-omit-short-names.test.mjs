@@ -6,7 +6,7 @@
 // real script, with the generator modules it imports, in a scratch tree.
 import { describe, it, expect, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,10 @@ const COPIED = [
   "scripts/extensions/agent-binding-kinds.mjs",
   "scripts/extensions/artifact-objecttypes-claims.mjs",
   "scripts/extensions/lib/conformance-rules.mjs",
+  // The rules files of the package folder; a tree from before the folder holds none.
+  ...["packages/extensions/check/src/conformance-rules.mjs", "packages/extensions/check/src/assistant-declaration.mjs"].filter((rel) =>
+    existsSync(path.join(REPO_ROOT, rel)),
+  ),
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),
   ...(generatorSource.includes(path.basename(DECLARED_LOGO)) ? [DECLARED_LOGO] : []),
   "scripts/extensions/build-client-renderer-bundle.mjs",

@@ -1580,11 +1580,11 @@ function DynamicSelectRow({
         return;
       }
       if (!opts.some((o) => o.value === picked.current)) picked.current = undefined;
-      // Choose the selected value only from the fetched options: the user's choice,
-      // else the saved value, else the declared defaultValue, else the first option.
+      // The user's choice counts first, then the saved value, even if the list omits it.
+      // Without either, use the declared default if offered, then the first option.
       const pick =
         picked.current ||
-        (initialValue && opts.some((o) => o.value === initialValue) && initialValue) ||
+        initialValue ||
         (field.defaultValue && opts.some((o) => o.value === field.defaultValue) && field.defaultValue) ||
         opts[0].value;
       setValue(pick);
@@ -1638,6 +1638,9 @@ function DynamicSelectRow({
             <SelectValue placeholder={field.placeholder ?? field.label} />
           </SelectTrigger>
           <BoundedSelectContent>
+            {initialValue && !options.some((opt) => opt.value === initialValue) && (
+              <SelectItem value={initialValue}>{initialValue}</SelectItem>
+            )}
             {options.map((opt) => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}

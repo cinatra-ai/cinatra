@@ -116,7 +116,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
-import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { namedTools } from "./step-tools-provided-gate.mjs";
 

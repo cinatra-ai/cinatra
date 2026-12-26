@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillsCatalogSnapshot, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1131,9 +1131,9 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean;
+  extensionRegistered?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
-  const existingCatalog = await readSkillsCatalog();
+  const synced = await readSkillsCatalog(); const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], synced]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
 
   const isPersonal = input.type === "personal";
@@ -1360,7 +1360,7 @@ export async function upsertSkill(input: {
   // re-registration would re-record byte-identical authority (see the helper).
   const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, input.bundleFiles);
   const redundant = isRedundantSkillBundleWrite(skillId, revision.bundleFiles, input.bundleFiles != null);
-  replaceSkillCatalogInDatabase({
+  replaceSkillCatalogInDatabase({ rowGuard: input.guardWrite && [...unmoved, ...(await input.guardWrite())],
     skillPackages: nextCatalog.skillPackages,
     skills: nextCatalog.skills,
     lifecycleWrites: redundant ? [] : [revision],
@@ -1411,7 +1411,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null;
+  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1443,7 +1443,7 @@ export async function upsertCustomSkill(input: {
     assertPersonalSkillOwnership(existing, input.ownerUserId, input.skillId);
   }
 
-  const skillRecord = await upsertSkill({
+  const skillRecord = await retryWhileSkillCatalogMoves(() => upsertSkill({
     type: input.scope ?? "personal",
     packageName: DEFAULT_CUSTOM_SKILL_PACKAGE_NAME,
     skillId: input.skillId,
@@ -1453,8 +1453,8 @@ export async function upsertCustomSkill(input: {
     description: input.description,
     content: input.content,
     basedOnSkillId: input.basedOnSkillId,
-    basedOnSkillIds: input.basedOnSkillIds,
-  });
+    basedOnSkillIds: input.basedOnSkillIds, guardWrite: input.guardWrite,
+  }));
 
   // Write the ownership-scoped assignment row.
   if (input.ownerType && input.ownerId) {

@@ -38,6 +38,7 @@ vi.mock("@/lib/auth-session", () => ({
   getAuthSession: mocks.getAuthSession,
   isPlatformAdmin: mocks.isPlatformAdmin,
   resolveOrgRoleForSession: mocks.resolveOrgRoleForSession,
+  resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" as const }),
   signInRedirectTarget: mocks.signInRedirectTarget,
 }));
 

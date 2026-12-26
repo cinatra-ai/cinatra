@@ -6025,10 +6025,10 @@ const CHAT_COMPOSER_PRIMARY_DRIVER: SurfaceDriver = {
     const field = root.locator('[data-conformance-id="chat-composer-primary"]');
     await expect(field).toBeVisible();
     // §I: the chat box is the one primary input, and a card's subordinate note
-    // field can never read as its peer. The heavier edge is what draws that
-    // difference, and the shipped field takes it from its own `primary`
-    // declaration.
-    await expect(field).toHaveClass(/border-line-strong/);
+    // field can never read as its peer. The fill of the field primitive is what
+    // draws that difference, and the shipped field takes it from its own
+    // `primary` declaration.
+    await expect(field).toHaveClass(/(^| )bg-input\/50( |$)/);
     // It is an input, not a picture of one.
     await expect(field.locator("[contenteditable]")).toBeVisible();
   },
