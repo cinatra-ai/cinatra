@@ -6,10 +6,22 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
+
+const opened = vi.hoisted(() => new Set());
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal();
+  return {
+    ...fs,
+    readFileSync(path, ...args) {
+      opened.add(path);
+      return fs.readFileSync(path, ...args);
+    },
+  };
+});
 
 const load = () => import("../core-declared-value-gate.mjs");
 const LIST = "scripts/audit/core-declared-value-gate.recorded.json";
@@ -119,13 +131,13 @@ async function check({
   write(root, "package.json", { cinatra: { devExtensions: {} } });
   write(root, INVENTORY, { primitives: rows });
   if (restrict) {
-    const dir = join(root, restrict.path);
+    const dir = join(root, restrict);
     const mode = lstatSync(dir).mode & 0o777;
-    chmodSync(dir, restrict.mode);
+    chmodSync(dir, 0);
     cleanup.push(() => chmodSync(dir, mode));
   }
   const env = base ? { ...envWithoutBase(), ...PULL_REQUEST_RUN } : envWithoutBase();
-  return g.runCheck({ repoRoot: root, env });
+  return { root, ...g.runCheck({ repoRoot: root, env }) };
 }
 
 async function passes(options) {
@@ -179,7 +191,10 @@ describe("product files", () => {
 
   it("skips fixtures and other excluded paths but reads similar product paths", async () => {
     const files = Object.fromEntries([...skipped, ...included].map((file) => [file, code(MODEL)]));
+    opened.clear();
     const r = await check({ files });
+    for (const file of [FILE, ...included]) expect(opened).toContain(join(r.root, file));
+    for (const file of skipped) expect(opened).not.toContain(join(r.root, file));
     expect(r.counts?.items, text(r)).toBe(included.length);
     for (const file of included) expect(text(r)).toContain(`model id :: ${file} :: ${MODEL}`);
   });
@@ -249,17 +264,11 @@ describe("the recorded list", () => {
   });
 
   it.skipIf(process.getuid?.() === 0)("refuses an inaccessible development pack scope", async () => {
-    const r = await check({ devOnly: true, restrict: { path: scope, mode: 0 } });
+    const r = await check({ devOnly: true, restrict: scope });
     expect(r.ok, text(r)).toBe(false);
     expect(text(r)).toContain(PACK);
     expect(text(r)).toContain("EACCES");
   });
-
-  it.skipIf(process.getuid?.() === 0)("refuses a core folder it can list but cannot enter", () =>
-    refuses({
-      files: { "src/closed/child/model.ts": code(MODEL) },
-      restrict: { path: "src/closed", mode: 0o600 },
-    }, "EACCES"));
 });
 
 it.each([

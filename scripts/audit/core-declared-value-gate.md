@@ -16,8 +16,12 @@ current declarations match. Use `--root <dir>` to read another checkout.
 
 The check reads packs at the commits in both locks. Only a folder that
 does not exist counts as absent. A missing required pack fails. The check
-names and skips absent development-only packs. Unreadable folders, locks
-and manifests fail.
+names and skips absent development-only packs. A missing or invalid lock
+or manifest fails.
+
+The check assumes it can read the files in the checkout. File permission
+problems are outside its scope, with one exception. If the check cannot
+open a pack folder, it fails.
 
 A pack can declare model ids, tool prefixes, both or neither. The check also
 passes when no pack declares any. It rejects declarations that break these
@@ -41,7 +45,7 @@ an empty `allowed` or a `default` outside `allowed`.
 
 The literal scan reads regular files under `src/` and `packages/` with the
 extensions `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`.
-It skips these folders and files.
+It does not open excluded files. It skips these folders and files.
 
 - At any depth, folders named `node_modules`, `.git`, `.next`, `.turbo`,
   `dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`,

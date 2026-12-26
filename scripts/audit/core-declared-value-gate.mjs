@@ -2,12 +2,12 @@
 // Core repeats no extension model id or tool prefix (cinatra#7327).
 // See core-declared-value-gate.md for scope and the recorded list.
 
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
-  PRODUCT_ROOTS, SKIP_DIRS, exactStringLiterals,
+  DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, PRODUCT_ROOTS, exactStringLiterals,
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
@@ -32,20 +32,6 @@ function packAbsent(root, name) {
   } catch (err) {
     if (err.code === "ENOENT") return true;
     throw new Error(`${name}: ${err.message}`, { cause: err });
-  }
-}
-
-// The shared walker can skip an inaccessible directory at its existence check.
-function checkDirectories(dir, productRoot = false) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch (err) {
-    if (productRoot && err.code === "ENOENT" && err.path === dir) return;
-    throw err;
-  }
-  for (const entry of entries) {
-    if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) checkDirectories(join(dir, entry.name));
   }
 }
 
@@ -115,12 +101,12 @@ export function scan(root, entries = []) {
     tools.get(file).push({ value: primitiveName, owners });
   }
   const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
-  for (const dir of PRODUCT_ROOTS) checkDirectories(join(root, dir), true);
   const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root))
-    .filter((path) => !relative(root, path).split(sep).some((part) => excluded.has(part)));
-  for (const path of files) {
-    const file = relative(root, path).split(sep).join("/");
-    const tokens = exactStringLiterals({ file, text: readFileSync(path, "utf8") });
+    .map((path) => relative(root, path).split(sep).join("/"))
+    .filter((file) => !file.split("/").some((part) => excluded.has(part))
+      && !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file));
+  for (const file of files) {
+    const tokens = exactStringLiterals({ file, text: read(root, file) });
     for (const { value, line } of tokens) {
       add("model id", file, value, line, models.get(value));
     }
