@@ -138,18 +138,36 @@ async function load(gateway: string) {
   const { POST } = await import("@/app/api/extensions/[installId]/actions/[actionId]/route")
   const generated = await import("@/lib/generated/extensions.server")
   const { writeConnectorConfigToDatabase } = await import("@/lib/database")
+  const {
+    installExtensionManifest,
+    recordExtensionAccessDeclaration,
+    recordExtensionConnectorConnectionDeclaration,
+  } = await import("@cinatra-ai/extensions/lifecycle-primitive")
+  const { staticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor")
   const { parseConnectorAccessConfig } = await import("@cinatra-ai/sdk-extensions/access-config")
   const { invalidateExtensionUiForPackage } = await import("@/lib/extension-ui-registry")
   service = await connectionService(missing)
   async function reset(name: string) {
     await db.reset()
     const record = generated.STATIC_EXTENSION_MANIFEST[name]
-    const access = parseConnectorAccessConfig(record.accessConfig, { packageName: name })
-    await db.client.query(`
-      INSERT INTO cinatra.installed_extension
-        (id, package_name, owner_level, owner_id, kind, source, version, access_declaration, connector_connection_declaration)
-      VALUES ($1, $2, 'workspace', '__platform__', 'connector', '{}', $3, $4, $5)`,
-      [install.id, name, record.version, access, generated.GENERATED_CONNECTOR_CONNECTION_DECLARATIONS[name]])
+    const opts = { actor: { source: "connector-behaviour" }, reason: "Reset connector fixture" }
+    await installExtensionManifest({
+      id: install.id,
+      packageName: name,
+      ownerLevel: "workspace",
+      ownerId: "__platform__",
+      organizationId: null,
+      kind: "connector",
+      source: staticBundleAnchorSource(name, record.version ?? "0.0.0"),
+      requiredInProd: false,
+      dependencies: [],
+      manifestHash: null,
+    }, opts)
+    const access = record.accessConfig == null ? null : parseConnectorAccessConfig(record.accessConfig, { packageName: name })
+    await recordExtensionAccessDeclaration(install.id, access, opts)
+    await recordExtensionConnectorConnectionDeclaration(
+      install.id, generated.GENERATED_CONNECTOR_CONNECTION_DECLARATIONS[name] ?? null, opts,
+    )
     service.reset()
     globalThis.__cinatraConnectorConfigCache?.clear()
     writeConnectorConfigToDatabase("nango", { secretKey, serverUrl: service.serverUrl })
