@@ -46,7 +46,8 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
-import { resolveConnectorProviders, runDevSetupHookAs } from "@/lib/extension-host-context";
+import { runDevSetupHookAs } from "@/lib/extension-host-actor";
+import { resolveConnectorProviders } from "@/lib/extension-host-context";
 import {
   devReownRefusedFixtureConnection,
   getDevInstallConnectionOwner,
@@ -457,7 +458,7 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
       const ctx = buildDevSetupContext(ext.packageName);
       const owner = getDevInstallConnectionOwner();
       const run = () => mod.runDevSetup(ctx);
-      status = owner ? await runDevSetupHookAs(owner, run) : await run();
+      status = owner ? await runDevSetupHookAs(ext.packageName, owner, run) : await run();
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a
       // status). A throw is a contract violation — and its message can carry

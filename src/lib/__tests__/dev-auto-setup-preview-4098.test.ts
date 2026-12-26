@@ -131,6 +131,7 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import { resolveExtensionActorContext } from "@/lib/extension-host-actor";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { runDevAutoSetup } from "@/lib/dev-auto-setup";
@@ -199,7 +200,7 @@ describe("runDevAutoSetup by install (cinatra#4098)", () => {
       : { CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" });
     h.rows.firstAdministrator = [{ id: "admin-1" }];
     h.rows.member = [{ id: "org-1" }];
-    const { settings, secrets } = createExtensionHostContext(FAKE_PACKAGE, ["settings", "secrets"]);
+    const { settings, secrets, authSession } = createExtensionHostContext(FAKE_PACKAGE, ["settings", "secrets", "authSession"]);
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     runDevSetup.mockImplementationOnce(async () => {
@@ -213,7 +214,9 @@ describe("runDevAutoSetup by install (cinatra#4098)", () => {
       await settings.delete("url");
       await secrets.delete("token");
       expect(h.config.size).toBe(0);
-      expect(getActorContext()).toStrictEqual({
+      expect(getActorContext()).toBeUndefined();
+      expect(await authSession.getActor()).toMatchObject({ userId: "admin-1", organizationId: "org-1" });
+      expect(await resolveExtensionActorContext()).toStrictEqual({
         principalType: "HumanUser",
         principalId: "admin-1",
         organizationId: "org-1",
@@ -234,6 +237,33 @@ describe("runDevAutoSetup by install (cinatra#4098)", () => {
     // The shell catches hook errors. Await the original call to surface them here.
     await expect(runDevSetup.mock.results[0].value).resolves.toMatchObject({ reason: "finished" });
     expect(getActorContext()).toBeUndefined();
+  });
+
+  it.each(["returns", "throws"])("work left behind loses port access after the hook %s", async (exit) => {
+    setEnv({ CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" });
+    h.rows.firstAdministrator = [{ id: "admin-1" }];
+    h.rows.member = [{ id: "org-1" }];
+    const { settings, secrets } = createExtensionHostContext(FAKE_PACKAGE, ["settings", "secrets"]);
+    const resume = Promise.withResolvers<void>();
+    let work!: Promise<void>;
+    runDevSetup.mockImplementationOnce(async () => {
+      await settings.get("url");
+      work = resume.promise.then(async () => {
+        await expect(settings.get("url")).rejects.toThrow("no organizationId");
+        await expect(settings.set("url", "example")).rejects.toThrow("no organizationId");
+        await expect(secrets.get("token")).rejects.toThrow("no organizationId");
+        await expect(secrets.set("token", "sample")).rejects.toThrow("no organizationId");
+      });
+      if (exit === "throws") throw new Error("hook failed");
+      return { status: "skipped" as const, reason: "finished" };
+    });
+    await runDevAutoSetup();
+    const hook = runDevSetup.mock.results[0].value;
+    if (exit === "throws") await expect(hook).rejects.toThrow("hook failed");
+    else await expect(hook).resolves.toMatchObject({ reason: "finished" });
+    resume.resolve();
+    await work;
+    expect(h.config.size).toBe(0);
   });
 
   it("a hook without an install owner runs without an actor and cannot read settings", async () => {
@@ -272,7 +302,7 @@ describe("runDevAutoSetup by install (cinatra#4098)", () => {
       connectionId: "connection-1",
       ownerUserId: "admin-1",
       organizationId: "org-1",
-    });
+    }, expect.any(Function));
   });
 
   it("development runs the connector hooks", async () => {

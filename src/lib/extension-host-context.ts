@@ -23,9 +23,7 @@ import "@/lib/register-connection-ownership-readers";
 // connector — replacing the prototype that hardcoded `email-send` and imported
 // `@cinatra-ai/email-connector` (the host itself used to violate the boundary).
 
-import { AsyncLocalStorage } from "node:async_hooks";
-import { withActorContext } from "@cinatra-ai/llm/actor-context";
-import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import type {
   ExtensionHostContext,
   HostLoggerPort,
@@ -116,6 +114,7 @@ import { readExtensionUsageEvent } from "@/lib/extension-usage-event";
 import { runWithExtensionCtxIdentity } from "@/lib/extension-ctx-dependent-identity";
 import { substituteEdgeBoundCapabilityProviders } from "@/lib/extension-pre-resolved-edges";
 import {
+  devSetupOwnerForPackage,
   resolveExtensionActorContext,
   resolveExtensionActorSummary,
   requireExtensionOrganizationId,
@@ -569,29 +568,13 @@ function effectiveSavedScope(record: unknown, options: unknown): "app" | "user" 
 
 type CapabilityProviderLike = { packageName: string; impl: unknown };
 
-type DevSetupOwner = { userId: string; organizationId: string };
-type DevSetupFrame = { owner: DevSetupOwner | null };
-const devSetupHook = new AsyncLocalStorage<DevSetupFrame>();
-
-// Opens sessionless connection registration for the lifetime of the hook.
-// Only the dev setup hook runner calls this.
-export async function runDevSetupHookAs<T>(owner: DevSetupOwner, run: () => T | Promise<T>): Promise<T> {
-  const frame: DevSetupFrame = { owner };
-  try {
-    return await devSetupHook.run(frame, () => withActorContext({
-      principalType: "HumanUser",
-      principalId: owner.userId,
-      organizationId: owner.organizationId,
-      authSource: "worker",
-      policyVersion: POLICY_VERSION,
-    }, run));
-  } finally {
-    frame.owner = null;
-  }
-}
+class DevSetupHookClosed extends Error {}
 
 /** A validated session takes precedence over the install owner. */
 async function registerConnectorSavedConnectionIdentity(input: {
+  packageName: string;
+  record: unknown;
+  options: unknown;
   connectorKey: unknown;
   connectionId: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
@@ -625,14 +608,25 @@ async function registerConnectorSavedConnectionIdentity(input: {
   }
   let ownerUserId = session?.user?.id;
   let organizationId = session?.session?.activeOrganizationId ?? null;
+  let beforeInsert: (() => void) | undefined;
   if (!ownerUserId) {
-    const owner = devSetupHook.getStore()?.owner;
-    if (!owner) return;
+    const owner = devSetupOwnerForPackage(input.packageName);
+    if (!owner || getActorContext() !== undefined) return;
+    if (input.scope === "user") {
+      for (const source of [input.record, input.options]) {
+        const userId = (source as { userId?: unknown } | null)?.userId;
+        if (typeof userId === "string" && userId !== owner.userId) return;
+      }
+    }
+    beforeInsert = () => {
+      if (devSetupOwnerForPackage(input.packageName) !== owner) throw new DevSetupHookClosed();
+    };
     ownerUserId = owner.userId;
     organizationId = owner.organizationId;
   }
 
   await registerSavedConnectionIdentity({
+    ...(beforeInsert && { beforeInsert }),
     connectorKey,
     connectionId,
     ownerUserId,
@@ -659,6 +653,7 @@ async function registerConnectorSavedConnectionIdentity(input: {
  * key-map Proxies behave identically and reference comparisons still hold.
  */
 function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>(
+  packageName: string,
   providers: readonly P[],
 ): P[] {
   return providers.map((provider) => {
@@ -692,6 +687,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       // save itself unharmed. It is reported loudly instead.
       try {
         await registerConnectorSavedConnectionIdentity({
+          packageName,
+          record,
+          options,
           connectorKey,
           connectionId:
             typeof record === "object" && record !== null
@@ -700,6 +698,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
           scope: effectiveSavedScope(record, options),
         });
       } catch (error) {
+        if (error instanceof DevSetupHookClosed) return result;
         console.error(
           `[connection-identity] a connector saved a connection record but its identity row ` +
             `could not be registered — the connection is NOT listed on the connector's ` +
@@ -764,7 +763,7 @@ export function resolveConnectorProviders(
 ) {
   const providers = providersForCaller(capability, resolved, packageName);
   if (capability === NANGO_SYSTEM_CAPABILITY) {
-    return withConnectorSaveIdentityRegistration(providers);
+    return withConnectorSaveIdentityRegistration(packageName, providers);
   }
   return providers;
 }
@@ -1102,8 +1101,9 @@ function makeSecrets(
       return decryptSecret(stored, aad);
     },
     set: async (key: string, value: string) => {
-      const { storeKey, aad } = await secretMeta(packageName, key);
       const { encryptSecret } = await import("@/lib/instance-secrets");
+      // The actor is read last, so no load stands between it and the write.
+      const { storeKey, aad } = await secretMeta(packageName, key);
       writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad));
     },
     delete: async (key: string) => {

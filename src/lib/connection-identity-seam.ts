@@ -94,6 +94,8 @@ export async function registerSavedConnectionIdentity(input: {
   connectionId: string;
   ownerUserId: string;
   organizationId: string | null;
+  /** Called by the store directly before the insert; it throws to stop the write. */
+  beforeInsert?: () => void;
   /**
    * Seed policy for the ONE-time grant seed. Omitted = the connection kind's
    * OWNER_DEFAULT (never auto-shares — the rule for per-user connections).
@@ -131,7 +133,7 @@ export async function registerSavedConnectionIdentity(input: {
     connectorKey,
     connectionId,
     ownerUserId,
-  });
+  }, input.beforeInsert);
   input.onIdentityRow?.(row);
 
   // Conflict hard-fail (codex round-1 finding 2 of the pre-stage): the store

@@ -8,7 +8,7 @@ import "server-only";
 // invocation path, never from caller-supplied input. The cookie-only
 // `getActorContext()` (auth-session) returns `undefined` for MCP/worker/A2A
 // traffic, so a connector tool invoked over MCP would see no org. This module
-// unifies the three trusted context stores in priority order:
+// checks these trusted sources in priority order:
 //
 //   1. llm `actorContextStorage` — set by `withActorContext()` at the A2A route
 //      boundary and across LLM/agent orchestration (worker, A2A, agent runs).
@@ -17,13 +17,38 @@ import "server-only";
 //   3. cookie session (`@/lib/auth-session` `getActorContext()`) — UI / server
 //      actions / setup pages.
 //
-// All three are AsyncLocalStorage-backed (or request-cookie-backed) trusted
-// stores; none derive identity from the connector's own input. Returns `null`
-// when no actor can be resolved (a genuinely unauthenticated path) — callers
-// turn that into a fail-loud "no actor / no organization" error, never a
+//   4. The open dev setup hook supplies its owner to host ports only.
+//      Work left behind by the hook inherits a frame with no owner.
+//
+// None derives identity from the connector's own input. Returns `null` when no
+// actor can be resolved; callers turn that into a fail-loud error, never a
 // silent default.
 
-import type { ActorContext } from "@/lib/authz/actor-context";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
+
+type DevSetupOwner = { userId: string; organizationId: string };
+type DevSetupFrame = { packageName: string; owner: DevSetupOwner | null };
+const devSetupHook = new AsyncLocalStorage<DevSetupFrame>();
+
+/** Opens the frame for the run of one hook. Only the dev setup hook runner calls this. */
+export async function runDevSetupHookAs<T>(
+  packageName: string,
+  owner: DevSetupOwner,
+  run: () => T | Promise<T>,
+): Promise<T> {
+  const frame: DevSetupFrame = { packageName, owner };
+  try {
+    return await devSetupHook.run(frame, run);
+  } finally {
+    frame.owner = null;
+  }
+}
+
+export function devSetupOwnerForPackage(packageName: string) {
+  const frame = devSetupHook.getStore();
+  return frame?.packageName === packageName ? frame.owner : null;
+}
 
 export type ExtensionActorSummary = {
   userId: string | null;
@@ -99,6 +124,20 @@ async function resolveTrustedContext(): Promise<TrustedResolution> {
     if (a) return { actor: a, subjectUserId: a.principalType === "HumanUser" ? a.principalId : null };
   } catch {
     // no request/cookie context — fall through.
+  }
+
+  const owner = devSetupHook.getStore()?.owner;
+  if (owner) {
+    return {
+      actor: {
+        principalType: "HumanUser",
+        principalId: owner.userId,
+        organizationId: owner.organizationId,
+        authSource: "worker",
+        policyVersion: POLICY_VERSION,
+      },
+      subjectUserId: owner.userId,
+    };
   }
 
   return { actor: null, subjectUserId: null };

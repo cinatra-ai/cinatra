@@ -207,6 +207,10 @@ export async function readNangoConnectionByNaturalKey(
  * (ON CONFLICT DO NOTHING against the partial-unique index) and the existing
  * row is returned, so a double-fired connect callback never duplicates
  * identity.
+ *
+ * `beforeInsert` is called with the pool ready, directly before the insert; it
+ * throws to stop the write. A caller whose right to write can end meanwhile asks
+ * there, as `onlyWhile` does for the soft delete below.
  */
 export async function insertNangoConnection(input: {
   organizationId: string | null;
@@ -214,8 +218,9 @@ export async function insertNangoConnection(input: {
   connectorKey: string;
   connectionId: string;
   ownerUserId: string;
-}): Promise<NangoConnectionIdentity & { created: boolean }> {
+}, beforeInsert?: () => void): Promise<NangoConnectionIdentity & { created: boolean }> {
   const pool = await getPool();
+  beforeInsert?.();
   const inserted = await pool.query<RawRow>(
     `INSERT INTO ${TABLE}
        (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)

@@ -1,3 +1,4 @@
+// red-first-expect: runDevSetupHookAs is not a function
 // red-first-pin: the install owner outside a hook gets no identity row
 // red-first-pin: a package job queued by the install owner gets no identity row
 // cinatra#3460 — a connection saved through a ceiling-declaring connector's
@@ -56,8 +57,9 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
     connectorKey: string;
     connectionId: string;
     ownerUserId: string;
-  }) => {
+  }, beforeInsert?: () => void) => {
     if (identityStoreFails) throw new Error("the identity store is unreachable");
+    beforeInsert?.();
     // Mirrors the store's live-unique (connector_key, connection_id) upsert:
     // an existing live row is RETURNED, never duplicated.
     const existing = identityRows.find(
@@ -190,7 +192,8 @@ vi.mock("@cinatra-ai/sdk-ui/permissions-panel", () => ({
 import type { Job } from "bullmq";
 import { getActorContext, withActorContext } from "@cinatra-ai/llm/actor-context";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
-import { createExtensionHostContext, runDevSetupHookAs } from "@/lib/extension-host-context";
+import { runDevSetupHookAs } from "@/lib/extension-host-actor";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { dispatchPackageJob } from "@/lib/extension-job-dispatch";
 import {
   __resetCapabilityRegistry,
@@ -311,18 +314,19 @@ async function saveThroughTheConnectorsOwnRoad(): Promise<void> {
 async function saveThroughTheConnectorsOwnRoadWithRecordScope(
   recordScope: "app" | "user",
   options: { scope?: "app" | "user"; userId?: string; multiple?: boolean },
+  userId?: string,
 ): Promise<void> {
   const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
   const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]?.impl as {
     saveNangoConnectionRecord: (
       connectorKey: string,
-      record: { connectionId: string; providerConfigKey: string; scope?: "app" | "user" },
+      record: { connectionId: string; providerConfigKey: string; scope?: "app" | "user"; userId?: string },
       options?: { scope?: "app" | "user"; userId?: string; multiple?: boolean },
     ) => Promise<unknown>;
   };
   await surface.saveNangoConnectionRecord(
     CONNECTOR_KEY,
-    { connectionId: CONNECTION_ID, providerConfigKey: "anthropic", scope: recordScope },
+    { connectionId: CONNECTION_ID, providerConfigKey: "anthropic", scope: recordScope, userId },
     options,
   );
 }
@@ -398,7 +402,7 @@ describe("a ceiling connector's own save road registers the connection identity 
   });
 
   it("writes the identity row for the saved connection, owned by the session user", async () => {
-    await runDevSetupHookAs(installOwner, saveThroughTheConnectorsOwnRoad);
+    await runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, saveThroughTheConnectorsOwnRoad);
     expect(identityRows).toHaveLength(1);
     expect(identityRows[0]).toMatchObject({
       connectorPackageId: CONNECTOR_PACKAGE,
@@ -438,9 +442,8 @@ describe("a ceiling connector's own save road registers the connection identity 
   });
 
   it("an app save with no session seeds workspace access for the install owner's connection", async () => {
-    // red-first-expect: runDevSetupHookAs is not a function
     auth.mode = "none";
-    await runDevSetupHookAs(installOwner, saveThroughTheConnectorsOwnRoad);
+    await runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, saveThroughTheConnectorsOwnRoad);
     expect(identityRows).toHaveLength(1);
     expect(identityRows[0]).toMatchObject({
       ownerUserId: installOwner.userId,
@@ -451,7 +454,7 @@ describe("a ceiling connector's own save road registers the connection identity 
 
   it("a user save when the session read throws stays private to the install owner", async () => {
     auth.mode = "throws";
-    await runDevSetupHookAs(installOwner, () =>
+    await runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, () =>
       saveThroughTheConnectorsOwnRoadWithOptions({ scope: "user", userId: installOwner.userId }),
     );
     expect(identityRows).toHaveLength(1);
@@ -464,6 +467,23 @@ describe("a ceiling connector's own save road registers the connection identity 
     expect(policy?.runListVisibility).not.toContain("workspace");
   });
 
+  it("a personal save for another user in the record or options gets no identity row", async () => {
+    auth.mode = "none";
+    await runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, async () => {
+      await saveThroughTheConnectorsOwnRoadWithRecordScope("user", { userId: installOwner.userId }, "other-user");
+      await saveThroughTheConnectorsOwnRoadWithOptions({ scope: "user", userId: "other-user" });
+    });
+    expect(savedPointerRecords).toHaveLength(2);
+    expect(identityRows).toHaveLength(0);
+  });
+
+  it("another package cannot save an identity for the hook owner", async () => {
+    auth.mode = "none";
+    await runDevSetupHookAs("@made-up/neighbor", installOwner, saveThroughTheConnectorsOwnRoad);
+    expect(savedPointerRecords).toHaveLength(1);
+    expect(identityRows).toHaveLength(0);
+  });
+
   it("the install owner outside a hook gets no identity row", async () => {
     auth.mode = "none";
     await withActorContext(installActor, saveThroughTheConnectorsOwnRoad);
@@ -471,7 +491,7 @@ describe("a ceiling connector's own save road registers the connection identity 
     expect(identityRows).toHaveLength(0);
   });
 
-  it("a package job queued by the install owner gets no identity row", async () => {
+  async function runPackageJob() {
     auth.mode = "none";
     const packageName = "@made-up/worker";
     const { jobs } = createExtensionHostContext(packageName, ["jobs"]);
@@ -487,8 +507,72 @@ describe("a ceiling connector's own save road registers the connection identity 
       vi.unstubAllGlobals();
       invalidateJobWorkersForPackage(packageName);
     }
+  }
+
+  it("a package job queued by the install owner gets no identity row", async () => {
+    await runPackageJob();
     expect(savedPointerRecords).toHaveLength(1);
     expect(identityRows).toHaveLength(0);
+  });
+
+  it("a package job with its own actor gets no identity row inside an open hook", async () => {
+    await runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, runPackageJob);
+    expect(savedPointerRecords).toHaveLength(1);
+    expect(identityRows).toHaveLength(0);
+  });
+
+  it.each(["returns", "throws"])("a package lookup that finishes after the hook %s leaves only the pointer", async (exit) => {
+    auth.mode = "none";
+    const lookup = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const errors = vi.spyOn(console, "error");
+    const lifecycle = await import("@/lib/static-bundle-lifecycle");
+    vi.spyOn(lifecycle, "readConnectionKeyOwner")
+      .mockResolvedValueOnce(CONNECTOR_PACKAGE) // The decoration checks the key first.
+      .mockImplementationOnce(async () => {
+        lookup.resolve();
+        await resume.promise;
+        return CONNECTOR_PACKAGE;
+      });
+
+    let save!: Promise<void>;
+    const hook = runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, async () => {
+      save = saveThroughTheConnectorsOwnRoad();
+      await Promise.race([lookup.promise, save.then(() => {
+        throw new Error("save finished before the package lookup");
+      })]);
+      if (exit === "throws") throw new Error("hook failed");
+    });
+    if (exit === "throws") await expect(hook).rejects.toThrow("hook failed");
+    else await hook;
+    expect(savedPointerRecords).toHaveLength(1);
+    resume.resolve();
+    await save;
+    expect(identityRows).toHaveLength(0);
+    expect(seededPolicies.size).toBe(0);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("the store asks the caller again when its pool is ready, directly before the insert", async () => {
+    const { insertNangoConnection } = await vi.importActual<
+      typeof import("@cinatra-ai/extensions/connection-identity-store")
+    >("@cinatra-ai/extensions/connection-identity-store");
+    const query = vi.fn();
+    vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
+    try {
+      let open = true;
+      const insert = insertNangoConnection(
+        { organizationId: ORG_ID, connectorPackageId: CONNECTOR_PACKAGE, connectorKey: CONNECTOR_KEY, connectionId: CONNECTION_ID, ownerUserId: OWNER_USER_ID },
+        () => {
+          if (!open) throw new Error("the hook has ended");
+        },
+      );
+      open = false;
+      await expect(insert).rejects.toThrow("the hook has ended");
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each(["returns", "throws"])("an unawaited save gets no identity row after the hook %s", async (exit) => {
@@ -500,7 +584,7 @@ describe("a ceiling connector's own save road registers the connection identity 
       impl: fakeNangoSystemSurface(resume.promise),
     });
     let save!: Promise<void>;
-    const hook = runDevSetupHookAs(installOwner, () => {
+    const hook = runDevSetupHookAs(CONNECTOR_PACKAGE, installOwner, () => {
       save = saveThroughTheConnectorsOwnRoad();
       if (exit === "throws") throw new Error("hook failed");
     });
