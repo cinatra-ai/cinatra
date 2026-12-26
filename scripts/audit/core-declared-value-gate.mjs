@@ -36,7 +36,7 @@ async function jobNames(text) {
     writeFileSync(file, text);
     ({ BACKGROUND_JOB_NAMES: jobs } = await import(pathToFileURL(file).href));
   } catch (err) {
-    throw new Error(`cannot load ${JOB_NAMES_FILE}: ${err.message}`);
+    throw new Error(`cannot load ${JOB_NAMES_FILE} alone from a copy: ${err.message}`);
   } finally {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
@@ -119,7 +119,7 @@ export async function scan(root, entries = []) {
   try {
     text = read(root, JOB_NAMES_FILE);
   } catch (err) {
-    throw new Error(`cannot load ${JOB_NAMES_FILE}: ${err.message}`);
+    throw new Error(`cannot load ${JOB_NAMES_FILE} alone from a copy: ${err.message}`);
   }
   const jobs = await jobNames(text);
   return scanFiles(root, entries, { ...declarations(root, jobs), jobs });
@@ -240,7 +240,11 @@ export function recordedGrowth(base, head, found, lines, jobs) {
   function admitted(e) {
     if (e.kind === "skill name") {
       if (base.stage < 2) return true;
-      if (!jobs || jobs.has(e.value)) return false;
+      if (!jobs) {
+        lines.push(`${TAG} ${keyOf(e)}: the base's ${JOB_NAMES_FILE} gives no job names when it is loaded alone. The check reads it only for a new skill entry.`);
+        return false;
+      }
+      if (jobs.has(e.value)) return false;
     }
     if (!stoodAtBase(base, e)) return false;
     if (found.notRead.length) {

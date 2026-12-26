@@ -347,12 +347,26 @@ describe("against the base branch", () => {
     ["unchanged pin", jobs(), "unchanged", false],
     ["dropped job", jobs(SKILL), "moved", false],
     ["job moved to a schedule id", jobs(SKILL), "moved", false, jobs("example-job", SKILL)],
-    ["unloadable base module", 'throw new Error("broken")', "moved", false],
   ])("checks a new skill entry with %s", async (_, before, change, ok, today = jobs()) => {
     const base = { ...floor(sourceSkill), [JOBS]: before };
     const options = { base, source: sourceSkill, entries: [skill], change, files: { [JOBS]: today } };
     if (ok) await passes(options);
     else await refuses(options, `skill name :: ${FILE} :: ${SKILL} (new)`);
+  });
+
+  it.each([
+    ["an unchanged skill entry", sourceSkill, [skill], [skill], true],
+    ["an unchanged empty list", code(), [], [], true],
+    ["a new skill entry", sourceSkill, [], [skill], false],
+  ])("handles an unloadable base module with %s", async (_, source, before, entries, ok) => {
+    const base = { ...floor(source, before), [JOBS]: `import "../example.ts";${jobs()}` };
+    const r = await check({ base, source, entries, change: "moved" });
+    expect(r.ok, text(r)).toBe(ok);
+    const key = `skill name :: ${FILE} :: ${SKILL}`;
+    if (!ok) expect(text(r)).toContain(`${key} (new)`);
+    expect(r.lines.filter((line) => line.includes("gives no job names"))).toEqual(ok ? [] : [
+      `[core-declared-value] ${key}: the base's ${JOBS} gives no job names when it is loaded alone. The check reads it only for a new skill entry.`,
+    ]);
   });
 
   it("keeps the old match and checks the new one when a skill is renamed", () => {

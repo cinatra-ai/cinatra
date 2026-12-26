@@ -16,7 +16,8 @@ current declarations match. Use `--root <dir>` to read another checkout.
 
 The check reads packs at the commits in both locks. A missing required pack
 fails. The check names and skips absent development-only packs. A missing or
-invalid lock or manifest fails.
+invalid lock or manifest fails. Each pack that is present must be a git
+checkout of its own that holds the pinned commit.
 
 The check presumes a checkout whose files and folders can be read.
 
@@ -63,14 +64,21 @@ It does not open excluded files. It skips these folders and files.
   `fixtures`, `conformance-fixtures` and `testing` are also excluded with
   any of the listed source extensions.
 
+A file in this scope that does not parse fails the check.
+
 A model id or skill name must match a whole string literal, a template
 without substitutions or a trimmed JSX text node. A quoted key counts.
 
-At both the head and the base, the check copies `src/lib/background-jobs-names.ts`
-into an empty folder. It loads the job module alone from that copy.
-Only the values of `BACKGROUND_JOB_NAMES` count as jobs. A load error, a
-missing object or a value other than a string fails the check. Empty
-objects and blank strings are valid.
+The job module is `src/lib/background-jobs-names.ts`. The check copies it
+into an empty folder and loads it alone from that copy.
+Only the values of `BACKGROUND_JOB_NAMES` count as jobs.
+
+- The head's module is always read. A load error, a missing object or a
+  value other than a string fails the check. Empty objects and blank
+  strings are valid.
+- The base's module is read only when the list has a new skill entry
+  against a stage 2 base. The same faults then refuse the entry. Without
+  such an entry the base's module decides nothing.
 
 The check reads core tool registrations separately from
 `src/lib/authz/__generated__/inventory.json`. It skips only rows marked `passthrough`.
@@ -102,8 +110,9 @@ only model ids and tool prefixes. Stage 2 compares all three kinds.
 Other stages fail.
 
 Git must confirm that both the gate and list were absent at introduction.
-If main moved and the branch left the list untouched, the check compares
-growth with the merge base.
+If the list grew against the base, the base moved and the branch left the
+list untouched, the check compares growth with the merge base. A merge
+group run always compares with its own base commit.
 
 Higher counts and new tool entries fail. A new model entry or a new
 skill entry against stage 2 needs all of the following.
@@ -114,8 +123,8 @@ skill entry against stage 2 needs all of the following.
 - The check must read every pinned pack. It names unread packs.
 - At least one pack must declare the value. Each declaring pack must be new
   to both locks or have a different `resolvedSha` from the base.
-- For a skill, the base job module must load and the name must be absent
-  from its jobs.
+- For a skill, the base's job module must load alone and the name must be
+  absent from its jobs.
 
 The repository test checks which development packs are missing.
 When `requiredOnlyTree()` marks a required-only run, the full tree handles
@@ -132,15 +141,18 @@ The check does not follow a link in place of the whole `skills` folder.
 A linked `SKILL.md` whose target lies outside the pack does not count.
 
 The check skips skill names made of letters and digits alone because they
-can be ordinary words. The job module must load on its own without imports
-from core. Recurring schedule ids are not job names. A skill name that
-matches a whole job name belongs to core.
+can be ordinary words. The job module can import only Node's own modules,
+because it is loaded alone. Recurring schedule ids are not job names. A
+skill name that matches a whole job name belongs to core.
 
 Once a declaration is gone, the check does not follow a recorded value
 to another file.
 
-The shared readers refuse locks that pin no pack at all and an inventory
-without any core tool.
+The shared readers refuse locks that pin no pack at all, an inventory
+without any core tool and a root `package.json` whose
+`cinatra.devExtensions` is missing or names a pack without a pin.
+An inventory row of core without a `primitiveName` fails unless it is
+marked `passthrough`.
 
 A checkout holds only the pinned commit of a pack. For a moved pin the
 check therefore compares the two pins, not the two manifests.
