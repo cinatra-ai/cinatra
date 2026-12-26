@@ -410,6 +410,26 @@ export async function runAgentRunTriggerReleaseJob(
   // the BullMQ enqueue would stretch it over a network round-trip without buying
   // a guarantee — the claim serializes decisions, not the queue (see
   // trigger-claim.ts on that boundary).
+  // WHO MAY START THIS AGENT (cinatra#7093). A schedule that fires is a start, so the access
+  // setting is asked here, before the gate opens, of the person the run is for. The schedule does
+  // not record who set it, so that is the one who is asked. Only a run still waiting for this
+  // fire is asked: a retry finds it released, and a run another run started belongs to that
+  // start. A check that cannot be read throws, so the job is retried.
+  let accessRefusal: string | null = null;
+  if (runForFire?.status === "armed" && !runForFire.parentRunId && !runForFire.startedByRunId) {
+    try {
+      const { assertAgentStartAllowed } = await import("./agent-start-access");
+      await assertAgentStartAllowed({
+        templateId: runForFire.templateId,
+        orgId: runForFire.orgId,
+        userId: runForFire.runBy,
+      });
+    } catch (err) {
+      if (!isScopeDenial(err)) throw err;
+      accessRefusal = err.reason;
+    }
+  }
+
   let gateOpened: boolean;
   try {
     gateOpened = await withTriggerClaim(data.runId, async (live) => {
@@ -430,7 +450,7 @@ export async function runAgentRunTriggerReleaseJob(
         );
         return false;
       }
-      await markTriggerReleased(data.runId);
+      if (!accessRefusal) await markTriggerReleased(data.runId);
       return true;
     });
   } catch (err) {
@@ -452,6 +472,23 @@ export async function runAgentRunTriggerReleaseJob(
     throw err;
   }
   if (!gateOpened) return;
+  if (accessRefusal && runForFire) {
+    // The same end as for a person who lost the membership the agent asks for.
+    console.warn("[trigger-release] run", data.runId, "refused — failing it", accessRefusal);
+    try {
+      await transitionRunStatus(
+        data.runId,
+        "armed",
+        "failed",
+        { error: `run refused: the agent's scope no longer authorizes this run (${accessRefusal})` },
+        mintTriggerReleaseAuthority(runForFire.orgId),
+      );
+    } catch (err) {
+      // Somebody else moved the run meanwhile: it is theirs.
+      if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) throw err;
+    }
+    return;
+  }
   console.log(`[trigger-release] released gate for run ${data.runId}`);
 
   // A vanished run row (the old CAS tolerated this as a 0-row stale) means there

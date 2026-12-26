@@ -29,6 +29,8 @@ const gate = vi.hoisted(() => ({
 const store = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   createAgentRunPendingInput: vi.fn(),
+  // The launch reads the agent for its access setting; this one has none.
+  readAgentTemplateById: vi.fn(async () => null),
   transitionRunStatus: vi.fn(async () => undefined),
   RunTransitionError: class RunTransitionError extends Error {
     code: string;

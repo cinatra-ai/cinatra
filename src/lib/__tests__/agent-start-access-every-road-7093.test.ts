@@ -464,10 +464,10 @@ describe("a start is refused in words, with nothing left behind", () => {
 });
 
 describe("the launch every run is created by", () => {
-  // They go on with something already let in: a seat run, a run that is repaired, a schedule already set.
-  const NOT_ASKED = ["lifecycle_repair", "project_dispatch", "recurring_trigger_tick"];
+  // They go on with something already let in: a seat run, a run that is repaired.
+  const NOT_ASKED = ["lifecycle_repair", "project_dispatch"];
 
-  it("every way of starting an agent is asked, but for three", async () => {
+  it("every way of starting an agent is asked, but for two", async () => {
     expect(RUN_PRODUCERS.filter((one) => one.startAccess !== "asked").map((one) => one.key).sort()).toEqual(NOT_ASKED);
     agent().agentAuthPolicy = policy(["owner"]);
     for (const producer of NOT_ASKED) expect(await launch(producer, "organization member")).toBe("started");

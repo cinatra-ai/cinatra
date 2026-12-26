@@ -214,7 +214,7 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "a recurring schedule firing — a fresh copy of the run per tick",
-    startAccess: { notAsked: "a copy of a run whose schedule is already set" },
+    startAccess: "asked",
   },
   {
     key: "schedule_confirm",
