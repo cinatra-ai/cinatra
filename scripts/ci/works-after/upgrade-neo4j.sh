@@ -190,9 +190,11 @@ UPGRADE_LEDGER_FILE="${WORK}/never-written.json" UPGRADE_NEO4J_PASSWORD="$PW" ba
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. quiesce stop ──────────────────────────────────────────────────────────
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "$WA_ALPINE_IMAGE" "neo4j:${NEO4J_FROM_TAG}" "neo4j:${NEO4J_TO_TAG}" \
+  || fail "Could not prepare upgrade-neo4j images."
 wa_info "quiesce: the path must refuse while a container references the volume"
 docker volume create "$VOL1" >/dev/null
-docker run -d --name "$HOLD" -v "${VOL1}:/hold" alpine sleep 900 >/dev/null
+docker run -d --name "$HOLD" -v "${VOL1}:/hold" "$WA_ALPINE_IMAGE" sleep 900 >/dev/null
 rc=0; run_path "$VOL1" "${WORK}/never-quiesce.json" || rc=$?
 [ "$rc" -eq 3 ] || fail "un-quiesced volume exited ${rc}, expected fail-closed 3."
 [ ! -f "${WORK}/never-quiesce.json" ] || fail "a quiesce refusal must not touch the ledger."
