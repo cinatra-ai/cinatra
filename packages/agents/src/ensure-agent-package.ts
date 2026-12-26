@@ -373,7 +373,8 @@ type SiblingIdentity = {
   name?: string;
   version?: string;
   description?: string;
-  license?: string;
+  /** As declared, any JSON value: the import judges it. */
+  license?: unknown;
   agentDependencies?: Record<string, string>;
   type?: string;
   produces?: unknown[];
@@ -420,7 +421,7 @@ async function readSiblingPackageJsonIdentity(oasSourcePath: string): Promise<Si
     const version =
       typeof parsed.version === "string" && parsed.version ? parsed.version : undefined;
     const description = typeof parsed.description === "string" && parsed.description ? parsed.description : undefined;
-    const license = typeof parsed.license === "string" && parsed.license ? parsed.license : undefined;
+    const license = parsed.license;
     const cinatraBlock =
       parsed.cinatra && typeof parsed.cinatra === "object" && !Array.isArray(parsed.cinatra)
         ? (parsed.cinatra as Record<string, unknown>)

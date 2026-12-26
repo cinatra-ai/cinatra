@@ -88,11 +88,8 @@ describe("llm-scope-a2a-no-human (real Postgres)", () => {
     };
     const outcome = await resolveA2AActorContext({
       authResult,
-      body: {},
       env: {},
       deps: {
-        readAgentRunByTaskId: vi.fn(async () => null),
-        buildActorContextFromRun: vi.fn(),
         resolveDefaultOrgId: vi.fn(async () => null),
       },
     });

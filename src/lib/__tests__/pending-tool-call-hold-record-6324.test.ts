@@ -60,6 +60,15 @@ describe("the hold record schema", () => {
     );
     expect(ddl.join("\n")).not.toMatch(/call_kind[^,)]*(NOT NULL|CHECK|DEFAULT)/);
   });
+
+  it("adds the five run columns as nullable columns with no database check (cinatra#6468)", () => {
+    const ddl = connectorInstancePendingCallSchemaQueries("cinatra").map((q) => q.text.replace(/\s+/g, " ").trim());
+    expect(ddl).toContain(
+      `ALTER TABLE "cinatra"."connector_instance_pending_call" ADD COLUMN IF NOT EXISTS run_id text, ` +
+        `ADD COLUMN IF NOT EXISTS run_step_id text, ADD COLUMN IF NOT EXISTS run_step_call_id text, ` +
+        `ADD COLUMN IF NOT EXISTS run_attempt_id text, ADD COLUMN IF NOT EXISTS run_generation integer`,
+    );
+  });
 });
 
 describe("parkPendingToolCall", () => {
