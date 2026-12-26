@@ -52,11 +52,27 @@ vi.mock("@/lib/cinatra-toast", () => {
 
 export type Pressed = { "key field": string; save: string; disconnect: string }
 
+function singleOrList<T>(values: T[]) {
+  return values.length === 1 ? values[0] : values
+}
+
+function lines(value: unknown, key = ""): string[] {
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value)
+    if (!entries.length) return [Array.isArray(value) ? "[]" : "{}"]
+    return entries.flatMap(([name, child]) => lines(child, name).map(line => name + ": " + line))
+  }
+  if ((key === "message" || key === "error") && typeof value === "string") {
+    return [value + (notices.some(n => n.text.includes(value)) ? ", shown" : ", not shown")]
+  }
+  return [String(value)]
+}
+
 export function setupForm(name: string, schema: unknown, pressed: Pressed) {
   packageName = name
   const parsed = parseSchemaConfig(schema)
   if (!parsed.ok) throw new Error(name + ": " + parsed.errors.join(", "))
-  const { surface } = parsed
+  const surface = structuredClone(parsed.surface)
   const groups = [surface.fields, ...surface.tabs?.map(t => t.fields) ?? []]
   const fields = groups.flat()
   const keyField = fields.find(f => f.kind === "secret" && f.key === pressed["key field"])
@@ -64,6 +80,10 @@ export function setupForm(name: string, schema: unknown, pressed: Pressed) {
   function action(id: string) {
     const field = fields.find(f => f.kind === "named-action" && f.actionId === id)
     if (field?.kind !== "named-action") throw new Error(`${name}: the form has no action ${id}.`)
+    // Relabel only the first matching field, on the same copy activate() searches.
+    let label = "test action " + id
+    while (fields.some(f => f.label === label)) label += "_"
+    field.label = label
     return field
   }
   const buttons = { connect: action(pressed.save), disconnect: action(pressed.disconnect) }
@@ -78,18 +98,18 @@ export function setupForm(name: string, schema: unknown, pressed: Pressed) {
     const external = globalThis.fetch
     const pending: Promise<Response>[] = []
     let input: unknown
-    let reason: unknown
-    let answer: string | undefined
+    const calls: { outcome: string; status: number; reply: unknown }[] = []
     async function route(url: string, init: RequestInit) {
       const actionId = decodeURIComponent(url.split("/").pop()!)
       const { method, headers, body } = init
       const request = new Request(new URL(url, "http://localhost"), { method, headers, body })
-      const response = await POST(request, { params: Promise.resolve({ installId, actionId }) })
-      if (actionId === field.actionId) {
-        answer = response.ok ? "done" : "refused"
-        input = JSON.parse(String(init.body))
-        const reply = await response.clone().json()
-        reason = reply.error ?? reply.result?.message ?? reply.result?.error
+      const responsePromise = POST(request, { params: Promise.resolve({ installId, actionId }) })
+      if (actionId !== field.actionId) return responsePromise
+      const index = calls.length++
+      if (!index) input = JSON.parse(String(body))
+      const response = await responsePromise
+      calls[index] = {
+        outcome: response.ok ? "done" : "refused", status: response.status, reply: await response.clone().json(),
       }
       return response
     }
@@ -177,13 +197,13 @@ export function setupForm(name: string, schema: unknown, pressed: Pressed) {
         await act(async () => confirm.click())
       }
       await flush()
-      if (!answer) throw new Error(name + " received no answer for " + role)
-      if (notices.length !== 1) throw new Error(name + " expected one toast for " + role)
-      const [{ kind, text }] = notices
+      if (!calls.length) throw new Error(name + " received no answer for " + role)
+      if (!notices.length) throw new Error(name + " expected a toast for " + role)
       return await finish({
-        "answered as": answer,
-        "message shown": text, "kind of message": kind,
-        ...(typeof reason === "string" && reason && !text.includes(reason) ? { "reason not shown": reason } : {}),
+        "answered as": singleOrList(calls.map(call => call.outcome)),
+        answer: singleOrList(calls.map(({ status, reply }) => ["status " + status, ...lines(reply)])),
+        "message shown": singleOrList(notices.map(n => n.text)),
+        "kind of message": singleOrList(notices.map(n => n.kind)),
       })
     } finally {
       act(() => root.unmount())

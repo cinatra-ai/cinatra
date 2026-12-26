@@ -60,23 +60,25 @@ export function checkSafe(text: string) {
 
 function storage() {
   const rows = new Map<string, string>()
-  const written = new Map<string, string>()
-  const removed = new Map<string, Set<string>>()
+  const written: string[] = []
+  const removed: string[] = []
   function read<T>(key: string, fallback: T): T {
     const raw = rows.get(key) ?? JSON.stringify(fallback)
     return raw === undefined ? fallback : JSON.parse(raw)
   }
-  const fields = (key: string) => Object.keys(read(key, {}) ?? {})
+  function fields(key: string) {
+    const value = read<unknown>(key, {})
+    return value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).sort() : null
+  }
   function change(key: string, raw?: string) {
-    const prior = fields(key)
+    const prior = fields(key) ?? []
     if (raw === undefined) rows.delete(key)
     else rows.set(key, raw)
     const now = fields(key)
-    written.set(key, raw === undefined ? "deleted" : now.sort().join(", ") || "emptied")
-    for (const field of prior.filter(f => !now.includes(f))) {
-      if (!removed.has(key)) removed.set(key, new Set())
-      removed.get(key)!.add(field)
-    }
+    const description = raw === undefined ? "deleted" : !now ? "a plain value" : now.join(", ") || "emptied"
+    written.push(key + ": " + description)
+    const lost = prior.filter(f => !now?.includes(f))
+    if (lost.length) removed.push(key + ": " + lost.join(", "))
   }
   const write = (key: string, value: unknown) => change(key, JSON.stringify(value))
   port = {
@@ -93,13 +95,7 @@ function storage() {
     rows,
     config: { read, write, delete: (key: string) => change(key) },
     report() {
-      const report = {
-        "settings written": [...written].map(([k, value]) => k + ": " + value).sort(),
-        "settings removed": [...removed].map(([k, names]) => k + ": " + [...names].sort().join(", ")).sort(),
-      }
-      written.clear()
-      removed.clear()
-      return report
+      return { "settings written": written.splice(0), "settings removed": removed.splice(0) }
     },
   }
 }
@@ -116,14 +112,10 @@ type Message = { title: string; body: string; kind?: string; href?: string }
 async function world({ name, schema, module, pressed }: Connector) {
   invalidateExtensionUiForPackage(name)
   const form = setupForm(name, schema, pressed)
-  const effects = {
-    "tool servers added": new Set<string>(),
-    "tool servers removed": new Set<string>(),
-  }
-  function record(line: keyof typeof effects, value: string) { effects[line].add(value) }
+  const servers: string[] = []
   const service = connectionService()
   const db = storage()
-  const notifications: { title: string; body: string; kind: string; link: string }[] = []
+  const notifications: Record<string, unknown>[] = []
   const providers = new Map<string, Provider[]>()
   let actor: ActorContext | null = admin
   let fault: Error | undefined
@@ -155,13 +147,13 @@ async function world({ name, schema, module, pressed }: Connector) {
       },
     },
     notifications: {
-      async create({ title, body, kind, href }: Message) {
-        notifications.push({ title, body, kind: kind ?? "none", link: href ?? "none" })
+      async create({ title, body, kind, href, ...extra }: Message & Record<string, unknown>) {
+        notifications.push({ title, body, kind: kind ?? "none", link: href ?? "none", ...structuredClone(extra) })
       },
     },
     "external-mcp-registry": {
-      upsertServer: ({ id }: { id: string }) => record("tool servers added", id),
-      deleteServer: (id: string) => record("tool servers removed", id),
+      upsertServer({ id }: { id: string }) { servers.push("added " + id) },
+      deleteServer(id: string) { servers.push("removed " + id) },
     },
     "mcp-self-client": { buildHeaders: () => ({}) },
     "anthropic-connection": { readRowFromDatabase: () => null },
@@ -204,7 +196,7 @@ async function world({ name, schema, module, pressed }: Connector) {
   async function run(person: ActorContext | null, role: "connect" | "disconnect",
                      request: { secret?: string } | { input: unknown }) {
     actor = person
-    const state = () => structuredClone({ rows: db.rows, effects, notifications, ...service.snapshot() })
+    const state = () => structuredClone({ rows: db.rows, servers, notifications, ...service.snapshot() })
     const before = state()
     let input: unknown
     let report: Record<string, unknown> = {}
@@ -221,11 +213,9 @@ async function world({ name, schema, module, pressed }: Connector) {
     }
     if (fault) throw fault
     const changed = !isDeepStrictEqual(before, state())
-    const reported = Object.fromEntries(Object.entries(effects).map(([line, values]) => [line, [...values].sort()]))
-    for (const values of Object.values(effects)) values.clear()
     return {
       changed, input, previous: before.saved.at(-1), ...service.snapshot(),
-      report: { ...report, notifications: notifications.splice(0), ...reported, ...db.report() },
+      report: { ...report, notifications: notifications.splice(0), "tool servers changed": servers.splice(0), ...db.report() },
     }
   }
   return { run, service }

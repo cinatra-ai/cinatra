@@ -8,14 +8,36 @@
 // Nobody signed in — first save, save and disconnect on an administrator's connection.
 //
 // Administrator steps use the form and POST. Record whether anything changed,
-// HTTP outcome (no answer for a disabled button), toast text and kind, hidden
-// reason, connection state and key field immediately and on reopening, settings
+// HTTP outcome and reply (no answer for a disabled button), toast text and kind,
+// connection state and key field immediately and on reopening, settings
 // field names written or removed, notifications, tool servers added or removed
 // by id only, connection id, scope, saved connections and credentials by key label.
 // Members and signed-out callers replay form input directly against the action,
 // bypassing page and route. Record permission by observable effects, plus the
 // connection details for allowed saves over another person's connection.
 //
+// Limits
+// For repeated action ids we press the first matching named action.
+// Without a registered readiness probe we use the first status probe.
+// We replay only the first payload. Request fields and headers are not recorded.
+// For disabled buttons we replay just the key field.
+// Form state covers the disconnect button and key presence, not other controls.
+// A reply text counts as shown if any toast from the press contains it.
+// Toast options beyond text and kind are ignored.
+// For members and nobody we record effects only, without the answer.
+// We compare service state after the attempt and skip individual calls.
+// Saved rows show id, scope, person for user scope and provider entry.
+// We omit the saved name, email, timestamp and metadata.
+// Of credential fields we identify only the sample key. Other keys read as unrecognized.
+// Held rows are sorted for display. The primary lookup takes the first matching saved row.
+// Generated ids are classified by repeating the attempt and comparing rows by position.
+// The service refuses one import. A retry in the same attempt is accepted.
+// "connection id" and "scope" describe the newest saved connection. "saved connections" lists all.
+// Across connector keys, saved rows are grouped by key and the last group supplies the summary.
+// Tool server changes show ids only. Settings show top-level field names only.
+// Notifications use "none" for missing kind or link.
+// Order is recorded within each kind of write, not between kinds.
+// Reads, logs, page refreshes and other form requests are omitted.
 // Connectors that the file does not name are not compared. The required-only
 // job may omit absent connectors outside the required lock and cannot write.
 // Only the named key and two actions are exercised. Other fields and actions
@@ -26,7 +48,7 @@
 // Sign-in, actor, install, permission and database reads, host registration,
 // storage, notifications, provider HTTP and the connection service use doubles.
 // We observe toast calls and skip the surrounding page, router refresh, real
-// transport and simultaneous saves. Unregistered probes use the setup card's action.
+// transport and simultaneous saves.
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs"
@@ -87,6 +109,9 @@ type Changes = {
   generic?: boolean
   kind?: string
   errorBanner?: boolean
+  hiddenError?: string
+  recipient?: string
+  earlyWrite?: boolean
   guard?: "first only" | "no disconnect" | "signed in only" | "notify only"
   other?: "replacement" | "refused" | "personal" | "cannot disconnect"
   secondId?: string
@@ -142,7 +167,9 @@ function sample(change: Changes = {}): Connector {
           require(name: string, mode: string): Promise<void>
         }
         const notifications = resolve(host + "notifications") as { create(message: object): Promise<void> }
-        const notify = () => notifications.create({ title: "Ink", body: "Ready", kind: change.kind })
+        const notify = () => notifications.create({
+          title: "Ink", body: "Ready", kind: change.kind, ...(change.recipient && { recipient: change.recipient }),
+        })
         const providerConfigKey = service.providerConfigKeys.ink
         const fixed = service.connectionIds.ink
         const settings = { color: "blue", unused: undefined, ...(change.extraField && { size: "small" }) }
@@ -179,6 +206,7 @@ function sample(change: Changes = {}): Connector {
             if (change.thrown) throw new Error(change.thrown)
             throw error
           }
+          if (change.earlyWrite) db.write("ink", { draft: true })
           if (change.refactor) write()
           await service.saveNangoConnectionRecord("ink", { connectionId, providerConfigKey },
             other === "personal" ? { scope: "user", userId: user?.userId, multiple: true } :
@@ -190,9 +218,11 @@ function sample(change: Changes = {}): Connector {
               deleteServer(id: string): void
             }
             registry.upsertServer({ id: "ink" })
-            registry.deleteServer("old")
+            registry.deleteServer("ink")
+            registry.upsertServer({ id: "ink" })
           }
           await notify()
+          if (change.hiddenError) return { banner: "saved", message: "Ink is ready.", error: change.hiddenError }
           return { banner: "saved" }
         } })
         ui.registerAction({ id: change.swap ? pressed.save : pressed.disconnect, async handler() {
@@ -212,8 +242,8 @@ function sample(change: Changes = {}): Connector {
 
 const notice = { title: "Ink", body: "Ready", kind: "none", link: "none" }
 const cases: [Changes, string, unknown, unknown][] = [
-  [{ servers: true }, "administrator: first save: tool servers added", [], ["ink"]],
-  [{ servers: true }, "administrator: first save: tool servers removed", [], ["old"]],
+  [{ servers: true }, "administrator: first save: tool servers changed", [], ["added ink", "removed ink", "added ink"]],
+  [{ recipient: "reader" }, "administrator: first save: notifications", [notice], [{ ...notice, recipient: "reader" }]],
   [{ kind: "warning" }, "administrator: first save: notifications", [notice], [{ ...notice, kind: "warning" }]],
   [{ guard: "first only" }, "member: save over an administrator's connection", "denied", {
     result: "allowed", "connection id": "the same", scope: "the whole installation",
@@ -232,8 +262,10 @@ const cases: [Changes, string, unknown, unknown][] = [
   [{ personal: true }, "administrator: first save: scope", "the whole installation", "the person"],
   [{ tone: "info" }, "administrator: first save: kind of message", "success", "info"],
   [{ text: "Ink was saved." }, "administrator: first save: message shown", "Ink is ready.", "Ink was saved."],
-  [{ thrown: "Try again." }, "administrator: save that the connection service refuses: reason not shown",
-    "The connection service refused the key.", "Try again."],
+  [{ thrown: "Try again." }, "administrator: save that the connection service refuses: answer",
+    ["status 500", "error: The connection service refused the key., not shown"], ["status 500", "error: Try again., not shown"]],
+  [{ earlyWrite: true }, "administrator: first save: settings written", ["ink: color"], ["ink: draft", "ink: color"]],
+  [{ earlyWrite: true }, "administrator: second save: settings removed", [], ["ink: color", "ink: draft"]],
   [{ extraField: true }, "administrator: first save: settings written", ["ink: color"], ["ink: color, size"]],
   [{ retainField: true }, "administrator: disconnect: settings removed", ["ink: color"], []],
   [{ leaveCredential: true }, "administrator: disconnect: the service holds", [],
@@ -244,11 +276,13 @@ it("opens separate tabs for the key, save and disconnect", async () => {
   expect(await observe(sample({ generic: true, tabs: true }))).toEqual(await observe(sample({ generic: true })))
 })
 
-it("ignores an added button and a second secret field", async () => {
+it("ignores added buttons with duplicate labels and a second secret field", async () => {
   const connector = sample({ generic: true })
   const { fields } = connector.schema as { fields: unknown[] }
   fields.unshift(
     { kind: "named-action", label: "Preview", actionId: "preview" },
+    { kind: "named-action", label: "Save", actionId: "otherSave" },
+    { kind: "named-action", label: "Disconnect", actionId: "otherDisconnect" },
     { kind: "secret", label: "Other key", key: "other" },
   )
   expect(await observe(connector)).toEqual(await observe(sample({ generic: true })))
@@ -262,19 +296,31 @@ it.each([["actionId", "storeInk", "action"], ["key", "token", "field"]])(
     await expect(observe(connector)).rejects.toThrow(`${name}: the form has no ${label} ${id}.`)
   })
 
+it("reports a changed hidden error alongside the same visible message", async () => {
+  const row = async (hiddenError: string) => ({ [name]: await observe(sample({ hiddenError })) })
+  const answer = (error: string) => [
+    "status 200", "result: banner: saved", "result: message: Ink is ready., shown", "result: error: " + error + ", not shown",
+  ]
+  expect(compare(await row("first"), await row("second"))).toContainEqual({
+    connector: name, line: "administrator: first save: answer", before: answer("first"), after: answer("second"),
+  })
+})
+
 it("distinguishes refusal from a successful HTTP answer with the same error", async () => {
   const refused = await observe(sample())
   const answered = await observe(sample({ errorBanner: true }))
   const step = "save that the connection service refuses"
   const expected = {
     "message shown": "Ink could not be saved.", "kind of message": "error",
-    "reason not shown": "The connection service refused the key.",
   }
   expect(refused.administrator[step]).toMatchObject(expected)
   expect(answered.administrator[step]).toMatchObject(expected)
-  const difference = { connector: name, line: "administrator: " + step + ": answered as" }
+  const line = "administrator: " + step + ": "
+  const reason = "error: The connection service refused the key., not shown"
   expect(compare({ [name]: refused }, { [name]: answered })).toEqual([
-    { ...difference, before: "refused", after: "done" },
+    { connector: name, line: line + "answered as", before: "refused", after: "done" },
+    { connector: name, line: line + "answer", before: ["status 500", reason],
+      after: ["status 200", "result: banner: error", "result: " + reason] },
   ])
 })
 
