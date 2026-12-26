@@ -113,10 +113,12 @@ export async function listPendingToolCallsFor(
   if (!orgId || !userId || !sessionId) return { rows: [] };
 
   const records = await listPendingCallsForViewer({ orgId, userId });
-  const rows = records.map((record: ConnectorInstancePendingCallRecord) => {
+  const rows = records.flatMap((record: ConnectorInstancePendingCallRecord) => {
+    // A call without an expiry is a held call of an agent run (cinatra#6468), never a card of the chat.
+    if (record.expiresAt === null) return [];
     const mintable = record.status === "pending" && options.canDecide;
     const tokenInput = { pendingCallId: record.id, userId, orgId, sessionId };
-    return {
+    return [{
       id: record.id,
       connectorKey: record.connectorKey,
       toolName: record.toolName,
@@ -137,7 +139,7 @@ export async function listPendingToolCallsFor(
       rejectToken: mintable
         ? issuePendingCallDecisionToken({ ...tokenInput, act: "reject" })
         : null,
-    };
+    }];
   });
   return { rows };
 }

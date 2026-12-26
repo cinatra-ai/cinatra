@@ -53,6 +53,13 @@ const CONFIRMATION_POLICY_TABLE = "connector_instance_confirmation_policy";
 /** The audit `policyVersion` for every confirmation-subsystem row (§7.3). */
 export const CONFIRMATION_POLICY_VERSION = "connector-instance-confirmation";
 
+/** The surface of a held call of an agent run (cinatra#6468). */
+export const RUN_HOLD_SURFACE = "agent_run";
+/** At most this many calls of one visit of an AI step wait at once: what one list on the card shows. */
+export const RUN_HOLD_STEP_CAP = 50;
+/** At most this many bytes of arguments wait per visit of an AI step, so the person can be shown all of them. */
+export const RUN_HOLD_STEP_ARGS_MAX_BYTES = 48 * 1024;
+
 // ---------------------------------------------------------------------------
 // Constants (single source; the design's exported knobs)
 // ---------------------------------------------------------------------------
@@ -150,9 +157,28 @@ export type ConnectorInstancePendingCallRecord = {
   consumedAt: string | null;
   executingDeadline: string | null;
   executedAt: string | null;
-  expiresAt: string;
+  /** Null when the call waits without end (a call of an agent run, cinatra#6468). */
+  expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Which run, AI step, visit of that step and attempt a held run call belongs to; absent on every other row. */
+  run?: RunCallVisit;
+};
+
+/** Where a held call of an agent run belongs (cinatra#6468): one visit of one AI
+ * step. The six parts are one value: a statement compares it whole, through
+ * `runCallVisitKey`, and never picks parts of it. */
+export type RunCallVisit = {
+  orgId: string;
+  runId: string;
+  /** The run's reset generation at the call: a retry raises it. */
+  generation: number;
+  /** The execution attempt the call was made under. */
+  attemptId: string;
+  /** The AI step that made the call, as the bridge verified it. */
+  stepId: string;
+  /** One visit of that step, as the flow runtime signed it: a step visited twice has two. */
+  stepCallId: string;
 };
 
 export type ConnectorInstanceConfirmationPolicyRecord = {
@@ -195,19 +221,42 @@ export type PendingCallStoreDeps = {
 // ---------------------------------------------------------------------------
 
 /** Deterministic canonical form (recursively sorted object keys) so a hash /
- * dedup key is stable regardless of the wire ordering of the args object. */
+ * dedup key is stable regardless of the wire ordering of the args object. The
+ * copy has no prototype, so a key named `__proto__` is kept like any other. */
 function canonicalize(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonicalize);
   const obj = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
+  const out = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(obj).sort()) out[key] = canonicalize(obj[key]);
   return out;
 }
 
+/** One reading of a call's arguments: the caller's object is read once, and the
+ * size, the hash, the stored text and the preview all come from that reading. A
+ * park takes it before it waits for anything, so a later change of the object
+ * reaches none of them. */
+function snapshotArgs(args: Record<string, unknown> | null | undefined): {
+  /** The arguments as JSON keeps them, in the caller's key order; the preview's input. */
+  value: Record<string, unknown>;
+  /** Canonical JSON text (stable-key-ordered); what is stored. */
+  text: string;
+  hash: string;
+  bytes: number;
+} {
+  const value = JSON.parse(JSON.stringify(args ?? {})) as Record<string, unknown>;
+  const text = JSON.stringify(canonicalize(value));
+  return {
+    value,
+    text,
+    hash: createHash("sha256").update(text, "utf8").digest("hex"),
+    bytes: Buffer.byteLength(text, "utf8"),
+  };
+}
+
 /** Canonical JSON string for the args object (stable-key-ordered). */
 export function canonicalizeArgs(args: Record<string, unknown> | null | undefined): string {
-  return JSON.stringify(canonicalize(args ?? {}));
+  return snapshotArgs(args).text;
 }
 
 /** Canonical args digest: sha256 hash (dedup + integrity) + UTF-8 byte size (the
@@ -216,11 +265,8 @@ export function computeArgsDigest(args: Record<string, unknown> | null | undefin
   hash: string;
   bytes: number;
 } {
-  const canonical = canonicalizeArgs(args);
-  return {
-    hash: createHash("sha256").update(canonical, "utf8").digest("hex"),
-    bytes: Buffer.byteLength(canonical, "utf8"),
-  };
+  const { hash, bytes } = snapshotArgs(args);
+  return { hash, bytes };
 }
 
 /** Park-time TOOL fingerprint: sha256 over the canonical
@@ -265,6 +311,27 @@ export function computeOutwardTargetFingerprint(owner: PendingToolCallOwner): st
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
+/** TOOL fingerprint of a held call of an agent run (cinatra#6468): sha256 over
+ * the canonical `{name, inputSchema, markings, outward}` of the registration the
+ * call was made against. A registration with another schema, other markings or
+ * another outward statement is not the one the person was asked about. */
+export function computeRunToolFingerprint(input: {
+  name: string;
+  inputSchema?: unknown;
+  markings?: unknown;
+  declaredOutward?: unknown;
+}): string {
+  const canonical = JSON.stringify(
+    canonicalize({
+      name: input.name,
+      inputSchema: input.inputSchema ?? null,
+      markings: input.markings ?? null,
+      outward: input.declaredOutward ?? null,
+    }),
+  );
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
 /** Park-time execution-TARGET fingerprint: sha256 over the
  * resolved endpoint URL string ONLY (siteUrl + rest_route path; the auth header
  * is NEVER part of the hash input). Resume (PR-4) re-resolves via the SAME
@@ -281,7 +348,7 @@ const SECRET_KEY_PATTERN = /pass(word)?|secret|token|api[_-]?key|credential|auth
 function redactValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactValue);
   if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       out[k] = SECRET_KEY_PATTERN.test(k) ? "[redacted]" : redactValue(v);
     }
@@ -364,6 +431,7 @@ function resolveDeps(deps?: PendingCallStoreDeps): {
   transaction: PendingCallTransaction;
   pendingCallTable: string;
   confirmationPolicyTable: string;
+  runsTable: string;
   audit: NonNullable<PendingCallStoreDeps["audit"]>;
 } {
   const schema = deps?.schema ?? schemaName;
@@ -379,6 +447,7 @@ function resolveDeps(deps?: PendingCallStoreDeps): {
     transaction,
     pendingCallTable: `"${s}"."${PENDING_CALL_TABLE}"`,
     confirmationPolicyTable: `"${s}"."${CONFIRMATION_POLICY_TABLE}"`,
+    runsTable: `"${s}"."agent_runs"`,
     audit: deps?.audit ?? ((event) => logAuditEvent(event)),
   };
 }
@@ -392,7 +461,7 @@ const PENDING_CALL_COLUMNS = `id, connector_key, instance_id, server_id, tool_na
       derived_class, surface, user_id, org_id, primitive_name, intent, causation,
       context, status, failure_code, result_summary, decided_by, decided_at,
       consumed_at, executing_deadline, executed_at, expires_at, created_at, updated_at,
-      call_kind`;
+      call_kind, run_id, run_step_id, run_step_call_id, run_attempt_id, run_generation`;
 
 type PendingCallRow = {
   id: string;
@@ -423,9 +492,14 @@ type PendingCallRow = {
   consumed_at: string | Date | null;
   executing_deadline: string | Date | null;
   executed_at: string | Date | null;
-  expires_at: string | Date;
+  expires_at: string | Date | number;
   created_at: string | Date;
   updated_at: string | Date;
+  run_id?: string | null;
+  run_step_id?: string | null;
+  run_step_call_id?: string | null;
+  run_attempt_id?: string | null;
+  run_generation?: number | null;
 };
 
 function toIso(value: string | Date): string {
@@ -436,7 +510,27 @@ function toIsoOrNull(value: string | Date | null | undefined): string | null {
   return value === null || value === undefined ? null : toIso(value);
 }
 
+/** The stored `infinity` (the driver answers the number, a text cast the word) reads as no expiry. */
+function expiryToIso(value: string | Date | number): string | null {
+  return value === Infinity || value === "infinity" ? null : toIso(value as string | Date);
+}
+
+/** The visit, or undefined unless all of it is stored. */
+function rowToRun(row: PendingCallRow): RunCallVisit | undefined {
+  if (!row.run_id || !row.run_step_id || !row.run_step_call_id || !row.run_attempt_id) return undefined;
+  if (row.run_generation === null || row.run_generation === undefined) return undefined;
+  return {
+    orgId: row.org_id,
+    runId: row.run_id,
+    stepId: row.run_step_id,
+    stepCallId: row.run_step_call_id,
+    attemptId: row.run_attempt_id,
+    generation: row.run_generation,
+  };
+}
+
 function rowToPendingCallRecord(row: PendingCallRow): ConnectorInstancePendingCallRecord {
+  const run = rowToRun(row);
   return {
     id: row.id,
     // Only the exact `tool` reads as a tool call; anything else is the connector
@@ -470,9 +564,10 @@ function rowToPendingCallRecord(row: PendingCallRow): ConnectorInstancePendingCa
     consumedAt: toIsoOrNull(row.consumed_at),
     executingDeadline: toIsoOrNull(row.executing_deadline),
     executedAt: toIsoOrNull(row.executed_at),
-    expiresAt: toIso(row.expires_at),
+    expiresAt: expiryToIso(row.expires_at),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
+    ...(run ? { run } : {}),
   };
 }
 
@@ -580,7 +675,8 @@ export type ParkPendingCallInput = {
 };
 
 export type ParkPendingCallResult =
-  | { outcome: "parked"; id: string; expiresAt: string; reused: boolean }
+  /** `argsHash` and `argsBytes` are of the one reading of the arguments the row was written from. */
+  | { outcome: "parked"; id: string; expiresAt: string; reused: boolean; argsHash: string; argsBytes: number }
   | { outcome: "args_too_large"; argsBytes: number }
   | { outcome: "cap_exceeded"; pendingCount: number };
 
@@ -598,9 +694,9 @@ export async function parkPendingCall(
   input: ParkPendingCallInput,
   deps?: PendingCallStoreDeps,
 ): Promise<ParkPendingCallResult> {
-  const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
-  if (argsBytes > ARGS_MAX_BYTES) {
-    return { outcome: "args_too_large", argsBytes };
+  const args = snapshotArgs(input.args);
+  if (args.bytes > ARGS_MAX_BYTES) {
+    return { outcome: "args_too_large", argsBytes: args.bytes };
   }
   return parkPreparedRow(
     {
@@ -609,10 +705,10 @@ export async function parkPendingCall(
       instanceId: input.instanceId,
       serverId: input.serverId,
       toolName: input.toolName,
-      args: input.args,
-      argsHash,
-      argsBytes,
-      argsPreview: redactArgsPreview(input.args),
+      argsText: args.text,
+      argsHash: args.hash,
+      argsBytes: args.bytes,
+      argsPreview: redactArgsPreview(args.value),
       toolFingerprint: computeToolFingerprint({
         name: input.toolName,
         serverId: input.serverId,
@@ -627,7 +723,7 @@ export async function parkPendingCall(
       primitiveName: input.primitiveName ?? null,
       intent: input.intent ?? null,
       causation: input.causation ?? null,
-      context: input.context ?? null,
+      contextText: input.context ? JSON.stringify(input.context) : null,
     },
     deps,
   );
@@ -662,9 +758,9 @@ export async function parkPendingToolCall(
   input: ParkPendingToolCallInput,
   deps?: PendingCallStoreDeps,
 ): Promise<ParkPendingCallResult> {
-  const { hash: argsHash, bytes: argsBytes } = computeArgsDigest(input.args);
-  if (argsBytes > ARGS_MAX_BYTES) {
-    return { outcome: "args_too_large", argsBytes };
+  const args = snapshotArgs(input.args);
+  if (args.bytes > ARGS_MAX_BYTES) {
+    return { outcome: "args_too_large", argsBytes: args.bytes };
   }
   return parkPreparedRow(
     {
@@ -673,10 +769,10 @@ export async function parkPendingToolCall(
       instanceId: `tool:${input.owner.version}`,
       serverId: `tool:${input.owner.kind}`,
       toolName: input.toolName,
-      args: input.args,
-      argsHash,
-      argsBytes,
-      argsPreview: redactArgsPreview(input.args),
+      argsText: args.text,
+      argsHash: args.hash,
+      argsBytes: args.bytes,
+      argsPreview: redactArgsPreview(args.value),
       toolFingerprint: computeOutwardToolFingerprint({ name: input.toolName, declaredOutward: input.declaredOutward }),
       targetFingerprint: computeOutwardTargetFingerprint(input.owner),
       derivedClass: "outward",
@@ -686,20 +782,21 @@ export async function parkPendingToolCall(
       primitiveName: input.toolName,
       intent: input.intent ?? null,
       causation: input.causation ?? null,
-      context: input.context ?? null,
+      contextText: input.context ? JSON.stringify(input.context) : null,
     },
     deps,
   );
 }
 
-/** One row ready to park: every column the park writes, digests computed. */
+/** One row ready to park: every column the park writes, digests computed. Texts
+ * only: nothing in it can change while the park waits. */
 type PreparedParkRow = {
   callKind: PendingCallCallKind;
   connectorKey: string;
   instanceId: string;
   serverId: string;
   toolName: string;
-  args: Record<string, unknown>;
+  argsText: string;
   argsHash: string;
   argsBytes: number;
   argsPreview: string;
@@ -712,10 +809,12 @@ type PreparedParkRow = {
   primitiveName: string | null;
   intent: string | null;
   causation: string | null;
-  context: Record<string, unknown> | null;
+  contextText: string | null;
 };
 
-/** The park transaction shared by both kinds (see `parkPendingCall`). */
+/** The park transaction shared by both kinds of chat call (see `parkPendingCall`).
+ * Every statement means chat calls (`run_id IS NULL`): a held call of an agent run
+ * is never a duplicate of one, never expires here and takes no place of the cap. */
 async function parkPreparedRow(
   input: PreparedParkRow,
   deps?: PendingCallStoreDeps,
@@ -754,7 +853,7 @@ async function parkPreparedRow(
           SET status = 'expired', args = NULL, updated_at = now()
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending' AND expires_at <= now()
+          AND run_id IS NULL AND status = 'pending' AND expires_at <= now()
         RETURNING id, connector_key, instance_id, status, failure_code`,
       dedupKey,
     );
@@ -766,12 +865,12 @@ async function parkPreparedRow(
       `SELECT id, expires_at FROM ${pendingCallTable}
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending'
+          AND run_id IS NULL AND status = 'pending'
         LIMIT 1`,
       dedupKey,
     );
     if (dup[0]) {
-      return { outcome: "parked", id: dup[0].id, expiresAt: toIso(dup[0].expires_at), reused: true } as const;
+      return { outcome: "parked", id: dup[0].id, expiresAt: toIso(dup[0].expires_at), reused: true, argsHash, argsBytes } as const;
     }
 
     // (4) Cap check: ≥ PENDING_CALL_CAP LIVE pending rows for this (viewer,
@@ -781,7 +880,7 @@ async function parkPreparedRow(
     const capRows = await tx<{ n: number | string }>(
       `SELECT count(*)::int AS n FROM ${pendingCallTable}
         WHERE org_id = $1 AND user_id = $2 AND connector_key = $3 AND instance_id = $4
-          AND tool_name = $5 AND status = 'pending' AND expires_at > now()`,
+          AND tool_name = $5 AND run_id IS NULL AND status = 'pending' AND expires_at > now()`,
       [input.orgId, input.userId, input.connectorKey, input.instanceId, input.toolName],
     );
     const pendingCount = Number(capRows[0]?.n ?? 0);
@@ -814,7 +913,7 @@ async function parkPreparedRow(
         input.instanceId,
         input.serverId,
         input.toolName,
-        JSON.stringify(input.args ?? {}),
+        input.argsText,
         argsHash,
         argsBytes,
         argsPreview,
@@ -827,13 +926,13 @@ async function parkPreparedRow(
         input.primitiveName ?? null,
         input.intent ?? null,
         input.causation ?? null,
-        input.context ? JSON.stringify(input.context) : null,
+        input.contextText,
         EXPIRY_SECONDS,
         input.callKind,
       ],
     );
     if (inserted[0]) {
-      return { outcome: "parked", id: inserted[0].id, expiresAt: toIso(inserted[0].expires_at), reused: false } as const;
+      return { outcome: "parked", id: inserted[0].id, expiresAt: toIso(inserted[0].expires_at), reused: false, argsHash, argsBytes } as const;
     }
 
     // Cross-lock racer lost the arbiter: the winner's row now exists.
@@ -841,12 +940,12 @@ async function parkPreparedRow(
       `SELECT id, expires_at FROM ${pendingCallTable}
         WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
           AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
-          AND status = 'pending'
+          AND run_id IS NULL AND status = 'pending'
         LIMIT 1`,
       dedupKey,
     );
     if (winner[0]) {
-      return { outcome: "parked", id: winner[0].id, expiresAt: toIso(winner[0].expires_at), reused: true } as const;
+      return { outcome: "parked", id: winner[0].id, expiresAt: toIso(winner[0].expires_at), reused: true, argsHash, argsBytes } as const;
     }
     // Should be unreachable (we hold the lock); surface loudly rather than lie.
     throw new Error("parkPendingCall: insert produced no row and no live duplicate under the advisory lock");
@@ -858,7 +957,170 @@ async function parkPreparedRow(
   return result;
 }
 
-/** Delete terminal rows older than the retention window (bounded). Best-effort;
+// ---------------------------------------------------------------------------
+// Held calls of an agent run (cinatra#6468)
+//
+// A call an agent run may make only after a person confirmed it waits in this
+// record too. It differs from a chat call in four ways: it names the visit of the
+// AI step it belongs to; it waits without end; the limits count per visit, not
+// per tool; and only a run that is running under the attempt the call names can
+// leave one.
+// ---------------------------------------------------------------------------
+
+export type ParkRunToolCallInput = {
+  visit: RunCallVisit;
+  toolName: string;
+  args: Record<string, unknown>;
+  /** The dispatch target the tool's registration planned. */
+  owner: PendingToolCallOwner;
+  inputSchema?: unknown;
+  /** The registration's MCP markings. */
+  markings?: unknown;
+  declaredOutward?: unknown;
+  userId: string;
+  /** What the release needs to rebuild the run's frame (the step's source proof). */
+  context?: Record<string, unknown> | null;
+};
+
+export type ParkRunToolCallResult =
+  | { outcome: "parked"; id: string; reused: boolean }
+  /** The visit's waiting arguments, this call's included, would be over the limit. */
+  | { outcome: "args_too_large"; argsBytes: number }
+  | { outcome: "cap_exceeded"; pendingCount: number }
+  /** The run is not running in this organization, generation and attempt: nothing is written. */
+  | { outcome: "run_not_running" };
+
+function requireRunText(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.trim() === "") throw new Error(`held run call: ${name} is required`);
+  return value;
+}
+
+/** The one text a visit is stored and compared as, in `server_id`, the column the
+ * unique index reads. Written as JSON, so no part can run into the next. */
+function runCallVisitKey(visit: RunCallVisit): string {
+  if (!Number.isInteger(visit.generation)) throw new Error("held run call: generation is required");
+  return `run:${JSON.stringify([
+    requireRunText(visit.orgId, "orgId"),
+    requireRunText(visit.runId, "runId"),
+    visit.generation,
+    requireRunText(visit.attemptId, "attemptId"),
+    requireRunText(visit.stepId, "stepId"),
+    requireRunText(visit.stepCallId, "stepCallId"),
+  ])}`;
+}
+
+/**
+ * Leave one call of an agent run waiting. One transaction: the calls of the visit
+ * are serialized, the run row is locked against a stop or a retry until the row is
+ * written, the same call twice in one visit is one row, and the limits are counted
+ * per visit.
+ */
+export async function parkRunToolCall(
+  input: ParkRunToolCallInput,
+  deps?: PendingCallStoreDeps,
+): Promise<ParkRunToolCallResult> {
+  const visitKey = runCallVisitKey(input.visit);
+  const { orgId, runId, generation, attemptId, stepId, stepCallId } = input.visit;
+  const userId = requireRunText(input.userId, "userId");
+  const toolName = requireRunText(input.toolName, "toolName");
+  // Everything the row takes from the caller's objects is read here, before the first wait.
+  const { value: argsValue, text: argsText, hash: argsHash, bytes: argsBytes } = snapshotArgs(input.args);
+  if (argsBytes > RUN_HOLD_STEP_ARGS_MAX_BYTES) return { outcome: "args_too_large", argsBytes };
+  const argsPreview = redactArgsPreview(argsValue);
+  const contextText = input.context ? JSON.stringify(input.context) : null;
+  const connectorKey = input.owner.packageName;
+  const instanceId = `tool:${input.owner.version}`;
+  const toolFingerprint = computeRunToolFingerprint({
+    name: toolName,
+    inputSchema: input.inputSchema,
+    markings: input.markings,
+    declaredOutward: input.declaredOutward,
+  });
+  const targetFingerprint = computeOutwardTargetFingerprint(input.owner);
+
+  const { transaction, query, pendingCallTable, runsTable } = resolveDeps(deps);
+
+  const result = await transaction<ParkRunToolCallResult>(async (tx) => {
+    await tx(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [visitKey]);
+    // The share lock holds off the run's next status change until this row is
+    // committed, so the run's end always sees it.
+    const [run] = await tx<{ id: string }>(
+      `SELECT id FROM ${runsTable}
+        WHERE id = $1 AND org_id = $2 AND status = 'running' AND execution_attempt_id = $3 AND reset_generation = $4
+        FOR SHARE`,
+      [runId, orgId, attemptId, generation],
+    );
+    if (!run) return { outcome: "run_not_running" };
+
+    const [same] = await tx<{ id: string }>(
+      `SELECT id FROM ${pendingCallTable}
+        WHERE org_id = $1 AND connector_key = $2 AND instance_id = $3 AND server_id = $4
+          AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
+          AND run_id IS NOT NULL AND status = 'pending'
+        LIMIT 1`,
+      [orgId, connectorKey, instanceId, visitKey, userId, RUN_HOLD_SURFACE, toolName, argsHash],
+    );
+    if (same) return { outcome: "parked", id: same.id, reused: true };
+
+    const [waiting] = await tx<{ n: number | string; bytes: number | string }>(
+      `SELECT count(*)::int AS n, coalesce(sum(args_bytes), 0)::int AS bytes FROM ${pendingCallTable}
+        WHERE server_id = $1 AND run_id IS NOT NULL AND status = 'pending'`,
+      [visitKey],
+    );
+    const pendingCount = Number(waiting?.n ?? 0);
+    if (pendingCount >= RUN_HOLD_STEP_CAP) return { outcome: "cap_exceeded", pendingCount };
+    const visitBytes = Number(waiting?.bytes ?? 0) + argsBytes;
+    if (visitBytes > RUN_HOLD_STEP_ARGS_MAX_BYTES) return { outcome: "args_too_large", argsBytes: visitBytes };
+
+    const id = mintPendingCallId();
+    // clock_timestamp, not now(): the order of the calls is the order they were
+    // written in, also for calls whose transactions began together.
+    await tx(
+      `INSERT INTO ${pendingCallTable} (
+         id, connector_key, instance_id, server_id, tool_name,
+         args, args_hash, args_bytes, args_preview, tool_fingerprint, target_fingerprint,
+         derived_class, surface, user_id, org_id, primitive_name, context,
+         status, expires_at, created_at, call_kind,
+         run_id, run_step_id, run_step_call_id, run_attempt_id, run_generation
+       ) VALUES (
+         $1, $2, $3, $4, $5,
+         $6::jsonb, $7, $8, $9, $10, $11,
+         'outward', $12, $13, $14, $5, $15::jsonb,
+         'pending', 'infinity', clock_timestamp(), 'tool',
+         $16, $17, $18, $19, $20
+       )`,
+      [
+        id,
+        connectorKey,
+        instanceId,
+        visitKey,
+        toolName,
+        argsText,
+        argsHash,
+        argsBytes,
+        argsPreview,
+        toolFingerprint,
+        targetFingerprint,
+        RUN_HOLD_SURFACE,
+        userId,
+        orgId,
+        contextText,
+        runId,
+        stepId,
+        stepCallId,
+        attemptId,
+        generation,
+      ],
+    );
+    return { outcome: "parked", id, reused: false };
+  });
+
+  await sweepTerminalPendingCalls(query, pendingCallTable);
+  return result;
+}
+
+/** Delete terminal rows older than the retention window (bounded), of chat calls
+ * and of an agent run's held calls alike. Best-effort;
  * a sweep failure never fails the park it piggybacks on. */
 async function sweepTerminalPendingCalls(
   query: PendingCallStoreQuery,
@@ -891,10 +1153,14 @@ async function sweepTerminalPendingCalls(
  * (already decided / expired / unknown) — the caller then reads the row and
  * returns its terminal outcome (same-output no-op). Args are retained (execution
  * needs them). Caller-owned `pending_call_confirmed` audit (PR-4).
+ *
+ * The id alone names a chat call. A held call of an agent run is reached only by
+ * a caller that names its run too (`runId`, cinatra#6468); the same holds for
+ * `denyPendingCall` and `readPendingCall`.
  */
 export async function consumePendingCall(
   id: string,
-  input: { decidedBy: string },
+  input: { decidedBy: string; runId?: string },
   deps?: PendingCallStoreDeps,
 ): Promise<ConnectorInstancePendingCallRecord | null> {
   const { query, pendingCallTable } = resolveDeps(deps);
@@ -906,9 +1172,9 @@ export async function consumePendingCall(
             consumed_at = now(),
             executing_deadline = now() + make_interval(secs => $3),
             updated_at = now()
-      WHERE id = $1 AND status = 'pending' AND expires_at > now()
+      WHERE id = $1 AND run_id IS NOT DISTINCT FROM $4::text AND status = 'pending' AND expires_at > now()
       RETURNING ${PENDING_CALL_COLUMNS}`,
-    [id, input.decidedBy, EXECUTING_DEADLINE_SECONDS],
+    [id, input.decidedBy, EXECUTING_DEADLINE_SECONDS, input.runId ?? null],
   );
   const row = rows[0];
   return row ? rowToPendingCallRecord(row) : null;
@@ -922,7 +1188,7 @@ export async function consumePendingCall(
  */
 export async function denyPendingCall(
   id: string,
-  input: { decidedBy: string; as: "denied" | "cancelled" },
+  input: { decidedBy: string; as: "denied" | "cancelled"; runId?: string },
   deps?: PendingCallStoreDeps,
 ): Promise<ConnectorInstancePendingCallRecord | null> {
   const { query, pendingCallTable } = resolveDeps(deps);
@@ -933,9 +1199,9 @@ export async function denyPendingCall(
             decided_at = now(),
             args = NULL,
             updated_at = now()
-      WHERE id = $1 AND status = 'pending' AND expires_at > now()
+      WHERE id = $1 AND run_id IS NOT DISTINCT FROM $4::text AND status = 'pending' AND expires_at > now()
       RETURNING ${PENDING_CALL_COLUMNS}`,
-    [id, input.decidedBy, input.as],
+    [id, input.decidedBy, input.as, input.runId ?? null],
   );
   const row = rows[0];
   return row ? rowToPendingCallRecord(row) : null;
@@ -956,7 +1222,9 @@ export type RecordOutcomeResult = {
  * survives a slow execution that outlived a reader flip, audited
  * `pending_call_outcome_late`. Returns `null` when neither matched (already
  * terminal in another state). The normal-path `pending_call_executed` /
- * `pending_call_execution_failed` audit is the executor's (PR-4).
+ * `pending_call_execution_failed` audit is the executor's (PR-4). Serves both
+ * kinds of row: only the caller whose `consumePendingCall` took the call has an
+ * executing row to record.
  */
 export async function recordOutcome(
   id: string,
@@ -1022,7 +1290,8 @@ export async function recordOutcome(
  * The `(org, user)`-scoped card list (NOT thread-scoped — a park from any
  * require-surface is visible in the user's cinatra chat panel). Lazy-flips stale
  * rows (expired pendings / crashed executions past the hard deadline) BEFORE
- * returning, auditing each flip.
+ * returning, auditing each flip. A held call of an agent run is not a card of
+ * the chat (cinatra#6468): it is neither listed nor flipped here.
  */
 export async function listPendingCallsForViewer(
   input: { orgId: string; userId: string },
@@ -1030,34 +1299,37 @@ export async function listPendingCallsForViewer(
 ): Promise<ConnectorInstancePendingCallRecord[]> {
   const { query, pendingCallTable, audit } = resolveDeps(deps);
   const flipped = await query<FlippedRow>(
-    buildFlipStaleSql(pendingCallTable, "org_id = $1 AND user_id = $2"),
+    buildFlipStaleSql(pendingCallTable, "org_id = $1 AND user_id = $2 AND run_id IS NULL"),
     [input.orgId, input.userId],
   );
   await auditFlips(audit, flipped);
   const rows = await query<PendingCallRow>(
     `SELECT ${PENDING_CALL_COLUMNS}
        FROM ${pendingCallTable}
-      WHERE org_id = $1 AND user_id = $2
+      WHERE org_id = $1 AND user_id = $2 AND run_id IS NULL
       ORDER BY created_at DESC, id ASC`,
     [input.orgId, input.userId],
   );
   return rows.map(rowToPendingCallRecord);
 }
 
-/** Point read by id, lazy-flipping the row first if stale. `null` when absent. */
+/** Point read by id, lazy-flipping the row first if stale. `null` when absent, and
+ * for a held call of an agent run unless the caller names that run. */
 export async function readPendingCall(
   id: string,
   deps?: PendingCallStoreDeps,
+  of: { runId?: string } = {},
 ): Promise<ConnectorInstancePendingCallRecord | null> {
   const { query, pendingCallTable, audit } = resolveDeps(deps);
   const flipped = await query<FlippedRow>(
-    buildFlipStaleSql(pendingCallTable, "id = $1"),
-    [id],
+    buildFlipStaleSql(pendingCallTable, "id = $1 AND run_id IS NOT DISTINCT FROM $2::text"),
+    [id, of.runId ?? null],
   );
   await auditFlips(audit, flipped);
   const rows = await query<PendingCallRow>(
-    `SELECT ${PENDING_CALL_COLUMNS} FROM ${pendingCallTable} WHERE id = $1 LIMIT 1`,
-    [id],
+    `SELECT ${PENDING_CALL_COLUMNS} FROM ${pendingCallTable}
+      WHERE run_id IS NOT DISTINCT FROM $2::text AND id = $1 LIMIT 1`,
+    [id, of.runId ?? null],
   );
   const row = rows[0];
   return row ? rowToPendingCallRecord(row) : null;
