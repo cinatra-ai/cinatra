@@ -369,6 +369,11 @@ describe("core's run enforces", () => {
     expect(text).not.toContain('CONFORMANCE_ENFORCE: "0"');
   });
 
+  it("records no finding: the list curator agent, the last package it recorded, has none left", async () => {
+    const m = await gate();
+    expect(m.parseBaseline(readFileSync(LIST, "utf8"))).toEqual({});
+  });
+
   it("every entry of the list names the issue that removes it, and an entry that names none is refused", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
