@@ -653,6 +653,45 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       },
     );
 
+    it.each(["the same organization", "another organization", "an organization that installs it meanwhile"])(
+      "a workspace update leaves the installation of its new dependency in %s alone",
+      async (scenario) => {
+        const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+        const late = scenario.endsWith("meanwhile");
+        const owner = scenario === "the same organization" ? ORG_A : ORG_B;
+        const root = nameOf("artifact");
+        const dep = nameOf("artifact");
+        await publish("artifact", root, "1.0.0");
+        await install("artifact", root, ORG_A, WORKSPACE);
+        await publish("artifact", dep, "1.0.0");
+        const installOwn = () => install("artifact", dep, owner);
+        if (!late) await installOwn();
+        await publish("artifact", root, "2.0.0", { dependencies: [requires(dep, "^1.0.0")] });
+        const before = await rowsOf(root);
+
+        const deps = await makeDefaultInstallBatchSagaDeps();
+        deps.updateMemberPackage = async () => { throw new Error("root update failed"); };
+        const withLock = deps.withPackageInstallLock;
+        deps.withPackageInstallLock = async (packageName, fn) => {
+          if (late && packageName === dep) await installOwn();
+          return withLock(packageName, fn);
+        };
+        const input = { packageName: root, version: "2.0.0", rootAction: "update" as const, actor: adminOf(ORG_A) };
+        const error = await installExtensionWithDependencies(input, deps).catch((e) => e);
+
+        expect(await rowsOf(dep)).toMatchObject([{ organization_id: owner, status: "active" }]);
+        expect(await rowsOf(root)).toEqual(before);
+        expect(late ? error.cause : error).toMatchObject({
+          code: "UPDATE_ARCHIVES_ORGANIZATION_INSTALL",
+          message: expect.stringContaining(`Install ${dep} for the workspace first, then update.`),
+        });
+
+        await install("artifact", dep, ORG_A, WORKSPACE);
+        await installExtensionWithDependencies(input);
+        expect(await rowsOf(root)).toMatchObject([{ source: { version: "2.0.0" } }]);
+      },
+    );
+
     async function prepareBatch(scenario: "live" | "archived" | "workspace dependency" | "dependent" | "drops edge") {
       const root = nameOf("artifact");
       const first = nameOf("artifact");
@@ -731,23 +770,24 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       ]);
     });
 
-    it.each(["raises", "uses"])("blocks another organization raising a workspace dependency that a running batch %s", async (firstBatch) => {
+    it.each(["raises", "uses", "uses, nothing else to install"])("blocks another organization raising a workspace dependency that a running batch %s", async (firstBatch) => {
       const { collectActiveBatchMemberKeys, installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } =
         await import("@/lib/extension-install-batch");
-      // The first batch waits after this member, where it holds no lock.
+      // The first batch waits after this member, or before its root, where it holds no lock.
       const earlier = `${SCOPE}/a-case${++n}-artifact`;
       await publish("artifact", earlier, "1.0.0");
       const dep = nameOf("artifact");
       await publish("artifact", dep, "1.0.0");
       await install("artifact", dep, ORG_A, WORKSPACE);
-      const uses = firstBatch === "uses";
+      const uses = firstBatch !== "raises";
+      const alone = firstBatch.endsWith("install");
       if (!uses) await publish("artifact", dep, "1.1.0");
       async function prepare(orgId: string, range: string) {
         const root = nameOf("artifact");
         await publish("artifact", root, "1.0.0");
         await install("artifact", root, orgId, { ...org, ownerId: orgId, organizationId: orgId });
         const dependencies = [requires(dep, range)];
-        if (orgId === ORG_A) dependencies.push(requires(earlier, "^1.0.0"));
+        if (orgId === ORG_A && !alone) dependencies.push(requires(earlier, "^1.0.0"));
         await publish("artifact", root, "2.0.0", { dependencies });
         return { packageName: root, version: "2.0.0", rootAction: "update" as const, actor: adminOf(orgId) };
       }
@@ -760,11 +800,10 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const entered = new Promise<void>((resolve) => { enter = resolve; });
       const held = new Promise<void>((resolve) => { release = resolve; });
       deps.withPackageInstallLock = async (packageName, fn) => {
+        const wait = async () => { enter(); await held; };
+        if (alone && packageName === first.packageName) await wait();
         const result = await withLock(packageName, fn);
-        if (packageName === earlier) {
-          enter();
-          await held;
-        }
+        if (packageName === earlier) await wait();
         return result;
       };
       const running = installExtensionWithDependencies(first, deps);

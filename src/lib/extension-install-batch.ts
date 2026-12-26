@@ -520,6 +520,8 @@ export type InstallBatchSagaDeps = {
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
   preflightMember?: typeof import("@cinatra-ai/extensions").preflightHostInstall;
+  /** Whether a workspace install of the package would archive an organization's own one. */
+  archivesOrganizationInstall?: (packageName: string) => Promise<boolean>;
   resolveUpdateAnchor?: (packageName: string, actor: Actor) => Promise<RowOwnership>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
@@ -1110,6 +1112,11 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { preflightHostInstall } = await import("@cinatra-ai/extensions");
       return preflightHostInstall(...args);
     },
+    archivesOrganizationInstall: async (packageName) => {
+      const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+      const { rowsSupersededByWorkspaceInstall } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      return rowsSupersededByWorkspaceInstall(await readInstalledExtensionsByPackageName(packageName)).length > 0;
+    },
     resolveUpdateAnchor: async (packageName, actor) => {
       const { resolveUpdateTarget } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
       return (await resolveUpdateTarget(packageName, actor)).anchor;
@@ -1338,6 +1345,20 @@ export async function installExtensionWithDependencies(
           ? (m.rowOwnership.organizationId ?? null)
           : orgId;
 
+    // The way back removes what a batch installed, but does not activate what it archived.
+    const assertUpdateArchivesNothing = async (m: PlannedMember) => {
+      if (
+        input.rootAction === "update" && m.action === "install" &&
+        m.rowOwnership.ownerLevel === "workspace" &&
+        (await deps.archivesOrganizationInstall?.(m.packageName))
+      ) {
+        throw Object.assign(new Error(
+          `The update needs ${m.packageName} for the whole workspace, but single organizations have their own ` +
+            `installation of it. Install ${m.packageName} for the workspace first, then update.`,
+        ), { code: "UPDATE_ARCHIVES_ORGANIZATION_INSTALL" });
+      }
+    };
+
     // 2. PLAN (+ pre-state capture + overlap guard + ledger begin) under the
     //    GLOBAL lifecycle lock — then release it before installing members
     //    (each member install takes its own per-package lock; holding the
@@ -1385,6 +1406,7 @@ export async function installExtensionWithDependencies(
       const updatePreStates = new Map<string, { present: boolean; version?: string }>();
       for (const member of toInstall) {
         const { packageName, version, action } = member;
+        await assertUpdateArchivesNothing(member);
         const target = await deps.preflightMember?.(
           { registryUrl: "", packageName, version },
           input.actor,
@@ -1412,16 +1434,17 @@ export async function installExtensionWithDependencies(
 
       // CONCURRENCY CONTRACT: refuse when an active batch overlaps this plan, or two
       // installs would fight over one (package, organization) journal row. A batch
-      // of another organization overlaps where both plan the same shared row and one
-      // of them changes it. Checked BEFORE the root-only fast path: a direct install of
+      // of another organization overlaps where both plan the same shared row. Two batches
+      // that only use an installed package do not fight over it. Checked BEFORE the root-only fast path: a direct install of
       // a package that is a MEMBER of a batch in flight is the same hazard.
       const active = await deps.ledger.listActive();
       const scopes = new Map(plan.ordered.map((m) => [m.packageName, memberScopeOf(m)]));
       for (const b of active) {
+        const changed = b.members.filter((m) =>
+          !(m.status === "already-installed" && alreadyInstalled.includes(m.packageName)));
         const overlap = b.orgId === orgId
-          ? [b.rootPackage, ...b.members.map((m) => m.packageName)].filter((n) => scopes.has(n))
-          : b.members.filter((m) => scopes.get(m.packageName) === recordedScope(m, b.orgId) &&
-              !(m.status === "already-installed" && alreadyInstalled.includes(m.packageName)))
+          ? [b.rootPackage, ...changed.map((m) => m.packageName)].filter((n) => scopes.has(n))
+          : changed.filter((m) => scopes.get(m.packageName) === recordedScope(m, b.orgId))
               .map((m) => m.packageName);
         if (overlap.length > 0) {
           throw new Error(
@@ -1432,9 +1455,10 @@ export async function installExtensionWithDependencies(
         }
       }
 
-      // ROOT-ONLY FAST PATH: nothing to auto-install → no ledger row, the
-      // root installs exactly as before (one canonical row, one journal op).
-      if (toInstall.length === 1 && toInstall[0]!.packageName === input.packageName) {
+      // ROOT-ONLY FAST PATH: a root without dependencies → no ledger row, the
+      // root installs exactly as before (one canonical row, one journal op). A root
+      // that uses installed packages is recorded, so no other batch changes them now.
+      if (plan.ordered.length === 1 && toInstall[0]?.packageName === input.packageName) {
         return { plan, batch: null as InstallBatch | null, toInstall, alreadyInstalled };
       }
 
@@ -1681,6 +1705,7 @@ export async function installExtensionWithDependencies(
         // outside the lock would let an unrelated concurrent insert be
         // mis-attributed to this batch.
         await deps.withPackageInstallLock(member.packageName, async () => {
+          await assertUpdateArchivesNothing(member);
           const memberScope = memberScopeOf(member);
           const preRowIds = await deps.listScopedRowIds(member.packageName, memberScope);
           {
@@ -1978,6 +2003,8 @@ export async function installExtensionWithDependencies(
       // cinatra#4920: the packages whose rollback failed reach the caller on
       // EVERY exit below, the two raw rethrows included.
       const rollbackIncomplete = mergeRollbackIncomplete(failedMember, cause, failures);
+      // Nothing but the root was started, so its own error says it all.
+      if (toInstall.length === 1) throw recordRollbackIncomplete(cause, rollbackIncomplete);
       // REQUIRES_REBUILD: the refusing kind needs a host rebuild before this
       // install can proceed — compensation has run; rethrow the RAW error so
       // the structured { requiresRebuild } surface contract is preserved.
