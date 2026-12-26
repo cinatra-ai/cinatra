@@ -755,13 +755,27 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     throw err;
   }
 
+  // These three parse the source files. A missing parser or a file that does
+  // not parse is an error of the check (exit 2), never a pass.
+  let source;
+  try {
+    source = {
+      imports: checkImports(readText, pkg, rules, inScopeSource),
+      ctxPorts: checkCtxPorts(tree, rules, pkg, { join, dirname }),
+      bans: checkFsAndEnvBans(pkg, inScopeSource, readText, NODE_FS_ALLOWLIST, PROCESS_ENV_ALLOWLIST),
+    };
+  } catch (err) {
+    if (err instanceof ScannerError) return { infra: true, message: err.message };
+    throw err;
+  }
+
   const findings = [
-    ...checkImports(readText, pkg, rules, inScopeSource),
+    ...source.imports,
     ...checkManifest(packageDir, pkg, rules),
-    ...checkCtxPorts(tree, rules, pkg, { join, dirname }),
+    ...source.ctxPorts,
     ...checkPacklist(pkg, resolvePacklist(packageDir), () => tree.exists(".npmignore")),
     ...checkHygiene(readText, hygieneScope),
-    ...checkFsAndEnvBans(pkg, inScopeSource, readText, NODE_FS_ALLOWLIST, PROCESS_ENV_ALLOWLIST),
+    ...source.bans,
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
     // reads every file of the pinned commit, and every published regular file

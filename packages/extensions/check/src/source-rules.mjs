@@ -1,72 +1,19 @@
-import { posix } from "node:path";
-import { candidateFile, CTX_NON_PORT_KEYS, isFileAt } from "./conformance-rules.mjs";
+import { extname, posix } from "node:path";
+import {
+  candidateFile,
+  CTX_NON_PORT_KEYS,
+  isFileAt,
+  loadTypeScriptParser,
+  moduleSpecifiers,
+  moduleSpecifiersInFile,
+  parseCodeFile,
+} from "./conformance-rules.mjs";
 import { stripComments } from "./strip-comments.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
 //    undeclared-peer imports.
 // ---------------------------------------------------------------------------
-
-// Deliberately NARROW, real-import-syntax-anchored patterns — a loose
-// "from" + quoted-string scan false-matched arbitrary prose ("derived from
-// 'x'", a redacted "all fields stripped" placeholder, etc.) during this
-// checker's own fleet spot-check. Each pattern anchors on the actual
-// import/require/export keyword so it cannot cross a statement boundary:
-//   - static import with bindings: `import {a, b as c} from "x"` / `import *
-//     as ns from "x"` / `import type T from "x"` (bindings restricted to
-//     identifier/comma/space/braces/asterisk/"as"/"type" characters only)
-//   - bare side-effect import: `import "x"`
-//   - re-export: `export {a} from "x"` / `export * from "x"`
-//   - `require("x")`
-//   - dynamic `import("x")`
-
-// Every start in the same binding run has the same possible ending. Only
-// the earliest can win. "type" and "from" are themselves binding characters.
-export function* bindingMatches(text, keyword) {
-  const starts = keyword === "import" ? /\bimport\s/g : /\bexport\s/g;
-  const quoted = /["']([^"']+)["']/y;
-  let start;
-  while ((start = starts.exec(text))) {
-    const first = starts.lastIndex;
-    let end = first;
-    let last = first;
-    while (end < text.length && /[\w*\s{},]/.test(text[end])) {
-      if (!/\s/.test(text[end])) last = end + 1;
-      end++;
-    }
-    starts.lastIndex = end;
-    const from = last - 4;
-    if (last === end || from < first || !text.startsWith("from", from)) continue;
-    // Import needs one binding character and a separate space before
-    // "from". Both can be whitespace. Export needs neither.
-    if (keyword === "import" && (from < first + 2 || !/\s/.test(text[from - 1]))) continue;
-    quoted.lastIndex = end;
-    const match = quoted.exec(text);
-    if (!match) continue;
-    starts.lastIndex = quoted.lastIndex;
-    yield { index: start.index, specifier: match[1] };
-  }
-}
-
-const IMPORT_PATTERNS = [
-  (text) => bindingMatches(text, "import"),
-  /\bimport\s+["']([^"']+)["']/g,
-  (text) => bindingMatches(text, "export"),
-  /\brequire\(\s*["']([^"']+)["']\s*\)/g,
-  /\bimport\(\s*["']([^"']+)["']\s*\)/g,
-];
-
-function extractImportSpecifiers(fileText) {
-  const specs = [];
-  for (const re of IMPORT_PATTERNS) {
-    if (typeof re === "function") {
-      for (const { specifier } of re(fileText)) specs.push(specifier);
-    } else {
-      for (const m of fileText.matchAll(re)) specs.push(m[1]);
-    }
-  }
-  return specs;
-}
 
 function subpathFor(specifier, pkgName) {
   if (specifier === pkgName) return ".";
@@ -79,8 +26,7 @@ export function checkImports(readText, pkg, rules, relFiles) {
   const ownName = pkg.name;
 
   for (const rel of relFiles) {
-    const text = stripComments(readText(rel));
-    for (const spec of extractImportSpecifiers(text)) {
+    for (const spec of moduleSpecifiers(rel, readText(rel))) {
       if (spec.startsWith(".") || spec.startsWith("/")) continue; // relative/own-tree
       if (spec.startsWith("node:")) continue; // node builtins handled by the fs-ban rule
       if (spec === "@/" || spec.startsWith("@/")) {
@@ -193,65 +139,34 @@ function resolveServerEntryFile(tree, pkg) {
   return candidateFile(tree, literal);
 }
 
-/**
- * ctx-port discipline: register(ctx)/bootstrap(ctx)/destroy(ctx) may only
- * use documented `ExtensionHostContext` ports. SCOPE, deliberately narrow: a
- * static regex scan of ONLY the resolved `cinatra.serverEntry` module (the
- * one file the SDK ABI guarantees receives `ExtensionHostContext` — see
- * `register.ts`'s `ExtensionServerEntry`). Any other `ctx`-named parameter
- * elsewhere in the package (a webhook handler's `WebhookContext`, a devSetup
- * hook's own ctx shape, an MCP tool handler's ctx) is a DIFFERENT type this
- * check must not confuse with the host port surface — scanning the whole
- * source tree for a bare `ctx.` produced exactly that false-positive class
- * during this checker's own fleet spot-check. This is a heuristic, not a
- * type-aware call-graph analysis: a ctx-taking helper imported into
- * serverEntry and called with a RENAMED ctx parameter is not followed. It
- * DOES follow one level of local relative RE-EXPORT from the entry file
- * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`)
- * — the `register`/`bootstrap`/`destroy` ABI hooks are commonly split across
- * sibling files and re-exported from the declared serverEntry, and missing
- * that entirely would be a material blind spot on exactly the lifecycle
- * hooks this check exists for.
- */
-export function* localReexports(text) {
-  const starts = /\bexport\s+([*{])/g;
-  const suffix = /\s+from\s+["'](\.\.?\/[^"']+)["']/y;
-  let failedThrough = -1;
-  let start;
-  while ((start = starts.exec(text))) {
-    let end = starts.lastIndex;
-    if (start[1] === "{") {
-      // Nested openings share the first closing brace and its suffix.
-      // After a miss still try star exports inside the failed group.
-      if (end <= failedThrough) continue;
-      const close = text.indexOf("}", end);
-      failedThrough = close < 0 ? text.length : close;
-      if (close < 0) continue;
-      end = close + 1;
-    }
-    suffix.lastIndex = end;
-    const match = suffix.exec(text);
-    if (!match) continue;
-    starts.lastIndex = suffix.lastIndex;
-    yield { index: start.index, specifier: match[1] };
-  }
-}
-
+// Follow one level of local re-exports from the host entry.
 export function checkCtxPorts(tree, rules, pkg, paths = posix) {
   const findings = [];
   const entryFile = resolveServerEntryFile(tree, pkg);
   if (!entryFile) return findings;
 
   const filesToScan = new Set([entryFile]);
-  const entryText = stripComments(tree.readText(entryFile));
-  for (const { specifier } of localReexports(entryText)) {
-    const resolved = candidateFile(tree, paths.join(paths.dirname(entryFile), specifier).replace(/\.[^./]+$/, ""));
+  const ts = loadTypeScriptParser();
+  const entryText = tree.readText(entryFile);
+  const entry = parseCodeFile(ts, entryFile, entryText);
+  for (const statement of entry.statements) {
+    if (!ts.isExportDeclaration(statement) || statement.isTypeOnly || !statement.moduleSpecifier) continue;
+    const spec = statement.moduleSpecifier.text;
+    if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
+    const rel = paths.join(paths.dirname(entryFile), spec);
+    let resolved = candidateFile(tree, rel);
+    const ext = extname(rel);
+    if (!resolved && [".js", ".mjs", ".cjs", ".jsx"].includes(ext)) {
+      resolved = candidateFile(tree, rel.slice(0, -ext.length));
+    }
     if (resolved) filesToScan.add(resolved);
   }
 
   const seen = new Set();
   for (const file of filesToScan) {
-    const text = file === entryFile ? entryText : stripComments(tree.readText(file));
+    const source = file === entryFile ? entryText : tree.readText(file);
+    if (file !== entryFile) parseCodeFile(ts, file, source);
+    const text = stripComments(source);
     for (const m of text.matchAll(CTX_ACCESS_RE)) {
       const name = m[1];
       if (rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) continue;
@@ -272,25 +187,54 @@ export function checkCtxPorts(tree, rules, pkg, paths = posix) {
 // #981/#982 deny-by-default: node:fs and process.env.
 // ---------------------------------------------------------------------------
 
-// Covers static import/require AND dynamic `await import("node:fs")` — the
-// generic `checkImports` deliberately skips `node:` specifiers (this rule
-// owns them instead), so this must be the ONLY place that catches every
-// import FORM, static or dynamic.
-const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
+const FS_MODULES = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+
+// The names the global object goes by, on the server and in a browser.
+const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self"]);
+
+function readsProcessEnv(ts, file) {
+  // Brackets and type wrappers (`(globalThis as any)`) leave the value as it is.
+  const bare = (node) =>
+    ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) ? bare(node.expression) : node;
+
+  function receiver(node, name) {
+    if (ts.isPropertyAccessExpression(node) && node.name.text === name) return bare(node.expression);
+    if (ts.isElementAccessExpression(node)) {
+      const key = node.argumentExpression;
+      if (ts.isStringLiteralLike(key) && key.text === name) return bare(node.expression);
+    }
+  }
+
+  function visit(node) {
+    // A class evaluates its base expression at runtime.
+    if (ts.isInterfaceDeclaration(node) || (ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword)) return;
+    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
+    const target = receiver(node, "env");
+    if (target) {
+      if (ts.isIdentifier(target) && target.text === "process") return true;
+      const root = receiver(target, "process");
+      if (root && ts.isIdentifier(root) && GLOBAL_OBJECTS.has(root.text)) return true;
+    }
+    return ts.forEachChild(node, visit);
+  }
+  return visit(file);
+}
 
 export function checkFsAndEnvBans(pkg, relFiles, readText, NODE_FS_ALLOWLIST, PROCESS_ENV_ALLOWLIST) {
   const findings = [];
   for (const rel of relFiles) {
     const key = `${pkg.name}:${rel}`;
-    const text = stripComments(readText(rel));
-    if (FS_IMPORT_RE.test(text) && !NODE_FS_ALLOWLIST.has(key)) {
+    const ts = loadTypeScriptParser();
+    const file = parseCodeFile(ts, rel, readText(rel));
+    if (moduleSpecifiersInFile(ts, file).some((spec) => FS_MODULES.has(spec)) && !NODE_FS_ALLOWLIST.has(key)) {
       findings.push({
         rule: "fs-ban.direct-filesystem-access",
         file: rel,
         detail: 'imports "node:fs"/"fs" — extension source must not perform direct filesystem logging/IO; use ctx.logger.capture (or the relevant host port) instead (cinatra#981).',
       });
     }
-    if (/\bprocess\.env\b/.test(text) && !PROCESS_ENV_ALLOWLIST.has(key)) {
+    if (readsProcessEnv(ts, file) && !PROCESS_ENV_ALLOWLIST.has(key)) {
       findings.push({
         rule: "env-ban.direct-process-env-access",
         file: rel,
