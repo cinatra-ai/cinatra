@@ -75,6 +75,9 @@ vi.mock("../db", () => ({
   agentBuilderPool: { on: () => {}, listenerCount: () => 1, end: vi.fn() },
 }));
 
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionAccessPolicy: async () => null,
+}));
 vi.mock("../store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../store")>();
   return {

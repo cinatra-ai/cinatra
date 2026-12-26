@@ -10,6 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import type { AgentAuthPolicy } from "../auth-policy-types";
 
 vi.mock("server-only", () => ({}));
 
@@ -70,6 +71,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 }));
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionAccessPolicy: vi.fn().mockResolvedValue(null),
   readExtensionInstalledBy: async () => "owner",
   readExtensionCoOwners: async () => [],
 }));
@@ -113,7 +115,7 @@ const VICTIM_TEMPLATE = {
     runDataVisibility: ["owner"],
     runExecuteVisibility: ["owner"],
     allowRunSharing: false,
-  },
+  } satisfies AgentAuthPolicy,
   inputSchema: { type: "object" },
 };
 
@@ -175,6 +177,29 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
       resourceType: "agent_template", resourceId: VICTIM_TEMPLATE.id, operation: "read", decision: "denied",
       deniedCooldown: "record_every",
     }));
+  });
+
+  it("applies the stored owner-only setting when the template copy is empty", async () => {
+    const { readAgentTemplateById } = await import("../store");
+    const { readExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readExtensionAccessPolicy).mockResolvedValueOnce(VICTIM_TEMPLATE.agentAuthPolicy);
+    const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
+      actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
+    }));
+    expect(readExtensionAccessPolicy).toHaveBeenCalledWith("agent_template", VICTIM_TEMPLATE.id);
+    expect(result).toEqual({ error: "Template not found: tpl-victim" });
+  });
+
+  it("returns only an error when the stored setting cannot be read", async () => {
+    const { readAgentTemplateById } = await import("../store");
+    const { readExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
+    vi.mocked(readExtensionAccessPolicy).mockRejectedValueOnce(new Error("Policy lookup failed"));
+    const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
+      actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
+    }));
+    expect(result).toEqual({ error: "Get failed: Policy lookup failed" });
   });
 
   it("reports a failed membership read for a stored policy", async () => {

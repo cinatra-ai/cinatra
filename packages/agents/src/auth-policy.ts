@@ -1418,8 +1418,9 @@ type TemplateActor = PrimitiveActorContext | undefined;
 type TemplateAccess = import("./store").AgentTemplateRecord | { error: string };
 
 /**
- * Within the organization and run ceiling, templates without a stored policy
- * remain readable. For a stored policy, current members need read or edit
+ * The extension's stored policy takes precedence over the template's copy.
+ * If neither exists, the template remains readable within its organization
+ * and run ceiling. With either policy, current members need read or edit
  * access. Platform administrators may read across organizations within the ceiling.
  *
  * The caller resolves organizationId and isAdmin from the server-side actor,
@@ -1482,25 +1483,28 @@ async function authorizeAgentTemplate(
   // Denials are surfaced as the same 404-equivalent "not found" as the
   // cross-org guard so a confined agent cannot enumerate template ids.
   if (!agentTemplateWithinOboCeiling(actor?.oboCeiling, template)) return denied();
-  if (isAdmin || (operation === "read" && template.agentAuthPolicy === null)) return template;
+  if (isAdmin) return template;
+
+  const kind = "agent_template";
+  const permissions = await import("@cinatra-ai/extensions/permissions-store");
+  const policy = (await permissions.readExtensionAccessPolicy(kind, templateId)) ?? template.agentAuthPolicy;
+  if (operation === "read" && policy === null) return template;
   if (!actor?.userId || !organizationId) return denied();
   if (!(await listAccessibleOrgIdsForUser(actor.userId)).includes(organizationId)) return denied();
 
   const hints = await resolveStartProbeRoleHints({ ...actor, platformRole: "member" }, organizationId);
   const human = { ...actor, actorType: "human", platformRole: "member" } as const;
   const person = buildActorContextFromPrimitive(human, organizationId, hints);
-  const kind = "agent_template";
-  if (operation === "read" && template.agentAuthPolicy) {
+  if (operation === "read" && policy) {
     const { evaluateExtensionAccess } = await import("@cinatra-ai/extensions/enforce-extension-access");
-    const { readExtensionInstalledBy, readExtensionCoOwners } = await import("@cinatra-ai/extensions/permissions-store");
-    const installedByUserId = await readExtensionInstalledBy(kind, templateId);
-    const coOwners = await readExtensionCoOwners(kind, templateId);
+    const installedByUserId = await permissions.readExtensionInstalledBy(kind, templateId);
+    const coOwners = await permissions.readExtensionCoOwners(kind, templateId);
     type Owner = Parameters<typeof evaluateExtensionAccess>[0]["owner"];
     const decision = evaluateExtensionAccess({
       kind,
       op: "read",
       actor: person,
-      policy: template.agentAuthPolicy,
+      policy,
       installedByUserId,
       coOwnerUserIds: coOwners.map(({ userId }) => userId),
       owner: {
@@ -1516,7 +1520,10 @@ async function authorizeAgentTemplate(
   const { canEditExtension } = await import("@cinatra-ai/extensions/permissions-edit-gate");
   if (await canEditExtension(kind, templateId, person)) return template;
   const { mayEditInstalledAgent } = await import("./mcp/agent-creation-update");
-  return (await mayEditInstalledAgent(human, organizationId, { template })) ? template : denied();
+  const mayEdit = await mayEditInstalledAgent(human, organizationId, {
+    template: { ...template, agentAuthPolicy: policy },
+  });
+  return mayEdit ? template : denied();
 }
 
 // ---------------------------------------------------------------------------

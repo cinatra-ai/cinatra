@@ -64,24 +64,46 @@ async function seedPeople() {
 const settings = ["team", "organization", "unset"] as const;
 type Setting = typeof settings[number];
 
-async function seedAgent(setting: Setting, creatorId: string | null = setting === "team" ? users.creator : null) {
-  const templateId = randomUUID();
+function policyFor(setting: Setting) {
   const visibility = setting === "team" ? [`team:${team}`] : [`org:${org}`];
-  const policy = setting === "unset" ? null : JSON.stringify({
+  return setting === "unset" ? null : JSON.stringify({
     runListVisibility: visibility, runDataVisibility: visibility, runExecuteVisibility: visibility, allowRunSharing: false,
   });
+}
+
+async function seedAgent(
+  setting: Setting,
+  creatorId: string = users.creator,
+  { stored, copy } = { stored: setting, copy: setting },
+) {
+  const templateId = randomUUID();
   await admin.query(
     `INSERT INTO "${schema}".agent_templates
        (id,org_id,owner_level,owner_id,creator_id,agent_auth_policy,name,source_nl,compiled_plan,input_schema,approval_policy)
      VALUES ($1,$2,$3,$4,$5,$6,'first','seed','[]','{}','{"steps":[]}')`,
     [templateId, org, setting === "team" ? "team" : "organization", setting === "team" ? team : org,
-      creatorId, policy],
+      creatorId, policyFor(copy)],
   );
+  if (stored !== "unset") {
+    await admin.query(
+      `INSERT INTO "${schema}".extension_access_policy (resource_kind, resource_id, policy, updated_at)
+       VALUES ('agent_template', $1, $2::jsonb, now())`,
+      [templateId, policyFor(stored)],
+    );
+  }
   const first = await store.readAgentTemplateById(templateId);
   const from = await store.createAgentTemplateVersionIfChanged(first!);
   const second = await store.updateAgentTemplate(templateId, { name: "second" });
   const to = await store.createAgentTemplateVersionIfChanged(second!);
   return { templateId, fromVersionId: from.version.id, toVersionId: to.version.id };
+}
+
+async function versionHistory(templateId: string) {
+  const { rows } = await admin.query(
+    `SELECT * FROM "${schema}".agent_template_versions WHERE template_id = $1 ORDER BY version_number, id`,
+    [templateId],
+  );
+  return rows;
 }
 
 // Read covers get, export, version list, version get and diff.
@@ -91,7 +113,7 @@ const access = [
   { person: "member",        team: "none", organization: "read", unset: "read" },
   { person: "former",        team: "none", organization: "none", unset: "read" },
   { person: "former",        team: "none", organization: "none", unset: "read", creatorId: users.former },
-  { person: "creator",       team: "edit", organization: "read", unset: "read" },
+  { person: "creator",       team: "edit", organization: "edit", unset: "edit" },
   { person: "orgAdmin",      team: "read", organization: "edit", unset: "read" },
   { person: "platformAdmin", team: "edit", organization: "edit", unset: "edit" },
   { person: "outsider",      team: "none", organization: "none", unset: "none" },
@@ -163,9 +185,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       expect(await handlers.agent_get({
         primitiveName: "agent_get", input: { templateId }, actor, mode: "deterministic",
       })).toEqual(missing);
+      const history = await versionHistory(templateId);
       expect(await handlers.agent_update({
         primitiveName: "agent_update", input: { templateId, name: "third" }, actor, mode: "deterministic",
       })).toEqual(missing);
+      expect(await versionHistory(templateId)).toEqual(history);
     }
 
     await vi.waitFor(async () => {
@@ -183,15 +207,38 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
     }, { timeout: 5_000 });
   }, 90_000);
 
-  for (const setting of settings) {
-    for (const row of access) {
+  it("reports another agent's version and a missing version as not found on rollback", async () => {
+    const { templateId } = await seedAgent("team");
+    const other = await seedAgent("team", users.member);
+    const before = await store.readAgentTemplateById(templateId);
+    const history = await versionHistory(templateId);
+    for (const targetVersionId of [other.fromVersionId, randomUUID()]) {
+      await expect(handlers.agent_version_rollback({
+        primitiveName: "agent_version_rollback", input: { templateId, targetVersionId },
+        actor: actorFor("creator"), mode: "deterministic",
+      })).rejects.toThrow(new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found`));
+      expect(await store.readAgentTemplateById(templateId)).toEqual(before);
+      expect(await versionHistory(templateId)).toEqual(history);
+    }
+  }, 90_000);
+
+  const teamCases = access.filter(({ person }) => ["teammate", "member", "creator", "orgAdmin"].includes(person));
+  const scenarios = [
+    ...settings.map((setting) => ({ setting, stored: setting, copy: setting, rows: access })),
+    { setting: "team", stored: "team", copy: "unset", rows: teamCases },
+    { setting: "team", stored: "team", copy: "organization", rows: teamCases },
+    { setting: "team", stored: "unset", copy: "team", rows: teamCases },
+  ] as const;
+  for (const { setting, stored, copy, rows } of scenarios) {
+    for (const row of rows) {
       const creatorId = "creatorId" in row ? row.creatorId : undefined;
       const person = creatorId ? "the creator without current organization membership" : row.person;
       const title = setting === "team" && row.person === "orgAdmin"
         ? "an organization administrator outside the team can read but mayEditInstalledAgent declines edits"
         : `${setting} grants ${row[setting]} to ${person}`;
-      it(title, async () => {
-        const ids = await seedAgent(setting, creatorId);
+      const label = stored === copy ? title : `stored ${stored}, copy ${copy}: ${title}`;
+      it(label, async () => {
+        const ids = await seedAgent(setting, creatorId, { stored, copy });
         const { templateId, fromVersionId, toVersionId } = ids;
         const before = await store.readAgentTemplateById(templateId);
         const actor = actorFor(row.person);
@@ -215,6 +262,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
         );
 
         expect(before).toMatchObject({ name: "second", currentVersionId: toVersionId });
+        const history = await versionHistory(templateId);
+        expect(history).toHaveLength(2);
         expect(await call("agent_update", { templateId, name: "third" })).toEqual(
           edit ? { templateId, updated: true } : missing,
         );
@@ -225,14 +274,20 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
           expect(await store.readAgentTemplateVersionById(updated!.currentVersionId!)).toMatchObject({
             templateId, snapshot: { name: "third" },
           });
-        } else expect(updated).toEqual(before);
+        } else {
+          expect(updated).toEqual(before);
+          expect(await versionHistory(templateId)).toEqual(history);
+        }
 
         expect(await call("agent_version_rollback", { templateId, targetVersionId: fromVersionId })).toEqual(
           edit ? { templateId, currentVersionId: fromVersionId } : missing,
         );
         const restored = await store.readAgentTemplateById(templateId);
         if (edit) expect(restored).toMatchObject({ name: "first", currentVersionId: fromVersionId });
-        else expect(restored).toEqual(updated);
+        else {
+          expect(restored).toEqual(updated);
+          expect(await versionHistory(templateId)).toEqual(history);
+        }
       }, 90_000);
     }
   }
