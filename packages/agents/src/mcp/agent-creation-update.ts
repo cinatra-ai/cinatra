@@ -128,7 +128,7 @@ export function isNewerVersion(version: string, agent: InstalledChatAgent): bool
  * names), and the actor is inside the access scope the approval chose for the
  * agent (who may use it). A platform administrator may.
  */
-export async function mayEditInstalledAgent(actor: ActorLike, orgId: string, agent: InstalledChatAgent): Promise<boolean> {
+export async function mayEditInstalledAgent(actor: ActorLike, orgId: string, agent: Pick<InstalledChatAgent, "template">): Promise<boolean> {
   if (actor.platformRole === "platform_admin") return true;
   if (!actor.userId) return false;
   const { actorContextFromMcpRequest, evaluateActorWithinAgentTemplateScope, policyAllows, resolveEffectivePolicy } =

@@ -237,7 +237,7 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateChange, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
@@ -1142,6 +1142,18 @@ async function handleAgentBuilderList(
   }
 }
 
+// Shared by agent_get, agent_update, agent_export and all four agent_version_* tools.
+async function authorizeTemplateTool(
+  envelope: PrimitiveRequest["actor"], templateId: string, operation: "read" | "update" | "rollback",
+) {
+  const actor = envelope as PrimitiveActorContext;
+  const orgId = await resolveOrgIdFromSession(actor);
+  const isAdmin = await resolveIsPlatformAdminFromSession(actor);
+  return operation === "read"
+    ? authorizeAgentTemplateRead(actor, templateId, orgId, isAdmin)
+    : authorizeAgentTemplateChange(actor, templateId, orgId, isAdmin, operation);
+}
+
 // ---------------------------------------------------------------------------
 // agent_get
 // ---------------------------------------------------------------------------
@@ -1154,9 +1166,7 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    return await authorizeTemplateTool(request.actor, templateId, "read");
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -1499,10 +1509,11 @@ async function handleAgentBuilderUpdate(
   if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
 
   try {
+    const current = await authorizeTemplateTool(request.actor, templateId, "update");
+    if ("error" in current) return current;
+
     // set packageName only when null; reject if already set.
     if (hasPackageName) {
-      const current = await readAgentTemplateById(templateId);
-      if (!current) return { error: `Template not found: ${templateId}` };
       if (current.packageName) {
         return {
           error: `packageName is immutable once assigned. Current value: '${current.packageName}'. Create a new template if you need a different package identity.`,
@@ -2297,8 +2308,8 @@ async function handleAgentBuilderExport(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
   try {
-    const template = await readAgentTemplateById(templateId);
-    if (!template) return { error: `Template not found: ${templateId}` };
+    const template = await authorizeTemplateTool(request.actor, templateId, "read");
+    if ("error" in template) return template;
 
     // Exports read the canonical on-disk OAS Flow document. The DB row is a
     // derived cache (inputSchema / approvalPolicy / taskSpec are compiler
@@ -2430,6 +2441,8 @@ async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
   const { templateId, limit, cursor } = req.input;
+  const access = await authorizeTemplateTool(req.actor, templateId, "read");
+  if ("error" in access) return access;
   const page = await readAgentTemplateVersions(templateId, { limit, cursor });
   return {
     items: page.items.map(summarizeVersion),
@@ -2461,7 +2474,7 @@ async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
   const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
+  if (!version || "error" in (await authorizeTemplateTool(req.actor, version.templateId, "read"))) {
     throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
   }
   return {
@@ -2477,6 +2490,8 @@ async function handleAgentBuilderVersionGet(
 async function handleAgentBuilderVersionRollback(
   req: PrimitiveRequest<{ templateId: string; targetVersionId: string }>,
 ): Promise<unknown> {
+  const access = await authorizeTemplateTool(req.actor, req.input.templateId, "rollback");
+  if ("error" in access) return access;
   const result = await rollbackAgentTemplateToVersion(
     req.input.templateId,
     req.input.targetVersionId,
@@ -2506,6 +2521,8 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
+  const access = await authorizeTemplateTool(req.actor, req.input.templateId, "read");
+  if ("error" in access) return access;
   const [from, to] = await Promise.all([
     readAgentTemplateVersionById(req.input.fromVersionId),
     readAgentTemplateVersionById(req.input.toVersionId),

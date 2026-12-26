@@ -190,6 +190,8 @@ vi.mock("@/lib/authz", () => ({
   },
 }));
 vi.mock("../auth-policy", () => ({
+  // Who may export is decided elsewhere; here every agent may be read.
+  authorizeAgentTemplateRead: vi.fn(async (_actor: unknown, id: string) => mockReadAgentTemplateById(id)),
   enforceRunAccess: vi.fn(async () => undefined),
   actorContextFromMcpRequest: vi.fn(() => null),
 }));

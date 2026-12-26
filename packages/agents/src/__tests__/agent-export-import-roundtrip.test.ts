@@ -223,6 +223,8 @@ vi.mock("@/lib/authz", () => ({
   },
 }));
 vi.mock("../auth-policy", () => ({
+  authorizeAgentTemplateRead: async (_actor: unknown, id: string) =>
+    state.templatesById.get(id) ?? { error: `Template not found: ${id}` },
   enforceRunAccess: vi.fn(async () => undefined),
 }));
 
@@ -348,7 +350,7 @@ function buildRequest(primitiveName: string, input: Record<string, unknown>) {
   return {
     primitiveName,
     input,
-    actor: { actorType: "user", source: "ui", userId: "u-test" },
+    actor: { actorType: "user", source: "ui", userId: "u-test", orgId: "org-test", platformRole: "platform_admin" },
     mode: "default",
   };
 }

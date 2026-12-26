@@ -15,7 +15,7 @@ vi.mock("server-only", () => ({}));
 
 // ---------------------------------------------------------------------------
 // Module mocks — same heavy-dep recipe as agent-builder-delete-auth.test.ts so
-// the full handlers module loads; only readAgentTemplateById drives the cases.
+// the full handlers module loads.
 // ---------------------------------------------------------------------------
 
 vi.mock("../store", () => ({
@@ -57,14 +57,24 @@ vi.mock("@/lib/authz", async (importOriginal) => {
 // admin", so the transport-verified actor envelope (actor.orgId /
 // actor.platformRole) is authoritative in these tests.
 vi.mock("@/lib/auth-session", () => ({
+  resolveActorGrantsForUserInOrg: async () => ({ teamIds: [], projectGrants: [], orgRole: "member" }),
   getAuthSession: vi.fn().mockResolvedValue(null),
   isPlatformAdmin: vi.fn().mockReturnValue(false),
 }));
 
 vi.mock("@/lib/better-auth-db", () => ({
+  readUserIsPlatformAdmin: async () => false,
+  listAccessibleOrgIdsForUser: vi.fn().mockResolvedValue(["org-victim"]),
   readTeamsForUser: vi.fn().mockResolvedValue([]),
   readProjectsForUser: vi.fn().mockResolvedValue([]),
 }));
+
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionInstalledBy: async () => "owner",
+  readExtensionCoOwners: async () => [],
+}));
+vi.mock("@cinatra-ai/extensions/permissions-edit-gate", () => ({ canEditExtension: async () => false }));
+vi.mock("../mcp/agent-creation-update", () => ({ mayEditInstalledAgent: async () => false }));
 
 // Stub all other heavy deps that get pulled in via the handler module.
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {} }));
@@ -96,9 +106,16 @@ const VICTIM_TEMPLATE = {
   id: "tpl-victim",
   orgId: "org-victim",
   name: "Secret Agent",
-  agentAuthPolicy: { runDataVisibility: "owner" },
+  ownerLevel: "user",
+  ownerId: "owner",
+  agentAuthPolicy: {
+    runListVisibility: ["owner"],
+    runDataVisibility: ["owner"],
+    runExecuteVisibility: ["owner"],
+    allowRunSharing: false,
+  },
   inputSchema: { type: "object" },
-} as never;
+};
 
 const req = (
   input: Record<string, unknown>,
@@ -125,11 +142,13 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     expect(result).toEqual({ error: "Active organization required." });
     // The store is never touched — the boundary denies first.
     expect(vi.mocked(readAgentTemplateById)).not.toHaveBeenCalled();
+    const { logAuditEvent } = await import("@/lib/authz");
+    expect(logAuditEvent).not.toHaveBeenCalled();
   });
 
   it("DENIES a cross-org caller as not-found (no existence disclosure)", async () => {
     const { readAgentTemplateById } = await import("../store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE);
+    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
     const result = (await handlers["agent_get"](
       req({ templateId: "tpl-victim" }, { userId: "attacker", source: "mcp", orgId: "org-attacker" }),
     )) as { error?: string; id?: string; agentAuthPolicy?: unknown };
@@ -144,9 +163,34 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
     );
   });
 
+  it("records a refused read by another member under the owner-only policy", async () => {
+    const { readAgentTemplateById } = await import("../store");
+    const { logAuditEvent } = await import("@/lib/authz");
+    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
+    const result = await handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
+      actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
+    }));
+    expect(result).toEqual({ error: "Template not found: tpl-victim" });
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({
+      resourceType: "agent_template", resourceId: VICTIM_TEMPLATE.id, operation: "read", decision: "denied",
+      deniedCooldown: "record_every",
+    }));
+  });
+
+  it("reports a failed membership read for a stored policy", async () => {
+    const { readAgentTemplateById } = await import("../store");
+    const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
+    const failure = new Error("Membership lookup failed");
+    vi.mocked(listAccessibleOrgIdsForUser).mockRejectedValueOnce(failure);
+    await expect(handlers.agent_get(req({ templateId: VICTIM_TEMPLATE.id }, {
+      actorType: "model", source: "agent", userId: "member", orgId: VICTIM_TEMPLATE.orgId,
+    }))).resolves.toEqual({ error: "Get failed: Membership lookup failed" });
+  });
+
   it("ALLOWS a same-org caller (returns the full template)", async () => {
     const { readAgentTemplateById } = await import("../store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE);
+    vi.mocked(readAgentTemplateById).mockResolvedValue({ ...VICTIM_TEMPLATE, agentAuthPolicy: null } as never);
     const result = (await handlers["agent_get"](
       req({ templateId: "tpl-victim" }, { userId: "member", source: "mcp", orgId: "org-victim" }),
     )) as { id?: string; error?: string };
@@ -156,7 +200,7 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
 
   it("ALLOWS a platform admin from a different org (admin bypass)", async () => {
     const { readAgentTemplateById } = await import("../store");
-    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE);
+    vi.mocked(readAgentTemplateById).mockResolvedValue(VICTIM_TEMPLATE as never);
     const result = (await handlers["agent_get"](
       req({ templateId: "tpl-victim" }, { userId: "root", source: "mcp", orgId: "org-other", platformRole: "platform_admin" }),
     )) as { id?: string; error?: string };
@@ -171,5 +215,7 @@ describe("handleAgentBuilderGet cross-org read gate", () => {
       req({ templateId: "ghost" }, { userId: "member", source: "mcp", orgId: "org-victim" }),
     )) as { error?: string };
     expect(result.error).toBe("Template not found: ghost");
+    const { logAuditEvent } = await import("@/lib/authz");
+    expect(logAuditEvent).not.toHaveBeenCalled();
   });
 });
