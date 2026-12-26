@@ -121,7 +121,7 @@ beforeEach(() => {
 });
 
 describe("runChatCaptureDetectionJob", () => {
-  it("warns once and skips a shared or changed skill without auditing", async () => {
+  it("warns once and skips a skill that is not private or was changed, without auditing", async () => {
     seedThread("always answer in German please");
     captureSkillMock.mockResolvedValueOnce(null);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -130,12 +130,12 @@ describe("runChatCaptureDetectionJob", () => {
     warn.mockRestore();
     expect(outcome).toBeUndefined();
     expect(calls).toEqual([[
-      "[chat-capture] Instruction was not saved because the chat skill is shared or was changed.",
+      "[chat-capture] Instruction was not saved because the chat skill is not private or was changed.",
       { threadId: THREAD_ID, turnId: TURN_ID },
     ]]);
     expect(finalizeMock).toHaveBeenCalledTimes(1);
     expect(finalizeMock).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "skipped_missing", detail: "skill-shared-or-changed" }),
+      expect.objectContaining({ status: "skipped_missing", detail: "skill-not-private-or-changed" }),
     );
     expect(readActiveRevisionMock).not.toHaveBeenCalled();
     expect(logAuditEventMock).not.toHaveBeenCalled();

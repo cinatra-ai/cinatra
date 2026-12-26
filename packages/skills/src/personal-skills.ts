@@ -634,7 +634,7 @@ export async function createOrUpdateChatCaptureSkill(input: {
     throw new Error("createOrUpdateChatCaptureSkill: instruction is required.");
   }
 
-  const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
+  const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, runSkillGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
     await import("./skill-packages");
   const skillId = buildChatCaptureSkillId(ownerUserId);
   const { skills, skillPackages } = await readSkillsCatalogSnapshot();
@@ -644,6 +644,17 @@ export async function createOrUpdateChatCaptureSkill(input: {
     !(await isReadByItsOwnerOnly(existing, ownerUserId, skillPackages))
   );
   if (shared) return null;
+
+  const guardWrite = async () => existing
+    ? guardPrivateSkillWrite(ownerUserId, existing)
+    : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId);
+  const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
+  try {
+    await runSkillGuard(await guardWrite());
+  } catch (err) {
+    if (guardRefused(err)) return null;
+    throw err;
+  }
 
   const { content, description } = await distillChatCaptureSkill(instruction, input.provenance, existing);
   const name = existing?.name ?? CHAT_CAPTURE_SKILL_NAME;
@@ -659,12 +670,10 @@ export async function createOrUpdateChatCaptureSkill(input: {
       content: skillContent,
       revisionSource: "chat-capture",
       ownerOnly: !existing,
-      guardWrite: async () => existing
-        ? guardPrivateSkillWrite(ownerUserId, existing)
-        : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId),
+      guardWrite,
     }));
   } catch (err) {
-    if (err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) return null;
+    if (guardRefused(err)) return null;
     throw err;
   }
 }

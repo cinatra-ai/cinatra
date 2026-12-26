@@ -874,28 +874,38 @@ vi.mock("@/lib/database", async () => {
   };
 });
 
+const distill = vi.hoisted(() => vi.fn(async ({ user }: { user: string }) => ({
+  text: JSON.stringify({ description: "Chat preferences", content: user }),
+})));
+
 vi.mock("@cinatra-ai/llm", () => ({
   resolveConfiguredLlmRuntime: async () => ({}),
-  runResolvedDeterministicLlmTask: async ({ user }: { user: string }) => ({
-    text: JSON.stringify({ description: "Chat preferences", content: user }),
-  }),
+  runResolvedDeterministicLlmTask: distill,
   parseStructuredJson: JSON.parse,
 }));
 
-it.skipIf(!hasDb)("a guarded chat save leaves a concurrent edit and unsynced catalog rows intact", async () => {
-  const storePath = await mkdtemp(join(tmpdir(), "chat-7002-"));
+describe.skipIf(!hasDb)("guarded chat saves", () => {
+  let storePath: string;
+  let db: Database;
   const cleanup = new Client({ connectionString: dbUrl });
-  try {
+
+  beforeAll(async () => {
+    storePath = await mkdtemp(join(tmpdir(), "chat-7002-"));
     await cleanup.connect();
     vi.stubEnv("CINATRA_SKILL_STORE_PATH", storePath);
-    const db = await vi.importActual<Database>("../../database");
+    db = await vi.importActual<Database>("../../database");
     expect(db.postgresSchema).toBe(chatSchema);
     db.ensurePostgresSchema();
     const { writeSkillsStorageConfig } = await import("../../../../packages/skills/src/skills-store");
     writeSkillsStorageConfig({ storePath, dataPath: join(storePath, "legacy") });
+  }, 120_000);
+
+  async function createChatSkill(ownerUserId: string) {
+    beforeNextReplace = undefined;
+    distill.mockClear();
     const { createOrUpdateChatCaptureSkill } = await import("../../../../packages/skills/src/personal-skills");
     const save = (instruction: string, turnId: string) => createOrUpdateChatCaptureSkill({
-      ownerUserId: "chat-owner",
+      ownerUserId,
       instruction,
       provenance: { threadId: "chat-thread", turnId },
     });
@@ -903,7 +913,7 @@ it.skipIf(!hasDb)("a guarded chat save leaves a concurrent edit and unsynced cat
     if (!first) throw new Error("Initial chat skill was not saved");
 
     // Database reads return untyped payloads. Validate the id required by the writer.
-    const withId = (row: Record<string, unknown>) => {
+    const withId = (row: Record<string, unknown>): Record<string, unknown> & { id: string } => {
       if (typeof row.id !== "string") throw new Error("Missing catalog id");
       return { ...row, id: row.id };
     };
@@ -911,6 +921,11 @@ it.skipIf(!hasDb)("a guarded chat save leaves a concurrent edit and unsynced cat
       const catalog = db.readSkillCatalogFromDatabase();
       return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
     };
+    return { first, save, readCatalog };
+  }
+
+  it("a guarded chat save leaves a concurrent edit and unsynced catalog rows intact", async () => {
+    const { first, save, readCatalog } = await createChatSkill("chat-owner");
     // Valid for the current signature, but neither custom, extension-registered nor on disk.
     const stale = {
       id: "installed:gone:obsolete", slug: "obsolete", name: "Obsolete", description: "Removed from disk",
@@ -933,12 +948,37 @@ it.skipIf(!hasDb)("a guarded chat save leaves a concurrent edit and unsynced cat
     expect(skills.find((row) => row.id === first.id)?.content).toBe(edit);
     expect(result).toBeNull();
     expect(skills.some((row) => row.id === stale.id)).toBe(true);
-  } finally {
+  }, 120_000);
+
+  it("skips distillation until the stored personal level is restored", async () => {
+    const { first, save, readCatalog } = await createChatSkill("chat-level-owner");
+    const setLevel = (level?: string) => {
+      const catalog = readCatalog();
+      const row = catalog.skills.find((skill) => skill.id === first.id);
+      if (!row) throw new Error("Missing chat skill");
+      if (level === undefined) delete row.level;
+      else row.level = level;
+      db.replaceSkillCatalogInDatabase(catalog);
+    };
+    const stored = () => readCatalog().skills.find((skill) => skill.id === first.id);
+    setLevel();
+    const before = stored();
+    expect(before).not.toHaveProperty("level");
+    expect(await save("Use metric units.", "two")).toBeNull();
+    expect(distill).toHaveBeenCalledTimes(1);
+    expect(stored()).toEqual(before);
+
+    setLevel("personal");
+    expect((await save("Use metric units.", "three"))?.id).toBe(first.id);
+    expect(distill).toHaveBeenCalledTimes(2);
+  }, 120_000);
+
+  afterAll(async () => {
     beforeNextReplace = undefined;
     try {
       await cleanup.query(`DROP SCHEMA IF EXISTS "${chatSchema}" CASCADE`);
     } finally {
       await Promise.all([cleanup.end(), rm(storePath, { recursive: true, force: true })]);
     }
-  }
-}, 120_000);
+  }, 120_000);
+});

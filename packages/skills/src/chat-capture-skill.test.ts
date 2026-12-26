@@ -35,6 +35,7 @@ const {
   runResolvedDeterministicLlmTaskMock,
   resolveConfiguredLlmRuntimeMock,
   upsertSkillMock,
+  runSkillGuardMock,
   readSnapshotMock,
 } = vi.hoisted(() => {
   const defaultResponse = JSON.stringify({
@@ -51,6 +52,7 @@ const {
       connection: { apiKey: "sk-test" },
     })),
     upsertSkillMock: vi.fn<(input: ChatWrite) => Promise<ChatRow>>(),
+    runSkillGuardMock: vi.fn(async () => undefined),
     readSnapshotMock: vi.fn(async () => ({ skills: row ? [{ ...row }] : [], skillPackages: packages })),
   };
 });
@@ -60,6 +62,7 @@ vi.mock("@/lib/database-metadata", () => ({ SKILL_CATALOG_MOVED: "cinatra.skill_
 vi.mock("./skill-packages", async (orig) => ({
   ...(await orig<typeof import("./skill-packages")>()),
   readSkillsCatalogSnapshot: readSnapshotMock,
+  runSkillGuard: runSkillGuardMock,
   readSkillCoOwners: async () => coOwners,
 }));
 vi.mock("server-only", () => ({}));
@@ -171,6 +174,7 @@ describe("createOrUpdateChatCaptureSkill", () => {
     const result = await save();
     expect(row?.accessPolicy?.runListVisibility).toEqual(["owner"]);
     expect(result?.id).toBe(buildChatCaptureSkillId("user-1"));
+    expect(runSkillGuardMock).toHaveBeenCalledBefore(runResolvedDeterministicLlmTaskMock);
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
     const args = upsertSkillMock.mock.calls[0][0] as Record<string, unknown>;
     expect(args.type).toBe("personal");
@@ -282,6 +286,20 @@ describe("createOrUpdateChatCaptureSkill", () => {
     expect(readSnapshotMock).toHaveBeenCalledTimes(1);
     expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
     expect(upsertSkillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips distillation and writing when the stored row fails the guard", async () => {
+    row = { ...original };
+    runSkillGuardMock.mockRejectedValueOnce(new Error("Guard refused: cinatra.private_skill_changed"));
+    expect(await save()).toBeNull();
+    expect(runResolvedDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    expect(upsertSkillMock).not.toHaveBeenCalled();
+  });
+
+  it("propagates other guard errors before distillation", async () => {
+    const failure = new Error("Database unavailable");
+    runSkillGuardMock.mockRejectedValueOnce(failure);
+    await expect(save()).rejects.toBe(failure);
   });
 
   it("propagates even a model error containing the guard marker", async () => {

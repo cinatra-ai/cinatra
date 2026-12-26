@@ -202,8 +202,8 @@ export async function runChatCaptureDetectionJob(
         provenance: { threadId, turnId },
       });
       if (!skill) {
-        console.warn("[chat-capture] Instruction was not saved because the chat skill is shared or was changed.", { threadId, turnId });
-        finalize("skipped_missing", { detail: "skill-shared-or-changed" });
+        console.warn("[chat-capture] Instruction was not saved because the chat skill is not private or was changed.", { threadId, turnId });
+        finalize("skipped_missing", { detail: "skill-not-private-or-changed" });
         return;
       }
 

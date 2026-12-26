@@ -1020,6 +1020,11 @@ export async function removeSkillCoOwner(
 /** The marker a guarded catalog write fails with; see buildPrivateSkillUnchangedGuard. */
 export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
 
+export async function runSkillGuard(queries: Array<{ text: string; values: unknown[] }>): Promise<void> {
+  const { connectionString, runPostgresQueriesSync } = await rowStore();
+  runPostgresQueriesSync({ connectionString, queries });
+}
+
 /**
  * Statements a catalog write runs first, under its own lock (cinatra#6807): the
  * write is aborted unless the skill is still the row that was read (owner,
