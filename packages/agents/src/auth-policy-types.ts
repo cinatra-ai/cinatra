@@ -57,8 +57,8 @@ export type AgentAuthPolicy = {
 /**
  * Visibility inputs for a non-published agent_template read; the admin-standing
  * trio (admin-parity P4, cinatra#1129) is built by
- * `resolveTemplateVisibilityActor` (./auth-policy) and consumed by the store's
- * `applyAgentTemplateVisibility`.
+ * `resolveTemplateVisibilityActor` (./auth-policy) and consumed by
+ * `applyAgentTemplateVisibility` below.
  */
 export type AgentTemplateVisibilityOptions = {
   actorUserId?: string | null;
@@ -67,6 +67,37 @@ export type AgentTemplateVisibilityOptions = {
   actorOrgRole?: "org_owner" | "org_admin" | "member";
   actorOrganizationId?: string | null;
 };
+
+/** Who may see a template. Shared by the store's readers and the schedule proposal. */
+export function applyAgentTemplateVisibility<
+  T extends { status: string; orgId?: string | null; creatorId?: string | null },
+>(record: T, options?: AgentTemplateVisibilityOptions): T | null {
+  // DISCOVERY gate ONLY — never a run-authorization gate (cinatra#2485 C). A
+  // published template stays browsable to everyone; it is NOT runnable by
+  // everyone. RUN authorization is the shared run-scope guard's job
+  // (`./agent-run-serde`, three layers), so nothing downstream may read
+  // "returned by this reader" as "this actor may run it".
+  if (record.status === "published") return record;
+  // Non-published (draft/archived) require an explicit opt-in.
+  if (!options?.includeNonPublished) return null;
+  // Admin standing over the template's org (admin-parity P4, cinatra#1129):
+  // platform_admin sees every non-published template; an org admin/owner of the
+  // OWNING org sees its org's (org-id MATCH keeps a different-org admin out).
+  if (options?.actorPlatformRole === "platform_admin") return record;
+  if (
+    record.orgId &&
+    options?.actorOrganizationId === record.orgId &&
+    (options?.actorOrgRole === "org_admin" || options?.actorOrgRole === "org_owner")
+  ) {
+    return record;
+  }
+  // Creator-owned: only visible to the creator.
+  if (record.creatorId) {
+    return options?.actorUserId && record.creatorId === options.actorUserId ? record : null;
+  }
+  // Unclaimed (creatorId null, e.g. created via MCP): visible to any authenticated actor.
+  return options?.actorUserId ? record : null;
+}
 
 export const DEFAULT_AGENT_AUTH_POLICY: AgentAuthPolicy = Object.freeze({
   // Inner arrays are frozen too: the default is shared by reference

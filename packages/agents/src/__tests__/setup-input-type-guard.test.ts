@@ -157,20 +157,23 @@ describe("assertValuesMatchDeclaredObjectTypes", () => {
   // pinned here against the source so the try/catch cannot be dropped.
   it("execution.ts converts a violation into a FAILED run, never a bare throw", () => {
     const src = readFileSync(join(__dirname, "..", "execution.ts"), "utf8");
-    const call = src.indexOf("assertValuesMatchDeclaredObjectTypes(");
+    const resolver = readFileSync(join(__dirname, "..", "input-schema-resolver.ts"), "utf8");
+    const guard = resolver.slice(resolver.indexOf("export async function checkRunInputs"), resolver.indexOf("export function changedInputsMessage"));
+    expect(guard).toMatch(/assertValuesMatchDeclaredObjectTypes\(schema.properties, values, "Run cannot start"\)/);
+    const call = src.indexOf("await checkRunInputs(");
     expect(call, "the setup loop must call the shared guard").toBeGreaterThan(-1);
     // The call sits inside a try whose catch transitions the run to "failed".
-    // That try now holds TWO pre-dispatch guards — this one and the
+    // That try calls TWO pre-dispatch guards — this one and the
     // satisfiability guard (`assertUnsatisfiableHiddenInputs`, cinatra#3003) —
     // and BOTH land the run through the same catch, so the window has to reach
     // past the second call to see it.
-    const window = src.slice(call - 400, call + 1800);
+    const window = src.slice(call - 1200, call + 1800);
     // AWAITED, not merely called: an async guard whose promise is dropped would
     // let dispatch proceed while the rejection escapes the try entirely.
-    expect(window).toMatch(/await\s+assertUnsatisfiableHiddenInputs\(/);
+    expect(guard).toMatch(/await\s+assertUnsatisfiableHiddenInputs\(/);
     expect(window).toMatch(/try\s*\{/);
     expect(window).toMatch(/transitionRunStatus\(\s*runId,\s*"queued",\s*"failed"/);
-    expect(window).toMatch(/Run cannot start/);
+    expect(window).toContain("throw new Error(check.cannotStart.message)");
   });
 
   it("describeJsonType names the shapes the message uses", () => {

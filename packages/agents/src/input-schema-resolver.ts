@@ -104,6 +104,123 @@ export function missingRequiredInputs(
   });
 }
 
+class InputFailure extends Error {
+  constructor(readonly names: string[], message: string) {
+    super(message);
+  }
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" ||
+      Array.isArray(a) !== Array.isArray(b)) return false;
+  return Object.keys(a).length === Object.keys(b).length &&
+    Object.entries(a).every(([key, value]) =>
+      Object.hasOwn(b, key) && sameJson(value, (b as Record<string, unknown>)[key]));
+}
+
+function matchesType(type: unknown, value: unknown): boolean {
+  switch (type) {
+    case "string": case "boolean": return typeof value === type;
+    case "number": return Number.isFinite(value);
+    case "integer": return Number.isInteger(value);
+    case "array": return Array.isArray(value);
+    case "object": return isPlainJsonObject(value);
+    case "null": return value === null;
+    default: return false;
+  }
+}
+
+type InputCheck = {
+  values: Record<string, unknown>;
+  wrong: { name: string; reason: string }[];
+  missing: string[];
+  cannotStart?: { names: string[]; message: string };
+};
+
+export async function checkRunInputs(
+  schema: ResolvedInputSchema,
+  supplied: Record<string, unknown>,
+  template: { packageName?: string | null; packageVersion?: string | null },
+  // Setup forms can send numbers as text, so only stated JSON gets strict checks.
+  source: "stated" | "worker",
+): Promise<InputCheck> {
+  const values = source === "worker" ? supplied : { ...supplied };
+  const wrong: InputCheck["wrong"] = [];
+  function inspect(name: string, path: string, field: Record<string, unknown>, value: unknown): unknown {
+    if (isPlainJsonObject(value) && isPlainJsonObject(field.properties)) {
+      const copy = { ...value };
+      for (const [key, child] of Object.entries(field.properties)) {
+        if (!Object.hasOwn(value, key) || !isPlainJsonObject(child)) continue;
+        const required = Array.isArray(field.required) && field.required.includes(key);
+        if (!required && isEmptyDeclaredValue(value[key])) {
+          delete copy[key];
+        } else {
+          copy[key] = inspect(name, `${path}.${key}`, child, value[key]);
+        }
+      }
+      value = copy;
+    }
+    if (Array.isArray(value) && isPlainJsonObject(field.items)) {
+      const items = field.items;
+      value = value.map((item, index) => inspect(name, `${path}[${index}]`, items, item));
+    }
+    const types = Array.isArray(field.type) ? field.type : [field.type];
+    if (field.type !== undefined && !types.some(type => matchesType(type, value))) {
+      wrong.push({ name, reason: `input "${path}" expects ${types.join(" or ")} but received ${describeJsonType(value)}.` });
+    } else if ((Array.isArray(field.enum) && !field.enum.some(item => sameJson(item, value))) ||
+               (Object.hasOwn(field, "const") && !sameJson(field.const, value))) {
+      wrong.push({ name, reason: `input "${path}" is outside its allowed values.` });
+    }
+    return value;
+  }
+
+  if (source === "stated") {
+    for (const [name, value] of Object.entries(values)) {
+      if (!Object.hasOwn(schema.properties, name)) {
+        wrong.push({ name, reason: `input "${name}" is not declared.` });
+      } else if (isEmptyDeclaredValue(value)) {
+        const field = schema.properties[name];
+        if (!schema.required.includes(name) || field["x-hidden"] || !Object.hasOwn(field, "default")) {
+          delete values[name];
+        }
+      } else {
+        values[name] = inspect(name, name, schema.properties[name], value);
+      }
+    }
+  }
+  const result: InputCheck = { values, wrong, missing: [] };
+  try {
+    assertValuesMatchDeclaredObjectTypes(schema.properties, values, "Run cannot start");
+    await assertUnsatisfiableHiddenInputs({
+      properties: schema.properties, alreadySupplied: values,
+      packageName: template.packageName ?? "<unknown agent>",
+      packageVersion: template.packageVersion,
+    });
+  } catch (error) {
+    if (!(error instanceof InputFailure)) throw error;
+    result.cannotStart = { names: error.names, message: error.message };
+    if (source === "worker") return result;
+  }
+  result.missing = missingRequiredInputs(schema, values);
+  return result;
+}
+
+export function changedInputsMessage(schema: ResolvedInputSchema, check: InputCheck): string | null {
+  const names = new Set([...check.wrong.map(item => item.name), ...check.missing,
+    ...(check.cannotStart?.names ?? [])]);
+  if (!names.size) return null;
+  const labels = Array.from(names, name => {
+    const title = schema.properties[name]?.title;
+    return typeof title === "string" && title.trim() ? title.trim() : name;
+  });
+  return `This agent's inputs have changed. Ask again and state: ${labels.join(", ")}.`;
+}
+
+export function declaresInputs(schema: ResolvedInputSchema): boolean {
+  return Object.keys(schema.properties).length > 0;
+}
+
 type CacheKey = string; // `${packageName}@${packageVersion}`
 const cache = new Map<CacheKey, ResolvedInputSchema>();
 
@@ -197,6 +314,12 @@ function deriveFullSchemaFromOas(
     const prop: Record<string, unknown> = {
       type: typeof input.type === "string" ? input.type : "string",
     };
+    for (const key of ["enum", "const"]) {
+      if (Object.hasOwn(input, key)) prop[key] = input[key];
+      else if (isPlainJsonObject(input.json_schema) && Object.hasOwn(input.json_schema, key)) {
+        prop[key] = input.json_schema[key];
+      }
+    }
     // `input.title` is the field IDENTIFIER (it is this loop's property key
     // below); the display label is what `inputTitles` maps it to. Only a mapped
     // label is written, so a field with no mapping carries no title rather than
@@ -461,7 +584,7 @@ export function assertValuesMatchDeclaredObjectTypes(
     if (value === undefined) continue;
     const label = [...path, key].join(".");
     if (!isPlainJsonObject(value)) {
-      throw new Error(
+      throw new InputFailure([path[0] ?? key],
         `${errorPrefix}: input "${label}" is declared type "object" but received ` +
           `${describeJsonType(value)}. Submit a JSON object for this input.`,
       );
@@ -597,7 +720,7 @@ export async function assertUnsatisfiableHiddenInputs(input: {
     return;
   }
   const names = bad.map((b) => `"${b.input}"`).join(", ");
-  throw new Error(
+  throw new InputFailure(bad.map(b => b.input),
     `Run cannot start: ${bad[0].agent} declares hidden input(s) ${names} with ` +
       `no default on the Flow descriptor, not supplied on this run, and ` +
       `written by no product path. The agent runtime would refuse this run ` +
@@ -648,5 +771,5 @@ function assertUnsatisfiableVisibleInputs(input: {
   }
   if (bad.length === 0) return;
   const agent = input.packageVersion ? `${input.packageName}@${input.packageVersion}` : input.packageName;
-  throw new Error(`Run cannot start: ${agent} declares visible input(s) ${bad.map(name => `"${name}"`).join(", ")} with no default, not marked required, and not supplied on this run. Declare these inputs required or give the Flow and StartNode an explicit default and reinstall the package. The application cannot choose a value for them.`);
+  throw new InputFailure(bad, `Run cannot start: ${agent} declares visible input(s) ${bad.map(name => `"${name}"`).join(", ")} with no default, not marked required, and not supplied on this run. Declare these inputs required or give the Flow and StartNode an explicit default and reinstall the package. The application cannot choose a value for them.`);
 }

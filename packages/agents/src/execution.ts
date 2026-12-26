@@ -48,9 +48,7 @@ import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim"
 import {
   resolveTemplateInputSchema,
   isEmptyDeclaredValue,
-  missingRequiredInputs,
-  assertValuesMatchDeclaredObjectTypes,
-  assertUnsatisfiableHiddenInputs,
+  checkRunInputs,
 } from "./input-schema-resolver";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
@@ -4834,15 +4832,11 @@ async function runAgentBuilderExecutionJobInner(
   // transition, leaving the run parked at "queued" forever — which is the exact
   // silent-failure shape the artifact-materialization honesty fix removed, just
   // relocated. Mirrors the pre-dispatch failure handling directly above.
+  let pendingFields: string[] = [];
   try {
     // cinatra#4264 B1b: a segment run starts the segment, not the template's
     // start node: its inputs are the note and the typed request only.
     if (!segmentPlan) {
-      assertValuesMatchDeclaredObjectTypes(
-        properties,
-        (run.inputParams ?? {}) as Record<string, unknown>,
-        "Run cannot start",
-      );
       // cinatra#3003 — SATISFIABILITY gate, the sibling of the declared-type gate
       // above. That one asks "is what we already hold the right shape?"; this one
       // asks "can the inputs we do NOT hold ever arrive?". A hidden input with no
@@ -4851,12 +4845,9 @@ async function runAgentBuilderExecutionJobInner(
       // so the run falls straight through to dispatch and the runtime refuses it
       // seconds after the tick, naming a field nobody was ever shown. Fail here
       // instead, naming the agent and the input.
-      await assertUnsatisfiableHiddenInputs({
-        properties,
-        alreadySupplied: (run.inputParams ?? {}) as Record<string, unknown>,
-        packageName: template.packageName ?? "<unknown agent>",
-        packageVersion: template.packageVersion,
-      });
+      const check = await checkRunInputs(inputSchema, run.inputParams ?? {}, template, "worker");
+      if (check.cannotStart) throw new Error(check.cannotStart.message);
+      pendingFields = check.missing;
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -4883,8 +4874,6 @@ async function runAgentBuilderExecutionJobInner(
   // grouped setup from silently changing setup UX for every agent with ≥2 pending
   // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
   // — the single id authority — rather than re-declared locally.)
-
-  const pendingFields = segmentPlan ? [] : missingRequiredInputs(inputSchema, run.inputParams ?? {});
 
   const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};

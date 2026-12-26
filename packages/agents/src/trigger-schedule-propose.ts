@@ -27,18 +27,21 @@ import { db } from "./db";
 import { triggerScheduleProposalInputs as inputs } from "./schema";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import {
-  assertUnsatisfiableHiddenInputs,
-  assertValuesMatchDeclaredObjectTypes,
-  missingRequiredInputs,
+  changedInputsMessage,
+  checkRunInputs,
+  declaresInputs,
   resolveTemplateInputSchema,
 } from "./input-schema-resolver";
 
 import {
+  proposalConsumeKey,
   mintTriggerScheduleProposalToken,
   verifyTriggerScheduleProposalToken,
   verifyTriggerScheduleProposalTokenDetailed,
   type ProposalSchedule,
 } from "@/lib/trigger-schedule-proposal-token";
+import { resolveTemplateVisibilityActor } from "./auth-policy";
+import { applyAgentTemplateVisibility } from "./auth-policy-types";
 import { readAgentTemplateById, readAgentTemplateByPackageName } from "./store";
 // THE SAME NARROW ALIAS `agent_run` applies to a package name, imported rather
 // than re-implemented so a proposal and a run resolve one name the same way.
@@ -71,6 +74,7 @@ export type ProposeScheduleInput = {
   inputParams?: Record<string, unknown>;
   userId: string;
   orgId: string;
+  role?: string | null;
   schedule: ProposalSchedule;
 };
 
@@ -150,24 +154,44 @@ async function mintProposal(
     return { ok: false, reason: "cross_org" };
   }
 
-  const schema = await resolveTemplateInputSchema(template);
-  const visible = Object.values(schema.properties).some((field) => !field["x-hidden"]);
-  const values = input.inputParams ?? {};
-  if (lineageNonce === undefined) {
-    try {
-      assertValuesMatchDeclaredObjectTypes(schema.properties, values, "Run cannot start");
-      await assertUnsatisfiableHiddenInputs({
-        properties: schema.properties,
-        alreadySupplied: values,
-        packageName: template.packageName ?? "<unknown agent>",
-        packageVersion: template.packageVersion,
-      });
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.startsWith("Run cannot start:")) throw error;
-      return { ok: false, reason: "cannot_start", message: error.message };
-    }
+  const visibility = await resolveTemplateVisibilityActor({
+    user: { id: input.userId, role: input.role },
+    session: { activeOrganizationId: input.orgId },
+  });
+  if (!applyAgentTemplateVisibility(template, visibility)) return { ok: false, reason: "unknown_agent" };
 
-    const missing = missingRequiredInputs(schema, values);
+  const schema = await resolveTemplateInputSchema(template);
+  const cutoff = sql`now() - interval '7 days'`;
+  const prior = lineageNonce === undefined ? undefined : and(
+    eq(inputs.consumeKey, proposalConsumeKey(lineageNonce)),
+    eq(inputs.userId, input.userId),
+    eq(inputs.orgId, input.orgId),
+    eq(inputs.templateId, template.id),
+    gte(inputs.expiresAt, cutoff),
+  );
+  let supplied = input.inputParams ?? {};
+  let hasRow = false;
+  if (prior) {
+    const [row] = await db.select().from(inputs).where(prior).limit(1);
+    if (!row && declaresInputs(schema)) return { ok: false, reason: "ref_refused" };
+    hasRow = !!row;
+    if (row) supplied = JSON.parse(row.inputParams);
+  }
+  const check = await checkRunInputs(schema, supplied, template, "stated");
+  const { values, missing, cannotStart, wrong } = check;
+  if (prior) {
+    const message = changedInputsMessage(schema, check);
+    if (message) return { ok: false, reason: "cannot_start", message };
+  } else {
+    if (cannotStart && wrong.every(item => cannotStart.names.includes(item.name))) {
+      return { ok: false, reason: "cannot_start", message: cannotStart.message };
+    }
+    if (wrong.length) {
+      return {
+        ok: false, reason: "cannot_start",
+        message: `Run cannot start: ${wrong.map(item => item.reason).join(" ")}`,
+      };
+    }
     if (missing.length) {
       const fields: Record<string, unknown>[] = [];
       for (const name of missing) {
@@ -218,17 +242,11 @@ async function mintProposal(
   );
   if (!minted) return { ok: false, reason: "mint_failed" };
   const expiresAt = new Date(minted.expiresAt * 1000);
-  const cutoff = sql`now() - interval '7 days'`;
-  if (lineageNonce !== undefined) {
-    const [renewed] = await db.update(inputs).set({ expiresAt }).where(and(
-      eq(inputs.consumeKey, minted.consumeKey),
-      eq(inputs.userId, input.userId),
-      eq(inputs.orgId, input.orgId),
-      eq(inputs.templateId, template.id),
-      gte(inputs.expiresAt, cutoff),
-    )).returning({ key: inputs.consumeKey });
-    if (!renewed && visible) return { ok: false, reason: "ref_refused" };
-  } else if (visible) {
+  if (prior) {
+    const [renewed] = await db.update(inputs).set({ expiresAt }).where(prior)
+      .returning({ key: inputs.consumeKey });
+    if (!renewed && hasRow) return { ok: false, reason: "ref_refused" };
+  } else if (declaresInputs(schema)) {
     await db.delete(inputs).where(lt(inputs.expiresAt, cutoff));
     await db.insert(inputs).values({
       consumeKey: minted.consumeKey,
@@ -283,6 +301,7 @@ export type AdjustScheduleInput = {
   priorToken: string;
   userId: string;
   orgId: string;
+  role?: string | null;
   schedule: ProposalSchedule;
 };
 
@@ -346,6 +365,7 @@ export async function adjustTriggerSchedule(
       templateId: prior.templateId,
       userId: input.userId,
       orgId: input.orgId,
+      role: input.role,
       schedule: input.schedule,
     },
     prior.nonce,
@@ -406,6 +426,7 @@ export async function reproposeExpiredSchedule(
       templateId: prior.templateId,
       userId: input.userId,
       orgId: input.orgId,
+      role: input.role,
       schedule: input.schedule,
     },
     prior.nonce,

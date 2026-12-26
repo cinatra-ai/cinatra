@@ -132,6 +132,7 @@ export type { AgentTemplateIdentityClaim };
 // enforceRunAccess is the policy enforcer; PrimitiveActorContext is the actor
 // envelope every MCP / route call site already constructs.
 import type { AgentAuthPolicy, ActorRoleHints, AgentTemplateVisibilityOptions } from "./auth-policy";
+import { applyAgentTemplateVisibility } from "./auth-policy-types";
 import {
   enforceRunAccess,
   DEFAULT_AGENT_AUTH_POLICY,
@@ -680,37 +681,6 @@ export async function readAgentTemplateBySlug(
   }
   const record = deserializeTemplate(rows[0]);
   return applyAgentTemplateVisibility(record, options);
-}
-
-function applyAgentTemplateVisibility(
-  record: AgentTemplateRecord,
-  options?: AgentTemplateVisibilityOptions,
-): AgentTemplateRecord | null {
-  // DISCOVERY gate ONLY — never a run-authorization gate (cinatra#2485 C). A
-  // published template stays browsable to everyone; it is NOT runnable by
-  // everyone. RUN authorization is the shared run-scope guard's job
-  // (`./agent-run-serde`, three layers), so nothing downstream may read
-  // "returned by this reader" as "this actor may run it".
-  if (record.status === "published") return record;
-  // Non-published (draft/archived) require an explicit opt-in.
-  if (!options?.includeNonPublished) return null;
-  // Admin standing over the template's org (admin-parity P4, cinatra#1129):
-  // platform_admin sees every non-published template; an org admin/owner of the
-  // OWNING org sees its org's (org-id MATCH keeps a different-org admin out).
-  if (options?.actorPlatformRole === "platform_admin") return record;
-  if (
-    record.orgId &&
-    options?.actorOrganizationId === record.orgId &&
-    (options?.actorOrgRole === "org_admin" || options?.actorOrgRole === "org_owner")
-  ) {
-    return record;
-  }
-  // Creator-owned: only visible to the creator.
-  if (record.creatorId) {
-    return options?.actorUserId && record.creatorId === options.actorUserId ? record : null;
-  }
-  // Unclaimed (creatorId null, e.g. created via MCP): visible to any authenticated actor.
-  return options?.actorUserId ? record : null;
 }
 
 export async function updateAgentTemplate(

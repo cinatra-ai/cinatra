@@ -62,8 +62,8 @@ export async function confirmScheduleProposal(args: {
  *
  * §VI draws Adjust as re-opening the same option rows in place, and this action
  * is what settles them back into a proposal: a new token that INHERITS the
- * adjusted-away proposal's consume identity. It still mutates nothing, because
- * there is nothing to mutate, so an abandoned adjustment leaves no trace — but
+ * adjusted-away proposal's consume identity. It renews the stored inputs when
+ * present. An abandoned adjustment creates no run, and
  * the stale card is no longer separately spendable, because it and the
  * replacement are ONE row in the consume table (cinatra#2859).
  *
@@ -90,10 +90,13 @@ export async function adjustScheduleProposal(args: {
   );
   const proposed = await adjustTriggerSchedule({
     priorToken: args.ref,
+    role: (session?.user as { role?: string | null })?.role ?? null,
     userId,
     orgId,
     schedule: args.schedule,
   });
-  if (!proposed.ok) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+  if (!proposed.ok) return {
+    ok: false, error: proposed.reason === "cannot_start" ? proposed.message : PROPOSAL_REFUSALS.invalid,
+  };
   return { ok: true, token: proposed.token, expiresAt: proposed.expiresAt };
 }

@@ -86,6 +86,15 @@ async function compileInputs(
 }
 
 describe("oas-compiler — object input sub-shape (cinatra#2484)", () => {
+  it.each([{ enum: ["rain"] }, { const: "rain" }])("preserves %j on compiled inputs", async constraint => {
+    const properties = await compileInputs([
+      { title: "idea", type: "string", ...constraint },
+      { title: "day", type: "string", json_schema: constraint },
+    ]);
+    expect(properties.idea).toMatchObject(constraint);
+    expect(properties.day).toMatchObject(constraint);
+  });
+
   it("lifts `json_schema.properties` + `json_schema.required` onto the compiled property", async () => {
     const properties = await compileInputs([
       {

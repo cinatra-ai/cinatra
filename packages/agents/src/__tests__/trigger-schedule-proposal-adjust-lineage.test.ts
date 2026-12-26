@@ -143,7 +143,12 @@ class FakeProposalAlreadyConsumedError extends Error {
 }
 
 vi.mock("../db", () => ({
-  db: { update: () => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+    update: () => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) }) },
+}));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 vi.mock("../store", () => ({
   readAgentTemplateById: (...args: unknown[]) => readAgentTemplateById(...args),
@@ -288,7 +293,7 @@ beforeEach(() => {
   committedRuns.length = 0;
   runSeq = 0;
   readAgentTemplateById.mockResolvedValue({
-    id: TEMPLATE,
+    status: "published", id: TEMPLATE,
     name: "Weekly digest",
     packageName: "@cinatra-ai/weekly-digest",
     packageVersion: "1.0.0",

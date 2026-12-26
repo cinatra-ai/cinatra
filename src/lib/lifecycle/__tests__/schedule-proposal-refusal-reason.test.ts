@@ -222,6 +222,7 @@ describe("the agent argument the widget can actually name", () => {
       schedule: { kind: "immediate" },
     });
     expect(propose).toHaveBeenCalledWith({
+      role: null,
       inputParams: {},
       packageName: "@cinatra-ai/some-agent",
       userId: "u-widget",
@@ -255,6 +256,7 @@ describe("the agent argument the widget can actually name", () => {
       schedule: { kind: "immediate" },
     });
     expect(propose).toHaveBeenCalledWith({
+      role: null,
       inputParams: {},
       templateId: "tpl-1",
       userId: "u-widget",

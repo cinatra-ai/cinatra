@@ -688,13 +688,14 @@ export async function decideTriggerScheduleProposal(params: {
         resolved.phase === "expired" ? reproposeExpiredSchedule : adjustTriggerSchedule;
       const proposed = await repropose({
         priorToken: ref,
+        role,
         userId,
         orgId,
         schedule: parsed.data,
       });
       return proposed.ok
         ? { kind: "reproposed", ref: proposed.token, expiresAt: proposed.expiresAt }
-        : { kind: "error", message: PROPOSAL_REFUSALS.invalid };
+        : { kind: "error", message: proposed.reason === "cannot_start" ? proposed.message : PROPOSAL_REFUSALS.invalid };
     }
 
     // Save and Cancel both act on the RUN the card settled into — resolved

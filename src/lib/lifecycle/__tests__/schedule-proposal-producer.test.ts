@@ -271,6 +271,7 @@ describe("the producer PROPOSES and nothing more", () => {
     expect(result.content[0].text).toContain("$cinatraLifecycleView");
     expect(result.content[0].text).toContain(REF);
     expect(proposeTriggerSchedule).toHaveBeenCalledWith({
+      role: null,
       inputParams: {},
       templateId: "tpl-1",
       userId: "u1",

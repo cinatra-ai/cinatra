@@ -579,10 +579,10 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
 // ---------------------------------------------------------------------------
 describe("published-reader audit", () => {
   it("the slug/id/package-name visibility gate documents itself as DISCOVERY only", () => {
-    const store = read("packages/agents/src/store.ts");
-    const gate = store.slice(
-      store.indexOf("function applyAgentTemplateVisibility("),
-      store.indexOf("export async function updateAgentTemplate("),
+    const policy = read("packages/agents/src/auth-policy-types.ts");
+    const gate = policy.slice(
+      policy.indexOf("function applyAgentTemplateVisibility<"),
+      policy.indexOf("export const DEFAULT_AGENT_AUTH_POLICY"),
     );
     expect(gate).toMatch(/DISCOVERY gate ONLY/);
     expect(gate).toMatch(/shared run-scope guard/);

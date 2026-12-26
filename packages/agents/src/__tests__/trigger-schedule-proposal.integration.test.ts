@@ -63,7 +63,7 @@ async function seedTemplate(inputSchema: Record<string, unknown> = {}): Promise<
   await client.query(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
        (id, org_id, owner_level, owner_id, name, package_name, package_version, description, source_nl, compiled_plan, input_schema, approval_policy, status, type, hitl_required, execution_provider, created_at, updated_at)
-     VALUES ($1, $2, 'organization', $2, $3, $4, '1.0.0', '', '', '[]', $5, '{"steps":[]}', 'ready', 'leaf', false, 'default', now(), now())`,
+     VALUES ($1, $2, 'organization', $2, $3, $4, '1.0.0', '', '', '[]', $5, '{"steps":[]}', 'published', 'leaf', false, 'default', now(), now())`,
     [templateId, ORG, `tpl-${templateId.slice(0, 8)}`, `@cinatra-ai/tpl-${templateId.slice(0, 8)}`, JSON.stringify(inputSchema)],
   );
   return templateId;
@@ -214,8 +214,8 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect(await countRuns(templateId)).toBe(0);
   });
 
-  async function propose(required = true) {
-    const templateId = await seedTemplate(required ? schema : {});
+  async function propose(required = true, declaration: Record<string, unknown> = schema) {
+    const templateId = await seedTemplate(required ? declaration : {});
     const service = await import("../trigger-schedule-proposal-service");
     const proposal = await service.proposeTriggerSchedule({
       ...actor, templateId, schedule, inputParams: required ? inputParams : {},
@@ -259,16 +259,50 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     }
   });
 
-  it.each(["gone", "user_id", "org_id", "template_id", "changed schema"])("refuses %s before launch", async (change) => {
-    const { service, templateId, token, key } = await propose();
-    if (change === "gone") {
+  it.each([true, false])("carries a hidden-only answer to the run (default %s)", async (hasDefault) => {
+    const { service, token, templateId } = await propose(true, {
+      properties: { topic: { type: "string", "x-hidden": true, ...(hasDefault ? { default: "rain" } : {}) } },
+    });
+    expect(await service.confirmTriggerScheduleProposal(actor, token)).toMatchObject({ ok: true });
+    const { rows } = await client.query(`SELECT input_params FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE template_id = $1`, [templateId]);
+    expect(JSON.parse(rows[0].input_params)).toEqual(inputParams);
+  });
+
+  const city = { type: "string", title: "City" };
+  it.each([
+    ["object", { topic: { title: "Topic", type: "object" } }, [], "Topic"],
+    ["number", { topic: { title: "Topic", type: "number" } }, [], "Topic"],
+    ["const", { topic: { title: "Topic", const: "rain" } }, [], "Topic"],
+    ["enum", { topic: { title: "Topic", enum: ["rain"] } }, [], "Topic"],
+    ["rename", { city }, ["city"], "topic, City"],
+    ["removed", {}, [], "topic"],
+    ["new required", { ...schema.properties, city }, ["city"], "City"],
+  ] as const)("keeps the original proposal after a declaration change (%s)", async (_, properties, required, names) => {
+    const { service, templateId, token, key } = await propose(true, {
+      properties: { topic: { type: "string", enum: ["orchards", "rain"] }, city },
+      required: ["topic"],
+    });
+    const before = await proposalStore.readProposalInputs(key);
+    await client.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET input_schema = $1 WHERE id = $2`,
+      [JSON.stringify({ properties, required }), templateId]);
+    const message = `This agent's inputs have changed. Ask again and state: ${names}.`;
+    for (const renew of [service.adjustTriggerSchedule, service.reproposeExpiredSchedule]) {
+      expect(await renew({ ...actor, priorToken: token, schedule })).toEqual({ ok: false, reason: "cannot_start", message });
+    }
+    expect(await service.confirmTriggerScheduleProposal(actor, token)).toEqual({ ok: false, error: message });
+    expect(await countRuns(templateId)).toBe(0);
+    expect(await proposalStore.readProposalInputs(key)).toEqual(before);
+  });
+
+  it.each(["gone", "hidden only", "user_id", "org_id", "template_id"])("refuses %s before launch", async (change) => {
+    const { service, templateId, token, key } = await propose(true, change === "hidden only"
+      ? { properties: { topic: { "x-hidden": true, default: "rain" } } }
+      : schema);
+    if (change === "gone" || change === "hidden only") {
       await client.query(`DELETE FROM ${inputs} WHERE consume_key = $1`, [key]);
       for (const renew of [service.adjustTriggerSchedule, service.reproposeExpiredSchedule]) {
         expect(await renew({ ...actor, priorToken: token, schedule })).toEqual({ ok: false, reason: "ref_refused" });
       }
-    } else if (change === "changed schema") {
-      await client.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET input_schema = $1 WHERE id = $2`,
-        [JSON.stringify({ properties: { city: { type: "string" } }, required: ["city"] }), templateId]);
     } else {
       await client.query(`UPDATE ${inputs} SET ${change} = 'another' WHERE consume_key = $1`, [key]);
     }

@@ -34,6 +34,7 @@ const launchAgentRun = vi.fn();
 const spendProposalWithinTx = vi.fn(async (..._a: unknown[]): Promise<void> => {});
 const verifyTriggerScheduleProposalToken = vi.fn();
 const readProposalConsume = vi.fn();
+const readProposalInputs = vi.fn();
 const readAgentTemplateById = vi.fn();
 const assertAgentPackageRunnable = vi.fn(async (): Promise<{ error: string } | null> => null);
 const driveInstallInner = vi.fn(async () => undefined);
@@ -48,7 +49,7 @@ vi.mock("@/lib/trigger-schedule-proposal-token", () => ({
 }));
 vi.mock("../trigger-schedule-proposal-store", () => ({
   ProposalAlreadyConsumedError: class ProposalAlreadyConsumedError extends Error {},
-  readProposalInputs: async () => undefined,
+  readProposalInputs: (...args: unknown[]) => readProposalInputs(...args),
   readProposalConsume: (...a: unknown[]) => readProposalConsume(...a),
   readInstallIntent: vi.fn(async () => null),
   spendProposalWithinTx: (...a: unknown[]) => spendProposalWithinTx(...a),
@@ -57,6 +58,10 @@ vi.mock("../trigger-schedule-proposal-store", () => ({
   markInstallIntentDone: vi.fn(async () => undefined),
   parkInstallIntent: vi.fn(async () => undefined),
   releaseInstallIntent: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 vi.mock("../store", () => ({
   RunTransitionError: class RunTransitionError extends Error {},
@@ -85,6 +90,7 @@ vi.mock("../trigger-schedule-propose", () => ({
   adjustTriggerSchedule: vi.fn(),
 }));
 
+import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { confirmTriggerScheduleProposal, PROPOSAL_REFUSALS } from "../trigger-schedule-proposal-service";
 
 const actor = { userId: USER, orgId: ORG };
@@ -113,8 +119,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   verifyTriggerScheduleProposalToken.mockReturnValue(heldProposal());
   readProposalConsume.mockResolvedValue(null);
+  readProposalInputs.mockResolvedValue(undefined);
   readAgentTemplateById.mockResolvedValue({
-    id: TEMPLATE,
+    status: "published", id: TEMPLATE,
     orgId: ORG,
     name: "Weekly digest",
     packageName: "@cinatra/x2928",
@@ -130,9 +137,44 @@ beforeEach(() => {
 });
 
 describe("Confirm is LAUNCH, not advance", () => {
-  it("returns the winning run when another Confirm took the inputs between reads", async () => {
+  it.each([
+    ["draft", "other", "member", null, false],
+    ["archived", "other", "member", null, false],
+    ["draft", USER, "member", null, true],
+    ["draft", "other", "org_admin", null, true],
+    ["archived", "other", "org_owner", null, true],
+    ["draft", "other", "member", "user, admin", true],
+    ["draft", null, "member", null, true],
+  ] as const)("checks current %s visibility for creator %s and roles %s/%s", async (status, creatorId, org, role, allowed) => {
+    vi.mocked(resolveOrgRoleForUser).mockResolvedValue(org);
     readAgentTemplateById.mockResolvedValueOnce({
-      id: TEMPLATE, orgId: ORG,
+      id: TEMPLATE, orgId: ORG, status, creatorId,
+      inputSchema: { properties: { topic: { type: "string" } }, required: ["topic"] },
+    });
+    readProposalInputs.mockResolvedValue({ ...actor, templateId: TEMPLATE, inputParams: '{"topic":"rain"}' });
+    const result = await confirmTriggerScheduleProposal({ ...actor, role }, "held-token");
+    if (allowed) {
+      expect(result).toMatchObject({ ok: true, runId: RUN_ID });
+      expect(readProposalInputs).toHaveBeenCalledTimes(1);
+      expect(launchAgentRun.mock.calls[0][0]).toMatchObject({ create: { input: { inputParams: { topic: "rain" } } } });
+    } else {
+      expect(readProposalInputs).not.toHaveBeenCalled();
+      expect(result).toEqual({ ok: false, error: PROPOSAL_REFUSALS.unknownAgent });
+      expect(assertAgentPackageRunnable).not.toHaveBeenCalled();
+      expect(launchAgentRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["missing row", "wrong owner", "wrong value", "missing input"])(
+    "returns the winning run when another Confirm took the inputs between reads (%s)", async reason => {
+    if (reason !== "missing row") {
+      readProposalInputs.mockResolvedValueOnce({
+        ...actor, userId: reason === "wrong owner" ? "other" : USER, templateId: TEMPLATE,
+        inputParams: reason === "wrong value" ? '{"topic":42}' : '{}',
+      });
+    }
+    readAgentTemplateById.mockResolvedValueOnce({
+      status: "published", id: TEMPLATE, orgId: ORG,
       inputSchema: { properties: { topic: { type: "string" } }, required: ["topic"] },
     });
     readProposalConsume.mockResolvedValueOnce(null).mockResolvedValueOnce({ runId: RUN_ID });
@@ -272,7 +314,7 @@ describe("an unusable reference refuses indistinguishably, and launches nothing"
   });
 
   it("refuses an agent this reader's organization does not own, and launches nothing", async () => {
-    readAgentTemplateById.mockResolvedValue({ id: TEMPLATE, orgId: "some-other-org" });
+    readAgentTemplateById.mockResolvedValue({ status: "published", id: TEMPLATE, orgId: "some-other-org" });
 
     const result = await confirmTriggerScheduleProposal(actor, "held-token");
 

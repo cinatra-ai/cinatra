@@ -45,7 +45,7 @@ import "server-only";
 //
 // INPUT GUIDANCE IS NO DENIAL. Which inputs are missing, a wrong input type and
 // "set it on the run page" are said in words, and only after the template was
-// found in the caller's own organization.
+// found in the caller's organization and visible to them.
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
@@ -251,7 +251,7 @@ export const SCHEDULE_PROPOSAL_TOOL_META = {
  * primitive behind it — creates a run or arms anything.
  */
 function resolveProposer():
-  | { ok: true; userId: string; orgId: string }
+  | { ok: true; userId: string; orgId: string; role: string | null }
   | { ok: false; stage: ScheduleProposalRefusalStage } {
   const ctx = mcpRequestContextStorage.getStore();
   if (!ctx) return { ok: false, stage: "no_request_context" };
@@ -266,7 +266,7 @@ function resolveProposer():
   const userId = ctx.userId ?? null;
   const orgId = ctx.orgId ?? null;
   if (!userId || !orgId) return { ok: false, stage: "no_identity" };
-  return { ok: true, userId, orgId };
+  return { ok: true, userId, orgId, role: ctx.platformRole === "platform_admin" ? "admin" : null };
 }
 
 export async function handleScheduleProposalRender(
@@ -303,6 +303,7 @@ export async function handleScheduleProposalRender(
         : { packageName: parsed.data.packageName }),
       userId: proposer.userId,
       orgId: proposer.orgId,
+      role: proposer.role,
       schedule: parsed.data.schedule,
       inputParams,
     });

@@ -6,6 +6,7 @@ import { mcpRequestContextStorage, selectDelegatedToolPolicy } from "../../../pa
 import {
   buildLlmMcpServerToolForChat, buildLlmMcpServerToolForWidget, buildLlmMcpServerToolForAgentRun,
 } from "../../../packages/llm/src/mcp-access";
+import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import * as audit from "@/lib/authz/audit";
 import { lookupPrimitiveClassification } from "@/lib/authz/inventory-augment";
 import { recognizeLifecycleViewEnvelope, LIFECYCLE_REFUSAL_RESULT } from "@/lib/assistant-runtime/lifecycle-view-envelope";
@@ -15,6 +16,10 @@ import {
 
 const { insert, consume, template } = vi.hoisted(() => ({
   insert: vi.fn(), consume: vi.fn(), template: vi.fn(),
+}));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
   readAgentTemplateById: template,
@@ -36,7 +41,7 @@ const person = { userId: "reader", orgId: "org", platformRole: "member" } as con
 const args = { templateId: "template", schedule: { kind: "immediate" } };
 function declare(field: Record<string, unknown>, required = ["topic"]) {
   template.mockResolvedValue({
-    id: args.templateId, orgId: person.orgId, inputSchema: { properties: { topic: field }, required },
+    status: "published", id: args.templateId, orgId: person.orgId, inputSchema: { properties: { topic: field }, required },
   });
 }
 beforeEach(() => {
@@ -164,17 +169,17 @@ it("routes only missing form inputs to the run page and reports the start check 
 
 it("keeps input guidance within the template's organization", async () => {
   template.mockResolvedValueOnce({
-    id: args.templateId, orgId: "other", inputSchema: { required: ["topic"], properties: { topic: { type: "string" } } },
+    status: "published", id: args.templateId, orgId: "other", inputSchema: { required: ["topic"], properties: { topic: { type: "string" } } },
   });
   expect((await answer()).content[0].text).toBe(LIFECYCLE_REFUSAL_RESULT);
   expect(console.warn).toHaveBeenLastCalledWith("[schedule-proposal] refused stage=cross_org");
 });
 
-it("does not keep inputs for a hidden-only template", async () => {
+it("keeps inputs for a hidden-only template", async () => {
   declare({ type: "string", "x-hidden": true, default: "hidden" });
   const result = await mcpRequestContextStorage.run(person, () => handleScheduleProposalRender(args));
   expect(result.structuredContent.viewType).toBe("trigger_schedule_proposal");
-  expect(insert).not.toHaveBeenCalled();
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ inputParams: "{}" }));
 });
 
 it("stores even an empty object for optional inputs and returns no token on insert failure", async () => {
@@ -185,4 +190,41 @@ it("stores even an empty object for optional inputs and returns no token on inse
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({ inputParams: "{}" }));
   expect(result.content[0].text).toBe(LIFECYCLE_REFUSAL_RESULT);
   expect(console.warn).toHaveBeenLastCalledWith("[schedule-proposal] refused stage=threw");
+});
+
+it.each([
+  ["draft", "other", "member", "member", false],
+  ["archived", "other", "member", "member", false],
+  ["draft", person.userId, "member", "member", true],
+  ["draft", "other", "org_admin", "member", true],
+  ["archived", "other", "org_owner", "member", true],
+  ["draft", "other", "member", "platform_admin", true],
+  ["draft", null, "member", "member", true],
+  ["published", "other", "member", "member", true],
+] as const)("limits %s guidance for creator %s and roles %s/%s", async (status, creatorId, org, platformRole, allowed) => {
+  vi.mocked(resolveOrgRoleForUser).mockResolvedValue(org);
+  template.mockResolvedValueOnce({
+    id: args.templateId, orgId: person.orgId, creatorId, status,
+    inputSchema: { properties: { secret: { description: "private", default: "hidden" } }, required: ["secret"] },
+  });
+  const result = await mcpRequestContextStorage.run({ ...person, platformRole }, () => handleScheduleProposalRender(args));
+  if (allowed) {
+    expect(result.structuredContent.missing).toMatchObject([{ name: "secret", default: "hidden" }]);
+  } else {
+    expect(console.warn).toHaveBeenLastCalledWith("[schedule-proposal] refused stage=unknown_agent");
+    template.mockResolvedValueOnce(null);
+    expect(result).toEqual(await answer());
+    expect(result.content[0].text).toBe(LIFECYCLE_REFUSAL_RESULT);
+    expect(JSON.stringify(result)).not.toContain("secret");
+  }
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ type: "string" }, { extra: "x" }, "extra"],
+  [{ type: "number" }, { topic: "3" }, "topic"],
+  [{ enum: ["rain"] }, { topic: "sun" }, "topic"],
+] as const)("names the rejected input for %j", async (field, values, name) => {
+  declare(field, []);
+  expect((await answer(JSON.stringify(values))).content[0].text).toContain(name);
 });

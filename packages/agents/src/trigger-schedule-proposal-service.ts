@@ -39,8 +39,9 @@ import "server-only";
 // window where a one-shot fire can be lost. The drain arms first.
 // ---------------------------------------------------------------------------
 
-import { missingRequiredInputs, resolveTemplateInputSchema } from "./input-schema-resolver";
-import { agentStartRefusalSentence } from "./auth-policy";
+import { changedInputsMessage, checkRunInputs, declaresInputs, resolveTemplateInputSchema } from "./input-schema-resolver";
+import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
+import { applyAgentTemplateVisibility } from "./auth-policy-types";
 import { durationCopyFor } from "./duration-copy";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 import {
@@ -129,7 +130,7 @@ import { verifySessionAuthority } from "@/lib/org-write/authority";
 // in `assistant_turns.content` and is re-fed to the model — naming what was
 // refused there would build a durable enumeration oracle.
 // The one thing said to the model in words is input guidance, given only after
-// the template was found in the caller's own organization.
+// the template passed organization and visibility checks.
 
 /** What Confirm says when the stated schedule is no longer good. */
 export const PROPOSAL_REFUSALS = {
@@ -213,6 +214,14 @@ export async function confirmTriggerScheduleProposal(
     return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };
   }
 
+  const visibility = await resolveTemplateVisibilityActor({
+    user: { id: actor.userId, role: actor.role },
+    session: { activeOrganizationId: actor.orgId },
+  });
+  if (!applyAgentTemplateVisibility(template, visibility)) {
+    return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };
+  }
+
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#2605). The same verdict the
   // run picker and every other run-start applies — re-resolved NOW, not at
   // propose time: a proposal made twenty minutes ago must not start a run the
@@ -239,22 +248,29 @@ export async function confirmTriggerScheduleProposal(
     return { ok: false, error: PROPOSAL_REFUSALS.past };
   }
 
-  let runId: string;
+  const refuseInputs = async (error: string): Promise<ConfirmProposalResult> => {
+    // A concurrent Confirm may have spent the inputs since our first read.
+    const winner = await readProposalConsume(consumeKey);
+    return winner ? confirmed(winner.runId) : { ok: false, error };
+  };
+  let inputParams: Record<string, unknown>;
   try {
     const schema = await resolveTemplateInputSchema(template);
     const row = await readProposalInputs(consumeKey);
-    if (row && (row.userId !== proposal.userId || row.orgId !== proposal.orgId ||
-        row.templateId !== proposal.templateId)) {
-      return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+    if ((!row && declaresInputs(schema)) || (row && (row.userId !== proposal.userId ||
+        row.orgId !== proposal.orgId || row.templateId !== proposal.templateId))) {
+      return refuseInputs(PROPOSAL_REFUSALS.invalid);
     }
-    const inputParams: Record<string, unknown> = row ? JSON.parse(row.inputParams) : {};
-    if ((!row && Object.values(schema.properties).some((field) => !field["x-hidden"])) ||
-        missingRequiredInputs(schema, inputParams).length) {
-      // A concurrent Confirm may have spent the inputs since our first read.
-      const winner = await readProposalConsume(consumeKey);
-      return winner ? confirmed(winner.runId) : { ok: false, error: PROPOSAL_REFUSALS.invalid };
-    }
+    const check = await checkRunInputs(schema, row ? JSON.parse(row.inputParams) : {}, template, "stated");
+    const message = changedInputsMessage(schema, check);
+    if (message) return refuseInputs(message);
+    inputParams = check.values;
+  } catch (error) {
+    return refuseInputs(refusalForCreateFailure(error));
+  }
 
+  let runId: string;
+  try {
     const authority = await verifySessionAuthority(actor.userId, actor.orgId);
     // CONFIRM IS LAUNCH, NOT ADVANCE (cinatra#2928). Until this moment there is
     // no run: the carrier is the schedule the person stated, held in its signed

@@ -2947,6 +2947,8 @@ export async function compileOasAgentJson(opts: {
           type: string;
           format?: string;
           description?: string;
+          enum?: unknown;
+          const?: unknown;
           items?: unknown;
           properties?: Record<string, unknown>;
           required?: string[];
@@ -3024,6 +3026,10 @@ export async function compileOasAgentJson(opts: {
     // metadata-derived hints below so `metadata.cinatra` stays authoritative on
     // the keys it owns (`x-renderer`, `x-data-source`, `x-hidden`).
     const inputHints = prop.json_schema as Record<string, unknown> | undefined;
+    for (const key of ["enum", "const"] as const) {
+      if (Object.hasOwn(prop, key)) propShape[key] = prop[key];
+      else if (inputHints && Object.hasOwn(inputHints, key)) propShape[key] = inputHints[key];
+    }
     if (inputHints && typeof inputHints === "object" && !Array.isArray(inputHints)) {
       for (const [hintKey, hintValue] of Object.entries(inputHints)) {
         if (hintKey.startsWith("x-")) propShape[hintKey] = hintValue;

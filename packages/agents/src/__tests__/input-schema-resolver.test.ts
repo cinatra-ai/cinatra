@@ -26,6 +26,7 @@ const existsSyncMock = vi.hoisted(() => ({
 vi.mock("node:fs", () => existsSyncMock);
 
 import {
+  checkRunInputs,
   resolveTemplateInputSchema,
   __resetInputSchemaResolverCache,
   __testOnly,
@@ -194,5 +195,84 @@ describe("__testOnly.inputSchemaIsEmpty", () => {
   });
   it("returns false when properties has keys", () => {
     expect(__testOnly.inputSchemaIsEmpty({ properties: { url: { type: "string" } } })).toBe(false);
+  });
+});
+
+describe("checks against the current declaration", () => {
+  it("keeps constraints when deriving the declaration from disk", async () => {
+    const start = SAMPLE_OAS.$referenced_components.start;
+    fsMock.readFile.mockResolvedValue(JSON.stringify({ ...SAMPLE_OAS, $referenced_components: {
+      start: { ...start, inputs: [
+        { title: "url", type: "string", json_schema: { enum: ["rain", "mist"] } },
+        { title: "day", type: "boolean", const: false },
+      ] },
+    } }));
+    const schema = await resolveTemplateInputSchema({ packageName: "@example/frost" });
+    expect(schema.properties.url).toEqual({ type: "string", enum: ["rain", "mist"] });
+    expect(schema.properties.day).toEqual({ type: "boolean", const: false });
+  });
+
+  it.each([
+    [{ type: "integer" }, 1.5, false],
+    [{ type: "number" }, "42", false],
+    [{ type: "boolean" }, 0, false],
+    [{ type: "array" }, "no", false],
+    [{ type: "array", items: { const: 2 } }, [3], false],
+    [{ type: "string" }, false, false],
+    [{ type: ["number", "string"] }, "42", true],
+    [{ type: ["number", "string"] }, true, false],
+    [{}, false, true],
+    [{ const: { a: 1, b: 2 } }, { b: 2, a: 1 }, true],
+    [{ enum: ["mist"] }, "rain", false],
+    [{ type: "object" }, "mist", false],
+  ] as const)("checks %j at both levels with %j", async (field, value, valid) => {
+    const properties = { topic: field, detail: { type: "object", properties: { topic: field } } };
+    const result = await checkRunInputs({ type: "object", properties, required: [] },
+      { topic: value, detail: { topic: value } }, {}, "stated");
+    expect(result.wrong.map(item => item.name)).toEqual(valid ? [] : ["topic", "detail"]);
+    if (!valid) expect(result.wrong[1].reason).toContain("detail.topic");
+  });
+
+  it.each([
+    [true, {}, {}, true],
+    [true, {}, { topic: " " }, true],
+    [true, { default: "rain" }, {}, true],
+    [true, { default: "rain" }, { topic: " " }, false],
+    [false, { type: "object" }, { topic: " " }, false],
+    [false, { enum: ["rain"] }, { topic: null }, false],
+    [false, { const: "rain" }, { topic: undefined }, false],
+    [true, { "x-hidden": true, default: "rain" }, {}, false],
+  ] as const)("handles required=%s, field %j and answers %j", async (required, topic, values, missing) => {
+    const result = await checkRunInputs({
+      type: "object", properties: { topic }, required: required ? ["topic"] : [],
+    }, values, {}, "stated");
+    expect(result.wrong).toEqual([]);
+    expect(result.cannotStart).toBeUndefined();
+    expect(result.missing).toEqual(missing ? ["topic"] : []);
+  });
+
+  it.each(["worker", "stated"] as const)("checks hidden inputs for %s", async source => {
+    fsMock.readFile.mockResolvedValue(JSON.stringify({ ...SAMPLE_OAS, inputs: [{ title: "seed" }] }));
+    const schema = { type: "object" as const, properties: { seed: { "x-hidden": true } }, required: [] };
+    const template = { packageName: "@example/frost" };
+    expect((await checkRunInputs(schema, {}, template, source)).cannotStart).toEqual({
+      names: ["seed"], message: expect.stringContaining('declares hidden input(s) "seed"'),
+    });
+    expect((await checkRunInputs(schema, { seed: "rain" }, template, source)).cannotStart).toBeUndefined();
+  });
+
+  it("accepts a form number as text and ignores obsolete keys in the worker", async () => {
+    const result = await checkRunInputs({
+      type: "object", properties: { count: { type: "number", enum: [3] } }, required: ["count"],
+    }, { count: "3", old: true }, {}, "worker");
+    expect(result.wrong).toEqual([]);
+    expect(result.missing).toEqual([]);
+    expect(result.cannotStart).toBeUndefined();
+  });
+
+  it("propagates unexpected errors even with the same message prefix", async () => {
+    existsSyncMock.existsSync.mockImplementationOnce(() => { throw new Error("Run cannot start: unexpected"); });
+    await expect(checkRunInputs({ type: "object", properties: {}, required: [] }, {},
+      { packageName: "@example/frost" }, "stated")).rejects.toThrow("unexpected");
   });
 });

@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   redis: new Set<string>(),
   jobs: [] as Array<{ name: string; data: Record<string, unknown>; id?: string; dueAt: number }>,
   schedulers: new Map<string, Record<string, unknown>>(),
+  interrupts: new Map<string, Record<string, unknown>>(),
   starts: [] as Array<{ runId: string; at: string }>,
   moments: new Map<string, unknown>(),
   connectionMissing: false,
@@ -41,6 +42,18 @@ const state = vi.hoisted(() => ({
 }));
 const STARTED = "the run started (test stop)";
 
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
+}));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (original) => ({
+  ...await original<object>(),
+  publishAgUiEvent: async (id: string, event: Row) => {
+    if (event.type === "INTERRUPT") state.interrupts.set(id, event);
+  },
+  publishA2UiEvent: async () => undefined,
+  readLatestAgUiInterrupt: async (id: string) => state.interrupts.get(id) ?? null,
+}));
 vi.mock("../store", async () => {
   const { RunTransitionError, __LEGAL_TRANSITIONS__ } = await import("../run-status");
   return {
@@ -338,6 +351,7 @@ beforeEach(() => {
   }
   for (const store of [state.runs, state.triggers, state.redis, state.schedulers, state.moments, state.claims]) store.clear();
   jobs.length = 0;
+  state.interrupts.clear();
   state.starts.length = 0;
   state.connectionMissing = false;
   state.beforeMove = null;
@@ -392,7 +406,7 @@ const AGENTS: [string, { stepId: string; riskClass: string }[]][] = [
   ["with a held step", [{ stepId: "send", riskClass: "send" }]],
 ];
 
-it.each(["scheduled", "recurring"] as const)("starts a confirmed %s schedule with the answers from chat", async (kind) => {
+async function confirmChatSchedule(kind: "scheduled" | "recurring") {
   state.runs.clear();
   const actor = { userId: ACTOR.userId, orgId: "org-1" };
   const proposal = mintTriggerScheduleProposalToken({
@@ -403,6 +417,11 @@ it.each(["scheduled", "recurring"] as const)("starts a confirmed %s schedule wit
   });
   const result = await confirmTriggerScheduleProposal(actor, proposal!.token);
   if (!result.ok) throw new Error(result.error);
+  return result;
+}
+
+it.each(["scheduled", "recurring"] as const)("starts a confirmed %s schedule with the answers from chat", async (kind) => {
+  const result = await confirmChatSchedule(kind);
   await clockTo("2027-01-12T09:59:59.000Z");
   expect(state.starts).toEqual([]);
   if (kind === "scheduled") {
@@ -418,6 +437,31 @@ it.each(["scheduled", "recurring"] as const)("starts a confirmed %s schedule wit
   }
   for (const { runId } of state.starts) {
     expect(state.runs.get(runId)).toMatchObject({ status: "running", inputParams: { topic: "orchards" } });
+  }
+});
+
+it.each([
+  ["required", { topic: { type: "string" }, city: { type: "string" } }, ["topic", "city"], "pending_approval"],
+  ["renamed", { city: { type: "string" } }, ["city"], "pending_approval"],
+  ["object", { topic: { type: "object" } }, ["topic"], "failed"],
+  ["number", { topic: { type: "number" } }, ["topic"], "running"],
+  ["enum", { topic: { enum: ["rain"] } }, ["topic"], "running"],
+  ["optional", { topic: {}, city: { type: "string" } }, ["topic"], "running"],
+  ["removed", {}, [], "running"],
+] as const)("checks the %s declaration on the next occurrence after Confirm", async (_, properties, required, status) => {
+  const { runId } = await confirmChatSchedule("recurring");
+  await clockTo("2027-01-12T09:59:59.000Z");
+  state.template.inputSchema = { properties, required };
+  await tick(CHOSEN, runId);
+  const copy = state.runs.get("copy-1");
+  expect(copy).toMatchObject({ status, inputParams: { topic: "orchards" } });
+  expect(state.starts).toHaveLength(status === "running" ? 1 : 0);
+  if (status === "failed") {
+    expect(copy?.error).toBe('Run cannot start: input "topic" is declared type "object" but received a string. Submit a JSON object for this input.');
+  } else if (status === "pending_approval") {
+    expect(state.interrupts.get("copy-1")?.fieldName).toBe("city");
+    expect(copy?.lifecycleMoment).toBe("hitl");
+    expect(copy?.error).toBeUndefined();
   }
 });
 
