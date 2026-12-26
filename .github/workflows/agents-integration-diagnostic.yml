@@ -23,11 +23,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for 5432 (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -36,11 +36,11 @@ jobs:
       redis:
         image: redis:8
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s

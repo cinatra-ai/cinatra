@@ -58,6 +58,12 @@ export const GENERATED_MANIFEST_FILES = Object.freeze([
   // scripts/config/generate-build-config.mjs, so no root dependency edge and
   // no hand-written alias names an artifact pack. Import-free data.
   "src/lib/generated/artifact-renderer-aliases.json",
+  // The server-only dependencies the installed connectors declare in
+  // `cinatra.serverExternalPackages` (cinatra#5318), added to next.config.ts
+  // serverExternalPackages by scripts/config/generate-build-config.mjs, so the
+  // hand-kept build configuration names no package a connector owns.
+  // Import-free data.
+  "src/lib/generated/server-external-packages.json",
   // Declared artifact-kind labels (cinatra#2926 / #3023 — the core/extension
   // border): the import-free map from a kind:"artifact" package to the label
   // the PACK declares for its own kind (`cinatra.displayName`). Carried

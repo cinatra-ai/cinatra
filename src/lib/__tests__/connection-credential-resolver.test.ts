@@ -13,6 +13,12 @@ vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   listNangoConnectionsByConnector: (...a: unknown[]) => listNangoConnectionsByConnector(...a),
 }));
 
+// No connector declares a key here: every row stays with the package it names (cinatra#5317).
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  listInstalledExtensions: async () => [],
+  readInstalledExtensionsByPackageName: async () => [],
+}));
+
 const decideConnectionUse = vi.fn();
 const enforceConnectionUse = vi.fn(async (..._a: unknown[]) => ({ allowed: true }));
 const resolveConnectionAccessDeclaration = vi.fn(

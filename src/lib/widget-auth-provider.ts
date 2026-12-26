@@ -19,7 +19,7 @@ import "server-only";
 // import sites use the fail-loud `require()` so a missing connector surfaces
 // LOUDLY (a logged internal error / 500) rather than silently minting a
 // credential or accepting an unverifiable webhook. Mirrors the
-// `blog-system-provider` / `email-transport-provider` resolver shape (the
+// `blog-system-provider` resolver shape (the
 // nango-system model: register at activation, resolve lazily, fail loud).
 //
 // NOTE the capability id keeps its `@cinatra-ai/host:` prefix for continuity —

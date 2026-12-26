@@ -1,20 +1,20 @@
 /**
- * cinatra#3089 acceptance item 5 — the email fan-out's cutover is forward-only,
+ * cinatra#3089 acceptance item 5 — the ledgered message writer is forward-only,
  * proved against a REAL Postgres:
  *
  *   5. "A fixture database's historical raw rows and associations are
  *      byte-identical before and after — no backfill."
  *
  * The unit suite beside this file (`run-artifact-materializer-email-fanout-3089
- * .test.ts`) proves what the fan-out DECIDES against substituted ports. What
- * only a database can show is what the fan-out leaves alone: a stubbed store
+ * .test.ts`) proves what the writer DECIDES against substituted ports. What
+ * only a database can show is what the writer leaves alone: a stubbed store
  * cannot rewrite a row, so it cannot prove that no row was rewritten.
  *
  * THE FIXTURE is the database a send that straddled the cutover leaves behind,
- * written before the fan-out runs:
+ * written before the writer runs:
  *   - the raw `email:body` rows the send boundary wrote before the cutover —
  *     one objects row per draft item, keyed by the SAME message identity the
- *     ledgered fan-out now uses, carrying the raw payload of that time (`body`,
+ *     ledgered writer uses, carrying the raw payload of that time (`body`,
  *     `draftItemId`, `step`, no `bodyMarkdown`, no representation, no ledger
  *     row) — for the send under test and for an older send;
  *   - the raw `email:recipient` rows the boundary wrote beside them, one per
@@ -23,7 +23,7 @@
  *     archived one, and a matcher's un-promoted draft association on a
  *     base-type row;
  *   - one body an earlier run's producer binding filed through the ledger, over
- *     the SAME bytes as one draft of the send, so the fan-out's write reaches a
+ *     the SAME bytes as one draft of the send, so the writer's own write reaches a
  *     content-addressed resource row that already exists.
  *
  * THE PRODUCER STATE is valid: the run's template names its agent package and
@@ -32,10 +32,12 @@
  * files the agent's association on each new body, as it does in production;
  * nothing degrades to "no producer assertion".
  *
- * THE DRIVE is the production fan-out: `materializeEmailFanout` with its body
- * writer wired to the real `materializeFanoutMessageRevision`, exactly as the
- * send boundary's default projection wires it, over the send's drafts AND its
- * confirmed recipients (the boundary passes both), run TWICE over the same send.
+ * THE DRIVE is the real ledgered message writer, `materializeFanoutMessageRevision`,
+ * once per draft of the send, run TWICE over the same send. The send code that
+ * called it is deleted (cinatra#4860): nothing in the product calls the writer
+ * now, and it leaves together with this tier and the tier's CI step. This tier
+ * therefore proves the writer alone: that it preserves the rows it finds and
+ * that a second call returns the same row. It proves no send and no fan-out.
  *
  * THE CLAIM is read as bytes: before the first drive, every relation of the
  * schema is listed with its kind, and every row of every ordinary table is read
@@ -53,7 +55,7 @@
  * as surely as a rewrite. The historical rows and their associations are then
  * read again by name, so a failure says which row moved and how.
  *
- * NOT A STUB ANYWHERE THAT MATTERS. The fan-out, the ledger, the claim
+ * NOT A STUB ANYWHERE THAT MATTERS. The writer, the ledger, the claim
  * arbitration, the producer chain and its association writes, the type
  * resolution, the creation path and the blob store are the production ones.
  * Substituted, as the sibling real-DB tiers substitute them: the schema and
@@ -286,7 +288,6 @@ let BLOB_ROOT = "";
 let runPostgresQueriesAsync: typeof import("@/lib/postgres-async").runPostgresQueriesAsync;
 let getPostgresConnectionString: typeof import("@/lib/postgres-config").getPostgresConnectionString;
 let materializer: typeof import("@/lib/artifacts/run-artifact-materializer");
-let fanout: typeof import("@/lib/trigger-email-send-use-cases");
 
 const S = () => TEST_SCHEMA;
 const q = (ident: string) => `"${ident.replaceAll('"', '""')}"`;
@@ -975,9 +976,14 @@ async function seedRawObject(row: {
   );
 }
 
+/** The message identity of one draft of a run, as the historical rows carry it. */
+function messageBodyExternalId(runId: string, draftItemId: string): string {
+  return `email-body:${runId}:${draftItemId}`;
+}
+
 /** The raw body payload the boundary wrote before the cutover (no `bodyMarkdown`). */
 function rawBodyData(runId: string, draft: { id: string; contactId: string; subject: string; body: string; step: number }) {
-  const externalId = fanout.emailBodyExternalId(runId, draft.id);
+  const externalId = messageBodyExternalId(runId, draft.id);
   return {
     externalId,
     data: {
@@ -1096,34 +1102,35 @@ async function seedHistory() {
   return bound.artifactId;
 }
 
-/** The production fan-out over the send, its body writer wired as the send
- *  boundary's default projection wires it, its recipients the send's own. */
-async function driveFanout() {
-  return fanout.materializeEmailFanout(
-    {
-      runScopeId: RUN_SEND,
-      campaignId: CAMPAIGN,
-      drafts: DRAFTS,
-      // The send's confirmed recipients, as the boundary passes them
-      // (trigger-email-send-use-cases.ts, runInitialSend): a recipient-keyed
-      // rewrite or backfill would run here.
-      recipients: SEND_RECIPIENTS.map(({ contactId, email, name }) => ({ contactId, email, name })),
-    },
-    {
-      registeredTypes: new Set([fanout.EMAIL_BODY_TYPE_ID]),
-      writeBody: (w) =>
-        materializer.materializeFanoutMessageRevision({
-          runId: w.runId,
-          orgId: ORG,
-          createdBy: USER,
-          objectTypeId: fanout.EMAIL_BODY_TYPE_ID,
-          outputId: w.outputId,
-          title: w.title,
-          markdown: w.markdown,
-          typedData: w.typedData,
-        }),
-    },
-  );
+/** One message of the send, as the ledgered writer filed it. */
+type FiledBody = { externalId: string; objectId: string; isNew: boolean };
+
+/** Calls the ledgered message writer once for each draft, in order. The loop is
+ *  this test's own, not a send of the product. A refused body fails the drive. */
+async function driveWriter(): Promise<{ bodies: FiledBody[] }> {
+  const bodies: FiledBody[] = [];
+  for (const draft of DRAFTS) {
+    const externalId = messageBodyExternalId(RUN_SEND, draft.id);
+    const filed = await materializer.materializeFanoutMessageRevision({
+      runId: RUN_SEND,
+      orgId: ORG,
+      createdBy: USER,
+      objectTypeId: BODY_TYPE,
+      outputId: externalId,
+      title: draft.subject,
+      markdown: draft.body,
+      typedData: {
+        runId: RUN_SEND,
+        campaignId: CAMPAIGN,
+        subject: draft.subject,
+        bodyMarkdown: draft.body,
+        contactId: draft.contactId,
+      },
+    });
+    if (!filed.ok) throw new Error(`the message body ${externalId} was refused: ${filed.error}`);
+    bodies.push({ externalId, objectId: filed.artifactId, isNew: !filed.deduped });
+  }
+  return { bodies };
 }
 
 beforeAll(async () => {
@@ -1159,7 +1166,6 @@ beforeAll(async () => {
   ({ runPostgresQueriesAsync } = await import("@/lib/postgres-async"));
   ({ getPostgresConnectionString } = await import("@/lib/postgres-config"));
   materializer = await import("@/lib/artifacts/run-artifact-materializer");
-  fanout = await import("@/lib/trigger-email-send-use-cases");
 
   objectTypeRegistry._clearForTests();
   // The body type as the email pack declares it: a markdown body under the
@@ -1257,7 +1263,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_REAL_DB)(
-  "acceptance item 5 — the fan-out run twice leaves the historical raw rows and associations byte-identical",
+  "acceptance item 5 — the ledgered message writer, called twice for each draft, leaves the historical raw rows and associations byte-identical",
   () => {
     let reader: Client | undefined;
     let boundArtifactId = "";
@@ -1274,8 +1280,8 @@ describe.skipIf(!HAS_REAL_DB)(
     let assertionsBefore: Record<string, string>;
     let boundAssertionsBefore: string[];
     let permitted: Record<string, string[]>;
-    let first: Awaited<ReturnType<typeof driveFanout>>;
-    let second: Awaited<ReturnType<typeof driveFanout>>;
+    let first: Awaited<ReturnType<typeof driveWriter>>;
+    let second: Awaited<ReturnType<typeof driveWriter>>;
 
     beforeAll(async () => {
       boundArtifactId = await seedHistory();
@@ -1285,11 +1291,11 @@ describe.skipIf(!HAS_REAL_DB)(
       objectsBefore = await rowsById("objects", [...HISTORICAL_OBJECT_IDS, boundArtifactId]);
       assertionsBefore = await rowsById("semantic_assertion", HISTORICAL_ASSERTION_IDS);
       boundAssertionsBefore = await assertionsOn(boundArtifactId);
-      first = await driveFanout();
+      first = await driveWriter();
       afterFirst = await snapshot(client);
       afterFirstAsBefore = await snapshot(client, before);
       permitted = await permittedFirstDriveRows(client, before, first.bodies.map((b) => b.objectId));
-      second = await driveFanout();
+      second = await driveWriter();
       afterSecond = await snapshot(client, afterFirst);
       afterSecondAsBefore = await snapshot(client, before);
     });
@@ -1306,14 +1312,13 @@ describe.skipIf(!HAS_REAL_DB)(
       ]);
     });
 
-    it("drives the production fan-out twice: one ledgered body per draft, the second drive the same ids", async () => {
+    it("files one ledgered body per draft, and a second call for each draft returns the same ids", async () => {
       // The fixture is what it claims to be: every historical row was read.
       expect(Object.keys(objectsBefore).sort()).toEqual([...HISTORICAL_OBJECT_IDS, boundArtifactId].sort());
       expect(Object.keys(assertionsBefore).sort()).toEqual([...HISTORICAL_ASSERTION_IDS].sort());
 
-      expect(first.skipped.bodies).toBe(false);
       expect(first.bodies.map((b) => b.externalId)).toEqual(
-        DRAFTS.map((d) => fanout.emailBodyExternalId(RUN_SEND, d.id)),
+        DRAFTS.map((d) => messageBodyExternalId(RUN_SEND, d.id)),
       );
       expect(first.bodies.every((b) => b.isNew)).toBe(true);
       const ids = first.bodies.map((b) => b.objectId);
@@ -1347,7 +1352,7 @@ describe.skipIf(!HAS_REAL_DB)(
         new Set([BODY_ONE, BODY_TWO]),
       );
       // The first drive wrote rows of its own; this is what makes the readings
-      // below a reading of a database the fan-out actually wrote to.
+      // below a reading of a database the writer actually wrote to.
       expect(rowCount(afterFirst)).toBeGreaterThan(rowCount(before));
     });
 

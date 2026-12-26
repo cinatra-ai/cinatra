@@ -27,23 +27,15 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { StatusAlert } from "@/components/status-alert";
-import { Field, FieldLabel } from "@/components/ui/field";
 
-import {
-  InstanceDisplayNameInput,
-  InstanceNamespaceInput,
-  NamespaceValidationProvider,
-  SubmitContinueButton,
-} from "./instance-namespace-input";
-import { saveInstanceIdentityAction } from "./actions";
+import { InstanceNameForm } from "./instance-name-form";
+import { NamespaceValidationProvider } from "./instance-namespace-input";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getApprovedInstanceNamespaces } from "@/lib/instance-namespace/approved-list";
 import { getSetupWizardSteps, getFirstIncompleteStep } from "@/lib/setup-wizard";
 import { getSetupNameDefaults } from "@/lib/setup-defaults";
 import { requireAuthSession } from "@/lib/auth-session";
 import {
-  getNamespaceMutabilityCopy,
   getNetworkParticipationCopy,
   isMarketplaceManagedInstance,
 } from "@/lib/instance-identity-copy";
@@ -84,6 +76,8 @@ export default async function SetupNamePage({ searchParams }: SetupNamePageProps
   }
 
   const isMarketplaceManaged = isMarketplaceManagedInstance();
+  // Only a first save with a marketplace token registers a vendor.
+  const asksTrader = isMarketplaceManaged && !identity;
 
   return (
     <NamespaceValidationProvider
@@ -125,40 +119,12 @@ export default async function SetupNamePage({ searchParams }: SetupNamePageProps
 
       {/* cinatra#2477 (owner acceptance review) — the fields sit directly on
           the page: no card wrapper around the form. */}
-      <form id="instance-name-form" action={saveInstanceIdentityAction} className="grid gap-4">
-        <Field>
-          <FieldLabel htmlFor="instance-display-name">Instance display name</FieldLabel>
-          <InstanceDisplayNameInput
-            defaultValue={identity?.instanceDisplayName ?? devDefaults?.instanceDisplayName ?? ""}
-          />
-          <span className="text-xs font-normal text-muted-foreground">
-            Human-readable name shown wherever this Cinatra instance is referenced. Typing here
-            auto-fills the namespace below until you edit it directly.
-          </span>
-        </Field>
-
-        <Field>
-          <FieldLabel>Instance namespace</FieldLabel>
-          <StatusAlert tone="info">
-            <AlertDescription>{getNamespaceMutabilityCopy(isMarketplaceManaged)}</AlertDescription>
-          </StatusAlert>
-          <InstanceNamespaceInput
-            defaultValue={identity?.instanceNamespace ?? devDefaults?.instanceNamespace ?? ""}
-          />
-          <span className="text-xs font-normal text-muted-foreground">
-            Machine-readable name used to uniquely identify this instance. Lowercase letters,
-            digits, and hyphens only; 2–39 characters.
-          </span>
-        </Field>
-
-        {/* Continue button stays inside the form so useFormStatus() can read
-            its pending lifecycle. SubmitContinueButton composes the
-            namespace-validity gate with the form-pending gate and renders
-            <Spinner> during pending. */}
-        <div className="flex justify-end mt-2">
-          <SubmitContinueButton />
-        </div>
-      </form>
+      <InstanceNameForm
+        displayName={identity?.instanceDisplayName ?? devDefaults?.instanceDisplayName ?? ""}
+        namespace={identity?.instanceNamespace ?? devDefaults?.instanceNamespace ?? ""}
+        isMarketplaceManaged={isMarketplaceManaged}
+        asksTrader={asksTrader}
+      />
     </div>
     </NamespaceValidationProvider>
   );

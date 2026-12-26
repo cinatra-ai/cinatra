@@ -66,8 +66,7 @@ export default defineConfig({
       },
       // @cinatra-ai/mcp-client is a light barrel leaf (no heavy transitive
       // deps) imported by several root-vitest-covered modules (e.g.
-      // src/app/api/chat, src/app/api/agents,
-      // src/lib/trigger-email-send-use-cases). Map it straight to source so
+      // src/app/api/chat, src/app/api/agents). Map it straight to source so
       // the barrel resolves without the tsconfig/vitest path gap.
       {
         find: "@cinatra-ai/mcp-client",
@@ -396,6 +395,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: [path.join(__dirname, "vitest/setup-focus-scope-timer.ts")],
     // The wholesale `pnpm test:root` runs the entire root include (~4200 tests /
     // ~400 files) in one process. Several guards are repo-wide source scanners
     // (e.g. toast-import-guard) whose filesystem walk gets starved under that

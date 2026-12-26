@@ -15,8 +15,8 @@
  * consulting the registry. This suite proves it for BOTH reach paths — the
  * map-HIT wrapper-degrade floor (driven through the REAL makeExtensionFieldRenderer
  * with a degrading component) and the map-MISS host KIND floor — with a made-up
- * condition on the field's name: core's own sender condition was one until
- * cinatra#5849, and the registry still takes any. The generated component build
+ * condition on the field's name: core keeps no such condition (cinatra#5849), and
+ * the registry still takes any. The generated component build
  * map is stubbed (empty) + overridden per-test, so the suite runs in a partial
  * worktree and CI.
  */
@@ -41,7 +41,7 @@ import {
   SchemaFieldRenderer,
   SchemaOnlyFloorRenderer,
 } from "../schema-field-renderer";
-import { makeGmailSenderCondition } from "../gmail-sender-condition";
+import { registerFieldRendererBindings } from "../register-default-renderers";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import {
   __setFieldRendererComponentMapForTests,
@@ -55,12 +55,11 @@ vi.mock("@/lib/generated/field-renderer-components", () => ({
   GENERATED_FIELD_RENDERER_COMPONENTS: {},
 }));
 
-const GMAIL_BINDING_ID = "@cinatra-ai/email-outreach-agent:gmail-sender";
+const SENDER_BINDING_ID = "@example-org/pack-agent:sender";
 
-// A Gmail context that makes the sender-name heuristic ACTIVE for a sender field.
-const gmailContext = {
-  connectedApps: ["gmail"],
-  gmailAliases: [{ sendAsEmail: "me@example.com", displayName: "Me" }],
+// A reader with a connected app.
+const connectedContext = {
+  connectedApps: ["example-app"],
 } as unknown as FieldRendererProps["context"];
 
 /**
@@ -68,11 +67,11 @@ const gmailContext = {
  * the field's name. Before the fix this entry's renderer was the registry-first
  * SchemaFieldRenderer, which recurses on a `senderEmail` field.
  */
-function registerGmailFloor(
+function registerSenderFloor(
   renderer: ComponentType<FieldRendererProps> = SchemaOnlyFloorRenderer,
 ) {
   fieldRendererRegistry.register({
-    id: GMAIL_BINDING_ID,
+    id: SENDER_BINDING_ID,
     priority: 100,
     condition: (fieldName) => fieldName === "senderEmail",
     renderer,
@@ -85,7 +84,7 @@ function senderProps(): FieldRendererProps {
     schema: { type: "string" },
     value: "",
     onChange: () => {},
-    context: gmailContext,
+    context: connectedContext,
   } as FieldRendererProps;
 }
 
@@ -101,64 +100,60 @@ afterEach(() => {
 });
 
 describe("SchemaOnlyFloorRenderer — true registry-bypass floor (no heuristic re-entry)", () => {
-  it("core's own sender condition never matches a field by its name (cinatra#5849)", () => {
-    const condition = makeGmailSenderCondition([GMAIL_BINDING_ID]);
-    expect(condition("senderEmail", { type: "string" }, gmailContext)).toBe(false);
-    expect(condition("senderEmail", { type: "string", "x-renderer": GMAIL_BINDING_ID }, gmailContext)).toBe(true);
+  it("a binding claims a field by its id, never by its name, and an older pack's sender step is the plain form (cinatra#5849, #4852)", () => {
+    registerFieldRendererBindings([{ id: SENDER_BINDING_ID, kind: "gmail-sender", priority: 100 }]);
+    const noApp = { connectedApps: [] } as unknown as FieldRendererProps["context"];
+    expect(fieldRendererRegistry.resolve("senderEmail", { type: "string" }, connectedContext)).toBeNull();
+    const named = { type: "string", "x-renderer": SENDER_BINDING_ID };
+    expect(fieldRendererRegistry.resolve("senderEmail", named, noApp)?.renderer).toBe(SchemaOnlyFloorRenderer);
   });
 
   it("a plain `senderEmail` field with the sender's addresses is drawn as the schema form's select (cinatra#5849)", () => {
-    fieldRendererRegistry.register({
-      id: GMAIL_BINDING_ID,
-      priority: 100,
-      condition: makeGmailSenderCondition([GMAIL_BINDING_ID]),
-      renderer: () => <p>the package picker</p>,
-    });
+    registerFieldRendererBindings([{ id: SENDER_BINDING_ID, kind: "cta", priority: 100 }]);
     const schema = { type: "string", enum: ["me@example.com"], "x-enum-titles": ["Me <me@example.com>"] };
     const { container } = render(<SchemaFieldRenderer {...senderProps()} schema={schema} />);
-    expect(container.textContent).not.toContain("the package picker");
     expect(container.querySelector('[role="combobox"]')).toBeTruthy();
   });
 
   it("control: a condition on the field's name DOES match a plain `senderEmail` field (the hazard the bypass neutralizes)", () => {
-    registerGmailFloor();
+    registerSenderFloor();
     const matched = fieldRendererRegistry.resolve(
       "senderEmail",
       { type: "string" },
-      gmailContext,
+      connectedContext,
     );
-    expect(matched?.id).toBe(GMAIL_BINDING_ID);
+    expect(matched?.id).toBe(SENDER_BINDING_ID);
   });
 
-  it("map-MISS heuristic: the relocated gmail-sender KIND floor renders the schema fallback without recursing", () => {
-    // The dispatcher resolves senderEmail -> gmail-sender -> SchemaOnlyFloorRenderer,
+  it("map-MISS heuristic: the KIND floor renders the schema fallback without recursing", () => {
+    // The dispatcher resolves senderEmail -> the entry -> SchemaOnlyFloorRenderer,
     // which bypasses the registry (one hop, no re-resolution). A raw
     // SchemaFieldRenderer here would re-match the heuristic and stack-overflow.
-    registerGmailFloor();
+    registerSenderFloor();
     const { container } = render(<SchemaFieldRenderer {...senderProps()} />);
     // Never blank: the schema-driven string input rendered.
     expect(container.querySelector("#field-senderEmail")).toBeTruthy();
   });
 
-  it("map-HIT heuristic: a degraded gmail-sender extension wrapper floors WITHOUT re-resolving into itself", async () => {
+  it("map-HIT heuristic: a degraded extension wrapper floors WITHOUT re-resolving into itself", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     // Build-map HIT whose module DEGRADES on load — the wrapper must render the
     // floor (never blank), and the floor must not re-resolve the still-registered
-    // gmail-sender heuristic entry (which points back at this very wrapper).
+    // heuristic entry (which points back at this very wrapper).
     __setFieldRendererComponentMapForTests({
-      [GMAIL_BINDING_ID]: {
+      [SENDER_BINDING_ID]: {
         resolution: "guardedOptional",
-        packageName: "@cinatra-ai/email-artifacts",
+        packageName: "@example-org/pack-agent",
         propsApiVersion: 1,
         load: async () => {
           throw new Error("chunk unavailable");
         },
       },
     });
-    const Wrapper = makeExtensionFieldRenderer(GMAIL_BINDING_ID);
+    const Wrapper = makeExtensionFieldRenderer(SENDER_BINDING_ID);
     // Register the wrapper under the heuristic condition — the map-HIT registration
     // register-default-renderers performs when hasFieldRendererComponent is true.
-    registerGmailFloor(Wrapper);
+    registerSenderFloor(Wrapper);
     const resolveSpy = vi.spyOn(fieldRendererRegistry, "resolve");
 
     const { container } = render(<Wrapper {...senderProps()} />);
@@ -168,10 +163,10 @@ describe("SchemaOnlyFloorRenderer — true registry-bypass floor (no heuristic r
         expect.stringContaining('reason "load-failed"'),
       ),
     );
-    // Floor rendered (never blank), and NOT the gmail Select ("Select a sender address").
+    // Floor rendered (never blank).
     expect(container.querySelector("#field-senderEmail")).toBeTruthy();
     // The bypass floor never consulted the registry, so it could not re-resolve
-    // the gmail-sender heuristic and recurse into the wrapper.
+    // the heuristic entry and recurse into the wrapper.
     expect(resolveSpy).not.toHaveBeenCalled();
   });
 });

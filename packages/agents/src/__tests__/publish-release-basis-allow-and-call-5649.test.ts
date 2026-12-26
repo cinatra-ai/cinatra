@@ -75,7 +75,7 @@ const reviewSeam = {
   listReviews: async () => { if (seam.fails) throw new Error("review store down"); return seam.own; },
   hasPendingProducedReview: async () => seam.pending,
   listReviewsOfRevisions: async (q: { orgId: string; targets: typeof TARGETS }) => q.targets.map((t) => ({ ...t,
-    reviews: q.orgId !== "org-1" ? [] : [{ status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" },
+    reviews: q.orgId !== "org-1" ? [] : [{ runId: "run-0", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" },
       ...(seam.declined && t.artifactId === "art-2"
         ? [{ status: "resolved", disposition: "reject", fingerprint: PERSON, resolvedBy: "user-reviewer" }] : [])] })),
   releaserMayReadArtifacts: async (q: { orgId: string; userId: string; artifactIds: string[] }) =>
