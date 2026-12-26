@@ -254,9 +254,7 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
   // (packages/org-write-kernel/src/live-attempt.ts) is the single source of
   // "which in-flight statuses ever get a lease": `running` and
   // `waiting_trigger` unconditionally, `pending_approval` while its
-  // human-wait marker matches. Since cinatra#7240 the archive snapshot gives a
-  // run in `pending_approval` no lease (snapshotLeasesQuery), so the finalizer
-  // never meets one; its row here pins the settle alone. `queued`, `pending_input`, `armed`,
+  // human-wait marker matches. `queued`, `pending_input`, `armed`,
   // `pending_trigger` never hold a lease by that predicate's own design (each
   // still carries a real P1 `->failed` edge — just not lease-relevant, so
   // deliberately out of this table's scope).
