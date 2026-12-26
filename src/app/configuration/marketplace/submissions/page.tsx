@@ -31,23 +31,33 @@ import {
 } from "@/components/ui/table";
 
 import { requireAdminSession } from "@/lib/auth-session";
+import { readInstanceIdentity } from "@/lib/instance-identity-store";
+import { resolveConsumerOrVendorMarketplaceTokenOrUndefined } from "@/lib/marketplace-credentials";
 import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
 import type { MarketplaceVendorSubmission } from "@cinatra-ai/marketplace-mcp-client";
-// cinatra#6601: the same login the product's submit uses (the environment token
-// first, then the stored login of an attached instance), so a submission sent
-// from Publish on marketplace is listed here.
-import { resolveVendorToken } from "@/lib/approvals/sources/marketplace-shared";
 
 import { SearchParamToast } from "@/components/search-param-toast";
 import { SubmissionStatusPill } from "./submission-status-pill";
 import { WithdrawSubmissionButton } from "./withdraw-submission-button";
 import { FetchErrorBanner, SUBMISSION_FLASH_TOASTS } from "./result-banner";
 
+// The instance's own marketplace login: `MARKETPLACE_INSTANCE_TOKEN` when set,
+// else the stored login of an attached instance (cinatra#6600).
+function resolveMarketplaceToken(): string | undefined {
+  return resolveConsumerOrVendorMarketplaceTokenOrUndefined(readInstanceIdentity());
+}
+
 async function loadSubmissions(): Promise<{
   rows: MarketplaceVendorSubmission[];
   fetchError: string | null;
 }> {
-  const token = resolveVendorToken();
+  let token: string | undefined;
+  try {
+    token = resolveMarketplaceToken();
+  } catch (err) {
+    console.error("[marketplace-submissions] reading the stored marketplace login failed:", err);
+    return { rows: [], fetchError: "The stored marketplace login could not be read." };
+  }
   if (!token) {
     return { rows: [], fetchError: "Marketplace instance token is not configured." };
   }

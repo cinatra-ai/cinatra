@@ -31,6 +31,7 @@ import copy
 import hashlib
 import json
 import warnings
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
@@ -271,6 +272,40 @@ def test_a_declared_reported_failure_is_recorded_and_tolerated(host: _Host) -> N
     assert len(host.calls()) == 1, "a reported failure is not asked again"
     assert _record_of(host)["body"] == {"kind": "reported_failure", "code": "site_unreadable",
                                         "sentence": "The page could not be read."}
+
+
+def test_an_answer_without_the_declared_outputs_is_tolerated_as_a_reported_failure(host: _Host) -> None:
+    """cinatra#7092: a website reading whose answer does not hold its outputs gives no cues; it does not end
+    the whole run of an agent that declared the reading optional."""
+    said = 'The step stopped: its answer does not fit the declared output "items": items is missing.'
+    host.step = lambda r: httpx.Response(422, json={"error": "x", "code": "STEP_OUTPUT_MISMATCH", "message": said})
+    finished = _run(_one_step_flow(_declared("could_not_run", "reported_failure")))
+    assert finished.output_values["cues"] == "no cues"
+    assert len(host.calls()) == 1
+    assert _record_of(host)["body"] == {"kind": "reported_failure", "code": "output_mismatch", "sentence": said}
+
+
+_OPEN_ANSWERS = [
+    pytest.param(step["declared"], answer.get("handedOn", answer["answer"]), id=f"{step['step']}: {answer['what']}")
+    for step in json.loads((Path(__file__).parent / "fixtures" / "open_output_steps.json").read_text(encoding="utf-8"))
+    for answer in step["answers"]
+]
+
+
+@pytest.mark.parametrize(("declared", "answer"), _OPEN_ANSWERS)
+def test_the_flow_hands_on_an_answer_without_its_optional_fields(host: _Host, declared: Any, answer: Any) -> None:
+    """cinatra#7092: the bridge lets an open step leave out a field its agent does not require. The pinned
+    declarations, in the runtime library: the step's outputs reach the end of the flow as the bridge gave them."""
+    step = {**_model_step("read_site"), "outputs": declared}
+    doc = dict(_flow("made-up-7092", {"read_site": step}, "read_site"), agentspec_version="26.1.2", outputs=declared)
+    doc["$referenced_components"]["end"].update(inputs=declared, outputs=declared)
+    doc["data_flow_connections"] = [_data("start", "site", "read_site", "site")] + [
+        _data("read_site", output["title"], "end", output["title"]) for output in declared
+    ]
+    host.step = lambda r: httpx.Response(200, json=answer)
+    finished = _run(doc)
+    assert finished.output_values == answer
+    assert len(host.calls()) == 1
 
 
 def test_an_undeclared_reported_failure_stops_the_run_and_records_nothing(host: _Host) -> None:

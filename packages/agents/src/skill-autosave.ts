@@ -16,6 +16,8 @@ import "server-only";
  *   - Exits as no-op when readNonExcludedAgentIdsForRun() throws (degrade-to-noop).
  *   - For each distinct agent_id with prompts, calls createOrUpdateCustomSkillForAgent
  *     once, sequentially (for..of with await — LLM cost gating; no concurrent fan-out).
+ *   - A skill the person made on the skills page for the agent is updated
+ *     instead of the autosave's own (cinatra#6807).
  *   - Per-agent failures are logged as warn but do not abort the loop.
  *   - Always resolves to void; never throws upward.
  */
@@ -143,6 +145,7 @@ export async function runSkillAutosaveOnRunCompletion(runId: string): Promise<vo
         promptEntries,
         skillName,
         existingSkillId,
+        updatePageSkill: true,
         userId: ownerUserId,
         actor,
       });

@@ -94,6 +94,17 @@ export function createZipBuffer(files: { name: string; content: string }[]): Buf
   return Buffer.concat(chunks);
 }
 
+/** A member of the archive is compressed; the message names it and the method. */
+export class CompressedZipMemberError extends Error {
+  constructor(name: string, method: number) {
+    super(
+      `Invalid archive: ${JSON.stringify(name)} is compressed (method ${method}${method === 8 ? ", deflate" : ""}). ` +
+        "Only files that are stored without compression can be read. Create the archive again without compression.",
+    );
+    this.name = "CompressedZipMemberError";
+  }
+}
+
 /**
  * Read a store-only ZIP into a `name → utf8 content` map.
  *
@@ -102,6 +113,9 @@ export function createZipBuffer(files: { name: string; content: string }[]): Buf
  * up to the first inconsistency rather than throwing a RangeError on an
  * out-of-bounds read. (The /api/cli/agents/import route additionally wraps this
  * call and validates the resulting entries, so a bad upload is a clean 400.)
+ *
+ * Nothing is unpacked here: a compressed member throws a
+ * CompressedZipMemberError instead of passing on its packed bytes.
  */
 export function readZipFiles(buf: Buffer): Map<string, string> {
   const result = new Map<string, string>();
@@ -146,6 +160,8 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
     ) {
       break;
     }
+    const method = buf.readUInt16LE(pos + 10) || buf.readUInt16LE(localHeaderOffset + 8);
+    if (method !== 0) throw new CompressedZipMemberError(filename, method);
     result.set(
       filename,
       buf.subarray(dataOffset, dataOffset + compressedSize).toString("utf8"),

@@ -5,9 +5,9 @@
     {
       "packageName": "@cinatra-ai/anthropic-connector",
       "repo": "cinatra-ai/anthropic-connector",
-      "resolvedSha": "15a3f980d680ffbb7b7d39568310e7c6008b1ba0",
+      "resolvedSha": "ffbb54e93a540844917b4283de86182ec965b6ae",
       "packageVersion": "0.1.7",
-      "treeSha256": "ae2f09ed17cd778147750a117b9b86c658112b83a1eacfb6e198a1608ff02a14"
+      "treeSha256": "728c6dc9bf13a1688cc78b06cb9d7fceaa808afaf39128c10fde89321f12256a"
     },
     {
       "packageName": "@cinatra-ai/audio-artifact",
@@ -138,9 +138,9 @@
     {
       "packageName": "@cinatra-ai/nango-connector",
       "repo": "cinatra-ai/nango-connector",
-      "resolvedSha": "61f8385d3a26fcc803bbbf1435b2abd61d40acca",
+      "resolvedSha": "21ff318b0c8d72f6057e36837a61e0ef7f0fb1b3",
       "packageVersion": "0.1.8",
-      "treeSha256": "3400cb0eb88a9964e03f55a6b9bbd9f6c3c4a43cc77054c9da11a9b9e72a37be"
+      "treeSha256": "580f0671f5d1d2d0e5b7351d94711019118ab3f89d674208aa8ec83ec9fdcc07"
     },
     {
       "packageName": "@cinatra-ai/openai-connector",
@@ -173,9 +173,9 @@
     {
       "packageName": "@cinatra-ai/security-reviewer-agent",
       "repo": "cinatra-ai/security-reviewer-agent",
-      "resolvedSha": "c5d40e85d7895c4ce1983b4403e4330edb3ecb23",
-      "packageVersion": "0.1.3",
-      "treeSha256": "e6e4c013fce2904ba93f65b9d807db2d0aa8ddd6aa69c262752d6dfcfa573cd5"
+      "resolvedSha": "aa0dd633f8971cd1496957a0c70277af8f092ec0",
+      "packageVersion": "0.1.4",
+      "treeSha256": "a4cd74d863e7004da251cb2613f8ecbaa35b32cb670ee3ad1609a8d5bd1c9a3e"
     },
     {
       "packageName": "@cinatra-ai/text-artifact",

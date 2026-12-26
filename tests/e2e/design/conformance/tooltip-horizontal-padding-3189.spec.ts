@@ -8,6 +8,7 @@
  */
 import { expect, test } from "@playwright/test";
 import { openInPack } from "../pack-state";
+import { hoverUntilShown } from "../hover-overlay";
 
 // Graded in the retro pack before the suite switched to the default pack; it
 // keeps that pack until it has a reading in the default pack (cinatra#5614).
@@ -42,8 +43,8 @@ for (const palette of PALETTES) {
 
     const trigger = page.getByRole("button", { name: "Hover me", exact: true });
     await expect(trigger).toHaveCount(1);
-    await trigger.hover();
     const content = page.locator('[data-slot="tooltip-content"]');
+    await hoverUntilShown(page, trigger, content);
     await expect(content).toHaveCount(1);
     await expect(content).toBeVisible();
     await expect(content).toContainText("Tooltip — navy bg, cream text");
