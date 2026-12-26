@@ -218,6 +218,7 @@ import {
 // The request-time credential check of a lifecycle request (#3051).
 import { lifecycleRequestCredential } from "./lifecycle-card-runtime";
 import { ReviewDecisionBar, type SubmitReviewDecisionAction } from "./review-decision-bar";
+import { useIslandOpenRecordRoad } from "./review-island-open-record";
 import {
   ReviewGateBlocked,
   ReviewGateLoading,
@@ -2304,7 +2305,10 @@ function ReviewTargetIsland({
   inPanel = false,
   onSettledEmpty,
   onLoadState,
+  headers,
 }: {
+  /** The headers over this island: whose record addresses it may open (cinatra#3092). */
+  headers: readonly LifecycleTargetHeader[] | null;
   src: string;
   /** True when this `src` carries a server-minted, expiring credential. */
   credentialed: boolean;
@@ -2528,6 +2532,10 @@ function ReviewTargetIsland({
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [identity]);
+
+  // THE OPEN-IN-THE-CMS ROAD (cinatra#3092): the frame names an item, this card
+  // opens the address the server gave for it. The sandbox stays as it is.
+  useIslandOpenRecordRoad(frameRef, headers);
 
   const state: IslandLoadState = refused
     ? "timed-out"
@@ -3073,6 +3081,7 @@ export function ReviewTargetFrame({
         <ReviewTargetHeaders headers={headers} />
       )}
       <ReviewTargetIsland
+        headers={headers}
         src={islandSrc}
         credentialed={islandCredentialed}
         refused={refused}

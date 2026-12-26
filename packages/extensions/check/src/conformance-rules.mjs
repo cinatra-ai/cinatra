@@ -2871,6 +2871,32 @@ export function publishedFieldsDeclarationProblems(schema) {
   return problems;
 }
 
+// The record address of a type (cinatra#3092). Mirrors, value-identical,
+// CLAIM_RECORD_ADDRESS_KEYWORD, RECORD_ADDRESS_PATH_MAX_KEYS,
+// recordAddressPathKeys and parseClaimRecordAddress (claims.ts).
+export const CLAIM_RECORD_ADDRESS_KEYWORD = "x-cinatra-record-address";
+const RECORD_ADDRESS_PATH_MAX_KEYS = 3;
+
+/**
+ * The problem of a claim schema's record address declaration, or null when the
+ * schema declares none or declares one within the bound.
+ * @param {Record<string, unknown>} schema
+ * @returns {string | null}
+ */
+export function recordAddressDeclarationProblem(schema) {
+  if (!isPlainObject(schema) || !Object.hasOwn(schema, CLAIM_RECORD_ADDRESS_KEYWORD)) return null;
+  const declared = schema[CLAIM_RECORD_ADDRESS_KEYWORD];
+  const keys = typeof declared === "string" ? declared.split(".") : [];
+  const valid =
+    keys.length > 0 &&
+    keys.length <= RECORD_ADDRESS_PATH_MAX_KEYS &&
+    keys.every((key) => PUBLISHED_FIELD_NAME_RE.test(key) && !(key in Object.prototype));
+  return valid
+    ? null
+    : `${CLAIM_RECORD_ADDRESS_KEYWORD} must be one string: a dotted path of at most ` +
+        `${RECORD_ADDRESS_PATH_MAX_KEYS} plain keys (letters and digits, starting with a letter)`;
+}
+
 /** The registering package of a claimed type id (`@scope/pkg:slug` → `@scope/pkg`). */
 export function claimedTypeRegisteringPackage(objectTypeId) {
   const idx = objectTypeId.indexOf(":");
@@ -2997,17 +3023,22 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
     if (entry.schema !== undefined) {
       if (entry.schema == null || typeof entry.schema !== "object" || Array.isArray(entry.schema)) {
         errors.push(p(`objectTypes claim '${entry.type}': schema must be a JSON Schema object`));
-      } else if (Object.hasOwn(entry.schema, CLAIM_PUBLISHED_FIELDS_KEYWORD)) {
-        // The published fields of a type (cinatra#6401): declared only on a type
-        // this package owns, within the bound of parseClaimPublishedFields.
-        if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
-          errors.push(
-            p(`objectTypes claim '${entry.type}': ${CLAIM_PUBLISHED_FIELDS_KEYWORD} may only be declared on a type this package owns`),
-          );
+      } else {
+        // The published fields (cinatra#6401) and the record address
+        // (cinatra#3092) of a type: declared only on a type this package owns,
+        // within the bounds of the canonical parses in claims.ts.
+        for (const keyword of [CLAIM_PUBLISHED_FIELDS_KEYWORD, CLAIM_RECORD_ADDRESS_KEYWORD]) {
+          if (Object.hasOwn(entry.schema, keyword) && claimedTypeRegisteringPackage(entry.type) !== packageName) {
+            errors.push(
+              p(`objectTypes claim '${entry.type}': ${keyword} may only be declared on a type this package owns`),
+            );
+          }
         }
         for (const problem of publishedFieldsDeclarationProblems(entry.schema)) {
           errors.push(p(`objectTypes claim '${entry.type}': ${problem}`));
         }
+        const addressProblem = recordAddressDeclarationProblem(entry.schema);
+        if (addressProblem !== null) errors.push(p(`objectTypes claim '${entry.type}': ${addressProblem}`));
       }
       continue; // inline schema satisfies the schema-source rule
     }
