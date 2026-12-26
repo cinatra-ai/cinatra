@@ -5,7 +5,9 @@ import { readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { readRunIdsForDashboard } from "@/lib/dashboards/readable-run-ids";
 import { getRuntimeCubeRegistration } from "../cubes/runtime-cube-registry";
 
-// The route shares one context across a batch. Cache the pending lookup too.
+// Access is decided at the start of each request; a change made while a request
+// runs is seen by the next one. The route shares one context across a batch.
+// Cache the pending lookup too.
 const runsByContext = new WeakMap<SecurityContext, Promise<readonly string[] | undefined>>();
 
 async function resolveReadableRunIds(ctx: SecurityContext) {
