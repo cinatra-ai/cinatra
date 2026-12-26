@@ -1253,10 +1253,8 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     },
   },
   [BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]: {
-    // Payload {orgId,userId} IS the actor material: the connector synthesizes
-    // the actor from payload ids and `objects_save` refuses orgId=null on entry
-    // (already fail-closed downstream). Writes org-scoped `objects` pointer rows.
-    // Nullable payload orgId is day-1 advisory (see JobOrgBinding "payload").
+    // The connector builds the actor from the checked payload ids. The host
+    // records the originating run's ceiling separately in __runArea.
     authority: {
       authorityKind: "originating-actor",
       actorSource: "payload-principal",
@@ -1281,7 +1279,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         userId: z.string().nullable(),
       })
       .passthrough(),
-    async handle(job) {
+    async handle(job, jobId) {
       // Durable-repair handler. One-shot per enqueue (NOT self-rescheduling).
       // BullMQ's `attempts`/`backoff` cover transient retries — see the enqueue
       // site in extensions/cinatra-ai/crm-connector/src/mcp/module.ts. The
@@ -1292,28 +1290,32 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       // write time, so the dispatcher names no connector package and the host
       // bundle stays off crm-connector's synchronous graph at boot.
       //
-      // Payload MUST carry orgId/userId because the worker process has no
-      // `mcpRequestContextStorage` frame. Without them, the pointer write would
-      // synthesise an actor with `orgId === null`, which `objects_save` rejects
-      // on entry, causing every retry to fail deterministically.
-      const writer = resolveCrmPointerWriter();
-      if (!writer) {
-        // Degraded mode: connector absent/inactive. Complete the job (a
-        // structurally-absent connector must not become a retry storm).
-        console.warn(
-          "[twenty-pointer-repair] no crm-pointer-writer capability registered " +
-            "(crm-connector absent or not activated) — skipping pointer write.",
-        );
-        return;
-      }
-      const payload = job.data as {
+      // The worker has no originating request frame.
+      const { withRecordedRunArea, isAccessRefusal } = await import("./run-area");
+      const data = job.data as {
         type: "account" | "contact";
         externalId: string;
         name: string;
         orgId: string | null;
         userId: string | null;
       };
-      await writer.writePointer(payload);
+      await withRecordedRunArea(data, async (payload) => {
+        const writer = resolveCrmPointerWriter();
+        if (!writer) {
+          console.warn(
+            `[${job.name}] no crm-pointer-writer capability registered ` +
+              "(crm-connector absent or not activated) — skipping pointer write.",
+          );
+          return;
+        }
+        try {
+          await writer.writePointer(payload);
+        } catch (error) {
+          if (!isAccessRefusal(error)) throw error;
+          // A retry has the same area and cannot change this access decision.
+          console.warn(`[${job.name}] id=${jobId}: the area of this write may not change the entry`);
+        }
+      });
     },
   },
   [BACKGROUND_JOB_NAMES.REGISTRY_POLL]: {

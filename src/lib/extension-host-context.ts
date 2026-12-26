@@ -1309,6 +1309,9 @@ function extensionJobPayload(packageName: string, payload: unknown): Record<stri
         `the host records the agent run a job was queued from.`,
     );
   }
+  if (Object.prototype.hasOwnProperty.call(data, "__runArea")) {
+    throw extensionJobRefusal(packageName, 'payload key "__runArea" is not allowed — the host records the run area.');
+  }
   return data as Record<string, unknown>;
 }
 
@@ -1426,7 +1429,14 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       // the person's decision of the run's visit (null: none), so the MCP
       // boundary admits the job's outward calls only on that decision.
       const agentRun = packageJobAgentRunAtEnqueue();
-      const queued = agentRun && fullName.startsWith(`${packageName}/`) ? { ...data, __agentRun: agentRun } : data;
+      // Only an admitted core job keeps its original name.
+      const isCore = fullName === jobName;
+      const chain = isCore ? mcpRequestContextStorage.getStore()?.oboCeiling : undefined;
+      const queued = {
+        ...data,
+        ...(!isCore && agentRun ? { __agentRun: agentRun } : {}),
+        ...(chain ? { __runArea: chain } : {}),
+      };
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
         queued,

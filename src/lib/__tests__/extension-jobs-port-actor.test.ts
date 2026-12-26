@@ -1,3 +1,4 @@
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -303,6 +304,29 @@ describe("extension jobs port — a package queues only its own job names (cinat
   function provide(packageName: string) {
     registerCapabilityProvider(MADE_UP_CAPABILITY, { packageName, impl: {} } as never);
   }
+
+  const oboCeiling = [{ tier: "team" as const, id: "t" }, { tier: "organization" as const, id: "org-host" }];
+
+  it("records the frame's area on an opted-in core job", async () => {
+    alsCurrent = hostActor;
+    provide(PKG);
+    await mcpRequestContextStorage.run({ oboCeiling }, () =>
+      jobs().enqueue(OPTED_IN, { orgId: "org-host", userId: "u-host-frame" }),
+    );
+    expect(wire()?.__runArea).toEqual(oboCeiling);
+  });
+
+  // red-first-expect: promise resolved
+  it("reserves the run area for the host", async () => {
+    await expect(jobs().enqueue(JOB, { __runArea: oboCeiling })).rejects.toThrow(/__runArea/);
+    expect(queueAddMock).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: leaves a package job without a run area
+  it("leaves a package job without a run area", async () => {
+    await mcpRequestContextStorage.run({ oboCeiling }, () => jobs().enqueue(JOB, { a: 1 }));
+    expect(wire()).not.toHaveProperty("__runArea");
+  });
 
   it("queues a local name under the package's full name", async () => {
     await jobs().enqueue(JOB, { a: 1 });

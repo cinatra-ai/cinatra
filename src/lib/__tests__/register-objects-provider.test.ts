@@ -6,6 +6,7 @@
 // the graphiti group-id derivation, the EPISODE-UUID-EMPTY no-uuid rule, source:json,
 // the registry delegation, and the objects_save request shape.
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -142,6 +143,25 @@ describe("register-objects-provider (host objects DI binder)", () => {
     const adapter = { id: "a", targetSystem: "graphiti" } as never;
     provider.registerSyncAdapter(adapter);
     expect(registerAdapterMock).toHaveBeenCalledWith(adapter);
+  });
+
+  it("uses the frame's ceiling and project for the duration of a save", async () => {
+    const oboCeiling = [{ tier: "project" as const, id: "p" }, { tier: "organization" as const, id: "o" }];
+    const frame = { oboCeiling, runId: "run", projectContext: { projectId: "ambient" } };
+    const actor = { orgId: "o", oboCeiling: [{ tier: "user", id: "u" }] };
+    objectsSaveMock.mockImplementationOnce(() => mcpRequestContextStorage.getStore());
+    await mcpRequestContextStorage.run(frame, async () => {
+      const result = await provider.saveObject({ actor, typeHint: "T", rawData: {}, mode: "agentic" });
+      expect(result).toEqual({ ...frame, projectContext: { projectId: "p" } });
+      expect(objectsSaveMock.mock.calls[0]![0].actor).toEqual({ orgId: "o", oboCeiling });
+      expect(mcpRequestContextStorage.getStore()).toBe(frame);
+    });
+  });
+
+  it("drops the supplied actor ceiling outside a run", async () => {
+    const actor = { orgId: "o", oboCeiling: [{ tier: "team", id: "t" }] };
+    await provider.saveObject({ actor, typeHint: "T", rawData: {}, mode: "agentic" });
+    expect(objectsSaveMock.mock.calls[0]![0].actor).toEqual({ orgId: "o" });
   });
 
   it("saveObject wraps the real objects_save with the {primitiveName,input,actor,mode} shape", async () => {
