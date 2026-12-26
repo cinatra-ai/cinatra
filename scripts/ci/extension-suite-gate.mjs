@@ -1335,7 +1335,9 @@ export const PACKAGE_RULES_FILE = "packages/extensions/check/src/conformance-rul
 /**
  * The names of the rules a text of SHARED_RULE_FILES holds (`ruleNamesInCode`, from the syntax
  * tree): the string value of a `rule` property, and each string value of a
- * `<NAME>_RULES = Object.freeze({ ... })` map. The days of RULE_DAYS are another form, so a name
+ * map declared as `const X_RULES = Object.freeze({ ... })`. Only variable declarations
+ * count for these maps. Standalone assignments are ignored.
+ * The days of RULE_DAYS are another form, so a name
  * that only stands there is not a rule of the text.
  */
 export function ruleNamesIn(text) {

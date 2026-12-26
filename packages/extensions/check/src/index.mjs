@@ -64,7 +64,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, pkg, used),
       ...checkAgentKindRoles(pkg),
-      ...(isObject(pkg.cinatra) ? extensionKindFindings(pkg) : []),
+      ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
       ...readmeFindings(pkg, readText),
       ...uiImportFindings(pkg, regular, readText),
       ...checkManifestShape(pkg, regular, used),

@@ -2031,8 +2031,10 @@ export function moduleSpecifiers(rel, text, label = rel) {
 /**
  * The names of the rules the code `text` (the file `rel`) holds, read from its
  * syntax tree: the string value of a `rule` property (both values of a
- * condition), and each string value of a `<NAME>_RULES = Object.freeze({ ... })`
- * map. A string elsewhere, a comment included, is no rule name. A file that does
+ * condition), and each string value of a map declared as
+ * `const X_RULES = Object.freeze({ ... })`. Only variable declarations count
+ * for these maps. Standalone assignments are ignored.
+ * A string elsewhere, a comment included, is no rule name. A file that does
  * not parse is a ScannerError.
  */
 export function ruleNamesInCode(rel, text) {
@@ -3092,7 +3094,7 @@ export function isInScope(relPath, filesField) {
 export function checkManifest(tree, pkg, rules, options = {}) {
   const findings = [];
   const cinatra = pkg.cinatra;
-  if (!cinatra || typeof cinatra !== "object") {
+  if (!isPlainObject(cinatra)) {
     findings.push({ rule: "manifest.missing", file: "package.json", detail: "no cinatra manifest block." });
     return findings;
   }
@@ -3712,6 +3714,17 @@ function publishesDisplayAtGeneratorKey(tree, exportedSubpaths, entry, resolvedR
   return key;
 }
 
+/**
+ * The module a display entry names: the file itself; for a folder, what its name
+ * resolves to (a file with a source extension beside it, or its index file); for
+ * a path that is not there, the same name with a source extension. A folder is
+ * no module of its own. Null when nothing resolves.
+ */
+function resolveDisplayEntry(tree, rel) {
+  if (tree.isFile(rel)) return rel;
+  return candidateFile(tree, tree.exists(rel) ? rel : rel.replace(/\.[^./]+$/, ""));
+}
+
 // Per-slot renderer checks (cinatra#1621), extracted so the registryItems
 // addition (cinatra#1623) keeps `checkArtifactUi` linear. Only runs when
 // `renderers` is a valid non-empty slot map.
@@ -3765,9 +3778,7 @@ function checkArtifactUiRenderers(tree, pkg, renderers, rules) {
       });
     } else {
       const rel = renderer.entry.replace(/^\.\//, "");
-      const resolved = tree.exists(rel)
-        ? rel
-        : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+      const resolved = resolveDisplayEntry(tree, rel);
       if (!resolved) {
         findings.push({
           rule: "manifest.artifact-ui-entry-unresolved",
@@ -3906,9 +3917,7 @@ function checkArtifactUiRegistryItems(tree, pkg, registryItems, rules) {
       });
     } else {
       const rel = item.entry.replace(/^\.\//, "");
-      const resolved = tree.exists(rel)
-        ? rel
-        : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+      const resolved = resolveDisplayEntry(tree, rel);
       if (!resolved) {
         findings.push({
           rule: "manifest.artifact-ui-registry-item-entry-unresolved",
@@ -4054,7 +4063,7 @@ function checkChatViews(tree, pkg, rules) {
       // so the gate is as rigorous for a chat-view entry as for an artifact-ui
       // renderer entry (the generated literal import would otherwise fail).
       const rel = entry.entry.replace(/^\.\//, "");
-      const resolved = tree.exists(rel) ? rel : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
+      const resolved = resolveDisplayEntry(tree, rel);
       if (!resolved) {
         findings.push({ rule: "manifest.chat-views-entry-unresolved", file, detail: `${at}.entry "${entry.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).` });
       } else if (!tree.shipsEveryFile && !isInScope(resolved, pkg.files)) {

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
+import { runConformanceGate } from "../conformance-gate.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const PACKAGE_DIR = join(REPO_ROOT, "packages", "extensions", "check");
@@ -220,6 +221,14 @@ describe("the list of known providers is handed in by the caller", () => {
 });
 
 describe("the entry checks a package that has no folder", () => {
+  it("reports the same findings as the folder gate for a list as the cinatra block", () => {
+    const files = { "package.json": JSON.stringify({ name: "example", version: "1.0.0", files: ["src"], cinatra: [] }) };
+    const entry = checkExtensionFiles(fileList(files));
+    const gate = runConformanceGate({ packageDir: onDisk(files), sdkRoot: REPO_ROOT, baseline: {} });
+    expect(rulesOf(entry)).toEqual(["manifest.kind-missing-or-unknown", "manifest.missing"]);
+    expect(gate.blocking).toEqual(entry.findings);
+  });
+
   it("finds nothing about the manifest files of a complete connector", () => {
     const found = rulesOf(checkExtensionFiles(fileList(connector)));
     expect(found.filter((rule) => rule.startsWith("manifest.") && !rule.endsWith("-advisory"))).toEqual([]);
@@ -286,12 +295,20 @@ describe("a display module ships when the file list holds it", () => {
     ["a module outside src/", "./ui/detail.tsx", "ui/detail.tsx"],
     ["a module named with the built extension", "./ui/detail.js", "ui/detail.tsx"],
     ["a folder with an index file", "./ui/detail", "ui/detail/index.tsx"],
-    ["a folder without an index file", "./ui/detail", "ui/detail/view.tsx"],
-  ])("ships %s regardless of the files field", (_, entry, path) => {
+    ["a folder with a dot in its name and an index file", "./ui/detail.v2", "ui/detail.v2/index.tsx"],
+    ["a module beside a folder of the same name", "./ui/detail", "ui/detail.tsx", "ui/detail/view.tsx"],
+  ])("ships %s regardless of the files field", (_, entry, path, beside) => {
     for (const fields of [{}, { files: ["src"] }]) {
-      const files = { "package.json": artifact(entry, fields), [path]: display };
+      const files = { "package.json": artifact(entry, fields), [path]: display, ...(beside ? { [beside]: display } : {}) };
       const found = rulesOf(checkExtensionFiles(fileList(files)));
       expect(found.filter((rule) => OUT.includes(rule) || UNRESOLVED.includes(rule))).toEqual([]);
+    }
+  });
+
+  it("cannot resolve a folder without an index file", () => {
+    for (const fields of [{}, { files: ["src"] }]) {
+      const files = { "package.json": artifact("./ui/detail", fields), "ui/detail/view.tsx": display };
+      expect(rulesOf(checkExtensionFiles(fileList(files)))).toEqual(expect.arrayContaining(UNRESOLVED));
     }
   });
 
