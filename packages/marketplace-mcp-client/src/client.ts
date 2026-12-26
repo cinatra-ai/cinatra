@@ -172,8 +172,21 @@ export interface MarketplaceMcpClient {
   ): Promise<MarketplaceVendorApplicationCompleteRecoveryOutput>;
 }
 
+export type MarketplaceRefusal = {
+  code: string;
+  deps?: {
+    dep: string;
+    reason: "malformed_identity" | "self_reference" | "not_published_or_submitted";
+  }[];
+};
+
 export class MarketplaceMcpError extends Error {
-  constructor(message: string, public httpStatus: number, public responseBody: string) {
+  constructor(
+    message: string,
+    public httpStatus: number,
+    public responseBody: string,
+    public refusal?: MarketplaceRefusal,
+  ) {
     super(message);
     this.name = "MarketplaceMcpError";
   }
