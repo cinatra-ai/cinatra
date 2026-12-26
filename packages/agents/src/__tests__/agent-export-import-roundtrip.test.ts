@@ -29,7 +29,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-export-import-roundtrip.test.ts
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, promises, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -765,6 +765,7 @@ describe("the license entry at import and at publishing", () => {
     ["LicenseRef-Acme-Commercial", ACCEPTED],
     ["SEE LICENSE IN EULA.txt", ACCEPTED, { "EULA.txt": "Terms." }],
     ["SEE LICENSE IN EULA.txt", /"SEE LICENSE IN EULA\.txt".*holds no such file/, { LICENSE: "Terms." }],
+    ["SEE LICENSE IN .cinatra-published.json", /cannot hold the license text/, { ".cinatra-published.json": "Terms." }],
     ["UNLICENSED", ACCEPTED, { LICENSE: "Terms." }],
     ["UNLICENSED", /holds no license text/, { LICENSE: " \n" }],
     ["MIT AND GPL-3.0", /MIT AND GPL-3\.0 requires explicit acknowledgement/],
@@ -797,6 +798,20 @@ describe("the license entry at import and at publishing", () => {
     expect(readZipFiles(zip).has("EULA.txt")).toBe(true);
     expect(zip.includes(terms)).toBe(true);
     expect(await runImport(zip.toString("base64")).then((r) => r.error ?? "accepted")).toBe("accepted");
+  });
+
+  it("exports nothing when a license file cannot be read", async () => {
+    await publishWith("SEE LICENSE IN EULA.txt", { "EULA.txt": "Terms." });
+    seedTemplate();
+    const read = promises.readFile;
+    const denied = vi.spyOn(promises, "readFile").mockImplementation(((file: string, ...rest: []) =>
+      path.basename(file) === "EULA.txt" ? Promise.reject(new Error("EACCES")) : read(file, ...rest)) as never);
+    const result = await runExport("tpl-1").finally(() => denied.mockRestore());
+    expect(result).toEqual({
+      error:
+        "Export failed: EULA.txt of the package cannot be read, so its license is not known. " +
+        "Correct the file or its permissions, then try again.",
+    });
   });
 
   it("does not take a symlink member of the archive for the license text", async () => {

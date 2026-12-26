@@ -1,10 +1,10 @@
 // SPDX license detection tests.
 
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { detectSpdxLicense, LicenseDetectionRejectedError, type LicenseDetectionResult } from "@cinatra-ai/extensions/license-detection";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, promises, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 /** A file of the package: its content, a folder (null) or a link to another file of the package. */
 type Files = Record<string, string | Buffer | null | { link: string }>;
@@ -376,5 +376,80 @@ describe("the license entry of package.json", () => {
     expect(new LicenseDetectionRejectedError("missing").message).toBe(
       "License could not be determined (missing). Clarify the license upstream or use a different package.",
     );
+  });
+});
+
+// cinatra#6986: a file that is there and cannot be read is not a missing one.
+describe("license terms that cannot be read", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const MIT = "SPDX-License-Identifier: MIT\n";
+  const unreadable = (file: string) => ({
+    tier: "reject",
+    reason: "unreadable",
+    message: `${file} of the package cannot be read, so its license is not known. Correct the file or its permissions, then try again.`,
+  });
+  /** `call` fails for the file `name` as it does without the permission. */
+  function deny(call: "readFile" | "lstat" | "readdir", name: string) {
+    const real = promises[call] as (...args: unknown[]) => Promise<unknown>;
+    vi.spyOn(promises, call).mockImplementation(((file: string, ...rest: unknown[]) =>
+      basename(file) === name
+        ? Promise.reject(Object.assign(new Error(`EACCES: permission denied, '${file}'`), { code: "EACCES" }))
+        : real.call(promises, file, ...rest)) as never);
+  }
+
+  it("refuses the package instead of taking the terms of another file", async () => {
+    deny("readFile", "EULA.txt");
+    const dir = createPackageDir("SEE LICENSE IN EULA.txt", { "EULA.txt": "Terms.", LICENSE: MIT });
+    expect(await detectSpdxLicense(dir)).toEqual(unreadable("EULA.txt"));
+  });
+
+  it("refuses UNLICENSED when one of its license files cannot be read", async () => {
+    deny("readFile", "LICENSE");
+    expect(await detectSpdxLicense(createPackageDir("UNLICENSED", { COPYING: "Terms.", LICENSE: "More terms." }))).toEqual(unreadable("LICENSE"));
+  });
+
+  it("reads no license header past a file or a manifest that cannot be read", async () => {
+    const answers: unknown[] = [];
+    deny("readFile", "LICENSE");
+    answers.push(await detectSpdxLicense(createPackageDir(undefined, { LICENSE: "GPL-3.0", COPYING: MIT })));
+    vi.restoreAllMocks();
+    deny("lstat", "LICENSE");
+    answers.push(await detectSpdxLicense(createPackageDir(undefined, { LICENSE: "GPL-3.0", COPYING: MIT })));
+    vi.restoreAllMocks();
+    answers.push(await detectSpdxLicense(createPackageDir(undefined, { "package.json": '{ "license": "UNLICENSED"', LICENSE: MIT })));
+    expect(answers).toEqual([unreadable("LICENSE"), unreadable("LICENSE"), unreadable("package.json")]);
+  });
+
+  it("refuses a folder that cannot be listed", async () => {
+    const dir = createPackageDir("UNLICENSED", { LICENSE: "Terms." });
+    deny("readdir", basename(dir));
+    expect(await detectSpdxLicense(dir)).toEqual(unreadable("The folder"));
+  });
+});
+
+// cinatra#6986: a file that the app writes over later would lose the license text.
+describe("a name that cannot hold the license text", () => {
+  it("is refused with a sentence that says so, and is no license file; README.md can hold it", async () => {
+    const reserved = [
+      ".cinatra-published.json", ".Cinatra-Published.json", ".cinatra-in-progress.json", ".cinatra-store.json",
+      ".cinatra-required-seed.json", ".cinatra-skill-source.json", "package.json", "manifest.json", "agent.json", ".env.example", ".gitignore",
+    ];
+    const dirs = [...reserved, "README.md"].map((name) =>
+      createPackageDir(`SEE LICENSE IN ${name}`, name === "package.json" ? {} : { [name]: "Terms." }));
+    const answers: Record<string, unknown> = {};
+    for (const [at, name] of reserved.entries()) answers[name] = await detectSpdxLicense(dirs[at]);
+    expect(answers).toEqual(Object.fromEntries(reserved.map((name) => [name, {
+      tier: "reject",
+      reason: "no-text",
+      message:
+        `package.json declares "SEE LICENSE IN ${name}", but a file with that name cannot hold the license text: ` +
+        "publishing or installing the package replaces it or leaves it out. " +
+        "Put the text in another file, for example LICENSE.txt, and name that file.",
+    }])));
+    const { listPackageLicenseFiles } = await import("@cinatra-ai/extensions/license-files");
+    const listed: string[][] = [];
+    for (const dir of dirs) listed.push(await listPackageLicenseFiles(dir));
+    expect(listed).toEqual([...reserved.map(() => []), ["README.md"]]);
   });
 });

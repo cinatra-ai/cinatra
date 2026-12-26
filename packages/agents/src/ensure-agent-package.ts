@@ -15,7 +15,7 @@ import {
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { isReservedWorkspaceSlug } from "./reserved-workspace-slugs";
-import { listLicenseFiles } from "@cinatra-ai/extensions/license-files";
+import { listLicenseFiles, readLicenseFile } from "@cinatra-ai/extensions/license-files";
 import { readZipBytes, readZipFiles, createZipBuffer } from "./zip-helpers";
 import { importAgentTemplateCore } from "./import-agent-core";
 import { assertStoredRegenerateHonoured, packageNameFromAgentLayout } from "./retained-regenerate";
@@ -782,13 +782,10 @@ export async function ensureAgentPackageFromGitFile(opts: {
   // git-file loader synthesizes a license-less zip and EVERY agent that needs
   // re-import (version bumped vs DB) gets rejected with LicenseDetectionRejectedError.
   const licenseEntries: Array<{ name: string; content: Uint8Array }> = [];
-  const oasDir = dirname(opts.oasSourcePath);
-  // The package root, then a license file beside oas.json (not a flat-layout rung).
-  for (const [dir, entry] of [[join(oasDir, ".."), sibling?.license], [oasDir, undefined]] as const) {
-    for (const name of await listLicenseFiles(dir, entry)) {
-      if (licenseEntries.some((have) => have.name === name)) continue;
-      licenseEntries.push({ name, content: await readFile(join(/* turbopackIgnore: true */ dir, name)) });
-    }
+  // Only the package's own top folder counts, as for a direct publish.
+  const packageRoot = dirname(siblingManifestPath(opts.oasSourcePath));
+  for (const name of await listLicenseFiles(packageRoot, sibling?.license)) {
+    licenseEntries.push({ name, content: await readLicenseFile(packageRoot, name) });
   }
   const zipBuf = createZipBuffer([
     { name: "cinatra/oas.json", content: agentJsonForZip },

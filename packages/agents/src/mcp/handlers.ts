@@ -2434,17 +2434,14 @@ async function handleAgentBuilderExport(
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    const { listPackageLicenseFiles } = await import("@cinatra-ai/extensions/license-files");
-    for (const sidecar of ["package.json", ...(await listPackageLicenseFiles(resolved.rootDir))]) {
-      try {
-        zipEntries.push({
-          name: sidecar,
-          content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, sidecar)),
-        });
-      } catch {
-        // Sidecar absent on disk — skip it.
-      }
+    const { listPackageLicenseFiles, readLicenseFile } = await import("@cinatra-ai/extensions/license-files");
+    const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);
+    try {
+      zipEntries.push({ name: "package.json", content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")) });
+    } catch {
+      // Absent on disk — skip it. One that cannot be read is refused above.
     }
+    for (const name of licenseFiles) zipEntries.push({ name, content: await readLicenseFile(resolved.rootDir, name) });
 
     const zipBuf = createZipBuffer(zipEntries);
 

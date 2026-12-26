@@ -35,14 +35,18 @@ const PKG_CONTENT = JSON.stringify({
 });
 
 // A test sets another `license` entry of the package on this in-memory disk.
-const declared = vi.hoisted(() => ({ license: "Apache-2.0" as unknown, files: new Map<string, Buffer>(), links: new Set<string>() }));
+const declared = vi.hoisted(() => ({ license: "Apache-2.0" as unknown, files: new Map<string, Buffer>(), links: new Set<string>(), denied: "" }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const readdir = async (dir: string) =>
     [...declared.files.keys()].filter((p) => p.slice(0, p.lastIndexOf("/")) === dir).map((p) => p.slice(dir.length + 1));
   const lstat = async (p: string) => ({ isFile: () => !declared.links.has(p) });
-  return { ...actual, promises: { ...actual.promises, readdir, lstat } };
+  const readFile = async (p: string) => {
+    if (p === declared.denied) throw Object.assign(new Error(`EACCES: ${p}`), { code: "EACCES" });
+    return declared.files.get(p);
+  };
+  return { ...actual, promises: { ...actual.promises, readdir, lstat, readFile } };
 });
 
 vi.mock("node:fs/promises", () => ({
@@ -136,5 +140,27 @@ describe("ensureAgentPackageFromGitFile — carries cinatra.produces through the
     const zip = Buffer.from(importAgentTemplateCoreMock.mock.calls[0]![0] as string, "base64");
     expect([...readZipFiles(zip).keys()].sort()).toEqual(["EULA.txt", "cinatra/oas.json", "manifest.json", "package.json"]);
     expect(zip.includes(terms)).toBe(true);
+  });
+
+  it("carries no license file of a subfolder, so that the import judges what a publish judges (cinatra#6986)", async () => {
+    readAgentTemplateByPackageNameMock.mockResolvedValue(undefined);
+    declared.license = "UNLICENSED";
+    declared.files.clear();
+    declared.files.set(AGENT_JSON_PATH.replace("oas.json", "LICENSE.txt"), Buffer.from("Terms"));
+    await ensureAgentPackageFromGitFile({ oasSourcePath: AGENT_JSON_PATH });
+    const zip = Buffer.from(importAgentTemplateCoreMock.mock.calls[0]![0] as string, "base64");
+    expect([...readZipFiles(zip).keys()].sort()).toEqual(["cinatra/oas.json", "manifest.json", "package.json"]);
+  });
+
+  it("imports nothing when the license file cannot be read (cinatra#6986)", async () => {
+    readAgentTemplateByPackageNameMock.mockResolvedValue(undefined);
+    const file = AGENT_JSON_PATH.replace("cinatra/oas.json", "EULA.txt");
+    declared.license = "SEE LICENSE IN EULA.txt";
+    declared.files.set(file, Buffer.from("Terms"));
+    declared.denied = file;
+    await expect(ensureAgentPackageFromGitFile({ oasSourcePath: AGENT_JSON_PATH })).rejects.toThrow(
+      "EULA.txt of the package cannot be read, so its license is not known. Correct the file or its permissions, then try again.",
+    );
+    expect(importAgentTemplateCoreMock).not.toHaveBeenCalled();
   });
 });
