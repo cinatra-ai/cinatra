@@ -14,17 +14,30 @@ current declarations match. Use `--root <dir>` to read another checkout.
 
 ## Scope
 
-The check reads packs at the commits in both locks. A missing required pack
-fails. The check names and skips absent development-only packs. Unreadable
-folders, locks and manifests fail. Malformed fields fail too.
+The check reads packs at the commits in both locks. Only a folder that
+does not exist counts as absent. A missing required pack fails. The check
+names and skips absent development-only packs. Unreadable folders, locks
+and manifests fail.
 
-A pack can declare either kind of value, both or neither. The check also
-passes when no pack declares any.
+A pack can declare model ids, tool prefixes, both or neither. The check also
+passes when no pack declares any. It rejects declarations that break these
+rules.
 
-- A provider declares model ids in `cinatra.llmProvider.models`.
-  It reads `default` and `allowed`. Each id is a nonempty string.
-- The step tools reader takes prefixes from `cinatra.mcpPrimitivePrefixes`.
-  The field may be absent or list zero or more nonempty strings.
+- Every pack must have a `cinatra` object. If present, `cinatra.llmProvider`
+  and its `models` field must also be objects.
+- In `models`, `default` must be a nonempty string if present.
+  `allowed` must be a list of nonempty strings if present.
+
+The shared prefix reader checks these fields in `cinatra` when present.
+
+- `mcpPrimitivePrefixes` and `connectionKeys` must be lists of nonempty
+  strings. Each connection key must be unique.
+- `consumesConnectionFrom` must be a scoped package name other than the
+  pack's own name.
+- `connectionConfigurationOnly` must be a boolean.
+
+The product's own checks cover other rules, such as a missing `default`,
+an empty `allowed` or a `default` outside `allowed`.
 
 The literal scan reads regular files under `src/` and `packages/` with the
 extensions `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`.

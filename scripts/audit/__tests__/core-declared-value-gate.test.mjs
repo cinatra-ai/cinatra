@@ -2,7 +2,7 @@
 // Each fixture pins its own local git checkout. Only the test of record reads the repository.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -69,7 +69,7 @@ function pack(name, cinatra, moved, folder, previous = {}) {
 
 async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
-  folder, missing, base, main, dirty = false, files = {},
+  folder, missing, devOnly = missing === "dev", restrict, base, main, dirty = false, files = {},
   change = "moved", previous, secondPack, missingLock, unreadable,
 } = {}) {
   const g = await load();
@@ -77,8 +77,8 @@ async function check({
   const secondManifest = { same: cinatra, unrelated }[secondPack] ?? manifest;
   const other = secondPack && pack("@example-org/second", secondManifest, secondPack === "moved");
   const locks = (pins, second = other?.after) => ({
-    [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
-    [DEV]: { packages: missing === "dev" ? pins : [] },
+    [REQUIRED]: { packages: [...(devOnly ? [] : pins), ...(other ? [second] : [])] },
+    [DEV]: { packages: devOnly ? pins : [] },
   });
   const headPins = change === "removed" ? [] : [primary.after];
   const head = { [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
@@ -118,6 +118,12 @@ async function check({
   }
   write(root, "package.json", { cinatra: { devExtensions: {} } });
   write(root, INVENTORY, { primitives: rows });
+  if (restrict) {
+    const dir = join(root, restrict.path);
+    const mode = lstatSync(dir).mode & 0o777;
+    chmodSync(dir, restrict.mode);
+    cleanup.push(() => chmodSync(dir, mode));
+  }
   const env = base ? { ...envWithoutBase(), ...PULL_REQUEST_RUN } : envWithoutBase();
   return g.runCheck({ repoRoot: root, env });
 }
@@ -233,6 +239,27 @@ describe("the recorded list", () => {
     if (ok) expect(r.counts).toMatchObject({ packsRead: 0, items: 1 });
     else expect(text(r)).toContain("is not checked out");
   });
+
+  const scope = "extensions/example-org";
+  it("refuses a file in place of a development pack's scope", async () => {
+    const r = await check({ missing: "dev", files: { [scope]: "file" } });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain(PACK);
+    expect(text(r)).toContain("ENOTDIR");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("refuses an inaccessible development pack scope", async () => {
+    const r = await check({ devOnly: true, restrict: { path: scope, mode: 0 } });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain(PACK);
+    expect(text(r)).toContain("EACCES");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("refuses a core folder it can list but cannot enter", () =>
+    refuses({
+      files: { "src/closed/child/model.ts": code(MODEL) },
+      restrict: { path: "src/closed", mode: 0o600 },
+    }, "EACCES"));
 });
 
 it.each([
@@ -378,8 +405,16 @@ it("holds the recorded list on the repository tree", async () => {
   const g = await load();
   const names = (lock) => JSON.parse(readFileSync(join(g.REPO_ROOT, lock), "utf8")).packages.map((p) => p.packageName);
   const required = new Set(names(REQUIRED));
-  const missing = [...new Set(names(DEV))]
-    .filter((name) => !required.has(name) && !existsSync(join(g.REPO_ROOT, "extensions", name.slice(1))));
+  const missing = [...new Set(names(DEV))].filter((name) => {
+    if (required.has(name)) return false;
+    try {
+      lstatSync(join(g.REPO_ROOT, "extensions", name.slice(1)));
+      return false;
+    } catch (err) {
+      if (err.code === "ENOENT") return true;
+      throw err;
+    }
+  });
   const r = g.runCheck({ repoRoot: g.REPO_ROOT, env: requiredOnlyTree() ? envWithoutBase() : process.env });
   expect(r.ok, text(r)).toBe(true);
   expect(r.counts.items).toBe(r.counts.recorded);

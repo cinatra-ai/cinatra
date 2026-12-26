@@ -2,12 +2,12 @@
 // Core repeats no extension model id or tool prefix (cinatra#7327).
 // See core-declared-value-gate.md for scope and the recorded list.
 
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
-  PRODUCT_ROOTS, exactStringLiterals,
+  PRODUCT_ROOTS, SKIP_DIRS, exactStringLiterals,
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
@@ -25,6 +25,30 @@ const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
 const read = (root, file) => readFileSync(join(root, file), "utf8");
 
+function packAbsent(root, name) {
+  try {
+    lstatSync(join(root, "extensions", name.slice(1)));
+    return false;
+  } catch (err) {
+    if (err.code === "ENOENT") return true;
+    throw new Error(`${name}: ${err.message}`, { cause: err });
+  }
+}
+
+// The shared walker can skip an inaccessible directory at its existence check.
+function checkDirectories(dir, productRoot = false) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    if (productRoot && err.code === "ENOENT" && err.path === dir) return;
+    throw err;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) checkDirectories(join(dir, entry.name));
+  }
+}
+
 function declarations(root) {
   const pinned = pinnedPacks(root);
   const required = new Set(JSON.parse(read(root, REQUIRED_LOCK)).packages.map((p) => p.packageName));
@@ -32,7 +56,7 @@ function declarations(root) {
   const prefixes = new Map();
   const notRead = [];
   for (const { name, sha } of pinned) {
-    if (!existsSync(join(root, "extensions", name.slice(1)))) {
+    if (packAbsent(root, name)) {
       if (required.has(name)) throw new Error(`${name} is pinned by ${REQUIRED_LOCK} and is not checked out`);
       notRead.push(name);
       continue;
@@ -91,6 +115,7 @@ export function scan(root, entries = []) {
     tools.get(file).push({ value: primitiveName, owners });
   }
   const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
+  for (const dir of PRODUCT_ROOTS) checkDirectories(join(root, dir), true);
   const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root))
     .filter((path) => !relative(root, path).split(sep).some((part) => excluded.has(part)));
   for (const path of files) {
