@@ -24,6 +24,7 @@ import { getMarketplaceTermsAcceptance } from "@/lib/marketplace-terms";
 import { reconcileRemoteFromVendorGet, reconcileRemoteOnFailure } from "@/lib/marketplace-reconcile";
 import { detectMarketplaceEnvConflict } from "@/lib/marketplace-env-conflict";
 import { withInstanceIdentityWriteLock } from "@/lib/instance-identity-write-lock";
+import { isTraderDeclarationMissing } from "./vendor-application-cm-errors";
 
 /**
  * Server actions for the marketplace-governed Registries surface at
@@ -82,6 +83,8 @@ export interface MarketplaceVendorStatusView {
   publishedCount: number;
   hasRegistryToken: boolean;
   registryUrl: string;
+  /** The trader declaration the marketplace has recorded; null while it has none. */
+  isTrader: boolean | null;
 }
 
 function toStatusView(record: MarketplaceVendorGetSelfOutput): MarketplaceVendorStatusView {
@@ -93,6 +96,7 @@ function toStatusView(record: MarketplaceVendorGetSelfOutput): MarketplaceVendor
     publishedCount: record.published_count,
     hasRegistryToken: record.has_registry_token,
     registryUrl: record.registry_url,
+    isTrader: record.is_trader ?? null,
   };
 }
 
@@ -121,8 +125,11 @@ async function ensurePlaintextTokenLocked(
 
 /**
  * Free-vendor self-registration triggered from the registries card. The
- * namespace IS the instance namespace; the only form input is the ToS
- * checkbox. The entire flow — register → recover token if null → reconcile
+ * namespace IS the instance namespace; the form inputs are the ToS checkbox
+ * and, while the marketplace has no trader declaration of this vendor, the
+ * question "Do you act as a trader?" (`is_trader`, "yes" | "no"). An answer is
+ * sent as given; without one nothing is sent and the marketplace decides
+ * (marketplace#354). The entire flow — register → recover token if null → reconcile
  * → encrypt + write — runs inside the identity-write lock so a concurrent
  * rotation can't interleave between the marketplace call and our persist.
  */
@@ -132,6 +139,10 @@ export async function requestMarketplacePublishAction(formData: FormData): Promi
 
   if (formData.get("termsAccepted") !== "on") {
     redirect("/configuration/environment?tab=registries&publish_error=terms_not_accepted");
+  }
+  const traderAnswer = formData.get("is_trader");
+  if (traderAnswer !== null && traderAnswer !== "yes" && traderAnswer !== "no") {
+    redirect("/configuration/environment?tab=registries&publish_error=trader_required");
   }
   const instanceToken = resolveInstanceToken();
   if (!instanceToken) {
@@ -159,6 +170,7 @@ export async function requestMarketplacePublishAction(formData: FormData): Promi
         terms_digest:  terms.termsDigest,
         terms_url:     terms.termsUrl,
         display_name:  identity.instanceDisplayName,
+        ...(traderAnswer === null ? {} : { is_trader: traderAnswer === "yes" }),
       });
       const token = await ensurePlaintextTokenLocked(client, registered);
 
@@ -207,6 +219,9 @@ export async function requestMarketplacePublishAction(formData: FormData): Promi
     });
   } catch (error) {
     console.error("[marketplace-publish] submit failed:", error);
+    if (isTraderDeclarationMissing(error)) {
+      redirect("/configuration/environment?tab=registries&publish_error=trader_required");
+    }
     redirect(`/configuration/environment?tab=registries&publish_error=submit_failed`);
   }
 

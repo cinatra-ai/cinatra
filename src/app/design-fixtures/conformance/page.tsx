@@ -50,6 +50,10 @@ import { ComponentSurfaceConformanceFixtures } from "./component-surface-fixture
 import { AgentCardAccentHoverFixture } from "./agent-card-accent-hover-fixture";
 import { VendorApplicationTraderFixture } from "./vendor-application-trader-fixture";
 import {
+  MarketplaceRegisterTraderFixture,
+  SetupNameTraderFixture,
+} from "./vendor-registration-trader-fixtures";
+import {
   CONFORMANCE_BUTTON_VARIANTS,
   CONFORMANCE_STATUS_PILL_STATUSES,
 } from "./fixture-data";
@@ -517,6 +521,22 @@ export default async function ConformanceHarnessPage({ searchParams }: {
           </CardHeader>
           <CardContent>
             <VendorApplicationTraderFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Setup name step trader question (surface: setup-name-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <SetupNameTraderFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Marketplace registration trader question (surface: marketplace-register-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <MarketplaceRegisterTraderFixture />
           </CardContent>
         </Card>
       </PageContent>

@@ -212,8 +212,14 @@ function useInternal(): InternalState {
 // below; this is a CONTROLLED input, so passing both `value` and
 // `defaultValue` to the DOM element would trip React's controlled/uncontrolled
 // warning).
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export function InstanceDisplayNameInput({ defaultValue: _ }: { defaultValue: string }) {
+export function InstanceDisplayNameInput({
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  defaultValue: _,
+  idPrefix = "",
+}: {
+  defaultValue: string;
+  idPrefix?: string;
+}) {
   const { displayName, setDisplayName } = useInternal();
 
   const onChange = useCallback(
@@ -225,7 +231,7 @@ export function InstanceDisplayNameInput({ defaultValue: _ }: { defaultValue: st
 
   return (
     <Input
-      id="instance-display-name"
+      id={`${idPrefix}instance-display-name`}
       name="instanceDisplayName"
       required
       minLength={1}

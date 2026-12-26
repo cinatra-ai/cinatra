@@ -195,6 +195,14 @@ export async function saveInstanceIdentityAction(formData: FormData): Promise<vo
     // holding a marketplace-revoked token. The function `return`s from
     // INSIDE the lock callback because we redirect — modes (a)/(b) fall
     // through to the common bottom-of-function write.
+    //
+    // This mode makes the instance a marketplace vendor, so the name step asks
+    // the required question "Do you act as a trader?" (marketplace#354): "yes"
+    // or "no", nothing else, and never a default.
+    const traderAnswer = formData.get("is_trader");
+    if (traderAnswer !== "yes" && traderAnswer !== "no") {
+      redirectWithErrorCode("trader-required");
+    }
     const expectedScope = `@${instanceNamespace}`;
     const terms = getMarketplaceTermsAcceptance();
     const client = createHttpMarketplaceMcpClient({ token: marketplaceInstanceToken });
@@ -216,6 +224,7 @@ export async function saveInstanceIdentityAction(formData: FormData): Promise<vo
           terms_digest:  terms.termsDigest,
           terms_url:     terms.termsUrl,
           display_name:  instanceDisplayName,
+          is_trader:     traderAnswer === "yes",
         });
 
         // Idempotent re-register returns null token — recover via self-rotate.

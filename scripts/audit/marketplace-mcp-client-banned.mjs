@@ -153,6 +153,10 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // request can be read. Test-only, not new production coupling; moves to the
   // contract import alongside that action when the swap lands.
   "src/app/configuration/environment/__tests__/vendor-application-trader.test.ts",
+  // Unit test of the trader declaration in the two vendor_register_self callers
+  // (marketplace#354): the same test-only vi.mock, mirroring the allowlisted
+  // imports of setup/name/actions.ts and marketplace-publish-actions.ts.
+  "src/app/configuration/environment/__tests__/vendor-register-self-trader.test.ts",
   "src/app/configuration/marketplace/vendor-applications/actions.ts",
   "src/app/configuration/marketplace/vendor-applications/admin-action-buttons.tsx",
   "src/app/configuration/marketplace/vendor-applications/page.tsx",

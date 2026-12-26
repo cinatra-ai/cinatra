@@ -28,12 +28,12 @@ import {
 import {
   Field,
   FieldDescription,
-  FieldError,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { TraderQuestionField, type TraderAnswer } from "@/components/trader-question";
 
 import type { InstanceIdentity } from "@/lib/instance-identity-store";
 import { applyVendorApplicationAction } from "./vendor-application-actions";
@@ -208,7 +208,7 @@ export function VendorApplicationForm({
   termsUrl: string;
   cancel: ReactNode;
   idPrefix?: string;
-  initialTrader?: "yes" | "no" | null;
+  initialTrader?: TraderAnswer;
   initialTraderMissing?: boolean;
   initialTermsAccepted?: boolean;
   /** A drawing of the form only (the conformance page): no submission ever posts. */
@@ -218,7 +218,7 @@ export function VendorApplicationForm({
   const [termsAccepted, setTermsAccepted] = useState(initialTermsAccepted);
   const [name, setName] = useState(displayName);
   // The trader question has no answer at first; the vendor must pick one.
-  const [trader, setTrader] = useState<"yes" | "no" | null>(initialTrader);
+  const [trader, setTrader] = useState<TraderAnswer>(initialTrader);
   const [traderMissing, setTraderMissing] = useState(initialTraderMissing);
 
   const isValid =
@@ -292,39 +292,15 @@ export function VendorApplicationForm({
               </Field>
             </RadioGroup>
           </Field>
-          <Field data-invalid={traderMissing || undefined}>
-            <FieldLabel id={`${idPrefix}vendor-trader-label`}>
-              Do you act as a trader?{" "}
-              <span className="text-destructive" aria-hidden="true">
-                *
-              </span>
-            </FieldLabel>
-            <RadioGroup
-              name="is_trader"
-              aria-labelledby={`${idPrefix}vendor-trader-label`}
-              aria-required="true"
-              aria-invalid={traderMissing || undefined}
-              value={trader ?? ""}
-              onValueChange={(value) => {
-                if (value === "yes" || value === "no") {
-                  setTrader(value);
-                  setTraderMissing(false);
-                }
-              }}
-            >
-              <Field orientation="horizontal">
-                <RadioGroupItem value="yes" id={`${idPrefix}vendor-trader-yes`} />
-                <FieldLabel htmlFor={`${idPrefix}vendor-trader-yes`}>Yes</FieldLabel>
-              </Field>
-              <Field orientation="horizontal">
-                <RadioGroupItem value="no" id={`${idPrefix}vendor-trader-no`} />
-                <FieldLabel htmlFor={`${idPrefix}vendor-trader-no`}>No</FieldLabel>
-              </Field>
-            </RadioGroup>
-            {traderMissing ? (
-              <FieldError>Answer whether you act as a trader.</FieldError>
-            ) : null}
-          </Field>
+          <TraderQuestionField
+            idPrefix={idPrefix}
+            value={trader}
+            missing={traderMissing}
+            onChange={(answer) => {
+              setTrader(answer);
+              setTraderMissing(false);
+            }}
+          />
           <Field orientation="horizontal">
             <Checkbox
               id={`${idPrefix}terms-accepted`}
