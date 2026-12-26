@@ -178,8 +178,12 @@ describe("model ids", () => {
   it.each([
     ["comment", '// "example_id"', false],
     ["unquoted key", "const x = { example_id: 1 };", false],
-    ["longer text", 'const x = "use example_id";', false],
-    ["substitution", "const x = `example_id${suffix}`;", false],
+    ["regular expression", "const x = /example_id/;", false],
+    ["addition", 'const x = "example_" + "id";', false],
+    ["partial span", "const x = `example_${suffix}`;", false],
+    ["invalid tagged escape", "const x = tag`\\xZ${suffix}`;", false],
+    ["longer text", 'const x = "use example_id";', true],
+    ["substitution", "const x = `example_id${suffix}`;", true],
     ["quoted key", 'const x = { "example_id": 1 };', true],
     ["plain template", "const x = `example_id`;", true],
     ["JSX text", "const x = <p>  example_id  </p>;", true],
@@ -189,9 +193,71 @@ describe("model ids", () => {
     expect(r.ok, text(r)).toBe(!match);
     if (match) expect(text(r)).toContain(`model id :: ${file} :: example_id`);
   });
+
+  it.each([
+    ["whole string", 'const x = "ID";'],
+    ["sentence", 'const x = "Use ID.";'],
+    ["SQL", 'const x = "SELECT * FROM t WHERE model = \'ID\'";'],
+    ["quoted key", 'const x = { "ID": 1 };'],
+    ["whole template", "const x = `ID`;"],
+    ["longer template", "const x = `Use ID.`;"],
+    ["head", "const x = `ID${a}`;"],
+    ["middle", "const x = `${a}ID${b}`;"],
+    ["tail", "const x = `${a}ID`;"],
+    ["JSX text", "const x = <p>Use ID.</p>;"],
+    ["JSX attribute", 'const x = <p title="Use ID." />;'],
+    ["JSON value", '{"items":["Use ID."]}', "packages/example/data.json"],
+    ["JSON key", '{"org/ID":1}', "src/data.json"],
+  ])("reads %s", async (_, template, file = "src/example.tsx") => {
+    const options = (id) => ({ files: { [file]: template.replace("ID", id) } });
+    await refuses(options(MODEL), `model id :: ${file} :: ${MODEL}`);
+    await passes(options(`${MODEL}-mini`));
+  });
+
+  const declares = (...allowed) => ({ llmProvider: { models: { allowed } } });
+  it.each([
+    ["Use example-5.", true], ["'example-5'", true], ["org/example-5", true], ["example-5, then", true],
+    ["example-5.5", false], ["example-5-mini", false], ["my-example-5", false],
+    ["example-51", false], ["v1.example-5", false], ["example-5_x", false],
+  ])("checks word boundaries in %s", async (value, match) => {
+    const options = { source: code(value), cinatra: declares("example-5") };
+    if (match) await refuses(options, `model id :: ${FILE} :: example-5`);
+    else await passes(options);
+  });
+
+  it("reports only the longer id and treats its point literally", async () => {
+    const r = await check({ source: code("Use example-5.5 or example-5x5"), cinatra: declares("example-5", "example-5.5") });
+    expect(r.counts?.items, text(r)).toBe(1);
+    expect(text(r)).toContain(`example-5.5 at ${FILE}:1 (${PACK})`);
+  });
+
+  it.each([["example5", true], ["  example5  ", true], ["Use example5.", false]])(
+    "checks a plain id in %s", async (value, match) => {
+      const options = { source: code(value), cinatra: declares("example5") };
+      if (match) await refuses(options, `model id :: ${FILE} :: example5`);
+      else await passes(options);
+    },
+  );
+
+  it("counts both occurrences in one template on their own lines", () =>
+    refuses({ source: "const x = `Use\n" + MODEL + " or\n" + MODEL + ".`;", entries: [entry()] },
+      `(count 1 -> 2) at ${FILE}:2,3`));
+
+  it("counts two occurrences in one sentence", () =>
+    refuses({ source: code(`Use ${MODEL} or ${MODEL}.`), entries: [entry()] }, `(count 1 -> 2) at ${FILE}:1,1`));
 });
 
 describe("product files", () => {
+  it("names a broken JSON file", () =>
+    refuses({ files: { "src/broken.json": '{"x":' } }, "src/broken.json does not parse"));
+
+  it("reads a tsconfig with comments", () =>
+    refuses({ files: { "packages/example/tsconfig.json": `{ // config\n"name": "${MODEL}" }` } },
+      `model id :: packages/example/tsconfig.json :: ${MODEL}`));
+
+  it.each(["__tests__", "fixtures", "__fixtures__"])("skips JSON under %s", (dir) =>
+    passes({ files: { [`src/${dir}/data.json`]: { model: MODEL } } }));
+
   const skipped = [
     "node_modules", ".git", ".next", ".turbo", "dist", "build", "coverage", "__tests__", "tests",
     "__stubs__", "__mocks__", "__fixtures__", "__snapshots__", "fixtures", "test-support", "mocks", "e2e",
@@ -217,6 +283,9 @@ describe("product files", () => {
 });
 
 describe("skill names", () => {
+  it("ignores sentences, template spans and JSON", () =>
+    passes({ source: code(`Use ${SKILL}`) + "const x = `" + SKILL + "${a}`;", files: { "src/data.json": [SKILL] } }));
+
   it.each([false, [SKILL], { write: false }, { write: "" }])("ignores invalid capabilities %j", (capabilities) =>
     passes({ cinatra: { kind: "connector", capabilities }, source: code(SKILL) }));
 
@@ -411,6 +480,9 @@ describe("the recorded list", () => {
 
   it("counts every place even after the declaration is removed", () =>
     refuses({ source: code(MODEL, MODEL), entries: [entry()], cinatra: unrelated }, "count 1 -> 2"));
+
+  it("follows a recorded id inside a sentence after its declaration leaves", () =>
+    passes({ source: code(`Use ${MODEL}.`), entries: [entry()], cinatra: unrelated }));
 
   it.each([["dev", true], ["required", false]])("checks a missing %s pack", async (missing, ok) => {
     const r = await check({ source: code(MODEL), entries: [entry()], missing });
@@ -632,8 +704,18 @@ describe("against the base branch", () => {
     expect(r.counts).toMatchObject({ packsRead: 1, items: 1, modelIds: 0, prefixes: 0 });
   });
 
-  it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}`)])(
-    "refuses a new entry without a whole string in parseable base code %s", (source) =>
+  it("accepts a sentence at the base when a moved pin declares its id", () =>
+    passes({ base: floor(code(`use ${MODEL}`)), ...head, change: "moved" }));
+
+  it("refuses a new sentence when a moved pin declares its id", () =>
+    refuses({ base: floor(code()), ...head, source: code(`use ${MODEL}`) }, `${MODEL} (new)`));
+
+  it("checks a dropped base entry inside a sentence after the declaration leaves", () =>
+    refuses({ base: floor(head.source, head.entries), source: code(`use ${MODEL}`), previous: manifest, cinatra: unrelated },
+      `${MODEL}. The base records this value`));
+
+  it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}-mini`)])(
+    "refuses a new entry without a whole word in parseable base code %s", (source) =>
       refuses({ base: floor(source), ...head }, `${MODEL} (new)`),
   );
 

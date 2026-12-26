@@ -1453,6 +1453,7 @@ const KIND_TABLE_NAME_RE = /^[A-Za-z0-9_$]*(?:KIND_TABLE|KindTable)$/;
 // files. The compiler already parses a `ScriptKind.JS` file in its JSX variant; naming the kind
 // states that here and keeps it if the compiler's default changes.
 function scriptKindOf(file) {
+  if (file.endsWith(".json")) return ts.ScriptKind.JSON;
   if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX;
   if (/\.[mc]?jsx?$/.test(file)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
@@ -1797,16 +1798,26 @@ function parseLiteralRuleFile(file, text) {
  *  `JsxText` trimmed, as `{ value, line }`. The same files, parser and exclusions as
  *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
  *  and identifiers are not tokens of this reading. */
-export function exactStringLiterals({ file, text }) {
+export function exactStringLiterals(source) {
+  return fixedTextPieces(source).filter((p) => !p.span).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
+}
+
+/** Whole literals and each fixed span of a substituted template. Line
+ * offsets in multiline text are reliable when it matches the source. */
+export function fixedTextPieces({ file, text }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
   walk(sf, (n) => {
-    let value = null;
     const jsxText = ts.isJsxText(n);
-    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
-    else if (jsxText) value = n.text.trim();
-    if (value) out.push({ value, jsxText, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    const span = isTemplateSpanLiteral(n);
+    if (!jsxText && !span && !ts.isStringLiteral(n) && !ts.isNoSubstitutionTemplateLiteral(n)) return;
+    const value = jsxText ? n.text.trim() : n.text;
+    if (!value) return;
+    const start = n.getStart(sf);
+    const line = sf.getLineAndCharacterOfPosition(start).line + 1;
+    const multiline = /[\r\n]/.test(value) && text.startsWith(value, start + (jsxText ? 0 : 1));
+    out.push({ value, jsxText, line, span, multiline });
   });
   return out;
 }

@@ -174,8 +174,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
-     job names from `BACKGROUND_JOB_NAMES`. It checks whole
-     strings in core and tool names in the registration inventory. It runs
+     job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
+     words in fixed source text, JSON keys and JSON string values. Ids made
+     of letters and digits alone must fill the trimmed text. Skill names
+     must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
      unit tiers)". The list lives in
      `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted

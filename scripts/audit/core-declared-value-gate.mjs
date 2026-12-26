@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   DECLARATION_FILE_RE, FIXTURE_OR_TEST_HELPER_MODULE_RE, JOB_NAMES_FILE, PRODUCT_ROOTS,
-  exactStringLiterals, manifestSkillNames,
+  exactStringLiterals, fixedTextPieces, isProductFile, manifestSkillNames,
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
@@ -128,6 +128,38 @@ export async function scan(root, entries = []) {
   return scanFiles(root, entries, { ...declarations(root, jobs), jobs });
 }
 
+function modelReader(models, entries) {
+  const extra = new Map();
+  for (const { kind, file, value } of entries) {
+    if (kind !== "model id" || models.has(value)) continue;
+    if (!extra.has(file)) extra.set(file, new Set());
+    extra.get(file).add(value);
+  }
+  const plain = /^[\p{L}\p{Nd}]+$/u;
+  const pattern = (ids) => {
+    const words = ids.filter((id) => !plain.test(id)).sort((a, b) => b.length - a.length);
+    if (!words.length) return null;
+    const alternatives = words.map((id) => id.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|");
+    return new RegExp(
+      String.raw`(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)(?:${alternatives})(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])`, "gu",
+    );
+  };
+  const declared = pattern([...models.keys()]);
+  return function* (file, pieces) {
+    const recorded = extra.get(file);
+    const words = recorded ? pattern([...models.keys(), ...recorded]) : declared;
+    for (const { value, line, multiline } of pieces) {
+      const trimmed = value.trim();
+      const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
+      if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
+        yield { value: trimmed, line: lineAt(value.indexOf(trimmed)) };
+      } else if (words) {
+        for (const match of value.matchAll(words)) yield { value: match[0], line: lineAt(match.index) };
+      }
+    }
+  };
+}
+
 function scanFiles(root, entries, declared) {
   const matchingPersonas = personaMatcher(declared.personas, entries);
   const { models, skills, prefixes, packsRead, jobs } = declared;
@@ -156,14 +188,20 @@ function scanFiles(root, entries, declared) {
     tools.get(file).push({ value: primitiveName, owners });
   }
   const excluded = new Set(["fixtures", "test-support", "mocks", "e2e"]);
-  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root))
+  const readModels = modelReader(models, entries);
+  const accept = (name) => isProductFile(name) || name.endsWith(".json");
+  const files = PRODUCT_ROOTS.flatMap((dir) => walkProductFiles(join(root, dir), [], root, accept))
     .map((path) => relative(root, path).split(sep).join("/"))
     .filter((file) => !file.split("/").some((part) => excluded.has(part))
       && !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file));
   for (const file of files) {
-    const tokens = exactStringLiterals({ file, text: read(root, file) });
-    for (const { value, line } of tokens) {
+    const pieces = fixedTextPieces({ file, text: read(root, file) });
+    for (const { value, line } of readModels(file, pieces)) {
       add("model id", file, value, line, models.get(value));
+    }
+    if (file.endsWith(".json")) continue;
+    const tokens = pieces.filter((p) => !p.span);
+    for (const { value, line } of tokens) {
       if (!jobs.has(value)) add("skill name", file, value, line, skills.get(value));
       for (const match of matchingPersonas(value)) add("persona", file, match, line, declared.personas.get(match));
     }
@@ -209,12 +247,14 @@ function parseList(text, base = false) {
   return doc;
 }
 
-function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }) {
+function stoodAtBase({ repoRoot, ref }, { kind, file, value, count }, readModels) {
   if (!ref || kind === "tool prefix" || kind === "persona") return false;
   const r = readFileAtBase(repoRoot, ref, file);
   if (!r.ok) return false;
   try {
-    return exactStringLiterals({ file, text: r.text }).filter((t) => t.value === value).length >= count;
+    const source = { file, text: r.text };
+    const matches = kind === "model id" ? readModels(file, fixedTextPieces(source)) : exactStringLiterals(source);
+    return [...matches].filter((t) => t.value === value).length >= count;
   } catch {
     return false;
   }
@@ -242,6 +282,7 @@ function movedPins({ repoRoot, ref }, pinned) {
 
 export function recordedGrowth(base, head, found, lines, jobs) {
   let moved;
+  const readModels = modelReader(found.models, head.entries);
   function admitted(e) {
     if (e.kind === "skill name") {
       if (base.stage < 2) return true;
@@ -251,7 +292,7 @@ export function recordedGrowth(base, head, found, lines, jobs) {
       }
       if (jobs.has(e.value)) return false;
     }
-    if (!stoodAtBase(base, e)) return false;
+    if (!stoodAtBase(base, e, readModels)) return false;
     if (found.notRead.length) {
       lines.push(`${TAG} ${keyOf(e)}: check out the unread packs: ${found.notRead.join(", ")}`);
       return false;
