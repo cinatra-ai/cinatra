@@ -4,7 +4,6 @@ import {
   extensionRegistry, setExtensionCapabilityTeardownHook, setExtensionDataTeardownHook,
 } from "../index";
 import { classifyRemovalFailure } from "../removal-failure";
-import { SignInMethodInUseError, SignInUseCheckError } from "../sign-in-use";
 
 const { events, change, count } = vi.hoisted(() => {
   const events: string[] = [];
@@ -94,8 +93,10 @@ const cases = [
 
 it.each(cases)("%s with %j checks once under lock before any change", async (road, actor, id) => {
   const error = await extensionRegistry[road]("connector", ref, actor).catch((e: unknown) => e);
-  expect(error).toBeInstanceOf(SignInMethodInUseError);
-  expect(error).toMatchObject({ code: "SIGN_IN_METHOD_IN_USE", people: 3 });
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toMatchObject({
+    name: "SignInMethodInUseError", code: "SIGN_IN_METHOD_IN_USE", people: 3,
+  });
   expect(classifyRemovalFailure(error)).toEqual({ ok: false, reason: "sign-in", people: 3 });
   expect(count).toHaveBeenCalledWith(pkg, id);
   expect(events).toEqual(["enter " + pkg, "count " + pkg, "leave " + pkg]);
@@ -106,8 +107,9 @@ it.each(cases)("%s with %j logs a failed count once and stops", async (road, act
   count.mockRejectedValue(raw);
   const op = road === "forceDelete" ? "force_delete" : road;
   const error = await extensionRegistry[road]("connector", ref, actor).catch((e: unknown) => e);
-  expect(error).toBeInstanceOf(SignInUseCheckError);
+  expect(error).toBeInstanceOf(Error);
   expect(error).toMatchObject({
+    name: "SignInUseCheckError",
     code: "SIGN_IN_USE_CHECK_FAILED",
     message: `Cannot ${op} ${pkg}. We could not check whether anyone needs this extension to sign in. Nothing was changed. Please try again.`,
   });

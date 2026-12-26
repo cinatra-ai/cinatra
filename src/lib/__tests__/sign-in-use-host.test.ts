@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { countPeopleWhoOnlySignInThrough } from "@/lib/sign-in-use-host";
 
 vi.mock("server-only", () => ({}));
 const execute = vi.fn();
@@ -27,7 +26,13 @@ function withOther(status = "active") {
   listInstalledExtensions.mockResolvedValue([installation(), installation("@acme/second", "second", status)]);
 }
 
-function count(packageName = CONNECTOR, installationId?: string) {
+async function count(packageName = CONNECTOR, installationId?: string) {
+  const host = await import("@/lib/sign-in-use-host").catch((error: unknown) => {
+    const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+    return expect.fail(`Could not import @/lib/sign-in-use-host: ${detail}`);
+  });
+  const { countPeopleWhoOnlySignInThrough } = host;
+  expect(countPeopleWhoOnlySignInThrough).toBeTypeOf("function");
   return countPeopleWhoOnlySignInThrough(packageName, installationId);
 }
 
