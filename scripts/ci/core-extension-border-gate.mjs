@@ -257,9 +257,12 @@
 // connection keys in the provider positions, including tags. Omit keys starting with a whole core
 // package name or carrying a host or provider name. Keep existing findings for shared places.
 //
-// COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
-// preserved). A comment that names a pack to explain a gap states knowledge; it
-// does not encode it. The comments are found by the TypeScript parser (maskComments).
+// THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
+// folders each keep their own rule and one matching name. Each file records a member once
+// per owner and an id once.
+//
+// COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
+// Syntax readings visit the parsed nodes directly.
 //
 // THE BASELINE (scripts/ci/core-extension-border-baseline.json) is SHRINK-ONLY. It
 // records the crossings that stood on main the day this gate landed, each with
@@ -5418,6 +5421,139 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
   return out;
 }
 
+// cinatra#7326, stage 1.
+export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
+export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
+export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
+
+function positionMatches(name, combined) {
+  const parts = nameWordParts(name);
+  return [...combined.keys()].filter((short) => carriesShortName(parts, short));
+}
+
+function positionFinding({ rule, file, line, label, message }, names, baselineKeys) {
+  const candidates = names.map((name) => {
+    const f = finding(rule, file, line, `${label} carries ${name}`, message);
+    return { f, name, recorded: baselineKeys.has(keyOf(f)), length: nameWordParts(name).join("").length };
+  });
+  candidates.sort((a, b) => Number(b.recorded) - Number(a.recorded) || b.length - a.length ||
+    (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return candidates[0].f;
+}
+
+/** Read host ids throughout the file and SDK members in declarations and written types. */
+function vendorCodePositions(file, text, combined, baselineKeys) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
+  const out = [];
+  const seen = new Set();
+  const add = (node, rule, kind, name) => {
+    const label = kind + name;
+    if (seen.has(label)) return;
+    seen.add(label);
+    const names = positionMatches(name, combined);
+    if (!names.length) return;
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    out.push(positionFinding({
+      rule, file, line, label, message: "core names a declaration after an outside vendor",
+    }, names, baselineKeys));
+  };
+  const host = HOST_RESERVED_PACKAGE + ":";
+  const readDeclaration = (n, prefix = "") => {
+    switch (n.kind) {
+      case ts.SyntaxKind.InterfaceDeclaration:
+      case ts.SyntaxKind.TypeAliasDeclaration:
+      case ts.SyntaxKind.ClassDeclaration:
+      case ts.SyntaxKind.EnumDeclaration:
+      case ts.SyntaxKind.FunctionDeclaration:
+        readMembers(n, prefix + (n.name?.text ?? "default"));
+        break;
+      case ts.SyntaxKind.VariableStatement:
+        for (const decl of n.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name)) continue;
+          const owner = prefix + decl.name.text;
+          if (decl.type) readMembers(decl.type, owner);
+          if (decl.initializer) readValue(decl.initializer, owner);
+        }
+        break;
+      case ts.SyntaxKind.ExportAssignment:
+        if (!n.isExportEquals) readValue(n.expression, prefix + "default");
+        break;
+      case ts.SyntaxKind.ModuleDeclaration: {
+        const scope = prefix + n.name.text + ".";
+        if (n.body && ts.isModuleBlock(n.body)) {
+          for (const statement of n.body.statements) readDeclaration(statement, scope);
+        } else if (n.body) readDeclaration(n.body, scope);
+        break;
+      }
+    }
+  };
+  const readMembers = (n, owner) => {
+    // An instantiation expression can also be a type node. Stay out of value positions.
+    ts.forEachChild(n, (child) => {
+      if (child === n.body || child === n.initializer || child === n.expression) return;
+      if (ts.isParameter(child)) {
+        if (ts.isConstructorDeclaration(n) && ts.isParameterPropertyDeclaration(child, n) && ts.isIdentifier(child.name)) {
+          add(child.name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, child.name.text);
+        }
+        if (child.type) readMembers(child.type, owner);
+      } else if (ts.isTypeNode(child) || ts.isTypeParameterDeclaration(child) || ts.isHeritageClause(child)) {
+        readMembers(child, owner);
+      }
+    });
+    for (const member of n.members ?? []) {
+      if (ts.isClassStaticBlockDeclaration(member) || ts.isSemicolonClassElement(member)) continue;
+      let name = member.name;
+      if (name && ts.isComputedPropertyName(name)) {
+        name = ts.isStringLiteral(name.expression) ? name.expression : undefined;
+      }
+      if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        add(name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, name.text);
+      }
+      readMembers(member, owner);
+      if (ts.isPropertyDeclaration(member) && member.initializer) readValue(member.initializer, owner);
+    }
+  };
+  const readValue = (value, owner) => {
+    while (ts.isParenthesizedExpression(value) || ts.isNonNullExpression(value) ||
+      ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value)) {
+      if (value.type) readMembers(value.type, owner);
+      value = value.expression;
+    }
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isClassExpression(value)) {
+      readMembers(value, owner);
+    }
+  };
+  // Host ids still count inside bodies.
+  const visit = (n) => {
+    const literal = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
+    if (literal && n.text.startsWith(host) && n.text.length > host.length && !/\s/.test(n.text)) {
+      add(n, VENDOR_HOST_SERVICE_ID_RULE, "host service id ", n.text.slice(host.length));
+    }
+    ts.forEachChild(n, visit);
+  };
+  for (const statement of sf.statements) {
+    if (sdk) readDeclaration(statement);
+    visit(statement);
+  }
+  return out;
+}
+
+/** One finding per folder directly under `packages/` whose name carries a vendor name. */
+function vendorPackageFolders(repoRoot, combined, baselineKeys) {
+  const out = [];
+  for (const e of readdirSync(join(repoRoot, "packages"), { withFileTypes: true })) {
+    if (!e.isDirectory()) continue;
+    const names = positionMatches(e.name, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_PACKAGE_FOLDER_RULE, file: `packages/${e.name}`, line: 1, label: `package folder ${e.name}`,
+      message: "core names a package folder after an outside vendor",
+    }, names, baselineKeys));
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
   // cinatra#5361, stage 1.
   "core-page-imports-vendor-named-module",
@@ -5491,6 +5627,10 @@ export const KNOWN_RULES = new Set([
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
   "vendor-connection-key-name-in-core",
+  // cinatra#7326, stage 1.
+  "vendor-name-in-sdk-member",
+  "vendor-name-in-host-service-id",
+  "vendor-name-in-package-folder",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5815,6 +5955,7 @@ export function scanRepository({
     ? new Map()
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const combined = new Map([...knownNames, ...keys]);
+  const positions = [];
   const knownPaths = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
@@ -5841,6 +5982,9 @@ export function scanRepository({
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
+        if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+        }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
           return [
@@ -5985,6 +6129,9 @@ export function scanRepository({
         ...vendorExportFindings({ repoRoot, vendors: set, known }),
       ]),
     );
+  }
+  if (vendors && combined.size) {
+    findings.push(...positions, ...vendorPackageFolders(repoRoot, combined, baseline.keys));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

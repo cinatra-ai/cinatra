@@ -8463,6 +8463,27 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
   });
 });
 
+const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
+  const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
+  const put = (f: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    writeFileSync(path.join(root, f), text);
+  };
+  try {
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    put("src/app/page.tsx", "export default function P() { return null; }\n");
+    put("packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    return read(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+
 describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const RULE = "vendor-connection-key-name-in-core";
   const PROVIDER = "vendor-provider-name-in-core";
@@ -8474,27 +8495,6 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
   };
   const names = (...keys: string[]): Names => new Map(keys.map((key) => [key, { packages: [PACKAGES[0]], host: "fixture" }]));
-
-  const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
-    const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
-    const put = (f: string, text: string) => {
-      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-      writeFileSync(path.join(root, f), text);
-    };
-    try {
-      spawnSync("git", ["init", "-q"], { cwd: root });
-      const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
-      put("src/app/page.tsx", "export default function P() { return null; }\n");
-      put("packages/agents/src/synthetic-kind-table.ts",
-        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
-      for (const [f, text] of Object.entries(files)) put(f, text);
-      return read(root);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  };
 
   const manifest = (connectionKeys: string[]) => JSON.stringify({ cinatra: { kind: "connector", connectionKeys } });
   const connector = "extensions/example-org/nib-connector/package.json";
@@ -8623,6 +8623,8 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
       "core-app-file-imports-vendor-named-module",
+      "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
+      "vendor-name-in-package-folder",
     ]);
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
@@ -8663,5 +8665,194 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     };
     expect(growth([...gate.KNOWN_RULES].filter((r) => r !== RULE)).ok).toBe(true);
     expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
+  });
+});
+
+describe("core/extension border — three more vendor name positions", () => {
+  const MEMBER = "vendor-name-in-sdk-member";
+  const HOST = "vendor-name-in-host-service-id";
+  const FOLDER = "vendor-name-in-package-folder";
+  const rules = [MEMBER, HOST, FOLDER];
+  const packages = ["@example-org/nib-connector"];
+  const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
+  const inspect = (files: Record<string, string>, entries: { rule: string; key: string }[] = []) =>
+    withDeclaredTree(packages, files, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+      const input = {
+        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+        vendorShortNames: names("quill"), providerShortNames: names("quillLogin", "sable"), connectionKeyShortNames: names("brisk"),
+      };
+      return gate.scanRepository(input);
+    });
+  const scan = (rule: string, files: Record<string, string>) =>
+    inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+
+  beforeEach(() => {
+    for (const rule of rules) expect(gate.KNOWN_RULES.has(rule), rule).toBe(true);
+  });
+
+  it("counts a nested SDK member once per declaration and reads only member names", () => {
+    const file = "packages/sdk-sample/src/types.ts";
+    const text = [
+      "interface Port { data: { quillId: string }; other: { quillId: number }; sendSable(): void }",
+      'type Options = { "brisk-id": string; local: boolean };',
+      "class Client { quillId = 1; sendSable() {} get briskId() { return 1 } set briskId(v: number) {} }",
+      "enum Mode { QuillSableBrisk, Local }",
+    ].join("\n");
+    expect(scan(MEMBER, { [file]: text })).toEqual([
+      "Port.quillId carries quill", "Port.sendSable carries sable", "Options.brisk-id carries brisk",
+      "Client.quillId carries quill", "Client.sendSable carries sable", "Client.briskId carries brisk",
+      "Mode.QuillSableBrisk carries brisk",
+    ].map((detail) => `${file}::member ${detail}`).sort());
+    expect(scan(MEMBER, { [file]: 'interface Quill { local: "quill" } class View { value = { quill() {} } }', "packages/sample/src/types.ts": text })).toEqual([]);
+  });
+
+  const memberFile = "packages/sdk-sample/src/types.ts";
+  const memberFiles = { [memberFile]: "interface Port { quillLoginId: string }" };
+
+  it("chooses the longer of two names once for an SDK member", () => {
+    expect(scan(MEMBER, memberFiles)).toEqual([`${memberFile}::member Port.quillLoginId carries quillLogin`]);
+  });
+
+  it("keeps a recorded shorter member name when a longer provider name is declared", () => {
+    const key = `${memberFile}::member Port.quillLoginId carries quill`;
+    const result = inspect(memberFiles, [{ rule: MEMBER, key }]);
+    expect(result.violations).toEqual([]);
+    expect(result.stale).toEqual([]);
+  });
+
+  it("attributes SDK signature members to the top-level function or constant", () => {
+    const file = "packages/sdk-sample/src/functions.ts";
+    const text = [
+      "export function connect<T extends { briskId: string }>(opts: T & { quillConfig?: string }): { sableId: T } { throw 0 }",
+      "declare const options: { quillId: string };",
+      "const open = (opts: { sableConfig: string }) => opts;",
+      "const close = function done(): { briskId: number } { return { briskId: 1 } };",
+    ].join("\n");
+    expect(scan(MEMBER, { [file]: text })).toEqual([
+      "connect.briskId carries brisk", "connect.quillConfig carries quill", "connect.sableId carries sable",
+      "options.quillId carries quill", "open.sableConfig carries sable", "close.briskId carries brisk",
+    ].map((detail) => `${file}::member ${detail}`).sort());
+  });
+
+  const local = "type Local = { quillId: string };";
+  const memberCases: [string, string[]][] = [
+    ['interface Port { ["quill-id"]: string }', ["Port.quill-id"]],
+    ['type T = { "quill-id": string }', ["T.quill-id"]],
+    ["class C { quillId = 1; quillRun() {} }", ["C.quillId", "C.quillRun"]],
+    ["enum E { Quill }", ["E.Quill"]],
+    ["function run(p: { quillId: number }) {}", ["run.quillId"]],
+    ["export default class { quillId = 1 }", ["default.quillId"]],
+    ["export default function(): { quillId: number } { throw 0 }", ["default.quillId"]],
+    ["const C = class Inner { quillId = 1 }", ["C.quillId"]],
+    ["let a: { quillA: string }, b = (p: { quillB: string }) => p", ["a.quillA", "b.quillB"]],
+    ["var f = function(): { quillId: number } { throw 0 }", ["f.quillId"]],
+    ["export default (((p: { quillId: string }) => p) as F) satisfies F", ["default.quillId"]],
+    ["const run = ((x) => x) as (x: { quillId: string }) => unknown", ["run.quillId"]],
+    ["const run = function(x: { quillId: string }) {}!", ["run.quillId"]],
+    ["const run = ((x: { quillId: string }) => x)", ["run.quillId"]],
+    ["class C { x = {} as { quillId: string } }", ["C.quillId"]],
+    ["export default {} as { quillId: string }", ["default.quillId"]],
+    ["const x = ((<{ quillA: A }>value) as { quillB: B })! satisfies { quillC: C }",
+      ["x.quillA", "x.quillB", "x.quillC"]],
+    ["namespace A.B { export interface T { quillId: string } }", ["A.B.T.quillId"]],
+    ["module A { class C { quillId = 1 } }", ["A.C.quillId"]],
+    ['declare module "lib" { type T = { quillId: string } }', ["lib.T.quillId"]],
+    ["declare global { interface T { quillId: string } }", ["global.T.quillId"]],
+    ["interface T { quillRun<U extends { quillA: string }>(x: { quillB: U }): { quillC: U } }",
+      ["T.quillRun", "T.quillA", "T.quillB", "T.quillC"]],
+    ["class C { get quillA(): { quillB: number } { throw 0 } }", ["C.quillA", "C.quillB"]],
+    ["class C { set quillA(x: { quillB: number }) {} }", ["C.quillA", "C.quillB"]],
+    ["class C { constructor(public quillA: A, private quillB: B, protected quillC: C) {} }",
+      ["C.quillA", "C.quillB", "C.quillC"]],
+    ["class C extends B { constructor(readonly quillA: A, override quillB: B, quillC: { quillD: D }) { super() } }",
+      ["C.quillA", "C.quillB", "C.quillD"]],
+    ["interface T { (x: { quillId: string }): void }", ["T.quillId"]],
+    ["interface T { new(): { quillId: string } }", ["T.quillId"]],
+    ["interface T { [quillKey: string]: { quillId: string } }", ["T.quillId"]],
+    ["class C { f = (x: { quillId: string }) => x }", ["C.quillId"]],
+    ["class C extends B<{ quillA: A }> implements I<{ quillB: B }> {}", ["C.quillA", "C.quillB"]],
+    ["type T = Box<(() => { quillId: string } | null)[]>", ["T.quillId"]],
+    ["type T<U> = U extends A ? { [K in 'quillKey']: { quillId: U } } : never", ["T.quillId"]],
+    [`class C { static { ${local} } }`, []],
+    [`function run() { ${local} }`, []],
+    [`const run = function() { ${local} }`, []],
+    [`const start = () => { ${local} }`, []],
+    ["const start = () => make<{ quillId: string }>", []],
+    [`class Client { send() { ${local} } }`, []],
+    [`class C { constructor() { ${local} } }`, []],
+    [`class C { get value() { ${local} return 1 } }`, []],
+    [`class C { set value(x: number) { ${local} } }`, []],
+    ["function run(x = {} as { quillId: string }) {}", []],
+    ["enum E { Local = make<{ quillId: string }>() }", []],
+    ["class C { ; #quillId = 1; 42 = 2; [quillKey] = 3 }", []],
+    ["const { x }: { quillId: string } = obj", []],
+    ["const x = { quillId: 1 }", []],
+    ['import { quillId } from "lib"', []],
+    ['export { quillId } from "lib"', []],
+  ];
+  it.each(memberCases)("reads SDK members in %s", (source, expected) => {
+    expect(scan(MEMBER, { [memberFile]: source })).toEqual(
+      expected.map((name) => `${memberFile}::member ${name} carries quill`).sort(),
+    );
+    const neutral = source.replaceAll("quill", "local").replaceAll("Quill", "Local");
+    expect(scan(MEMBER, { [memberFile]: neutral })).toEqual([]);
+  });
+
+  it.each([
+    "{} as { quillId: string }",
+    "value satisfies { quillId: string }",
+    "<{ quillId: string }>value",
+    "({} as { quillId: string })!",
+    "(value satisfies { quillId: string })!",
+    "(<{ quillId: string }>value)!",
+  ])("reads the written SDK type in %s", (value) => {
+    expect(scan(MEMBER, { [memberFile]: `const x = ${value}` })).toEqual([`${memberFile}::member x.quillId carries quill`]);
+    expect(scan(MEMBER, { [memberFile]: `const x = ${value.replace("quillId", "localId")}` })).toEqual([]);
+  });
+
+  it("reads a whole host service id once outside the SDK", () => {
+    const file = "src/lib/services.ts";
+    expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:sable-sync", "@cinatra-ai/host:sable-sync"];' }))
+      .toEqual([`${file}::host service id sable-sync carries sable`]);
+    expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:sable-sync/v1";' }))
+      .toEqual([`${file}::host service id sable-sync/v1 carries sable`]);
+    expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:local", "use @cinatra-ai/host:sable", "@cinatra-ai/host:sable here"];' })).toEqual([]);
+  });
+
+  it("reads direct package folders even without a source tree", () => {
+    expect(scan(FOLDER, { "packages/quill-sync/README.md": "" })).toEqual(["packages/quill-sync::package folder quill-sync carries quill"]);
+    expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
+  });
+
+  it("matches all three ledgers to one scan and records a removing issue for each row", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of rules) {
+      expect(doc.rules).toContain(rule);
+      const entries = doc.entries.filter((row) => row.rule === rule);
+      const keys = findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
+      for (const row of entries) expect(row.reason).toMatch(/cinatra#\d+ removes it\.$/);
+    }
+  }, 60_000);
+
+  it.each(rules)("seeds %s once and refuses a new row", (rule) => {
+    const row = { rule, key: "src/lib/x.ts::fixture carries quill", reason: "a standing test recorded in a fixture ledger" };
+    const growth = (baseRules: string[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [row] } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    expect(growth([...gate.KNOWN_RULES].filter((r) => r !== rule)).ok).toBe(true);
+    expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${rule}::${row.key}`]);
   });
 });
