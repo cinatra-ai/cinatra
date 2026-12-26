@@ -19,6 +19,8 @@ export async function readRunIdsForDashboard({
 
   const { readReadableRunIds, roleHintsFromActorEnvelope, resolveStartProbeRoleHints } =
     await import("@cinatra-ai/agents");
+  const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+  const memberships = new Set(await listAccessibleOrgIdsForUser(userId));
   const ids = new Set<string>();
   const carried = roleHintsFromActorEnvelope(actor);
   const ownReader = { actor, op: "read" as const, roles: carried ?? undefined };
@@ -32,6 +34,8 @@ export async function readRunIdsForDashboard({
     }
     const roles = standing ?? await resolveStartProbeRoleHints(scoped, organizationId);
     if (organizationId === actor.orgId) ownReader.roles = roles;
+    // Callers include the active organization even without a current membership.
+    if (!memberships.has(organizationId)) continue;
     const readable = await readReadableRunIds({ organizationId }, { actor: scoped, op: "read", roles });
     for (const id of readable) ids.add(id);
   }

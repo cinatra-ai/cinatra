@@ -22,17 +22,22 @@ vi.mock("@/lib/auth", () => ({
 const base = process.env.SUPABASE_DB_URL ?? "";
 const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
 const lane = `verify_6972_${randomUUID().replaceAll("-", "")}`;
-const people = ["owner", "coowner", "team", "member", "admin", "platform", "other", "dual"];
-const active = (user: string) => user === "other" ? "b" : "a";
+const people = ["owner", "coowner", "team", "member", "admin", "platform", "other", "dual", "leaver", "stayer"];
+function active(user: string) {
+  if (user === "leaver" || user === "stayer") return "left";
+  return user === "other" ? "b" : "a";
+}
 const runs = [
-  // id, organization, agent, run setting, state
-  ["private", "a", "open", "owner", "failed"],
-  ["team", "a", "open", "team:t", "running"],
-  ["inherited", "a", "limited", null, "completed"],
-  ["default", "a", "unset", null, "queued"],
-  ["admins", "a", "open", "admin", "pending_input"],
-  ["second", "b", "open", "admin", "pending_approval"],
-  ["former", "left", "unset", null, "completed"],
+  // id, organization, agent, run setting, state, started by
+  ["private", "a", "open", "owner", "failed", "owner"],
+  ["team", "a", "open", "team:t", "running", "owner"],
+  ["inherited", "a", "limited", null, "completed", "owner"],
+  ["default", "a", "unset", null, "queued", "owner"],
+  ["admins", "a", "open", "admin", "pending_input", "owner"],
+  ["second", "b", "open", "admin", "pending_approval", "creator-b"],
+  ["former", "left", "unset", null, "completed", "member"],
+  ["leftshared", "left", "open", "workspace", "running", "creator-b"],
+  ["leftown", "left", "open", "owner", "completed", "leaver"],
 ] as const;
 const expected: Record<string, string[]> = {
   owner: ["private", "team", "inherited", "default", "admins"],
@@ -43,6 +48,8 @@ const expected: Record<string, string[]> = {
   platform: ["private", "team", "inherited", "default", "admins"],
   other: [],
   dual: ["second"],
+  leaver: ["leftown"],
+  stayer: ["leftshared"],
 };
 
 function policy(token: string) {
@@ -89,6 +96,7 @@ async function seed(db: Client) {
   `);
   for (const user of people) {
     await db.query('INSERT INTO public."user" VALUES ($1, $2)', [user, user === "platform" ? "admin" : "member"]);
+    if (user === "leaver") continue;
     await db.query("INSERT INTO public.member VALUES ($1, $2, $3)", [
       user, active(user), user === "admin" ? "admin" : "member",
     ]);
@@ -96,12 +104,11 @@ async function seed(db: Client) {
   await db.query(`INSERT INTO cinatra.agent_templates VALUES
     ('open', 'Open', $1), ('limited', 'Limited', $2), ('unset', 'Unset', NULL)`,
     [policy("workspace"), policy("team:t")]);
-  for (const [id, org, template, setting, status] of runs) {
+  for (const [id, org, template, setting, status, runBy] of runs) {
     await db.query(`INSERT INTO cinatra.agent_runs
       (id, org_id, template_id, auth_policy, status, run_by, title, created_at, input_params)
       VALUES ($1, $2, $3, $4, $5, $6, $7, now(), '{}')`, [
-      id, org, template, setting && policy(setting), status,
-      id === "former" ? "member" : id === "second" ? "creator-b" : "owner", `Run ${id}`,
+      id, org, template, setting && policy(setting), status, runBy, `Run ${id}`,
     ]);
   }
 }
@@ -272,8 +279,6 @@ describe.skipIf(!enabled)("dashboard run access", () => {
       http.userId = userId;
       http.orgId = active(userId);
       const orgs = await listAccessibleOrgIdsForUser(userId);
-      // The former organization contains only this person's own run.
-      if (userId === "member") orgs.push("left");
       const listed = new Set<string>();
       for (const orgId of orgs) {
         const actor = {
@@ -284,6 +289,10 @@ describe.skipIf(!enabled)("dashboard run access", () => {
           primitiveName: "agent_run_list", mode: "deterministic", input: {}, actor,
         }) as { items: { id: string }[] };
         for (const item of page.items) listed.add(item.id);
+      }
+      // Add personal runs outside current memberships directly from the fixture.
+      for (const [id, org, , , , runBy] of runs) {
+        if (runBy === userId && !orgs.includes(org)) listed.add(id);
       }
       for (const transport of [web, mcp]) {
         expect(ids(await (await transport(userId))(detail)), userId).toEqual([...listed].sort());
