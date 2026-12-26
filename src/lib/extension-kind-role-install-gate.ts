@@ -123,6 +123,7 @@ import {
   loadTypeScriptParser,
   MORE_ROLE_RULES,
   packageTree,
+  printable,
   programFileInAgentFindings,
   SETUP_PAGE_FILES,
   SHARING_PANELS_SPECIFIERS,
@@ -150,6 +151,7 @@ import {
 } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
 
+export { printable };
 export type KindRoleFinding = { rule: string; file: string; detail: string; item?: string };
 
 /**
@@ -193,18 +195,21 @@ export class KindRoleRuleError extends Error {
   }
 }
 
-async function regularFilesUnder(storeDir: string, rel: string): Promise<string[]> {
+async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<string, number>): Promise<string[]> {
   let st;
   try {
     st = await lstat(path.join(storeDir, rel));
   } catch {
     return [];
   }
-  if (st.isFile()) return [rel];
+  if (st.isFile()) {
+    sizes?.set(rel, st.size);
+    return [rel];
+  }
   if (!st.isDirectory()) return [];
   const out: string[] = [];
   for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name)));
+    out.push(...(await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes)));
   }
   return out;
 }
@@ -215,6 +220,16 @@ async function regularFilesUnder(storeDir: string, rel: string): Promise<string[
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
 export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
+  try {
+    return await readStoreFindings(storeDir, expectedKind, wholeTree);
+  } catch (err) {
+    // A JSON error quotes the file and a file system error names a path: the caller prints both.
+    if (!(err instanceof Error) || printable(err.message) === err.message) throw err;
+    throw Object.assign(new Error(printable(err.message)), { code: (err as NodeJS.ErrnoException).code });
+  }
+}
+
+async function readStoreFindings(storeDir: string, expectedKind: string | undefined, wholeTree: boolean): Promise<KindRoleFinding[]> {
   let raw: string;
   try {
     raw = await readFile(path.join(storeDir, "package.json"), "utf8");
@@ -237,9 +252,10 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // As in CI, every rule here but the program file rule leaves out a
   // `node_modules` folder; that rule reads it (bundled code in an agent is
   // program code).
-  const files = (await regularFilesUnder(storeDir, "")).sort();
-  const sized = await Promise.all(files.map(async (rel) => ({ path: rel, size: (await lstat(path.join(storeDir, rel))).size })));
-  for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${String(judged?.name)}: [${f.rule}] ${f.file}: ${f.detail}`);
+  const sizes = new Map<string, number>();
+  const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
+  const sized = files.map((rel) => ({ path: rel, size: sizes.get(rel) ?? 0 }));
+  for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${printable(judged?.name)}: [${f.rule}] ${f.file}: ${f.detail}`);
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   const declared = declaredCodeFiles(judged, new Set(files));
@@ -347,13 +363,13 @@ function declaredCodeFiles(pkg: { cinatra?: unknown }, files: ReadonlySet<string
   };
   for (const t of Array.isArray(block.tools) ? block.tools : []) {
     const r = rel((t as { module?: unknown } | null)?.module);
-    if (r !== null && files.has(r)) out.add(r);
+    if (r !== null && files.has(r)) out.add(printable(r));
   }
   for (const b of Array.isArray(block.fieldRenderers) ? block.fieldRenderers : []) {
     const r = rel((b as { component?: { entry?: unknown } } | null)?.component?.entry);
     if (r === null) continue;
     const hit = [r, `${r}.ts`, `${r}.tsx`].find((c) => files.has(c));
-    if (hit) out.add(hit);
+    if (hit) out.add(printable(hit));
   }
   return out;
 }
@@ -386,5 +402,5 @@ export async function enforceKindRoleRulesInertly(
   }
   if (failure !== null) throw failure;
   const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
-  throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
+  throw new KindRoleRuleError(`refusing to install ${printable(input.packageName)}:\n${detail}`, findings);
 }

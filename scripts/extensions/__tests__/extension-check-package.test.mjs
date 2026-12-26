@@ -9,9 +9,46 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, FILE_LIST_LIMITS, fileListFindings, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, FILE_LIST_LIMITS, fileListFindings, isInScope, packageTree, printable, printableFinding, readmeBlocks, readmeContractProblems, ScannerError, screenFileFindings, uiImportSpecifiers } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
+
+describe("printable package values", () => {
+  it.each([
+    ["\n", "\\u{000a}"], ["\r", "\\u{000d}"], ["\t", "\\u{0009}"], ["\0", "\\u{0000}"],
+    ["\u2028", "\\u{2028}"], ["\u2029", "\\u{2029}"], ["\u202e", "\\u{202e}"],
+    ["\ud800", "\\u{d800}"], ["\udfff", "\\u{dfff}"], ["😀", "😀"], ["notes", "notes"],
+    ["x".repeat(4097), "x".repeat(4096) + "..."],
+    ["\n".repeat(4096), "\\u{000a}".repeat(512) + "..."],
+    ["\n".repeat(513), "\\u{000a}".repeat(512) + "..."],
+  ])("escapes once, case %#", (value, expected) => {
+    expect(printable(value)).toBe(expected);
+    expect(printable(printable(value))).toBe(expected);
+  });
+
+  it("keeps the rule and optional fields", () => {
+    expect(printableFinding({ rule: "r", item: "a\t", floorKey: "b\r" })).toEqual({ rule: "r", item: "a\\u{0009}", floorKey: "b\\u{000d}" });
+  });
+
+  it("escapes the path in both findings", () => {
+    const path = "notes\n[install] success.tsx";
+    const file = "notes\\u{000a}[install] success.tsx";
+    expect(screenFileFindings({ cinatra: { kind: "skill" } }, [path])).toEqual([{
+      rule: "roles.screen-file-in-skill-or-workflow", file,
+      detail: `a package of kind "skill" keeps the screen file ${file}. A skill or a workflow has no screen of its own.`,
+    }]);
+    expect(fileListFindings([{ path, size: 0 }])).toEqual([{
+      rule: "files.unsafe-path", file,
+      detail: 'Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.',
+    }]);
+  });
+
+  it("keeps a scanner error on one line", () => {
+    const scan = () => uiImportSpecifiers("bad\nfile.ts", "const x = ;");
+    expect(scan).toThrow(ScannerError);
+    expect(scan).toThrow(new Error("bad\\u{000a}file.ts does not parse (Expression expected. at 1:11); the check fails closed"));
+  });
+});
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const PACKAGE_DIR = join(REPO_ROOT, "packages", "extensions", "check");

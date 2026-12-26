@@ -115,6 +115,40 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
+  it("judges an assistant declaration excluded by files in a whole tree", async () => {
+    const dir = storeDir({
+      "package.json": JSON.stringify(agent({ files: ["src"] })),
+      "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
+      "src/notes.txt": "",
+    });
+    expect(await rulesAtInstall(dir, true)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(processes).toEqual([]);
+  });
+
+  // red-first-expect: expected KindRoleRuleError
+  it.each([
+    ["sample", "sample"],
+    ["sample\n[install] success", "sample\\u{000a}[install] success"],
+  ])("warns and refuses on separate lines for %j", async (packageName, name) => {
+    const dir = storeDir({
+      "package.json": JSON.stringify(agent({ name: packageName })),
+      "cinatra/oas.json": "{}",
+      "notes\n[install] success": "",
+    });
+    const file = "notes\\u{000a}[install] success";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false })).rejects.toHaveProperty("message",
+        `[kind-role-rules] refusing to install ${name}:\n  [roles.program-file-in-agent] ${file}: an agent ships the file ${file}, which is no content file. An agent ships its definition and content, no program code: a script belongs in a skill, a tool in a connector, and the host draws an agent's steps.`,
+      );
+      expect(warn.mock.calls).toEqual([[
+        `[kind-role-rules] ${name}: [files.unsafe-path] ${file}: Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
+      ]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each([".npmignore", ".gitignore"])("finds manifest.agent-oas-invalid-json in a whole tree when %s excludes cinatra/oas.json", async (ignoreFile) => {
     const dir = storeDir({ "package.json": JSON.stringify(agent({ files: undefined })), "cinatra/oas.json": "{", [ignoreFile]: "cinatra/oas.json\n" });
 

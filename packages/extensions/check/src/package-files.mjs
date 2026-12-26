@@ -2,6 +2,7 @@
 // paths are relative to the package folder, with "/" as the separator. A list
 // holds no links and no empty folders.
 
+import { printable } from "./printable.mjs";
 import { posix } from "node:path";
 
 /** `rel` below the package folder, "" for the folder itself, null outside it. */
@@ -30,7 +31,7 @@ export function packageTree(files) {
   };
   const readBytes = (rel) => {
     const at = inPackage(rel);
-    if (at === null || !content.has(at)) throw Object.assign(new Error(`the package holds no file "${rel}"`), { code: "ENOENT" });
+    if (at === null || !content.has(at)) throw Object.assign(new Error(printable(`the package holds no file "${rel}"`)), { code: "ENOENT" });
     return content.get(at).bytes;
   };
   return {

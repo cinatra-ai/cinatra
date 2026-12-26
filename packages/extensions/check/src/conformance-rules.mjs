@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { printable, printableFinding } from "./printable.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -439,7 +440,7 @@ const kindLabel = (pkg) => JSON.stringify(kindOf(pkg) ?? null);
  * rule can report several crossings in the same file: the known-findings key
  * is then `rule::file::item`, so a recorded crossing never covers another one.
  */
-const finding = (rule, file, detail, item) => (item === undefined ? { rule, file, detail } : { rule, file, detail, item });
+const finding = (rule, file, detail, item) => printableFinding(item === undefined ? { rule, file, detail } : { rule, file, detail, item });
 
 /** Only an artifact declares a display: `cinatra.artifact` that carries `ui`. */
 export function artifactDisplayFindings(pkg) {
@@ -1027,7 +1028,11 @@ export function checkAgentKindRoles(pkg) {
 // ---------------------------------------------------------------------------
 
 /** An error of a check (exit 2), never a finding and never a pass. */
-export class ScannerError extends Error {}
+export class ScannerError extends Error {
+  constructor(message, options) {
+    super(printable(message), options);
+  }
+}
 
 /** The UI packages: a code file of an agent, a skill or a workflow imports none of them, nor a subpath of one. */
 export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
@@ -1517,14 +1522,14 @@ export function programFileInAgentFindings(pkg, shipped) {
   if (!isAgentPack(kindOf(pkg), shipped)) return [];
   return shipped
     .filter(({ rel, link }) => link || !(isContent(rel) || DECLARATION_FILE_RE.test(rel) || isTestFile(rel)))
+    .sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
     .map(({ rel, link }) =>
       finding(
         PROGRAM_FILE_RULES.programFile,
         rel,
         `an agent ships ${link ? "the link" : "the file"} ${rel}, which is ${link ? "not read as content" : "no content file"}. An agent ships its definition and content, no program code: a script belongs in a skill, a tool in a connector, and the host draws an agent's steps.`,
       ),
-    )
-    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3091,7 +3096,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
   const cinatra = pkg.cinatra;
   if (!isPlainObject(cinatra)) {
     findings.push({ rule: "manifest.missing", file: "package.json", detail: "no cinatra manifest block." });
-    return findings;
+    return findings.map(printableFinding);
   }
   const kind = cinatra.kind;
 
@@ -3181,7 +3186,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
   // fail-closed, including the PACKAGING check that no other layer can make.
   findings.push(...checkDeclaredLogo(tree, pkg, options));
 
-  return findings;
+  return findings.map(printableFinding);
 }
 
 // ---------------------------------------------------------------------------
@@ -4576,5 +4581,5 @@ export function checkConnectorManifestBorder(tree, pkg, rules) {
       detail: `a connector requests the host port "${port}" in cinatra.requestedHostPorts, whose calls write artifact content — a connector gives an agent its connection and its tools; the agent files the content.`,
     });
   }
-  return findings;
+  return findings.map(printableFinding);
 }

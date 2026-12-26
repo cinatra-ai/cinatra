@@ -1,6 +1,8 @@
 // The limits of a package's file list, the same for every caller. A list beyond
 // them is reported; whether that refuses is the setting of the caller.
 
+import { printableFinding } from "./printable.mjs";
+
 export const FILE_LIST_LIMITS = Object.freeze({
   entries: 20_000,
   fileBytes: 64 * 1024 * 1024,
@@ -27,5 +29,5 @@ export function fileListFindings(entries) {
   if (total > FILE_LIST_LIMITS.totalBytes) add("files.total-too-large", "package.json", "The files of the package are larger than 128 MiB together.");
   const named = entries.find((entry) => !isPlainPath(entry.path));
   if (named) add("files.unsafe-path", named.path, 'Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.');
-  return findings;
+  return findings.map(printableFinding);
 }

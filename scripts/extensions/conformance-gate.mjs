@@ -103,6 +103,7 @@ import {
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { printable, printableFinding } from "../../packages/extensions/check/src/printable.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -834,7 +835,7 @@ export function checkKnownFindingsFloorOverTree(packageDirs, { sdkRoot = DEFAULT
     seen.add(pkg.name);
     const result = runConformanceGate({ packageDir: dir, sdkRoot });
     if (result.infra) {
-      out.infra.push(`${pkg.name}: ${result.message}`);
+      out.infra.push(printable(`${pkg.name}: ${result.message}`));
       continue;
     }
     out.checked.push(pkg.name);
@@ -1436,13 +1437,14 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   return {
     infra: false,
     checkerVersion: CONFORMANCE_GATE_VERSION,
-    packageName: pkg.name,
-    kind: pkg.cinatra?.kind ?? null,
-    blocking,
-    known,
-    advisory,
-    notes: olderFloor.cured,
-    borderNotes,
+    // What is printed is made safe after the comparison with the recorded list.
+    packageName: pkg.name == null ? pkg.name : printable(pkg.name),
+    kind: pkg.cinatra?.kind == null ? null : printable(pkg.cinatra.kind),
+    blocking: blocking.map(printableFinding),
+    known: known.map(printableFinding),
+    advisory: advisory.map(printableFinding),
+    notes: olderFloor.cured.map(printableFinding),
+    borderNotes: borderNotes.map(printableFinding),
     conform: blocking.length === 0,
   };
 }
@@ -1504,5 +1506,9 @@ async function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main();
+  // An error no rule caught can quote a package file or name one: one safe line.
+  main().catch((err) => {
+    console.error(printable(`::error::extension-conformance-gate: ${err?.stack ?? err}`));
+    process.exit(1);
+  });
 }

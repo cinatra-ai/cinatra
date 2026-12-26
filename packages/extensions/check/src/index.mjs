@@ -22,6 +22,7 @@ import {
 
 export { builtInRules } from "./constants.mjs";
 export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
+export { printable, printableFinding } from "./printable.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 

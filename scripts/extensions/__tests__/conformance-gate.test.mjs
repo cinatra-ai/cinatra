@@ -82,6 +82,26 @@ describe("conformance-gate — live rule derivation", () => {
 });
 
 describe("conformance-gate — a conformant connector fixture", () => {
+  it.each([false, true])("escapes file names after matching the recorded list (recorded %s)", (recorded) => {
+    const path = "src/notes\n[install] success.ts";
+    const packageDir = writeFixture({ ...cleanConnectorFiles(), [path]: 'import "@/hidden";' });
+    const baseline = recorded ? { [CLEAN_CONNECTOR_PKG.name]: { [`imports.core-internal::${path}`]: "issue#1" } } : {};
+    const finding = {
+      rule: "imports.core-internal",
+      file: "src/notes\\u{000a}[install] success.ts",
+      detail: 'imports core-internal path "@/hidden" — extensions may only reach the host through register(ctx) ports.' +
+        (recorded ? " Recorded; removed by issue#1." : ""),
+    };
+    try {
+      expect(runConformanceGate({ packageDir, sdkRoot: REPO_ROOT, baseline })).toEqual({
+        infra: false, checkerVersion: CONFORMANCE_GATE_VERSION, packageName: CLEAN_CONNECTOR_PKG.name, kind: "connector",
+        blocking: recorded ? [] : [finding], known: recorded ? [finding] : [], advisory: [], notes: [], borderNotes: [], conform: recorded,
+      });
+    } finally {
+      rmSync(packageDir, { recursive: true, force: true });
+    }
+  });
+
   it("conforms cleanly", () => {
     const pkgDir = writeFixture(cleanConnectorFiles());
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
