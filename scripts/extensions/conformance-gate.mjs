@@ -75,6 +75,7 @@ import {
   OBJECTS_INTEGRATION_ROAD,
   namesObjectsProvider,
   objectWriteLines,
+  episodeWriteLines,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   SETUP_PAGE_FILES,
@@ -626,6 +627,10 @@ function checkFsAndEnvBans(pkg, relFiles) {
 //     connector may name it to register an object type or a sync adapter. Uses
 //     up to the number CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to
 //     `known`; a recorded number above the live one is stale, as above.
+//     A call written as `<value>.addGraphitiEpisodeForObject(...)` or with `?.`,
+//     not on `this` or `super`, is a finding of the same rule and is never
+//     recorded. NEXT STAGE for this method: the name in quotes, the method cast,
+//     assigned or destructured.
 // All run for `cinatra.kind === "connector"` only.
 //
 // WHAT THESE RULES CANNOT SEE: a road id assembled at run time or passed in a
@@ -729,6 +734,16 @@ function addObjectWrites(pkg, sources, out) {
       if (i < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
       else out.findings.push(finding);
     });
+  }
+  for (const { rel, raw } of sources) {
+    if (!live.has(rel)) continue;
+    for (const line of episodeWriteLines(rel, raw, `${pkg.name}: ${rel}`)) {
+      out.findings.push({
+        rule: "border.connector-writes-object",
+        file: rel,
+        detail: `writes a text into the knowledge graph through "${OBJECTS_INTEGRATION_ROAD}" (addGraphitiEpisodeForObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced.`,
+      });
+    }
   }
   for (const [floorKey, recorded] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
     if (!floorKey.startsWith(`${pkg.name}:`)) continue;

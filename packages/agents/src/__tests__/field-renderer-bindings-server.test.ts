@@ -208,13 +208,13 @@ describe("buildA2UiMidRunTranslatorResolver", () => {
         fieldRenderers: [
           {
             id: "@example-org/follow-up-agent:output",
-            kind: "email-drafts-review",
+            kind: "campaign-recipients-review",
             priority: 80,
             a2uiTranslator: "followups-output",
           },
           {
             id: "@example-org/follow-up-agent:drafts",
-            kind: "email-drafts-review",
+            kind: "campaign-recipients-review",
             priority: 80,
             a2uiTranslator: "constructor",
           },
