@@ -24,11 +24,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
 | `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
 
-The recorded dependencies today:
-
-| Package | Manifest | Issue |
-|---|---|---|
-| `octokit` | `packages/skills/package.json` | cinatra#5069 |
+The recorded dependencies today: none. A new one is not recorded; it fails.
 
 ## What the dependency rule reads
 

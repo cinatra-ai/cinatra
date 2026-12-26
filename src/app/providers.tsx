@@ -29,15 +29,17 @@ import { ConnectWindowProvider } from "@cinatra-ai/sdk-ui/connect-window";
 import { openConnectWindow } from "@/lib/connect-window";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SearchProvider } from "@/context/search-provider";
+import type { SignInMethodId } from "@/lib/sign-in-clients";
 import { FieldRendererInit } from "./field-renderer-init";
 
 export function Providers({
   children,
-  googleEnabled,
+  signInMethods,
   signUpEnabled = true,
 }: {
   children: ReactNode;
-  googleEnabled: boolean;
+  /** The sign-in methods a connector supplies a client for. */
+  signInMethods: SignInMethodId[];
   // D7: when registration is closed (and the instance is past bootstrap), the
   // root AuthUIProvider receives signUp={false}, which hides the "Sign up"
   // footer link on /sign-in and suppresses the sign-up view across better-auth-ui.
@@ -76,7 +78,7 @@ export function Providers({
         usernameRequired: true,
       }}
       twoFactor={["totp"]}
-      social={googleEnabled ? { providers: ["google"] } : undefined}
+      social={signInMethods.length > 0 ? { providers: signInMethods } : undefined}
       account={{ basePath: "/accounts", fields: ["name"] }}
       organization={{
         basePath: "/configuration/workspace",

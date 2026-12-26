@@ -5,9 +5,9 @@
     {
       "packageName": "@cinatra-ai/anthropic-connector",
       "repo": "cinatra-ai/anthropic-connector",
-      "resolvedSha": "ffbb54e93a540844917b4283de86182ec965b6ae",
-      "packageVersion": "0.1.7",
-      "treeSha256": "728c6dc9bf13a1688cc78b06cb9d7fceaa808afaf39128c10fde89321f12256a"
+      "resolvedSha": "0e199c0688d5c9854c28b7d86d46f0f702eb5752",
+      "packageVersion": "0.1.8",
+      "treeSha256": "024e9a005f24c4c229348aa59121f14b050903df9dc7a07e50ec416852a39248"
     },
     {
       "packageName": "@cinatra-ai/audio-artifact",
@@ -145,9 +145,9 @@
     {
       "packageName": "@cinatra-ai/openai-connector",
       "repo": "cinatra-ai/openai-connector",
-      "resolvedSha": "b6a91b6067c2c35aae520f345c2ea0abf5545862",
-      "packageVersion": "0.1.13",
-      "treeSha256": "046ba38b93c523e9ef24d5978942298cf566c79dfbb826bc36f9ea2729f68009"
+      "resolvedSha": "002201500116b6f8011525caf82aff258dc5b371",
+      "packageVersion": "0.1.14",
+      "treeSha256": "b7356b9c7c17701093d347d0db2c758996ba14f601e6ef75928240d56a8d428a"
     },
     {
       "packageName": "@cinatra-ai/pdf-artifact",
