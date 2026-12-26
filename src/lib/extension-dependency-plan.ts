@@ -149,7 +149,9 @@ export type PlannedMember = {
   alreadyInstalled: boolean;
   /** The installed row judged for an upgrade, checked again at dispatch. */
   installedRowId?: string;
-  /** Planned install anchor. Update preflight replaces it with the existing row's anchor. */
+  /** The anchor of the row that makes this member already installed. */
+  installedRowOwnership?: RowOwnership;
+  /** Planned install anchor. Batch preflight replaces it with an existing row's anchor. */
   rowOwnership: RowOwnership;
   /**
    * How the saga realizes this member (#1039 Option B, dev/non-gatekept path):
@@ -928,6 +930,7 @@ export async function planDependencyInstall(
     //    durable update pipeline instead of a fresh install.
     let alreadyInstalled = false;
     let installedRowId: string | undefined;
+    let installedRowOwnership: RowOwnership | undefined;
     let action: PlannedMember["action"] = "install";
     let sideBySideEvidence: PlannedMember["sideBySideEvidence"];
     let sideBySideScopeOrgId: string | null | undefined;
@@ -1116,6 +1119,9 @@ export async function planDependencyInstall(
         // A live row with no verdaccio version (dev/local source) counts as
         // present — never auto-reinstall over a dev-managed install.
         alreadyInstalled = true;
+        installedRowOwnership = {
+          ownerLevel: row.ownerLevel, ownerId: row.ownerId, organizationId: row.organizationId,
+        };
       }
     }
     const member: PlannedMember = {
@@ -1136,6 +1142,7 @@ export async function planDependencyInstall(
       rowOwnership: memberRowOwnership,
       action,
       ...(installedRowId !== undefined ? { installedRowId } : {}),
+      ...(installedRowOwnership ? { installedRowOwnership } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
       ...(sideBySideScopeOrgId !== undefined ? { sideBySideScopeOrgId } : {}),
     };

@@ -1404,21 +1404,24 @@ export async function installExtensionWithDependencies(
         }
       }
 
-      const alreadyInstalled = plan.ordered
-        .filter((m) => m.alreadyInstalled)
-        .map((m) => m.packageName);
+      // Nothing is written to these, but another batch must see the row they rest on.
+      const alreadyInstalled = plan.ordered.filter((m) => m.alreadyInstalled).map((m) => {
+        m.rowOwnership = m.installedRowOwnership ?? m.rowOwnership;
+        return m.packageName;
+      });
 
       // CONCURRENCY CONTRACT: refuse when an active batch overlaps this plan, or two
       // installs would fight over one (package, organization) journal row. A batch
-      // of another organization overlaps where both plan the same shared row. Checked
-      // BEFORE the root-only fast path: a direct install of a package that is a MEMBER
-      // of a batch in flight is the same hazard.
+      // of another organization overlaps where both plan the same shared row and one
+      // of them changes it. Checked BEFORE the root-only fast path: a direct install of
+      // a package that is a MEMBER of a batch in flight is the same hazard.
       const active = await deps.ledger.listActive();
       const scopes = new Map(plan.ordered.map((m) => [m.packageName, memberScopeOf(m)]));
       for (const b of active) {
         const overlap = b.orgId === orgId
           ? [b.rootPackage, ...b.members.map((m) => m.packageName)].filter((n) => scopes.has(n))
-          : b.members.filter((m) => scopes.get(m.packageName) === recordedScope(m, b.orgId))
+          : b.members.filter((m) => scopes.get(m.packageName) === recordedScope(m, b.orgId) &&
+              !(m.status === "already-installed" && alreadyInstalled.includes(m.packageName)))
               .map((m) => m.packageName);
         if (overlap.length > 0) {
           throw new Error(

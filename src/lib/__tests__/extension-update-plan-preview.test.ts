@@ -24,7 +24,6 @@ import type {
   InstalledExtension,
 } from "@cinatra-ai/extensions/canonical-types";
 
-const actor = { actorType: "human", source: "ui" } as const;
 const ROOT = "@acme/research-assistant";
 const DEP = "@acme/foundry-core";
 
@@ -46,8 +45,6 @@ function row(
     id: `row-${packageName}`,
     packageName,
     status: "active",
-    ownerLevel: "platform",
-    ownerId: null,
     organizationId: null,
     source: version === null ? { type: "github", ref: "main" } : { type: "verdaccio", version },
     dependencies: over.dependencies ?? [],
@@ -76,8 +73,9 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
   it("maps a direct root update and SKIPS alreadyInstalled members", () => {
     const members = buildUpdatePlanPreviewMembers({
       ordered: [planned(DEP, "1.0.0", "install", true), planned(ROOT, "0.1.5", "update")],
-      rootRow: row(ROOT, "0.1.2"),
+      rootPackageName: ROOT,
       installedRows: [row(ROOT, "0.1.2"), row(DEP, "1.0.0")],
+      orgId: null,
     });
     expect(members).toEqual([
       {
@@ -98,8 +96,9 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
         planned("@acme/legacy-parser", "2.0.0", "install-side-by-side"),
         planned(ROOT, "0.1.5", "update"),
       ],
-      rootRow: row(ROOT, "0.1.2"),
+      rootPackageName: ROOT,
       installedRows: [row(ROOT, "0.1.2"), row("@acme/legacy-parser", "1.4.0")],
+      orgId: null,
     });
     expect(members.map((m) => [m.action, m.packageName])).toEqual([
       ["update", ROOT],
@@ -114,33 +113,28 @@ describe("buildUpdatePlanPreviewMembers — §II plan groups", () => {
   it("derives REBOUND dependents for a shared-dep dedupe-upward (excluding plan members)", () => {
     const dependentInPlan = planned("@acme/pdf-extractor", "3.0.0", "install");
     const members = buildUpdatePlanPreviewMembers({
-      ordered: [
-        { ...planned(DEP, "1.1.0", "update"), installedRowId: "raised" },
-        dependentInPlan,
-        planned(ROOT, "0.1.5", "update"),
-      ],
-      rootRow: row(ROOT, "0.1.2"),
+      ordered: [planned(DEP, "1.1.0", "update"), dependentInPlan, planned(ROOT, "0.1.5", "update")],
+      rootPackageName: ROOT,
       installedRows: [
         row(ROOT, "0.1.2"),
-        row(DEP, "1.0.0", { id: "raised", organizationId: "org-1" }),
-        row(DEP, "0.9.0"),
+        row(DEP, "1.0.0"),
         // A live dependent binding the shared dep — rebound.
-        row("@acme/summarizer", "2.2.0", { organizationId: "org-1", dependencies: [edge(DEP, "^1.0.0")] }),
+        row("@acme/summarizer", "2.2.0", { dependencies: [edge(DEP, "^1.0.0")] }),
         // A plan member also depending on it — NOT listed twice.
-        row("@acme/pdf-extractor", "2.9.0", { organizationId: "org-1", dependencies: [edge(DEP, "^1.0.0")] }),
+        row("@acme/pdf-extractor", "2.9.0", { dependencies: [edge(DEP, "^1.0.0")] }),
         // An archived row never rebinds.
         row("@acme/old-tool", "0.9.0", {
           status: "archived",
           dependencies: [edge(DEP, "^1.0.0")],
         } as Partial<InstalledExtension>),
       ],
+      orgId: null,
     });
     const rebounds = members.filter((m) => m.action === "rebound");
     expect(rebounds).toEqual([
       {
         packageName: "@acme/summarizer",
         action: "rebound",
-        displayVersion: "2.2.0",
         fromVersion: null,
         toVersion: null,
         reboundToPackageName: DEP,
@@ -193,7 +187,7 @@ async function expectRefusal(
   input: Partial<Parameters<typeof computeExtensionUpdatePlanPreview>[0]> = {},
 ) {
   const err = await computeExtensionUpdatePlanPreview(
-    { packageName: ROOT, actor, ...input },
+    { packageName: ROOT, orgId: null, ...input },
     deps,
   ).then(
     () => null,
@@ -275,7 +269,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   it("gatekept: returns the one-member direct-update plan WITHOUT calling the planner (#1296 fence)", async () => {
     const deps = makeDeps({ isGatekeptInstallEnabled: () => true });
     const preview = await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, actor },
+      { packageName: ROOT, orgId: null },
       deps,
     );
     expect(deps.plan).not.toHaveBeenCalled();
@@ -295,7 +289,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   it("dev path: dry-runs the EXISTING planner (rootAction:'update', closure:null) and maps displayNames", async () => {
     const deps = makeDeps();
     const preview = await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, actor },
+      { packageName: ROOT, orgId: null },
       deps,
     );
     expect(deps.plan).toHaveBeenCalledTimes(1);
@@ -320,7 +314,7 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
   it("honors an explicit targetVersion over the read model (marketplace catalog path)", async () => {
     const deps = makeDeps();
     await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, targetVersion: "0.1.9", actor },
+      { packageName: ROOT, targetVersion: "0.1.9", orgId: null },
       deps,
     );
     expect(deps.plan.mock.calls[0]![0]).toMatchObject({
@@ -344,14 +338,17 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
       fetchDisplayInfo: async () => ({ displayName: "Research Assistant", sdkAbiRange: null }),
     });
     const preview = await computeExtensionUpdatePlanPreview(
-      { packageName: ROOT, targetVersion: "0.1.9", actor },
+      { packageName: ROOT, targetVersion: "0.1.9", orgId: null },
       deps,
     );
     expect(deps.plan).toHaveBeenCalledTimes(1);
     expect(preview.toVersion).toBe("0.1.9");
   });
 
-  it("refuses ambiguous update targets before planning", async () => {
+  it("refuses an AMBIGUOUS live default (two defaults at one scope) — matches the planner's fail-closed row resolution", async () => {
+    // The apply path's `defaultLiveRow` returns null (refuses) on >1 default at
+    // a scope tier; the preview must not pick an arbitrary owner's fromVersion
+    // and succeed where apply refuses (preview↔apply row-identity parity).
     const deps = makeDeps({
       readInstalledRows: async () => [row(ROOT, "0.1.2"), row(ROOT, "0.1.3")],
     });
@@ -359,27 +356,19 @@ describe("computeExtensionUpdatePlanPreview — guards (outcomes 4/5)", () => {
     expect(deps.plan).not.toHaveBeenCalled();
   });
 
-  it("plans at the workspace anchor and retains the installer organization for agent dependencies", async () => {
-    const workspace = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
-    const deps = makeDeps({ readInstalledRows: async () => [row(ROOT, "0.1.2", workspace)] });
-    const input = {
-      packageName: ROOT,
-      actor: { ...actor, orgId: "org-1", platformRole: "platform_admin" as const },
-    };
-    await computeExtensionUpdatePlanPreview(input, deps);
-    expect(deps.plan).toHaveBeenCalledWith(expect.objectContaining({
-      orgId: "org-1", rowOwnership: workspace,
-    }));
-  });
-
-  it("refuses an actor whose only addressable row is a non-default sibling", async () => {
+  it("refuses when the org level holds only a NON-default sibling — matches the planner's level-then-default resolution", async () => {
+    // The planner's `findLiveRowsInScope` claims the org level whenever it holds
+    // ANY live row (default or not), THEN `defaultLiveRow` refuses because that
+    // level has no default; it never falls through to the platform default. The
+    // preview must resolve to null here too (not the platform row's version),
+    // or it would render a plan the apply path refuses (row-selection parity).
     const deps = makeDeps({
       readInstalledRows: async () => [
         row(ROOT, "9.9.9", { organizationId: "org-1", isDefault: false } as Partial<InstalledExtension>),
         row(ROOT, "0.1.2", { organizationId: null }),
       ],
     });
-    await expectRefusal(deps, "unrecoverable", { actor: { ...actor, orgId: "org-1" } });
+    await expectRefusal(deps, "unrecoverable", { orgId: "org-1" });
     expect(deps.plan).not.toHaveBeenCalled();
   });
 

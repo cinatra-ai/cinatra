@@ -19,7 +19,6 @@
 // operator log.
 // ---------------------------------------------------------------------------
 
-import { buildActorEnvelope } from "../lifecycle-actor";
 import { requireAdminSession } from "@/lib/auth-session";
 import {
   classifyMarketplaceFailure,
@@ -50,6 +49,7 @@ export async function planExtensionUpdateFormAction(input: {
   targetVersion?: string;
 }): Promise<PlanExtensionUpdateResult> {
   const session = await requireAdminSession();
+  const orgId = session.session?.activeOrganizationId ?? null;
   try {
     // Dynamic import: @/lib is the host (mirrors the ../actions lifecycle
     // dispatchers' dynamic host imports).
@@ -60,7 +60,7 @@ export async function planExtensionUpdateFormAction(input: {
       const plan = await computeExtensionUpdatePlanPreview({
         packageName: input.packageName,
         ...(input.targetVersion ? { targetVersion: input.targetVersion } : {}),
-        actor: buildActorEnvelope(session),
+        orgId,
       });
       return { ok: true, plan };
     } catch (err) {

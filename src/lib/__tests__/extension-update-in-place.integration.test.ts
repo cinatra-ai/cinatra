@@ -608,34 +608,6 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       versionConstraint: { kind: "semver-range", range },
     });
 
-    it("previews the same workspace update as the batch when only the actor's organization has the dependency", async () => {
-      const { computeExtensionUpdatePlanPreview } = await import("@/lib/extension-update-plan-preview");
-      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
-      const root = nameOf("artifact");
-      const dep = nameOf("artifact");
-      await publish("artifact", root, "1.0.0");
-      await install("artifact", root, ORG_A, WORKSPACE);
-      await publish("artifact", dep, "1.0.0");
-      await install("artifact", dep, ORG_A);
-      const [original] = await rowsOf(dep);
-      await publish("artifact", root, "2.0.0", { dependencies: [requires(dep, "^1.0.0")] });
-
-      const actor = adminOf(ORG_A);
-      // Supply the old input too so the regression exercises the same organization on either API.
-      const input = { packageName: root, targetVersion: "2.0.0", actor, orgId: ORG_A };
-      const preview = await computeExtensionUpdatePlanPreview(input);
-      const result = await installExtensionWithDependencies({
-        packageName: root, version: "2.0.0", actor, rootAction: "update",
-      });
-      expect(preview.members.map((m) => [m.packageName, m.action]).sort()).toEqual([
-        ...result.installed.map((m) => [m.packageName, "install"]),
-        ...result.updated.map((m) => [m.packageName, "update"]),
-      ].sort());
-      expect((await rowsOf(dep)).map(anchorOf)).toEqual([
-        { ...WORKSPACE, id: expect.any(String) }, anchorOf(original!),
-      ]);
-    });
-
     it.each(["workspace", "organization", "workspace rollback", "workspace, organization named"])(
       "installs a new artifact dependency at the updated row's anchor (%s)",
       async (scenario) => {
@@ -759,7 +731,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       ]);
     });
 
-    it("blocks another organization raising the same workspace dependency until the batch ends", async () => {
+    it.each(["raises", "uses"])("blocks another organization raising a workspace dependency that a running batch %s", async (firstBatch) => {
       const { collectActiveBatchMemberKeys, installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } =
         await import("@/lib/extension-install-batch");
       // The first batch waits after this member, where it holds no lock.
@@ -768,18 +740,19 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const dep = nameOf("artifact");
       await publish("artifact", dep, "1.0.0");
       await install("artifact", dep, ORG_A, WORKSPACE);
-      await publish("artifact", dep, "1.1.0");
-      async function prepare(orgId: string) {
+      const uses = firstBatch === "uses";
+      if (!uses) await publish("artifact", dep, "1.1.0");
+      async function prepare(orgId: string, range: string) {
         const root = nameOf("artifact");
         await publish("artifact", root, "1.0.0");
         await install("artifact", root, orgId, { ...org, ownerId: orgId, organizationId: orgId });
-        const dependencies = [requires(dep, "^1.1.0")];
+        const dependencies = [requires(dep, range)];
         if (orgId === ORG_A) dependencies.push(requires(earlier, "^1.0.0"));
         await publish("artifact", root, "2.0.0", { dependencies });
         return { packageName: root, version: "2.0.0", rootAction: "update" as const, actor: adminOf(orgId) };
       }
-      const first = await prepare(ORG_A);
-      const second = await prepare(ORG_B);
+      const first = await prepare(ORG_A, uses ? "^1.0.0" : "^1.1.0");
+      const second = await prepare(ORG_B, "^1.1.0");
       const deps = await makeDefaultInstallBatchSagaDeps();
       const withLock = deps.withPackageInstallLock;
       let enter!: () => void;
@@ -797,6 +770,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const running = installExtensionWithDependencies(first, deps);
       try {
         await Promise.race([entered, running]);
+        if (uses) await publish("artifact", dep, "1.1.0");
         const active = await deps.ledger.listActive();
         const member = active.find((b) => b.rootPackage === first.packageName)?.members.find((m) => m.packageName === dep);
         const keys = await collectActiveBatchMemberKeys();

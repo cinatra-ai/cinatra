@@ -1173,17 +1173,6 @@ export async function resolveUpdateTarget(
 ): Promise<{ row: InstalledExtension; anchor: InstallRowOwnership }> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const rows = await readInstalledExtensionsByPackageName(packageName);
-  return pickUpdateTarget(rows, actor, selector, packageName);
-}
-
-/** Apply the update rule to a snapshot, which may contain other packages. */
-export function pickUpdateTarget(
-  installedRows: readonly InstalledExtension[],
-  actor: Actor,
-  selector: LifecycleRowSelector | null | undefined,
-  packageName: string,
-): { row: InstalledExtension; anchor: InstallRowOwnership } {
-  const rows = installedRows.filter((r) => r.packageName === packageName);
   // A version installed beside the default one is never what an update rewrites.
   const row = pickLifecycleTargetRow(rows.filter((r) => r.isDefault !== false), actor, selector, packageName);
   if (row.status === "archived") {
