@@ -9,11 +9,14 @@ import "server-only";
 // store.ts is a baselined file-size-ratchet bottleneck sitting exactly at its
 // ceiling, and the ratchet's remedy for a file at its ceiling is precisely this
 // — extract a vertical slice, then lower the ceiling. This DAO is the cleanest
-// one available: five functions over one table, no org-write registry entry, no
+// one available: a few functions over one table, no org-write registry entry, no
 // coupling to the rest of the module.
+//
+// The co-owner rows are written by @cinatra-ai/extensions/permissions-store,
+// together with the shared co-owner table and behind one lock per run.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, exists, sql } from "drizzle-orm";
 
 import { db } from "./db";
 import { agentRuns, runCoOwners } from "./schema";
@@ -57,34 +60,40 @@ export async function resolveRunCoOwnerUserIds(runId: string): Promise<string[]>
   return out;
 }
 
-export async function addRunCoOwner(
-  runId: string,
-  userId: string,
-  grantedBy: string,
-): Promise<void> {
-  await db
-    .insert(runCoOwners)
-    .values({ runId, userId, grantedBy })
-    .onConflictDoNothing();
-}
-
-export async function removeRunCoOwner(
-  runId: string,
-  userId: string,
-): Promise<void> {
-  await db
-    .delete(runCoOwners)
-    .where(and(eq(runCoOwners.runId, runId), eq(runCoOwners.userId, userId)));
-}
-
 /**
- * Clear the original run owner. Used when the owner removes themselves from
- * the ownership list (only allowed if at least one co-owner remains, enforced
- * by the server action).
+ * Take the original owner off a run, behind the lock its co-owner changes take:
+ * only while `by` is still the owner or a co-owner, and only while a co-owner is
+ * left. Without the lock an owner and a co-owner who remove each other at the
+ * same moment would both succeed. `by` is undefined for a platform admin.
  */
-export async function clearRunRunBy(runId: string): Promise<void> {
-  await db
-    .update(agentRuns)
-    .set({ runBy: null })
-    .where(eq(agentRuns.id, runId));
+export async function clearRunOwner(
+  runId: string,
+  by: string | undefined,
+): Promise<"cleared" | "last_owner" | "forbidden" | "not_found"> {
+  const { changeAccess } = await import("@cinatra-ai/extensions/permissions-store");
+  const coOwner = (userId?: string) =>
+    exists(
+      db
+        .select({ userId: runCoOwners.userId })
+        .from(runCoOwners)
+        .where(and(eq(runCoOwners.runId, runId), userId ? eq(runCoOwners.userId, userId) : undefined)),
+    );
+  const allowed = by ? sql`(${agentRuns.runBy} IS NOT DISTINCT FROM ${by} OR ${coOwner(by)})` : sql`true`;
+  const run = eq(agentRuns.id, runId);
+  const statements = [
+    db
+      .select({ allowed: sql`${allowed}`.as("allowed"), left: sql`${coOwner()}`.as("co_owner_left") })
+      .from(agentRuns)
+      .where(run)
+      .toSQL(),
+    db.update(agentRuns).set({ runBy: null }).where(and(run, allowed, coOwner())).toSQL(),
+  ];
+  const [[found] = []] = changeAccess(
+    "agent_run",
+    runId,
+    statements.map((statement) => ({ text: statement.sql, values: statement.params })),
+  );
+  if (!found) return "not_found";
+  if (!found.allowed) return "forbidden";
+  return found.co_owner_left ? "cleared" : "last_owner";
 }
