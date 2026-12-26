@@ -97,7 +97,7 @@ export type InterruptEvent = BaseAgUiEvent & {
   runId: string;
   /** JSON Schema describing the input the renderer needs. */
   schema: Record<string, unknown>;
-  /** Namespaced renderer ID, e.g. "@cinatra-ai/email-delivery-agent:send-confirmation". */
+  /** Namespaced renderer ID, e.g. "@scope/agent:local-id". */
   xRenderer: string;
   /**
    * Current field values pre-populated for the renderer. Empty object when none.
