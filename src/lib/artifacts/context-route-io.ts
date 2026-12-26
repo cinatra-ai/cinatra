@@ -111,11 +111,13 @@ export async function readInstalledOasForPackage(
 }
 
 /** Read the server-installed flow for the template identified by the run token,
- *  never a flow, declaration or package name supplied by the request. */
+ *  never a flow, declaration or package name supplied by the request.
+ *  `slotPackageName` is the slot's verified owner: the run package itself, or
+ *  the embedded agent that the run's own flow binds to the slot. */
 export async function loadTrustedSlot(
   runPackageName: string,
-  slotPackageName: string,
   slotId: string,
+  slotPackageName: string = runPackageName,
 ): Promise<AgentContextSlot> {
   const oas = await readInstalledOas(runPackageName);
   if (!oas) {

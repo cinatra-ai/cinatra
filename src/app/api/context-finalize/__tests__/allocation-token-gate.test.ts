@@ -208,7 +208,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     const { trustedPackageName: runPackageName, trustedSlotPackageName } =
       await deriveContextRouteContext.mock.results[0].value;
     expect(runPackageName).not.toBe(trustedSlotPackageName);
-    expect(loadTrustedSlot).toHaveBeenCalledWith(runPackageName, trustedSlotPackageName, SLOT_ID);
+    expect(loadTrustedSlot).toHaveBeenCalledWith(runPackageName, SLOT_ID, trustedSlotPackageName);
     expect(planAllocationForGate.mock.calls[0][0]).toMatchObject({
       runPackageName,
       trustedSlotPackageName,

@@ -168,9 +168,10 @@ beforeEach(() => {
   readAgentRunById.mockResolvedValue(RUN);
 });
 
+// red-first-expect: no contextSlot 'ideaContext' on parent package
 describe("trusted slots in a composed run", () => {
   it("reads the embedded slot with only the parent installed", async () => {
-    expect(await loadTrustedSlot(PARENT_PKG, CHILD_PKG, SLOT)).toMatchObject({
+    expect(await loadTrustedSlot(PARENT_PKG, SLOT, CHILD_PKG)).toMatchObject({
       slotId: SLOT, maxItems: 3,
     });
   });
@@ -182,8 +183,8 @@ describe("trusted slots in a composed run", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "oas.json"), JSON.stringify(child));
     try {
-      expect((await loadTrustedSlot(CHILD_PKG, CHILD_PKG, SLOT)).maxItems).toBe(9);
-      expect((await loadTrustedSlot(PARENT_PKG, CHILD_PKG, SLOT)).maxItems).toBe(3);
+      expect((await loadTrustedSlot(CHILD_PKG, SLOT)).maxItems).toBe(9);
+      expect((await loadTrustedSlot(PARENT_PKG, SLOT, CHILD_PKG)).maxItems).toBe(3);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -204,7 +205,7 @@ describe("trusted slots in a composed run", () => {
     );
     expect(ctx.trustedPackageName).toBe(PARENT_PKG);
     expect(ctx.trustedSlotPackageName).toBe(CHILD_PKG);
-    expect(await loadTrustedSlot(ctx.trustedPackageName, ctx.trustedSlotPackageName, body.slotId))
+    expect(await loadTrustedSlot(ctx.trustedPackageName, body.slotId, ctx.trustedSlotPackageName))
       .toEqual({
         slotId: SLOT, acceptedArtifactExtensions: ACCEPTED,
         selectionMode: "interactive", resolutionMode: "accumulate", maxItems: 3,

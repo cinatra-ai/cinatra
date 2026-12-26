@@ -152,7 +152,7 @@ describe("cinatra#4146 — a failed allocation planning at /api/context-resolve"
   it("answers 409 allocation_planning_failed, never a 200 without the token", async () => {
     planAllocationForGate.mockRejectedValue(new Error(PLANNER_FAULT));
     const res = await RESOLVE(resolveRequest());
-    expect(loadTrustedSlot).toHaveBeenCalledWith("@example-org/parent-agent", PACKAGE, SLOT_ID);
+    expect(loadTrustedSlot).toHaveBeenCalledWith("@example-org/parent-agent", SLOT_ID, PACKAGE);
     expect(planAllocationForGate).toHaveBeenCalledWith(expect.objectContaining({
       runPackageName: "@example-org/parent-agent", trustedSlotPackageName: PACKAGE,
     }));

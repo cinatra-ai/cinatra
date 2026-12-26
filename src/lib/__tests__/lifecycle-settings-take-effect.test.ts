@@ -315,11 +315,11 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   },
   // (d) The slot, read from the same manifest with the real slot reader, as the
   // real `loadTrustedSlot` reads it.
-  loadTrustedSlot: async (packageName: string, slotPackageName: string, slotId: string) => {
-    const { readContextSlotsOfRunFlow } = await import("@/lib/artifacts/context-route-support");
+  loadTrustedSlot: async (packageName: string, slotId: string) => {
+    const { readAgentContextSlotsFromOas } = await import("@cinatra-ai/extensions/agent-context-slots-reader");
     const oas = contextState.manifests.get(packageName);
     if (!oas) throw new Error(`no manifest for ${packageName}`);
-    const matches = readContextSlotsOfRunFlow(oas as Record<string, unknown>, { runPackageName: packageName, slotPackageName }).filter((s) => s.slotId === slotId);
+    const matches = readAgentContextSlotsFromOas(oas as Record<string, unknown>).filter((s) => s.slotId === slotId);
     if (matches.length !== 1) throw new Error(`slot ${slotId} is not one slot of ${packageName}`);
     return matches[0];
   },

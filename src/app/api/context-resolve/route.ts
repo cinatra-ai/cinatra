@@ -98,8 +98,8 @@ export async function POST(req: Request): Promise<Response> {
     // Read the verified owner's slots from the run's installed flow.
     const slot = await loadTrustedSlot(
       ctx.trustedPackageName,
-      ctx.trustedSlotPackageName,
       parsed.data.slotId,
+      ctx.trustedSlotPackageName,
     );
     const candidates = await resolveCandidates({
       actor: ctx.actor,

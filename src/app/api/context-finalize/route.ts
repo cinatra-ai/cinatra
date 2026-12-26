@@ -100,8 +100,8 @@ export async function POST(req: Request): Promise<Response> {
     // Actor + audit-store scoping below stays on the run package (trustedPackageName).
     const slot = await loadTrustedSlot(
       ctx.trustedPackageName,
-      ctx.trustedSlotPackageName,
       body.slotId,
+      ctx.trustedSlotPackageName,
     );
 
     // Parse the selection envelope; reject a slotId / resolutionMode that

@@ -44,6 +44,7 @@ function slot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   };
 }
 
+// red-first-expect: readContextSlotsOfRunFlow) is not a function
 describe("readContextSlotsOfRunFlow", () => {
   const runPackageName = "@example-org/parent-agent";
   const slotPackageName = "@example-org/child-agent";
