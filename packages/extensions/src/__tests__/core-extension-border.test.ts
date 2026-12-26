@@ -382,11 +382,16 @@ describe("core/extension border — the repository itself", () => {
     const baseline = gate.readBaseline(BASELINE_PATH);
     const keys = [...baseline.keys].join("\n");
     expect(keys).toContain("src/lib/blog");
-    expect(keys).toContain("packages/agents/src/campaign-recipients-review-renderer.tsx");
   });
 
   it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
     const screen = "packages/agents/src/email-drafts-review-renderer.tsx";
+    expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
+  });
+
+  it("records the recipients review screen no longer: the screen left core (cinatra#4852)", () => {
+    const screen = "packages/agents/src/campaign-recipients-review-renderer.tsx";
     expect(existsSync(path.join(REPO_ROOT, screen))).toBe(false);
     expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain(screen);
   });

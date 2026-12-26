@@ -206,18 +206,6 @@ export async function seedAgentRun(
 }
 
 /**
- * Upsert a `@cinatra-ai/lists:list` row so the email-recipient-selection
- * agent's `@cinatra/email-outreach-agent:list-picker` HITL gate has a
- * list to pick. The shape mirrors a real lists object (see
- * `cinatra.objects` rows of this type): name, memberType, membership.
- *
- * `memberRefs` references the test user's seeded contacts; an empty
- * array is acceptable for the picker (it shows the list with
- * memberCount 0) but the recipient-selection agent's downstream
- * recipients-generate step expects at least one member, so seed one
- * placeholder contact ref by default.
- */
-/**
  * Seed a `@cinatra-ai/dynamic:email-drafts-bundle` row.
  * The reviewer-agent's review step looks up the bundle by id via
  * `objects_get` and iterates the `drafts[]` array (one entry per

@@ -589,10 +589,8 @@ export function reviewTaskIdNamesOneGate(reviewTaskId: unknown): reviewTaskId is
 }
 
 /**
- * Suppress re-showing the same HITL screen after Approve/Reject while the
- * server processes the resume — prevents the "Loading recipients" flash
- * caused by the poll returning pending_approval with the stale context
- * before the graph advances. When a DIFFERENT xRenderer arrives (the next
+ * Hide a gate already answered while the server processes the response.
+ * A poll can still return the previous gate. When a different renderer arrives (the next
  * step's gate), the suppression must be cleared (`clearSuppression`
  * signals the caller to null its ref).
  *

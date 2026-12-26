@@ -103,6 +103,7 @@ export type HitlScreenSpec =
       kind: "generic-form";
       expectedTitle?: string;
       inputs: Record<string, string>;
+      choices?: string[];
       primaryButtonText?: string;
     };
 
@@ -181,7 +182,7 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
   // because campaignId is required+hidden in the StartNode metadata
   // (execution.ts:826 skips x-hidden in the setup-loop), so the empty-/new
   // redirect can't supply it as a HITL gate. seedFn also seeds a
-  // `@cinatra-ai/lists:list` row so the list-picker gate has a list.
+  // contact list for the first choice.
   // ---------------------------------------------------------------------
   {
     packageName: "@cinatra-ai/email-recipient-selection-agent",
@@ -193,7 +194,7 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
       // seedCampaignContext + seedContactList are static-imported at module
       // top (Playwright's CJS transform rejects dynamic import() of TS
       // modules). accountScope intentionally omitted from the return — the
-      // agent's list-picker gate sets the scope from the picked list.
+      // first choice sets the scope.
       await seedCampaignContextFromFixture();
       await seedContactListFromFixture();
       return {
@@ -203,19 +204,14 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
     hitlScreens: [
       {
         // Gate 1: pick the seeded recipient list.
-        kind: "custom-renderer",
-        xRenderer: "@cinatra-ai/email-outreach-agent:list-picker",
-        action: { listName: "UAT Recipients — Example" },
+        kind: "generic-form",
+        inputs: {},
+        choices: ["UAT Recipients — Example"],
       },
       {
-        // Gate 2: the inlined recipient subflow's OWN review gate over the
-        // LLM-selected recipients. cinatra#1796: the reviewer only ever RENDERED
-        // this pause — removing it removed a renderer binding, not the pause
-        // (email-outreach-agent#43, hold decision (a): the flow keeps its own
-        // holds, no manifest checkpoint declared).
-        kind: "custom-renderer",
-        xRenderer: "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-        action: { userResponse: "Approved." },
+        // Leave the exclusions empty to keep all recipients.
+        kind: "generic-form",
+        inputs: {},
       },
     ],
     expectedTerminalStatus: "completed",

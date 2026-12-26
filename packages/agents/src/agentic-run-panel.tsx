@@ -204,9 +204,7 @@ export type AgenticRunPanelProps = {
   // and DispatchRenderer is used.
   agentPackageName?: string;
   traceId?: string | null;    // OTel trace ID; when present, show "View trace" link
-  // Run inputParams forwarded into allFieldValues so mid-run HITL renderers
-  // (e.g. CampaignRecipientsReviewRenderer) can read setup values
-  // (senderEmail, offeringCompanyWebsite, etc.) when creating campaigns.
+  // Make setup values available to mid-run renderers through allFieldValues.
   inputParams?: Record<string, unknown>;
   // Agent template ID for HITL renderers POSTing to
   // the fill road (cinatra#2934). Threaded into the
@@ -756,8 +754,7 @@ export function AgenticRunPanel({
   // its own visible-state copy.
   const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
   // State-backed so onApply merges trigger re-render, matching HitlApprovalCard.
-  // Accumulates renderer-produced values (e.g. campaignId from recipients renderer)
-  // so the Continue button can include them in the resume payload.
+  // Include values from the renderer when the user clicks Continue.
   const [bufferedHitlValue, setBufferedHitlValue] = useState<Record<string, unknown>>({});
   // The AI-assist prompt window's state.
   // aiSuggestions is the stable suggestion payload threaded into renderers — it
@@ -794,9 +791,7 @@ export function AgenticRunPanel({
   const handleApply = useCallback((suggestions: Record<string, unknown>) => {
     setBufferedHitlValue(prev => ({ ...prev, ...suggestions }));
   }, []);
-  // After clicking Approve/Reject, suppress re-showing the same HITL screen while the
-  // server processes the resume. Prevents "Loading recipients" loop caused by the poll
-  // returning pending_approval with the old context before the server advances the graph.
+  // While the server resumes, a poll can still return the gate just answered.
   // The suppression reads one answered-gate ledger (cinatra#3080,
   // answered-gate-ledger.ts), kept in this ref, not in React state. Its
   // `pair` is the gate of the last armed submit (renderer and review task,
@@ -1205,9 +1200,7 @@ export function AgenticRunPanel({
   }, [parkedOnProducedReview]);
 
 
-  // Suppress re-showing the same HITL screen after Approve/Reject while the server
-  // processes the resume. Prevents "Loading recipients" flash caused by the poll
-  // returning pending_approval with the stale context before the graph advances.
+  // Ignore stale polls for the gate just answered.
   // Clear the pair when a different xRenderer arrives (next step's HITL), or
   // the same renderer with a review task that names one gate, is not claimed
   // and differs from the armed one (cinatra#3080: two context gates in a
@@ -2159,7 +2152,7 @@ export function AgenticRunPanel({
     };
     const context: FieldRendererContext = {
       ...fieldRendererContext,
-      runId,  // lets HITL renderers resolve campaignId via DB lookup when absent from interrupt payload
+      runId,
       // inputParams (run setup values) come first so currentValues can override if needed.
       allFieldValues: { ...(inputParams ?? {}), ...(effectiveHitlContext.currentValues ?? {}) },
       templateId,

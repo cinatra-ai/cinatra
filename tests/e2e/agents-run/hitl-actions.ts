@@ -258,17 +258,11 @@ async function driveCustomRenderer(
       // clicking outer-panel Continue.
       await advanceDraftsReview(page, screen.action);
       break;
-    case "@cinatra-ai/email-outreach-agent:list-picker":
-      await advanceEmailOutreachListPicker(page, screen.action);
-      break;
     case "@cinatra-ai/email-test-delivery-agent:input":
       await advanceEmailTestDeliveryInput(page, screen.action);
       break;
     case "@cinatra-ai/email-outreach-agent:setup-form":
       await advanceEmailOutreachSetupForm(page, screen.action);
-      break;
-    case "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review":
-      await advanceCampaignRecipientsReview(page, screen.action);
       break;
     case "@cinatra-ai/list-curator-agent:scrape-schema-review":
     case "@cinatra-ai/list-curator-agent:final-list-review":
@@ -287,50 +281,6 @@ async function driveCustomRenderer(
           `a fixture that references it.`,
       );
   }
-}
-
-/**
- * Advancement for `@cinatra-ai/email-outreach-agent:list-picker`.
- *
- * The renderer (`list-picker-renderer.tsx`) lists each available list as
- * a `role="button"` Card showing the list name + a memberType Badge.
- * Selecting a card calls onChange; the outer panel's Continue button
- * (shown because `:list-picker` is classified midRunHitl) commits the
- * selection.
- *
- * `action.listName` is the name of the list to pick — must match a
- * `seedContactList`-created row's `name` field.
- */
-async function advanceEmailOutreachListPicker(
-  page: Page,
-  action: Record<string, unknown>,
-): Promise<void> {
-  const listName =
-    typeof action.listName === "string"
-      ? action.listName
-      : "UAT Recipients — Example";
-  // The list Cards render the name inside a CardTitle span. Wait for the
-  // seeded list to load (fetchAvailableLists round-trips crm_list_search
-  // via the provider-agnostic CRM facade).
-  //
-  // Use a 90s wait because under sustained Playwright load the dev server
-  // runs into Postgres-sync starvation and the
-  // gate-page reload + renderer mount + fetchAvailableLists chain can
-  // exceed 30s. Email-recipient-selection passes at 3.3m on a clean
-  // re-run but fails at 1.4m on a sustained chain — toBeVisible was
-  // expiring before the picker rendered the card, not because the card
-  // was missing. Companion to the trigger-page nav budget bump (120s →
-  // 240s) and the single-AgentNode runTimeoutMs bump (300s → 600s).
-  const listCard = page
-    .getByRole("button")
-    .filter({ hasText: listName })
-    .first();
-  await expect(listCard).toBeVisible({ timeout: 90_000 });
-  await listCard.click();
-  // Outer panel Continue — shown for midRunHitl renderers.
-  const submitBtn = page.getByRole("button", { name: /^(Continue|Submit)$/ }).first();
-  await expect(submitBtn).toBeEnabled({ timeout: 15_000 });
-  await submitBtn.click();
 }
 
 /**
@@ -466,32 +416,6 @@ async function advanceEmailOutreachSetupForm(
 }
 
 /**
- * Advancement for
- * `@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review`.
- *
- * Renderer source: packages/agents/src/campaign-recipients-review-renderer.tsx
- * Auto-seeds userResponse on mount + on edits. The user reviews the list
- * of LLM-selected recipients and clicks outer-panel Continue to approve.
- * For the fixture, we just wait for the table to render (any recipient
- * row) then click outer Continue.
- */
-async function advanceCampaignRecipientsReview(
-  page: Page,
-  _action: Record<string, unknown>,
-): Promise<void> {
-  // Wait for the renderer to mount + load recipients. The CampaignRecipients
-  // renderer fetches the recipients server-side; allow generous time for
-  // first paint.
-  await page
-    .getByText(/recipient|contact/i)
-    .first()
-    .waitFor({ state: "visible", timeout: 60_000 });
-  const submitBtn = page.getByRole("button", { name: /^(Continue|Submit)$/ }).first();
-  await expect(submitBtn).toBeEnabled({ timeout: 30_000 });
-  await submitBtn.click();
-}
-
-/**
  * Advancement for `@cinatra-ai/email-test-delivery-agent:input`.
  *
  * Renderer source: packages/agents/src/email-test-delivery-form-renderer.tsx
@@ -570,6 +494,9 @@ async function driveGenericForm(
     await expect(page.getByText(screen.expectedTitle, { exact: false }).first()).toBeVisible({
       timeout: 60_000,
     });
+  }
+  for (const choice of screen.choices ?? []) {
+    await page.getByRole("checkbox", { name: choice, exact: true }).check({ timeout: 90_000 });
   }
   for (const [name, value] of Object.entries(screen.inputs)) {
     await page.getByLabel(name).fill(value);
