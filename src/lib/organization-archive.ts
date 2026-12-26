@@ -59,7 +59,8 @@ import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
  * PARKED RUNS — TOTAL FREEZE (owner-ruled): the archive
  * transaction writes NO run rows. Parked/non-terminal runs stay exactly as
  * they are under archive; the documented drain path is unarchive → settle →
- * re-archive. Live runs get an `org_archive_lease` window instead (the kernel
+ * re-archive. A run that waits for a person is parked too and gets no lease.
+ * Live runs get an `org_archive_lease` window instead (the kernel
  * `snapshotLeasesQuery` shape, executed verbatim in-fence, keyed to the NEW
  * epoch — Decision 2b), so an in-flight attempt can land its outputs while
  * everything else is frozen.
@@ -413,7 +414,8 @@ export async function archiveOrganization(
             `);
             // Decision 2b: the lease snapshot runs INSIDE the fence, keyed to
             // the NEW epoch, so every run passing the kernel's live-attempt
-            // predicate at this instant gets a window and none can escape
+            // predicate at this instant gets a window (but for one that waits
+            // for a person) and none can escape
             // (the exclusive fence blocks any interleaving run write).
             await tx.execute(
               kernelQueryToSql(

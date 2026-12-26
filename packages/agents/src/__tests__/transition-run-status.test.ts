@@ -19,6 +19,7 @@
  * plus the active-org RUN-authority split-safety proofs (codex #11) and the
  * cinatra#1937/#1938 dispatch + wait-marker contracts.
  */
+import { SQL } from "drizzle-orm";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const shared = vi.hoisted(() => ({
@@ -410,6 +411,26 @@ describe("mid-attempt wait marker stamping (#1938)", () => {
     await transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION);
     const cas = shared.setPayloads[0] as Record<string, unknown>;
     expect(Object.prototype.hasOwnProperty.call(cas, "humanWaitAttemptId")).toBe(false);
+  });
+});
+
+describe("working time across human waits (#7240)", () => {
+  // red-first-expect: executionSecondsLeft
+  it("saves seconds in SQL and keeps the deadline while waiting", async () => {
+    await transitionRunStatus(RUN, "running", "pending_approval", undefined, SESSION);
+    expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", expect.any(SQL));
+    expect(shared.setPayloads[0]).not.toHaveProperty("executionDeadlineAt");
+  });
+
+  // red-first-expect: executionSecondsLeft
+  it.each([
+    ["queued", "pending_approval"],
+    ["queued", "running"],
+    ["running", "completed"],
+  ] as const)("clears saved seconds on %s to %s", async (from, to) => {
+    const meta = to === "running" ? { dispatch: { attemptId: "attempt" } } : undefined;
+    await transitionRunStatus(RUN, from, to, meta, SESSION);
+    expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", null);
   });
 });
 

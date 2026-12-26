@@ -138,6 +138,14 @@ export function agentRunPauseSendAliveSchemaQueries(schemaName: string): { text:
   return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS pause_send_alive_at timestamptz` }];
 }
 
+// cinatra#7240: working seconds saved while a run waits for an answer.
+// Nullable with no default, backfill, index or constraint. The bootstrap
+// alone adds it (migrations/README.md, "Additive").
+export function agentRunExecutionSecondsLeftSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [{ text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS execution_seconds_left double precision` }];
+}
+
 // `agent_run_waiting_conversations` (cinatra#5989). Operator-upgrade twin: migrations/core/core__0144.
 //
 // WHAT ONE ROW IS. The paused conversation of ONE run that waits at a question, as the flow runtime serialized it,

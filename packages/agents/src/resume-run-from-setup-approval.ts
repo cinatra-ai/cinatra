@@ -80,6 +80,7 @@ export async function resumeRunFromSetupApproval(
         .set({
           ...(inputParamsMerge !== null ? { inputParams: inputParamsMerge } : {}),
           status: "queued",
+          executionSecondsLeft: null,
           // cinatra#4245 pause claim rule 1 (run-transition.ts): a status change
           // clears the claim.
           pauseClaimToken: null,
