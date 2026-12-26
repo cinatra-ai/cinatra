@@ -69,6 +69,8 @@ wa_log "works-after wayflow: candidate python:${PYTHON_TAG} wayflowcore==${WAYFL
 [ -f "${FIXTURE_ROOT}/cinatra-works-after/echo-proof/cinatra/oas.json" ] \
   || fail "echo-flow fixture missing at ${FIXTURE_ROOT}/cinatra-works-after/echo-proof/cinatra/oas.json"
 
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "python:${PYTHON_TAG}" \
+  || fail "Could not prepare wayflow images."
 wa_info "building candidate wayflow image"
 docker build \
   --build-arg "PYTHON_TAG=${PYTHON_TAG}" \

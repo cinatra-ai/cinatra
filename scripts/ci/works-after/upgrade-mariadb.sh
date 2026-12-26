@@ -181,10 +181,12 @@ node "$RESOLVE" drupal-mariadb "$FROM_SERIES" "$TO_SERIES" >/dev/null \
   || fail "drupal-mariadb ${FROM_SERIES} -> ${TO_SERIES} should be supported (family parity — one path, both services)."
 
 # ── 1. quiesce stop ──────────────────────────────────────────────────────────
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "$WA_ALPINE_IMAGE" "mariadb:${MARIADB_FROM_TAG}" "mariadb:${MARIADB_TO_TAG}" \
+  || fail "Could not prepare upgrade-mariadb images."
 wa_info "quiesce: the path must refuse while a container references the volume"
 mkdir -p "$BACKUPS"
 docker volume create "$VOL1" >/dev/null
-docker run -d --name "$HOLD" -v "${VOL1}:/hold" alpine sleep 600 >/dev/null
+docker run -d --name "$HOLD" -v "${VOL1}:/hold" "$WA_ALPINE_IMAGE" sleep 600 >/dev/null
 rc=0
 run_path "$VOL1" "${WORK}/never-written.json" || rc=$?
 [ "$rc" -eq 3 ] || fail "un-quiesced volume exited ${rc}, expected fail-closed 3."

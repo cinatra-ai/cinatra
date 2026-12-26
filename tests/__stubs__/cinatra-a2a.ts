@@ -3,7 +3,7 @@
 //
 // The real @cinatra-ai/a2a barrel pulls in @cinatra/agent-builder (Drizzle, pg,
 // pacote) and other heavy dependencies that blow up the root vitest runner.
-// The A2A route module only needs `toSseResponse` + the `JSONRPCResponse`
+// The A2A route module only needs the two SSE adapters + the `JSONRPCResponse`
 // type at import time, so this stub re-exports them directly from their
 // source files without going through the full barrel.
 //
@@ -14,6 +14,7 @@
 // Unit tests in packages/a2a/src/__tests__ still use the real index via
 // their package-level vitest.config.ts.
 export { toSseResponse } from "../../packages/a2a/src/sse-response";
+export { toMuxSseResponse } from "../../packages/a2a/src/mux-sse-response";
 
 // Minimal structural alias — matches the JSON-RPC 2.0 response shape that
 // @a2a-js/sdk exports as JSONRPCResponse. Used only as a type annotation in
