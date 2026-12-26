@@ -958,8 +958,8 @@ export async function listTeamsForOrg(
  * Used by `buildSecurityContextWithAccessibleOrgIds` to widen the cube
  * access predicate from active-org-only to multi-org membership.
  *
- * Returns an empty array if the user has no memberships (defensive — the
- * caller fails closed to active-org-only in that case).
+ * Returns an empty array if the user has no memberships. The dashboard
+ * context still includes the active organization for run access.
  */
 export async function listAccessibleOrgIdsForUser(userId: string): Promise<string[]> {
   const rows = await betterAuthDb

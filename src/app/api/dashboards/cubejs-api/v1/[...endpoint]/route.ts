@@ -103,7 +103,7 @@ async function resolveSecurityContext(): Promise<SecurityContext | null> {
   // cubes read in their `WHERE id IN (...)` predicates. Each
   // resolver delegates to the canonical scope helpers so the cube layer
   // never re-implements sealed-room / project_access / ownership-tier
-  // authz. Resolver failures fail closed per-field.
+  // authz. Per-cube failures affect only that field. Membership errors propagate.
   const ctx = await buildSecurityContextWithVisibility(
     { userId: session.user.id, organizationId },
     listAccessibleOrgIdsForUser,
@@ -115,6 +115,18 @@ async function resolveSecurityContext(): Promise<SecurityContext | null> {
   // a pure comma-split role check — no extra query. The `isPlatformAdmin`
   // helper reuses the canonical role-parsing used across the app.
   return { ...ctx, isPlatformAdmin: isPlatformAdmin(session) };
+}
+
+async function requestSecurityContext(): Promise<SecurityContext | NextResponse> {
+  try {
+    return (await resolveSecurityContext()) ??
+      errorResponse(401, { error: "Unauthorized", code: "unauthorized" });
+  } catch {
+    return errorResponse(500, {
+      error: "Could not determine dashboard access",
+      code: "internal_error",
+    });
+  }
 }
 
 function clampQuery<T extends { limit?: number }>(q: T): T & { limit: number } {
@@ -279,10 +291,8 @@ export async function GET(
       code: "endpoint_not_allowed",
     });
   }
-  const ctx = await resolveSecurityContext();
-  if (!ctx) {
-    return errorResponse(401, { error: "Unauthorized", code: "unauthorized" });
-  }
+  const ctx = await requestSecurityContext();
+  if (ctx instanceof NextResponse) return ctx;
   // Kernel ActorContext for the CG-5 runtime-cube serve-gate (cinatra#660). Null
   // is treated as "no addressable install" for runtime cubes (fail-closed).
   const actor = (await getActorContext()) ?? null;
@@ -344,10 +354,8 @@ export async function POST(
       code: "endpoint_not_allowed",
     });
   }
-  const ctx = await resolveSecurityContext();
-  if (!ctx) {
-    return errorResponse(401, { error: "Unauthorized", code: "unauthorized" });
-  }
+  const ctx = await requestSecurityContext();
+  if (ctx instanceof NextResponse) return ctx;
   // Kernel ActorContext for the CG-5 runtime-cube serve-gate (cinatra#660).
   const actor = (await getActorContext()) ?? null;
 

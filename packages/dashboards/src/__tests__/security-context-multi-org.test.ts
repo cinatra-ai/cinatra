@@ -5,7 +5,7 @@
  *   - `buildSecurityContextFromIdentity` defaults `accessibleOrgIds` to `[organizationId]`.
  *   - `buildSecurityContextWithAccessibleOrgIds` widens via the resolver callback.
  *   - The active org is unioned in even if the resolver omits it.
- *   - Resolver failures fall back to active-org-only (fail-closed).
+ *   - Resolver failures propagate to the caller.
  *   - Identity-missing inputs return null.
  */
 import { describe, it, expect } from "vitest";
@@ -64,16 +64,12 @@ describe("buildSecurityContextWithAccessibleOrgIds — multi-org widening", () =
     expect(sc!.accessibleOrgIds.slice().sort()).toEqual(["org-1", "org-2"]);
   });
 
-  it("falls back to [organizationId] when the resolver throws (fail-closed)", async () => {
-    const resolver: AccessibleOrgIdsResolver = async () => {
-      throw new Error("DB unreachable");
-    };
-    const sc = await buildSecurityContextWithAccessibleOrgIds(
+  it("propagates the membership resolver error", async () => {
+    const error = new Error("Membership lookup failed");
+    await expect(buildSecurityContextWithAccessibleOrgIds(
       { userId: "user-1", organizationId: "org-1" },
-      resolver,
-    );
-    expect(sc).not.toBeNull();
-    expect(sc!.accessibleOrgIds).toEqual(["org-1"]);
+      async () => { throw error; },
+    )).rejects.toBe(error);
   });
 
   it("falls back to [organizationId] when the resolver returns an empty list (defensive)", async () => {
