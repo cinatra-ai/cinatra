@@ -15,7 +15,7 @@
     },
     "packages/sdk-ui/src/__tests__/field-renderer-props.test.ts": {
       "@cinatra-ai/sdk-ui field-renderer props contract RendererMode is the closed edit|view union": "a type-level check (expectTypeOf), no runtime assertion",
-      "@cinatra-ai/sdk-ui field-renderer props contract root and leaf export the identical props/context/mode/alias types": "a type-level check (expectTypeOf), no runtime assertion"
+      "@cinatra-ai/sdk-ui field-renderer props contract root and leaf export the identical props/context/mode types": "a type-level check (expectTypeOf), no runtime assertion"
     },
     "scripts/__tests__/prepare-dev-database.test.mjs": {
       "a failed authentication migration stops before the baseline and hides connection credentials": "asserts through node:assert, no expect call",

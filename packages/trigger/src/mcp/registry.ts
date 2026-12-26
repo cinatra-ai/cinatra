@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createTriggerHandlers } from "./handlers";
 import { runIdSchema, triggerConfigSetSchema } from "./schemas";
@@ -31,22 +31,25 @@ function buildActorFromRequestCtx(): Record<string, unknown> {
 // underlying handler via actorContextFromRequest.
 // ---------------------------------------------------------------------------
 
-const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
+const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny; annotations: McpToolMarkings }> = {
   trigger_config_get: {
     description:
       "Read the current trigger configuration for an agent run (returns null if no trigger is set).",
     inputSchema: runIdSchema,
+    annotations: { title: "Read a run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   trigger_config_set: {
     description:
       "Create or update the trigger configuration for an agent run (immediate / scheduled / recurring). " +
       "Use ISO 8601 in UTC for scheduledAt and a 5-field cron expression for cronExpression.",
     inputSchema: triggerConfigSetSchema,
+    annotations: { title: "Set a run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   trigger_config_delete: {
     description:
       "Delete the trigger configuration for an agent run (removes the row and cancels any pending BullMQ job).",
     inputSchema: runIdSchema,
+    annotations: { title: "Delete a run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
 };
 
@@ -65,6 +68,7 @@ export function registerTriggerPrimitives(server: McpRuntimeToolServer): void {
         title: name,
         description: meta.description,
         inputSchema: meta.inputSchema,
+        annotations: TOOL_META[name]?.annotations,
       },
       (async (input: unknown) => {
         const result = await handler({

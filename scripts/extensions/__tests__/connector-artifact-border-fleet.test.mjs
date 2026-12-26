@@ -18,11 +18,17 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkConnectorArtifactBorder, checkConnectorManifestBorder } from "../conformance-gate.mjs";
-import { loadLiveRules, CONNECTOR_ARTIFACT_BORDER_FLOOR } from "../lib/conformance-rules.mjs";
+import { loadLiveRules, CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_OBJECT_WRITE_FLOOR } from "../lib/conformance-rules.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 const EXT_ROOT = join(REPO_ROOT, "extensions", "cinatra-ai");
+
+/** The package name of a `cinatra.extensions` entry (`@scope/name`, with or without a version). */
+function packageNameOf(entry) {
+  const at = entry.indexOf("@", 1);
+  return at === -1 ? entry : entry.slice(0, at);
+}
 
 function readConnectors() {
   if (!existsSync(EXT_ROOT)) return [];
@@ -43,6 +49,7 @@ function readConnectors() {
 
 describe("connector border over the materialized tree", () => {
   it("F: every materialized connector stays inside the floor, and the floor holds no stale entry", () => {
+    expect(CONNECTOR_OBJECT_WRITE_FLOOR).toBeDefined();
     const rules = loadLiveRules(REPO_ROOT);
     expect(rules.ok).toBe(true);
 
@@ -65,9 +72,18 @@ describe("connector border over the materialized tree", () => {
     expect(stale).toEqual([]);
 
     const materialized = new Set(connectors.map((c) => c.pkg.name));
-    const floorPackages = [...new Set(Object.keys(CONNECTOR_ARTIFACT_BORDER_FLOOR).map((k) => k.split(":")[0]))];
+    // A floored package is judged when it is materialized here: a required one
+    // always, an optional one in every tree that holds optional extensions (the
+    // required-only tree holds none).
+    const required = new Set(JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).cinatra.extensions.map(packageNameOf));
+    expect(required.size).toBeGreaterThan(0);
+    const holdsOptional = connectors.some((c) => !required.has(c.pkg.name));
+    const floorKeys = [...Object.keys(CONNECTOR_ARTIFACT_BORDER_FLOOR), ...Object.keys(CONNECTOR_OBJECT_WRITE_FLOOR)].filter(
+      (key) => holdsOptional || required.has(key.split(":")[0]),
+    );
+    const floorPackages = [...new Set(floorKeys.map((k) => k.split(":")[0]))];
     expect(floorPackages.filter((name) => !materialized.has(name))).toEqual([]);
 
-    expect([...new Set(floored)].sort()).toEqual(Object.keys(CONNECTOR_ARTIFACT_BORDER_FLOOR).sort());
+    expect([...new Set(floored)].sort()).toEqual(floorKeys.sort());
   });
 });

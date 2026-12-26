@@ -29,7 +29,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-export-import-roundtrip.test.ts
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -107,7 +107,11 @@ vi.mock("../store", () => ({
   updateAgentTemplateOrigin: vi.fn(async () => undefined),
   resolveDefaultOrgId: vi.fn(async () => "org-1"),
 }));
-vi.mock("../agent-template-identity", async () => identityClaimMockFrom((n: string) => (state.templatesByPackageName.get(n) ?? null) as never));
+vi.mock("../agent-template-identity", async () => ({
+  ...(await identityClaimMockFrom((n: string) => (state.templatesByPackageName.get(n) ?? null) as never)),
+  // The claim preflight reads the database; publishing here is about the license.
+  preflightAgentPublishClaim: vi.fn(async () => null),
+}));
 
 // Auth seams: handlers.ts (session reads) + import-export-actions
 // (requireAdminSession before importAgentTemplateCore).
@@ -228,7 +232,8 @@ vi.mock("../auth-policy", () => ({
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
-import { readZipFiles } from "../zip-helpers";
+import { createZipBuffer, readZipFiles } from "../zip-helpers";
+import { publishAgentPackageFromGitDir } from "../verdaccio/client";
 import { __resetRegistryCacheForTests } from "../oas-compiler";
 
 // ---------------------------------------------------------------------------
@@ -719,5 +724,99 @@ describe("schema doc drift (#130)", () => {
   it("agent_import description documents upsert-by-packageName", () => {
     const desc = AGENT_BUILDER_TOOL_META["agent_import"].description;
     expect(desc).toMatch(/upsert/i);
+  });
+});
+
+// cinatra#6986: no type of license is excluded. Detection runs for real here.
+describe("the license entry at import and at publishing", () => {
+  const importWith = (license: unknown) =>
+    runImport(
+      createZipBuffer([
+        { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+        { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
+        { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }) },
+      ]).toString("base64"),
+    ).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
+
+  const publishWith = async (license: unknown) => {
+    stageCanonicalPackage();
+    const dir = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG);
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license }));
+    const publish = vi.mocked(publishAgentPackageFromGitDir);
+    publish.mockReset();
+    publish.mockResolvedValue({ packageName: PACKAGE_NAME, packageVersion: "1.2.3" } as never);
+    const result = (await handlers["agent_source_publish"]({
+      ...buildRequest("agent_source_publish", { packageSlug: PACKAGE_SLUG, destination: "private" }),
+      actor: { actorType: "user", source: "ui", userId: "u-admin", platformRole: "platform_admin" },
+    } as never)) as Record<string, unknown>;
+    return publish.mock.calls.length > 0 ? "accepted" : String(result.error);
+  };
+
+  const ACCEPTED = /^accepted$/;
+  it.each<[unknown, RegExp]>([
+    ["BUSL-1.1", ACCEPTED],
+    ["MIT OR Apache-2.0", ACCEPTED],
+    ["MIT OR GPL-3.0", ACCEPTED],
+    ["LicenseRef-Acme-Commercial", ACCEPTED],
+    ["SEE LICENSE IN EULA.txt", ACCEPTED],
+    ["UNLICENSED", ACCEPTED],
+    ["MIT AND GPL-3.0", /MIT AND GPL-3\.0 requires explicit acknowledgement/],
+    ["Acme Commercial License", ACCEPTED],
+    ["GPL-v3", /GPL-v3 requires explicit acknowledgement/],
+    ["MIT OR GPL-v3", ACCEPTED],
+    [{ type: "BUSL-1.1", url: "https://example.com" }, ACCEPTED],
+    ["MIT OR UNLICENSED", /unclear.*"MIT OR Apache-2\.0"/],
+    [["MIT"], /does not name one license.*"MIT OR Apache-2\.0"/],
+    ["x".repeat(256), /longer than 255 bytes/],
+  ])("decides alike on both roads: %j", async (license, answer) => {
+    expect(await importWith(license)).toMatch(answer);
+    expect(await publishWith(license)).toMatch(answer);
+    });
+  });
+
+// cinatra#7068: a compressed member was taken for its own content.
+describe("agent_import refuses an archive with a compressed member", () => {
+  const archive = () =>
+    createZipBuffer([
+      { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
+      { name: "package.json", content: JSON.stringify({ name: PACKAGE_NAME, version: "1.2.3", license: "MIT" }) },
+      { name: "skills/notes.md", content: "Notes" },
+    ]);
+  const outcomeOf = (zip: Buffer) =>
+    runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
+  // A temporary folder that does not exist yet: the first staged file creates it,
+  // and the import's own cleaning up leaves it in place.
+  let base: string;
+  let staging: string;
+  beforeEach(() => {
+    base = mkdtempSync(path.join(tmpdir(), "zip-7068-"));
+    staging = path.join(base, "staging");
+    vi.stubEnv("TMPDIR", staging);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it.each([
+    [8, "method 8, deflate"],
+    [93, "method 93"],
+  ])("names the member and the method (%i), and writes nothing", async (method, words) => {
+    // The last member; the ones before it can be read.
+    for (const [signature, offset] of [[[0x50, 0x4b, 0x01, 0x02], 10], [[0x50, 0x4b, 0x03, 0x04], 8]] as const) {
+      const zip = archive();
+      zip.writeUInt16LE(method, zip.lastIndexOf(Buffer.from(signature)) + offset);
+      const outcome = await outcomeOf(zip);
+      expect(outcome).toContain('"skills/notes.md"');
+      expect(outcome).toContain(words);
+      expect(existsSync(staging)).toBe(false);
+      expect(state.createCalls).toHaveLength(0);
+    }
+  });
+
+  // red-first-pin: imports the same archive without compression as before
+  it("imports the same archive without compression as before", async () => {
+    expect(await outcomeOf(archive())).toBe("accepted");
+    expect(existsSync(staging)).toBe(true);
   });
 });

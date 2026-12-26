@@ -27,11 +27,11 @@ jobs:
       redis:
         image: redis:8
         ports:
-        # Container port only: the runner publishes it on a RANDOM free host
+        # Loopback address, no host port: Docker picks a RANDOM free host
         # port, read back from `job.services.redis.ports` in this job's first
         # step, so two jobs holding a redis on ONE self-hosted machine never
         # race for 6379 (cinatra#3267).
-        - "6379"
+        - "127.0.0.1::6379"
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout
           5s --health-retries 10
       postgres:
@@ -41,11 +41,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-        # Container port only: the runner publishes it on a RANDOM free host
+        # Loopback address, no host port: Docker picks a RANDOM free host
         # port, read back from `job.services.postgres.ports` in this job's
         # first step, so two jobs holding a postgres on ONE self-hosted
         # machine never race for one host port (cinatra#3267).
-        - "5432"
+        - "127.0.0.1::5432"
         options: "--health-cmd pg_isready --health-interval 5s --health-timeout 5s
           --health-retries 10"
     env:
@@ -173,7 +173,8 @@ jobs:
         # A changed tracked baseline, or a new neutral one (untracked until it lands).
         changed="$( { git diff --name-only -- tests/e2e/design/__screenshots__; git ls-files --others --exclude-standard -- tests/e2e/design/__screenshots__; } | sort -u)"
         # cinatra#4728: the neutral pack has its own two baselines; the first refresh creates them.
-        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png | sort)"
+        # The Connectors page has four baselines (two packs, two modes) of the seeded ConnectorsClient region; the first refresh creates them.
+        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png tests/e2e/design/__screenshots__/design-fixtures-connectors-dark.png tests/e2e/design/__screenshots__/design-fixtures-connectors-light.png tests/e2e/design/__screenshots__/design-fixtures-connectors-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-connectors-neutral-light.png | sort)"
         echo "changed:"; printf '%s\n' "$changed"
         # 2026-09-18: a palette-local change rewrites ONE golden (the other stays byte-identical); the check accepts any
         # non-empty subset of the two expected files and still refuses a third file (below: an untracked one too).

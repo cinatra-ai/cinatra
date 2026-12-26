@@ -23,9 +23,9 @@
 # runner's store holds only two caches at its size limit.
 #
 # THE SWITCH. The build writes a cache a later build can reuse only when
-# CINATRA_TURBOPACK_BUILD_FS_CACHE=1 reaches next.config.ts: the framework keeps
-# its Turbopack build cache off by default and reads that option from the config
-# alone. `restore` answers `fs-cache=1` on its step output when this job may
+# CINATRA_TURBOPACK_BUILD_FS_CACHE=1 reaches next.config.ts: the config keeps the
+# Turbopack build cache off otherwise, and the framework reads that option from
+# the config alone. `restore` answers `fs-cache=1` on its step output when this job may
 # set it, and nothing otherwise.
 #
 # WHERE IT LIVES. One store per runner, `_design-build-cache` under the runner's

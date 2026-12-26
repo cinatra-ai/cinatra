@@ -190,3 +190,26 @@ export async function listRuntimeOnlyConnectorCards(
   }
   return cards;
 }
+
+/**
+ * The declared logo of a CATALOG connector that is not in the image: its package
+ * is installed at run time, so the generated manifest holds no record of it. Read
+ * from the verified package behind the same trust gate as a runtime-only card.
+ * Null when the connector is in the image, declares no logo, or anything fails:
+ * a missing picture never takes the card or the page down.
+ */
+export async function readRuntimeInstalledCatalogLogo(
+  packageId: string,
+  actor: ActorContext | undefined | null,
+): Promise<string | null> {
+  if (Object.hasOwn(STATIC_EXTENSION_MANIFEST, packageId)) return null;
+  try {
+    return (await resolveRuntimeConnectorCardRecord(packageId, actor))?.logo ?? null;
+  } catch (err) {
+    console.warn(
+      `[installed-connectors] the declared logo of ${packageId} could not be read:`,
+      err instanceof Error ? err.message : err,
+    );
+    return null;
+  }
+}

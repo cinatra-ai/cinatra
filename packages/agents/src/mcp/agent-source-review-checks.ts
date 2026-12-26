@@ -189,9 +189,9 @@ export async function recordOwnRegistryPublish(input: {
  * the package folder that is packed: the same checks agent_source_publish and
  * the approval of a proposal run before their record. The deterministic review
  * of cinatra/oas.json, the sibling-file credential scan, and the license
- * detection, which must find one permissive license (as the approval road
- * requires; nothing here acknowledges a copyleft license). Null when all pass,
- * else the refusal; a check that cannot run refuses.
+ * detection, which must find a license that needs no acknowledgement (as the
+ * approval road requires; nothing here acknowledges a copyleft license). Null
+ * when all pass, else the refusal; a check that cannot run refuses.
  */
 export async function ownRegistryRecordRefusal(packageDir: string): Promise<{ code: string; error: string } | null> {
   const oas = JSON.parse(await readFile(join(packageDir, "cinatra", "oas.json"), "utf8")) as Record<string, unknown>;
@@ -212,8 +212,9 @@ export async function ownRegistryRecordRefusal(packageDir: string): Promise<{ co
   }
   const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
   const license = await detectSpdxLicense(packageDir);
-  if (license.tier !== "permissive") {
-    return { code: "license_refused", error: "package.json#license must name one permissive license (for example MIT)." };
+  if (license.tier === "reject" || license.tier === "copyleft") {
+    const why = license.tier === "reject" ? license.message : undefined;
+    return { code: "license_refused", error: why ?? "package.json#license must name a license that needs no copyleft acknowledgement (for example MIT)." };
   }
   return null;
 }

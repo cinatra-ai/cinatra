@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -165,8 +165,9 @@ function generateFor(packages) {
   const root = mkdtempSync(join(tmpdir(), "extension-manifest-run-"));
   try {
     const noTests = { recursive: true, filter: (src) => !src.endsWith("__tests__") };
-    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src"]) {
-      cpSync(join(REPO_ROOT, rel), join(root, rel), noTests);
+    for (const rel of ["scripts/extensions", "scripts/audit", "packages/connectors-catalog/src", "packages/extensions/check/src"]) {
+      // A tree from before the package of the rules holds no folder of it.
+      if (existsSync(join(REPO_ROOT, rel))) cpSync(join(REPO_ROOT, rel), join(root, rel), noTests);
     }
     symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
     // No path alias in core stands behind any made-up package.
@@ -193,11 +194,48 @@ function generateFor(packages) {
       run.status === 0
         ? JSON.parse(readFileSync(join(root, "src/lib/generated/artifact-renderer-aliases.json"), "utf8"))
         : null;
-    return { status: run.status, output, written };
+    const server = run.status === 0 ? readFileSync(join(root, "src/lib/generated/extensions.server.ts"), "utf8") : "";
+    return { status: run.status, output, written, server };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+it("emits the callback and chat path only on the widget entry that declares them", () => {
+  const connectCallback = { path: "/answer", query: { action: "example_connect_callback" } };
+  function connector(site, facts) {
+    return {
+      manifest: {
+        exports: { "./widget-chat-tool": "./src/widget-chat-tool.ts" },
+        cinatra: {
+          kind: "connector",
+          widgetStream: {
+            agentSlug: `${site}-editor`,
+            label: "Example site",
+            subjectNoun: "page",
+            skillCapability: `widget-chat.${site}-editor`,
+            contextFields: [{ key: "pageId", maxLength: 32 }],
+            auth: { instancesConfigKey: site, tokenConfigKey: `${site}_widget_auth`, requiredInstanceFields: ["id"] },
+            ...facts,
+          },
+        },
+      },
+      files: { "src/widget-chat-tool.ts": "export function createExampleWidgetChatTool() {}\n" },
+    };
+  }
+  const { status, output, server } = generateFor({
+    "@example/site-connector": connector("examplesite", { connectCallback, remoteChatPath: "/" }),
+    "@example/other-connector": connector("other", {}),
+  });
+  expect(status, output).toBe(0);
+  const entry = (slug) => server.split("\n").find((line) => line.startsWith(`  "${slug}": { resolution:`));
+  const declared = entry("examplesite-editor");
+  expect(declared).toContain(`"connectCallback":${JSON.stringify(connectCallback)}`);
+  expect(declared).toContain('"remoteChatPath":"/"');
+  const omitted = entry("other-editor");
+  expect(omitted).toBeDefined();
+  expect(omitted).not.toMatch(/connectCallback|remoteChatPath/);
+});
 
 describe("a factory check reads the module the generated alias loads", () => {
   const NAME = "@example-org/made-up-connector";

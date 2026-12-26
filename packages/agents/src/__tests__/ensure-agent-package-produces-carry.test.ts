@@ -34,10 +34,13 @@ const PKG_CONTENT = JSON.stringify({
   },
 });
 
+// A test sets another `license` entry of the package on this in-memory disk.
+const declared = vi.hoisted(() => ({ license: "Apache-2.0" as unknown }));
+
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(async (p: string) => {
     if (p === AGENT_JSON_PATH) return OAS_CONTENT;
-    if (p.endsWith("/package.json")) return PKG_CONTENT;
+    if (p.endsWith("/package.json")) return JSON.stringify({ ...JSON.parse(PKG_CONTENT), license: declared.license });
     const err = new Error("ENOENT") as Error & { code: string };
     err.code = "ENOENT";
     throw err;
@@ -96,5 +99,20 @@ describe("ensureAgentPackageFromGitFile — carries cinatra.produces through the
     // The already-carried contract fields are untouched.
     expect(pkgInZip.cinatra?.type).toBe("flow");
     expect(pkgInZip.cinatra?.agentDependencies).toEqual({ "@cinatra-ai/email-artifacts": "^0.1.0" });
+  });
+
+  // cinatra#6986: a list that is dropped here would reach the import as "no license entry".
+  it("carries the license entry as declared, so that the import judges it", async () => {
+    readAgentTemplateByPackageNameMock.mockResolvedValue(undefined);
+    const carried: unknown[] = [];
+    const entries = [["MIT"], { type: "MIT" }, 5, "MIT OR Apache-2.0"];
+    for (const license of entries) {
+      declared.license = license;
+      importAgentTemplateCoreMock.mockClear();
+      await ensureAgentPackageFromGitFile({ oasSourcePath: AGENT_JSON_PATH });
+      const files = readZipFiles(Buffer.from(importAgentTemplateCoreMock.mock.calls[0]![0] as string, "base64"));
+      carried.push((JSON.parse(files.get("package.json")!) as { license?: unknown }).license);
+    }
+    expect(carried).toEqual(entries);
   });
 });

@@ -20,6 +20,7 @@ import {
   requireAuthSession,
   resolveOrgRoleForUser,
 } from "@/lib/auth-session";
+import { storedMembershipRoles } from "@cinatra-ai/mcp-server/auth-plugins";
 import { betterAuthDb, teamMemberRoleColumnExists } from "@/lib/better-auth-db";
 
 import { canManageTeamMembers } from "./team-member-authority";
@@ -58,7 +59,7 @@ export async function renameTeamSlugAction(formData: FormData): Promise<{
   // Tighten auth. Two-stage gate:
   //   (1) caller must be a member of the team (public.teamMember)
   //   (2) caller must hold an admin/owner role on the team's parent organization
-  //       (public.member.role IN ('admin','owner'))
+  //       (public.member.role names 'admin' or 'owner')
   // Slug rename triggers a path-relocation of every team-scoped skill, so a
   // junior team member shouldn't be able to yank skills out from under the team.
   const memberRows = await betterAuthDb.execute<{ id: string }>(sql`
@@ -74,8 +75,8 @@ export async function renameTeamSlugAction(formData: FormData): Promise<{
        AND m."organizationId" = ${team.organizationId}
      LIMIT 1
   `);
-  const orgRole = orgRoleRows.rows?.[0]?.role ?? null;
-  if (!(orgRole === "admin" || orgRole === "owner")) {
+  const orgRoles = storedMembershipRoles(orgRoleRows.rows?.[0]?.role);
+  if (!(orgRoles.includes("admin") || orgRoles.includes("owner"))) {
     return { ok: false, error: "forbidden" };
   }
 

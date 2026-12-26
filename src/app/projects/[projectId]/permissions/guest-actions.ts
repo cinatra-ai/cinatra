@@ -45,7 +45,7 @@ import { auth } from "@/lib/auth";
 import {
   isPlatformAdmin,
   requireAuthSession,
-  resolveOrgRoleForSession,
+  resolveOrgRoleForUser,
 } from "@/lib/auth-session";
 import {
   readProjectGrantsForUser,
@@ -110,7 +110,7 @@ async function assertProjectAdmin(
   }
   if (isPlatformAdmin(session)) return { orgId, userId, platformAdmin: true };
   const teamRows = await readTeamsForUser(userId, orgId).catch(() => []);
-  const orgRole = await resolveOrgRoleForSession(session).catch(() => null);
+  const orgRole = await resolveOrgRoleForUser(orgId, userId).catch(() => null);
   const grants = await readProjectGrantsForUser(userId, orgId, {
     teamIds: teamRows.map((t) => t.id),
     ...(orgRole ? { orgRole } : {}),
