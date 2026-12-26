@@ -65,6 +65,53 @@ export function roleHintsFromActorEnvelope(
   };
 }
 
+/** What an actor envelope says about its caller, as far as the platform role needs it. */
+export type CallerEnvelope = {
+  actorType?: string;
+  userId?: string | null;
+  platformRole?: string | null;
+  tokenScopes?: unknown;
+  oboCeiling?: unknown;
+};
+
+/**
+ * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
+ *
+ *   1. the role the envelope states, `member` included;
+ *   2. else the session of the request, only when its user is the caller;
+ *   3. else the stored role of the caller's own user id.
+ *
+ * A caller without a user id has no role (`undefined`), whoever is signed in on
+ * the request. A caller that acts on a person's behalf (another agent, a token
+ * with bounded scopes, a run with a scope ceiling) has only the role it states.
+ * A failed read never answers `platform_admin`.
+ */
+export async function resolveCallerPlatformRole(
+  actor?: CallerEnvelope | null,
+): Promise<"platform_admin" | "member" | undefined> {
+  if (actor?.platformRole) {
+    return actor.platformRole === "platform_admin" ? "platform_admin" : "member";
+  }
+  const userId = actor?.userId;
+  if (!userId) return undefined;
+  if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) {
+    return "member";
+  }
+  try {
+    const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
+    const session = await getAuthSession();
+    if (session?.user?.id === userId) return isPlatformAdmin(session) ? "platform_admin" : "member";
+  } catch {
+    // No request, or a failed session read: the stored role decides.
+  }
+  try {
+    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+    return (await readUserIsPlatformAdmin(userId)) ? "platform_admin" : "member";
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The caller's standing for the start check, read from the store for the
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
