@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { guardAppRoute } from "../auth-route-guard";
-import { decryptSecret } from "../instance-secrets";
+import { decryptSecret, encryptSecret } from "../instance-secrets";
 
 // red-first-expect: Cannot find module '/src/app/api/knowledge-graph/indexer-key/route'
 const key = "pretend connector password";
@@ -31,9 +31,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function request(url = path, method = "GET", pass = token, cookie = "") {
+const value = "ab".repeat(32);
+const purpose = "knowledge-graph-indexer-key:request";
+const aad = "knowledge-graph-indexer-key:answer:" + value;
+const seal = (nonce = value, context = purpose) => JSON.stringify(encryptSecret(nonce, context));
+
+function request(url = path, method = "GET", pass = seal(), cookie = "") {
   const headers = new Headers({ cookie });
-  if (pass) headers.set("x-cinatra-bridge-token", pass);
+  if (pass) headers.set("x-cinatra-indexer-request", pass);
   return new NextRequest("http://localhost" + url, { method, headers });
 }
 
@@ -45,30 +50,45 @@ async function body(req: Request, status: number) {
   const text = await response.text();
   expect(text).not.toContain(key);
   expect(text).not.toContain(token);
-  return text && JSON.parse(text);
+  if (status !== 200) {
+    expect(text).toBe("");
+    return;
+  }
+  const sealed = JSON.parse(text);
+  expect(sealed).toEqual({ ciphertext: expect.any(String), iv: expect.any(String) });
+  expect(() => decryptSecret(sealed, purpose)).toThrow();
+  return JSON.parse(decryptSecret(sealed, aad));
 }
 
 it.each([
-  ["GET", "", "", token], ["GET", "", "wrong", token], ["GET", "", token, ""],
-  ["POST", "", token, token],
-  ["HEAD", "", token, token],
-  ["GET", "/extra", token, token], ["GET", "/", token, token],
-  ["GET", "?provider=other", "", token],
-])("treats %s %s as unknown", async (method, suffix, pass, expected) => {
-  vi.stubEnv("CINATRA_BRIDGE_TOKEN", expected);
+  ["GET", "", "missing"], ["GET", "", "malformed"], ["GET", "", "bridge"],
+  ["GET", "", "purpose"], ["GET", "", "instance"], ["GET", "", "short"],
+  ["GET", "", "nonhex"], ["POST", "", "valid"], ["HEAD", "", "valid"],
+  ["GET", "/extra", "valid"], ["GET", "/", "valid"], ["GET", "?provider=other", "missing"],
+])("treats %s %s with %s header as unknown", async (method, suffix, kind) => {
+  if (kind === "instance") vi.stubEnv("CINATRA_ENCRYPTION_KEY", "02".repeat(32));
+  const invalid: Record<string, string> = {
+    missing: "", malformed: "{", bridge: "", purpose: seal(value, aad),
+    short: seal(value.slice(1)), nonhex: seal("g".repeat(64)),
+  };
+  const pass = invalid[kind] ?? seal();
+  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "01".repeat(32));
   const req = request(path + suffix, method, pass);
+  if (kind === "bridge") req.headers.set("x-cinatra-bridge-token", token);
   const unknown = await guardAppRoute(request("/api/unknown" + suffix, method, pass));
   const result = await guardAppRoute(req);
   expect(result.status).toBe(unknown.status);
   expect(result.headers.get("location")?.replace(encodeURIComponent(path), "PATH"))
     .toBe(unknown.headers.get("location")?.replace(encodeURIComponent("/api/unknown"), "PATH"));
   await body(req, 404);
+  expect(answer).not.toHaveBeenCalled();
 });
 
 it("admits a session at the guard only", async () => {
   const req = request(path, "GET", "", "better-auth.session_token=pretend");
   expect((await guardAppRoute(req)).headers.get("x-middleware-next")).toBe("1");
   await body(req, 404);
+  expect(answer).not.toHaveBeenCalled();
 });
 
 it("seals only the application's selection", async () => {
@@ -77,15 +97,7 @@ it("seals only the application's selection", async () => {
     Object.defineProperty(req, "body", { get() { throw Error("unexpected body read"); } });
     expect((await guardAppRoute(req)).headers.get("x-middleware-next")).toBe("1");
     const result = await body(req, 200);
-    expect(result).toEqual({ state: "configured", provider: "first", apiKey: { ciphertext: expect.any(String), iv: expect.any(String) } });
-    const aad = "knowledge-graph-indexer-key:first";
-    expect(decryptSecret(result.apiKey, aad)).toBe(key);
-    for (const other of ["other:first", "knowledge-graph-indexer-key:second"]) {
-      expect(() => decryptSecret(result.apiKey, other)).toThrow();
-    }
-    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "02".repeat(32));
-    expect(() => decryptSecret(result.apiKey, aad)).toThrow();
-    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "01".repeat(32));
+    expect(result).toEqual({ state: "configured", provider: "first", key });
   }
 });
 
@@ -97,8 +109,11 @@ it("returns only state and provider without a key", async () => {
 });
 
 it("keeps failures private", async () => {
-  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "");
-  expect(await body(request(), 503)).toEqual({ state: "unreadable" });
   answer.mockRejectedValueOnce(Error(key));
-  expect(await body(request(), 503)).toEqual({ state: "unreadable" });
+  await body(request(), 503);
+  answer.mockImplementationOnce(() => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "");
+    return { state: "configured", provider: "first", key };
+  });
+  await body(request(), 503);
 });

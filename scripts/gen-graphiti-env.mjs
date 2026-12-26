@@ -1,5 +1,6 @@
 // Ask the running application and pass the key only to the compose child.
 import providers from "../docker/graphiti/extraction-providers.json" with { type: "json" };
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
@@ -499,13 +500,16 @@ export function composeChildEnv(env, baseEnv = process.env) {
 }
 
 async function resolveKey({ baseEnv }) {
-  const token = baseEnv.CINATRA_BRIDGE_TOKEN;
+  if (!process.env.CINATRA_ENCRYPTION_KEY) return { noInstanceKey: true };
   const port = baseEnv.PORT || "3000";
-  if (!token || !/^[0-9]{1,5}$/.test(port) || +port < 1 || +port > 65535) return null;
+  if (!/^[0-9]{1,5}$/.test(port) || +port < 1 || +port > 65535) return null;
 
   try {
+    const { encryptSecret, decryptSecret } = await import("../src/lib/instance-secrets.ts");
+    const value = randomBytes(32).toString("hex");
+    const request = encryptSecret(value, "knowledge-graph-indexer-key:request");
     const response = await fetch(`http://127.0.0.1:${port}/api/knowledge-graph/indexer-key`, {
-      headers: { "X-Cinatra-Bridge-Token": token },
+      headers: { "x-cinatra-indexer-request": JSON.stringify(request) },
       redirect: "manual",
       cache: "no-store",
       signal: AbortSignal.timeout(20_000),
@@ -514,16 +518,15 @@ async function resolveKey({ baseEnv }) {
       await response.body?.cancel();
       return null;
     }
-    const { state, provider, apiKey } = await response.json();
+    const answer = decryptSecret(await response.json(), `knowledge-graph-indexer-key:answer:${value}`);
+    const { state, provider, key } = JSON.parse(answer);
     if (state === "absent" || state === "unsupported") {
-      return apiKey === undefined && (provider === null || typeof provider === "string")
+      return key === undefined && (provider === null || typeof provider === "string")
         ? { key: null }
         : null;
     }
     if (state !== "configured" || !providers.includes(provider)) return null;
-    const { decryptSecret } = await import("../src/lib/instance-secrets.ts");
-    const key = decryptSecret(apiKey, `knowledge-graph-indexer-key:${provider}`);
-    return key.trim() ? { key, provider } : null;
+    return typeof key === "string" && key.trim() ? { key, provider } : null;
   } catch {
     return null;
   }
@@ -636,8 +639,10 @@ export async function generateGraphitiEnv({
   const again = production ? "kg:up:prod" : "kg:refresh";
   const resolved = await resolve({ baseEnv });
   const { env, hasKey, embedder, rejected } = buildGraphitiEnv(resolved?.key, resolved?.provider);
-  if (!resolved || rejected) {
-    warn(`The indexer key could not be verified, so the running container was left untouched — run \`npm run ${again}\` once the application is ready.`);
+  if (!resolved || resolved.noInstanceKey || rejected) {
+    warn(resolved?.noInstanceKey
+      ? "CINATRA_ENCRYPTION_KEY is not set, so the indexer key cannot be requested. The running container was left untouched."
+      : `The indexer key could not be verified, so the running container was left untouched — run \`npm run ${again}\` once the application is ready.`);
     return { state: "unreadable", ran: false, status: 1, wrote: false, swept, sweptKeyBearing };
   }
 

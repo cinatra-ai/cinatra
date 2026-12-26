@@ -36,13 +36,16 @@ That file had a lifetime nobody managed:
 
 ## Indexer startup
 
-`npm run kg:up` asks the running application once over loopback with the bridge
-token. The application asks the connector of the selected provider. A stored
+`npm run kg:up` asks the running application once over loopback. It sends a
+one-time value sealed with the instance key.
+
+The application asks the connector of the selected provider. A stored
 selection that is not exactly the name of a provider ends the search. Without a
 selection the application tries the image providers in order and stops at one
 whose connection it cannot read. Only the application reads the selection. Only
-the connector reads its credential. The response seals the key with the instance
-key and binds it to the indexer and provider. Neither side saves a copy.
+the connector reads its credential. The application seals the entire answer
+with the instance key and binds it to that one-time value.
+Neither side saves a copy.
 
 `scripts/gen-graphiti-env.mjs` opens the response and sets the provider variables
 in the compose child's environment. Compose takes the value-less variables from

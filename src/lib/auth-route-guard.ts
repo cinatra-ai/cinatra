@@ -1,4 +1,4 @@
-import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
+import { openIndexerRequest } from "@/lib/indexer-request";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
@@ -589,7 +589,7 @@ export async function guardAppRoute(request: NextRequest) {
   if (
     pathname === "/api/knowledge-graph/indexer-key" &&
     request.method === "GET" &&
-    isAuthorizedBridgeRequest(request)
+    openIndexerRequest(request)
   ) {
     return NextResponse.next();
   }

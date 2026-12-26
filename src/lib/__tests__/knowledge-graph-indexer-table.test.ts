@@ -42,8 +42,7 @@ afterEach(() => {
 async function refresh(former: string | null, saved: Connections, status = 0) {
   const { GET } = await import("../../app/api/knowledge-graph/indexer-key/route");
   connections = saved;
-  const token = "pretend bridge pass";
-  vi.stubEnv("CINATRA_BRIDGE_TOKEN", token);
+  vi.stubEnv("CINATRA_BRIDGE_TOKEN", "");
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "01".repeat(32));
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => GET(new Request(url, init)));
 
@@ -52,7 +51,7 @@ async function refresh(former: string | null, saved: Connections, status = 0) {
   const output: string[] = [];
   const log = (line: string) => output.push(line);
   const result = await generateGraphitiEnv({
-    baseEnv: { NODE_ENV: "test", CINATRA_BRIDGE_TOKEN: token },
+    baseEnv: { NODE_ENV: "test" },
     sweepDir: import.meta.filename,
     command: ["docker", "compose", "up"] as never,
     log, warn: log,
