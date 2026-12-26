@@ -313,6 +313,10 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
   ],
+  "2026-12-26": [
+    "connector.calls-chat-route",
+    "connector.starts-agent",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -1171,6 +1175,45 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+// Collect declarations before reading uses, so a parameter or a later local
+// declaration hides an outer constant throughout its scope.
+function localBindings(ts) {
+  const declared = new Map();
+  const declare = (scope, name, value) => {
+    if (!declared.has(scope)) declared.set(scope, new Map());
+    declared.get(scope).set(name, value);
+  };
+  const scopeOf = (node) => {
+    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
+    const list = node.parent;
+    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
+    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
+    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+    return scope;
+  };
+  const collect = (node) => {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      const scope = scopeOf(node);
+      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      const bind = (name) => {
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
+      };
+      bind(node.name);
+    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+      declare(node.parent, node.name.text, null);
+    }
+  };
+  const lookup = (identifier) => {
+    for (let scope = identifier.parent; scope; scope = scope.parent) {
+      const names = declared.get(scope);
+      if (names?.has(identifier.text)) return names.get(identifier.text);
+    }
+    return undefined;
+  };
+  return { collect, declare, lookup };
+}
+
 /**
  * The lines on which the code file `rel` takes `saveObject` off a value: a
  * member access (`provider.saveObject`, `provider?.saveObject`,
@@ -1197,35 +1240,12 @@ export function objectWriteLines(rel, text, label = rel) {
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
     return ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) || ts.isBigIntLiteral(key) ? key.text : null;
   };
-  // Scope node -> name -> the value of a plain `const`, else null (every other
-  // binding of the name hides an outer one).
-  const declared = new Map();
+  const bindings = localBindings(ts);
   // The names whose object gets a `typeHint`, or unread properties, after it is built.
   const completed = new Set();
-  const declare = (scope, name, value) => {
-    if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, value);
-  };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
   const collect = (node) => {
-    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-      const scope = scopeOf(node);
-      const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? unwrap(node.initializer) : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
-      };
-      bind(node.name);
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      declare(node.parent, node.name.text, null);
-    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    bindings.collect(node);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
       const target = unwrap(node.expression);
       if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
@@ -1256,9 +1276,7 @@ export function objectWriteLines(rel, text, label = rel) {
     if (value && ts.isIdentifier(value)) {
       const { text: name } = value;
       if (completed.has(name)) return false;
-      let scope = value.parent;
-      while (scope && !declared.get(scope)?.has(name)) scope = scope.parent;
-      value = scope ? declared.get(scope).get(name) : null;
+      value = unwrap(bindings.lookup(value));
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;
     return value.properties.every((p) => {
@@ -1359,6 +1377,126 @@ export function uiImportFindings(pkg, files, readText) {
     for (const spec of uiImportSpecifiers(rel, readText(rel))) {
       // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
       found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
+    }
+  }
+  return found;
+}
+
+export const CONNECTOR_WORK_RULES = Object.freeze({
+  startsAgent: "connector.starts-agent",
+  callsChatRoute: "connector.calls-chat-route",
+});
+
+const DISPATCH_ID = "@cinatra-ai/host:content-editor-dispatch";
+const SERVICE_CAPABILITIES = "HOST_CONNECTOR_SERVICE_CAPABILITIES";
+const CHAT_ROUTE = /^\/api\/(?:assistants\/)?chat(?:[?#]|$)/;
+
+function connectorWorkInFile(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const bindings = localBindings(ts);
+  const collect = (node) => {
+    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node)) return;
+    bindings.collect(node);
+    if (ts.isImportClause(node)) {
+      if (node.name) bindings.declare(sf, node.name.text, node.isTypeOnly ? null : node);
+      const imports = node.namedBindings;
+      if (imports && ts.isNamespaceImport(imports)) {
+        bindings.declare(sf, imports.name.text, node.isTypeOnly ? null : imports);
+      } else if (imports) {
+        for (const spec of imports.elements) {
+          bindings.declare(sf, spec.name.text, node.isTypeOnly || spec.isTypeOnly ? null : spec);
+        }
+      }
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+
+  const unwrap = (node) => {
+    while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) ||
+      ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node))) node = node.expression;
+    return node;
+  };
+  const nameOf = (node) => {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isElementAccessExpression(node) || ts.isComputedPropertyName(node)) {
+      const key = unwrap(ts.isElementAccessExpression(node) ? node.argumentExpression : node.expression);
+      if (key && ts.isStringLiteralLike(key)) return key.text;
+    }
+    return "";
+  };
+  const isCapabilities = (receiver) => {
+    if (!ts.isIdentifier(receiver)) return false;
+    const binding = bindings.lookup(receiver);
+    if (binding === null) return false;
+    if (binding && ts.isImportSpecifier(binding)) return (binding.propertyName ?? binding.name).text === SERVICE_CAPABILITIES;
+    return receiver.text === SERVICE_CAPABILITIES;
+  };
+  const isChatAddress = (expression) => {
+    let value = unwrap(expression);
+    if (value && ts.isIdentifier(value)) value = unwrap(bindings.lookup(value));
+    // What is appended or substituted right after "chat" could continue the path, so such an address
+    // counts only when its first part already ends the path.
+    let continued = false;
+    while (value && ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      value = unwrap(value.left);
+      continued = true;
+    }
+    if (value && ts.isTemplateExpression(value)) {
+      value = value.head;
+      continued = true;
+    } else if (!value || !ts.isStringLiteralLike(value)) {
+      return false;
+    }
+    return CHAT_ROUTE.test(value.text) && (!continued || /[?#]/.test(value.text));
+  };
+  const isCallOption = (literal) => {
+    let node = literal;
+    while (node.parent && unwrap(node.parent) !== node.parent) node = node.parent;
+    const call = node.parent;
+    return Boolean(call) && (ts.isCallExpression(call) || ts.isNewExpression(call)) && (call.arguments ?? []).includes(node);
+  };
+  const found = new Set();
+  const visit = (node) => {
+    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+    if (ts.isStringLiteralLike(node) && node.text === DISPATCH_ID && node.parent.name !== node) {
+      found.add(CONNECTOR_WORK_RULES.startsAgent);
+    } else if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      nameOf(node) === "contentEditorDispatch" && isCapabilities(unwrap(node.expression))) {
+      found.add(CONNECTOR_WORK_RULES.startsAgent);
+    }
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const name = nameOf(unwrap(node.expression));
+      const readsAddress = ts.isCallExpression(node) ? /fetch/i.test(name) : name === "Request" || name === "EventSource";
+      if (readsAddress && isChatAddress(node.arguments?.[0])) found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+    } else if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && isCallOption(node.parent)) {
+      // Only an option handed to a call: a settings table can hold an outside system's own path.
+      const name = nameOf(node.name);
+      if ((name === "api" || name === "endpoint") && isChatAddress(ts.isPropertyAssignment(node) ? node.initializer : node.name)) {
+        found.add(CONNECTOR_WORK_RULES.callsChatRoute);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+export function connectorWorkFindings(pkg, files, readText) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const found = [];
+  for (const rel of [...new Set(files)].sort()) {
+    if (!isUiImportFile(rel) || /(?:^|\/)(?:__tests__|node_modules)\//.test(rel)) continue;
+    const text = readText(rel);
+    // Only files that spell a capability or a chat path need the parser.
+    if (!text.includes(DISPATCH_ID) && !text.includes("contentEditorDispatch") && !/\/api\/(?:assistants\/)?chat/.test(text)) continue;
+    for (const rule of connectorWorkInFile(rel, text)) {
+      const detail = rule === CONNECTOR_WORK_RULES.startsAgent
+        ? "Move the agent start to the platform and keep the connector focused on the outside system."
+        : "Move the chat route call to an agent or the platform and keep the connector focused on the outside system.";
+      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
     }
   }
   return found;
