@@ -45,7 +45,7 @@ import type {
   ExtensionDevSetupStatus,
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
-import { FIRST_PARTY_PACKAGE_SCOPE } from "@cinatra-ai/registries/src/scope";
+import { FIRST_PARTY_VENDOR } from "@cinatra-ai/agents/agent-source-dirs";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES } from "@cinatra-ai/sdk-extensions/internal";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
@@ -365,8 +365,9 @@ async function discoverDevSetupExtensions(): Promise<DeclaringDevSetupExtension[
   return out;
 }
 
+/** The id of the workspace server a hook may read: one per full package name. */
 function devWorkspaceServerId(packageName: string): string {
-  const prefix = `${FIRST_PARTY_PACKAGE_SCOPE}/`;
+  const prefix = `@${FIRST_PARTY_VENDOR}/`;
   const suffix = "-connector";
   const name = packageName.startsWith(prefix) && packageName.endsWith(suffix)
     ? packageName.slice(prefix.length, -suffix.length)
