@@ -884,13 +884,36 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
+// The real assignment resolver reads these through the package barrel, which the
+// root configuration replaces with a stub.
+vi.mock("@cinatra-ai/skills", async () => {
+  const packages = await vi.importActual<typeof import("../../../../packages/skills/src/skill-packages")>(
+    "../../../../packages/skills/src/skill-packages",
+  );
+  const visibility = await vi.importActual<typeof import("../../../../packages/skills/src/llm-matching/visibility")>(
+    "../../../../packages/skills/src/llm-matching/visibility",
+  );
+  const source = await vi.importActual<typeof import("../../../../packages/skills/src/skill-source")>(
+    "../../../../packages/skills/src/skill-source",
+  );
+  const skillMatchesStore = await vi.importActual("../../../../packages/skills/src/llm-matching/skill-matches-store");
+  return {
+    ...(await vi.importActual<Record<string, unknown>>("@cinatra-ai/skills")),
+    readSkillsCatalogSnapshot: packages.readSkillsCatalogSnapshot,
+    resolveEffectiveSkillAccessPolicy: packages.resolveEffectiveSkillAccessPolicy,
+    filterMatchRowsByVisibility: visibility.filterMatchRowsByVisibility,
+    isRuntimeDeliverableLifecycleState: source.isRuntimeDeliverableLifecycleState,
+    skillMatchesStore,
+  };
+});
+
 vi.mock("@/lib/agents-store", () => ({
   readAgentsForSkillMatching: async () => [{
     id: "review", packageId: "@test/review", identifier: "review",
     humanReadableName: "Review", description: "Review drafts", content: "Review the draft.",
   }],
   readAgentSkillMatches: async () => ({ matches: [] }),
-  getAssignedSkillIdsForAgent: async () => ["custom:personal-skills:review-base"],
+  getAssignedSkillIdsForAgent: vi.fn(async () => ["custom:personal-skills:review-base"]),
 }));
 
 describe.skipIf(!hasDb)("guarded personal skill saves", () => {
@@ -921,17 +944,22 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
     const first = await save("Use short sentences.", "one");
     if (!first) throw new Error("Initial chat skill was not saved");
 
-    // Database reads return untyped payloads. Validate the id required by the writer.
+    return { first, save };
+  }
+
+  function readCatalog() {
     const withId = (row: Record<string, unknown>): Record<string, unknown> & { id: string } => {
       if (typeof row.id !== "string") throw new Error("Missing catalog id");
       return { ...row, id: row.id };
     };
-    const readCatalog = () => {
-      const catalog = db.readSkillCatalogFromDatabase();
-      return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
-    };
-    return { first, save, readCatalog };
+    const catalog = db.readSkillCatalogFromDatabase();
+    return { skillPackages: catalog.skillPackages.map(withId), skills: catalog.skills.map(withId) };
   }
+
+  const stale = {
+    id: "installed:gone:obsolete", slug: "obsolete", name: "Obsolete", description: "Removed from disk",
+    content: "Old text", packageId: "installed:gone", packageName: "Gone", packageSlug: "gone",
+  };
 
   describe("review answers and explicit updates", () => {
     beforeAll(async () => {
@@ -956,6 +984,54 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
         promptEntries: [{ id: "answer", kind: "initial", prompt, savedAt: new Date().toISOString() }],
       });
     }
+
+    it("keeps the text of a skill without a stored level, and an unsynced row", async () => {
+      const userId = "review-legacy";
+      const first = await save(userId, "Use lists.");
+      const catalog = readCatalog();
+      const legacy = catalog.skills.find(row => row.id === first.id)!;
+      delete legacy.level;
+      catalog.skills.push(stale);
+      db.replaceSkillCatalogInDatabase(catalog);
+      const [before] = owned(userId);
+      expect(before).not.toHaveProperty("level");
+      const next = await save(userId, "Use headings.", first.id);
+      expect(next.id).not.toBe(first.id);
+      expect(owned(userId)).toContainEqual(expect.objectContaining({ id: before.id, content: before.content }));
+      expect(owned(userId)).toContainEqual(expect.objectContaining({
+        id: next.id, level: "personal", scope: userId, ...skillPackages.OWNER_ONLY_SKILL_ACCESS,
+        content: expect.stringContaining("Use headings."),
+      }));
+      expect(readCatalog().skills.some(row => row.id === stale.id)).toBe(true);
+    }, 120_000);
+
+    it("uses real assignments and omits the shared delta on autosave", async () => {
+      const { upsertSkill, writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+      const base = await upsertSkill({
+        type: "agent", packageName: "@test/review", agentId: "@test/review",
+        name: "Review rules", content: "Check spelling.",
+      });
+      const real = await vi.importActual<typeof import("../../agents-store")>("../../agents-store");
+      const agents = await import("@/lib/agents-store");
+      const userId = "review-real";
+      vi.mocked(agents.getAssignedSkillIdsForAgent).mockImplementationOnce(real.getAssignedSkillIdsForAgent);
+      const first = await save(userId, "Use lists.");
+      expect(await writeSkillAccessPolicy(first.id, {
+        ...skillPackages.OWNER_ONLY_SKILL_ACCESS.accessPolicy, runListVisibility: ["workspace"],
+      })).toEqual({ ok: true });
+      const [shared] = owned(userId);
+      vi.mocked(agents.getAssignedSkillIdsForAgent).mockImplementationOnce(real.getAssignedSkillIdsForAgent);
+      const next = await save(userId, "Use headings.", first.id);
+      const prompt = distill.mock.calls.at(-1)?.[0].user;
+      expect(prompt).toContain(base.id);
+      expect(prompt).not.toContain("Existing personal skill delta");
+      expect(next.id).not.toBe(first.id);
+      expect(owned(userId)).toContainEqual(shared);
+      expect(owned(userId)).toContainEqual(expect.objectContaining({
+        id: next.id, level: "personal", scope: userId, ...skillPackages.OWNER_ONLY_SKILL_ACCESS,
+        content: expect.stringContaining("Use headings."),
+      }));
+    }, 120_000);
 
     it.each(["team:t1", "project:p1", "org:o1", "workspace"] as const)(
       "keeps answers private after sharing with %s", async (grant) => {
@@ -1034,12 +1110,7 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
   });
 
   it("a guarded chat save leaves a concurrent edit and unsynced catalog rows intact", async () => {
-    const { first, save, readCatalog } = await createChatSkill("chat-owner");
-    // Valid for the current signature, but neither custom, extension-registered nor on disk.
-    const stale = {
-      id: "installed:gone:obsolete", slug: "obsolete", name: "Obsolete", description: "Removed from disk",
-      content: "Old text", packageId: "installed:gone", packageName: "Gone", packageSlug: "gone",
-    };
+    const { first, save } = await createChatSkill("chat-owner");
     const initial = readCatalog();
     db.replaceSkillCatalogInDatabase({ ...initial, skills: [...initial.skills, stale] });
 
@@ -1060,7 +1131,7 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
   }, 120_000);
 
   it("skips distillation until the stored personal level is restored", async () => {
-    const { first, save, readCatalog } = await createChatSkill("chat-level-owner");
+    const { first, save } = await createChatSkill("chat-level-owner");
     const setLevel = (level?: string) => {
       const catalog = readCatalog();
       const row = catalog.skills.find((skill) => skill.id === first.id);

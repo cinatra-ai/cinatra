@@ -1438,7 +1438,7 @@ export async function upsertCustomSkill(input: {
   // row - see assertPersonalSkillOwnership. Without this a forged `skillId`
   // from another user could replace their personal body + reassign ownership.
   if (input.skillId && input.ownerUserId) {
-    const currentCatalog = await readSkillsCatalog();
+    const currentCatalog = input.guardWrite ? await readSkillsCatalogSnapshot() : await readSkillsCatalog();
     const existing = currentCatalog.skills.find((entry) => entry.id === input.skillId);
     assertPersonalSkillOwnership(existing, input.ownerUserId, input.skillId);
   }

@@ -8,7 +8,6 @@ import {
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
 import { resolveCanonicalAgentPackage } from "./agent-package-resolver";
-import { isRuntimeDeliverableLifecycleState } from "./skill-source";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
 // SavedDraftUpdatePrompt is only used locally in this file.
@@ -223,12 +222,6 @@ async function guardPageSkillWrite(
   return guardPrivateSkillWrite(ownerUserId, read);
 }
 
-async function isDeliverable(id: string) {
-  const { readSkillLifecycleStates } = await import("@/lib/database");
-  const result = readSkillLifecycleStates([id]);
-  return result.ok && isRuntimeDeliverableLifecycleState(result.states.get(id));
-}
-
 async function guardPrivateSkillWrite(
   ownerUserId: string,
   read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
@@ -362,8 +355,9 @@ async function saveCustomSkill(
 
   const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");
 
+  const createFresh = input.automaticSave && attempt === 3;
   const pageSkill =
-    input.updatePageSkill && input.userId ? await getPageSkillForAutosave(input.agentId, input.userId) : null;
+    !createFresh && input.updatePageSkill && input.userId ? await getPageSkillForAutosave(input.agentId, input.userId) : null;
   const savedUnder = pageSkill?.agentId ?? input.agentId;
 
   let resolvedOwnerUserId = input.userId;
@@ -376,10 +370,26 @@ async function saveCustomSkill(
 
   let existingPersonalSkill = pageSkill;
   let skillId = pageSkill?.id;
-  if (!pageSkill && input.existingSkillId) {
+  const { PRIVATE_SKILL_CHANGED, buildSkillAbsentGuard, runSkillGuard } = await import("./skill-packages");
+  async function targetGuards(id: string, row?: NonNullable<typeof pageSkill>) {
+    const statements = row
+      ? await guardPrivateSkillWrite(ownerId, row, input.automaticSave)
+      : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, id);
+    try {
+      await runSkillGuard(statements);
+      return statements;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) return null;
+      throw err;
+    }
+  }
+  let guards: Awaited<ReturnType<typeof guardPrivateSkillWrite>> = [];
+  if (!createFresh && !pageSkill && input.existingSkillId) {
     const skills = await listCustomSkillsForCurrentUserAndAgent(input.agentId, ownerId);
     const named = skills.find((skill) => skill.id === input.existingSkillId);
-    if (named && (!input.automaticSave || await isDeliverable(named.id)) && await isReadByItsOwnerOnly(named, ownerId)) {
+    const namedGuards = named && await targetGuards(named.id, named);
+    if (named && namedGuards) {
+      guards = namedGuards;
       existingPersonalSkill = named;
       skillId = named.id;
     } else if (!input.automaticSave) {
@@ -394,10 +404,11 @@ async function saveCustomSkill(
       for (let n = 1; ; n++) {
         skillId = n === 1 ? base : `${base}-${n}`;
         const row = catalog.skills.find((skill) => skill.id === skillId);
-        if (!row) break;
-        if (row.isCustomSkill && row.ownerUserId === ownerId && row.agentId === input.agentId &&
-            await isDeliverable(row.id) && await isReadByItsOwnerOnly(row, ownerId, catalog.skillPackages)) {
-          existingPersonalSkill = row;
+        if (row && (!row.isCustomSkill || row.ownerUserId !== ownerId || row.agentId !== input.agentId)) continue;
+        const candidateGuards = await targetGuards(skillId, row);
+        if (candidateGuards) {
+          guards = candidateGuards;
+          existingPersonalSkill = row ?? null;
           break;
         }
       }
@@ -409,8 +420,8 @@ async function saveCustomSkill(
     // Thread actor so the resolver's custom + workspace assignments resolve
     // under the actor's scope. Actor-less resolution is post-filtered below
     // so system-level skills are not exposed without authorization.
-    getAssignedSkillIdsForAgent(input.agentId, input.actor),
-    listInstalledSkills(),
+    getAssignedSkillIdsForAgent(input.agentId, input.actor, undefined, { snapshot: true }),
+    listInstalledSkills({ snapshot: true }),
   ]);
 
   const agents = selectAttachableAgents(allAgents);
@@ -597,18 +608,11 @@ async function saveCustomSkill(
     createdBy: resolvedOwnerUserId,
   };
   if (!pageSkill && !input.automaticSave && !existingPersonalSkill) return upsertCustomSkill(write);
-  const { PRIVATE_SKILL_CHANGED, buildSkillAbsentGuard } = await import("./skill-packages");
   try {
     return await upsertCustomSkill({
       ...write,
       ownerOnly: !existingPersonalSkill,
-      guardWrite: async () => {
-        if (pageSkill) return guardPageSkillWrite(input.agentId, ownerId, pageSkill);
-        if (existingPersonalSkill) return guardPrivateSkillWrite(ownerId, existingPersonalSkill, input.automaticSave);
-        if (!skillId) return [];
-        const { postgresSchema } = await import("@/lib/database");
-        return buildSkillAbsentGuard(postgresSchema, skillId);
-      },
+      guardWrite: async () => pageSkill ? guardPageSkillWrite(input.agentId, ownerId, pageSkill) : guards,
     });
   } catch (err) {
     if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;

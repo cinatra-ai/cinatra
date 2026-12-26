@@ -126,9 +126,10 @@ vi.mock("./skills-store", () => ({
 }));
 
 const { snapshot } = vi.hoisted(() => ({ snapshot: vi.fn() }));
-const lifecycle = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/database", () => ({ postgresSchema: "test", readSkillLifecycleStates: lifecycle }));
+const runSkillGuard = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/database", () => ({ postgresSchema: "test" }));
 vi.mock("./skill-packages", () => ({
+  runSkillGuard,
   PRIVATE_SKILL_CHANGED: "cinatra.private_skill_changed",
   readSkillsCatalogSnapshot: snapshot,
   resolveEffectiveSkillAccessPolicy: () => undefined,
@@ -226,6 +227,8 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
     ["tool stops on change", "A", [original], 1, changed, "error"],
     ["auto creates without an id", undefined, [original], 0, undefined, "new"],
     ["auto updates private", "A", [original, skill(base)], 0, "A", "private"],
+    ["auto skips a private-looking row refused by the guard", "A", [{ ...original, refused: true }], 0, base, "absent"],
+    ["auto skips an unreadable occupied id", "A", [{ ...skill(base), unreadable: true }], 0, base + "-2", "absent"],
     ["auto avoids shared", "A", [publicSkill, skill("unrelated")], 0, base, "absent"],
     ["auto replaces missing", "A", [], 0, base, "absent"],
     ["auto amends fallback", "A", [publicSkill, skill(base)], 0, base, "private"],
@@ -237,11 +240,16 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       { ...skill(base), ownerUserId: "other" }, { ...skill(base + "-2"), agentId: "other" }, skill(base + "-3"),
     ], 0, base + "-3", "private"],
     ["auto rechecks after refusal", "A", [original], 1, base, "absent"],
-    ["auto succeeds on third attempt", "A", [], 2, base, "absent"],
-    ["auto stops after three attempts", "A", [], 3, changed, "error"],
+    ["auto third attempt creates a new one", "A", [skill(base)], 2, undefined, "new"],
   ] as const)("%s", async (label, existingSkillId, rows, refusals, expected, guard) => {
-    lifecycle.mockReturnValue({ ok: true, states: new Map(rows.map(row => [row.id, row.state] as const)) });
-    snapshot.mockResolvedValue({ skills: rows, skillPackages: [] });
+    runSkillGuard.mockImplementation(async ([kind, id, deliverable]: string[]) => {
+      const row = rows.find(entry => entry.id === id);
+      if (kind === "absent" ? !!row : !row || "refused" in row || row.level !== "personal" ||
+          (deliverable && row.state !== "active")) {
+        throw new Error("cinatra.private_skill_changed");
+      }
+    });
+    snapshot.mockResolvedValue({ skills: rows.filter(row => !("unreadable" in row)), skillPackages: [] });
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([...rows]);
     if (refusals) {
       listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValueOnce([...rows]).mockResolvedValue([]);
@@ -261,6 +269,8 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       return;
     }
     await save;
+    expect(getAssignedSkillIdsForAgentMock).toHaveBeenCalledWith("agent-x", undefined, undefined, { snapshot: true });
+    expect(listInstalledSkillsMock).toHaveBeenCalledWith({ snapshot: true });
     expect(upsertCustomSkillMock).toHaveBeenCalledTimes(refusals + 1);
     const write = upsertCustomSkillMock.mock.calls.at(-1)![0];
     expect(write.skillId).toBe(expected);
@@ -271,7 +281,9 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
     expect(write.ownerOnly).toBe(guard !== "private");
     const guards: unknown[] = guard === "new" ? [] : [guard, expected];
     if (guard === "private" && label.startsWith("auto")) guards.push("deliverable");
-    expect(await (write.guardWrite as () => Promise<unknown>)()).toEqual(guards);
+    const statements = await (write.guardWrite as () => Promise<unknown>)();
+    expect(statements).toEqual(guards);
+    if (guard !== "new") expect(statements).toBe(runSkillGuard.mock.calls.at(-1)?.[0]);
     const task = runResolvedDeterministicLlmTaskMock.mock.calls.at(-1) as unknown as [{ user: string }];
     if (guard === "private") expect(task[0].user).toContain(`delta for ${expected}`);
     else expect(task[0].user).not.toContain("delta for ");
