@@ -335,13 +335,6 @@ const nextConfig: NextConfig = {
     "@crawlee/core",
     "@crawlee/utils",
     "@crawlee/basic",
-    // LLM provider SDKs are server-only and large (openai: 13 MB, @google/genai: 14 MB,
-    // @anthropic-ai/sdk: 5 MB). Turbopack does not need to bundle these — keeping them
-    // external prevents a 32 MB ESM parse spike when any route that imports
-    // @/lib/mcp-server (or @cinatra-ai/llm) is compiled for the first time.
-    "openai",
-    "@anthropic-ai/sdk",
-    "@google/genai",
     // @modelcontextprotocol/* packages ship chunked dist bundles with their own
     // transitive deps (server@2.0.0 exact-pins @modelcontextprotocol/core). Keeping them
     // external lets Node.js resolve them from node_modules at runtime instead of
@@ -359,12 +352,6 @@ const nextConfig: NextConfig = {
     // keeps them out of the Turbopack module graph entirely.
     "bullmq",
     "ioredis",
-    // Octokit (GitHub SDK) is imported by @cinatra-ai/skills/github.ts for repo cloning.
-    // It resolves to 27 sub-packages (@octokit/*). Externalizing it prevents Turbopack
-    // from walking the full @octokit/* tree when compiling any route that imports skills.
-    "octokit",
-    "@octokit/core",
-    "@octokit/app",
     // fflate is used by @cinatra-ai/skills/github.ts to unzip downloaded archives.
     // It contains compiled WASM and large binary blobs that Turbopack should never bundle.
     "fflate",
@@ -410,6 +397,11 @@ const nextConfig: NextConfig = {
     // image (it is statically imported via @cinatra-ai/migrations, which the
     // host pulls in through src/lib/core-migrations.ts).
     "node-pg-migrate",
+    // Server-only dependencies the installed connectors declare (cinatra.serverExternalPackages),
+    // generated into src/lib/generated/server-external-packages.json: never add one by hand.
+    "@anthropic-ai/sdk",
+    "@google/genai",
+    "openai",
   ],
   transpilePackages: [
     // An extension package needs an entry here only when pnpm links it into
