@@ -34,13 +34,13 @@ describe("register-blog-providers — the slot registers under the blog-provider
     expect(BLOG_PROVIDER_CAPABILITY).toBe("blog-provider");
   });
 
-  it("a connector registered through the SDK slot lands under `blog-provider` (and, for the released facade, under the older key)", () => {
+  it("the SDK slot registers a connector only under `blog-provider`", () => {
     registerBlogConnectorViaProvider(fakeBlogConnector("site-a") as never);
     const ids = (capability: string) =>
       resolveCapabilityProviders(capability).map(
         (p) => (p.impl as ReturnType<typeof fakeBlogConnector>).definition.connectorId,
       );
     expect(ids("blog-provider")).toEqual(["site-a"]);
-    expect(ids("blog-connector")).toEqual(["site-a"]);
+    expect(ids("blog-connector")).toEqual([]);
   });
 });

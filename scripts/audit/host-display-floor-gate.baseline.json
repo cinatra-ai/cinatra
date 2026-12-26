@@ -6,9 +6,6 @@
     "context-selector :: packages/agents/src/context-selector-renderer.tsx": {
       "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
-    "cta :: packages/agents/src/cta-renderer.tsx": {
-      "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
-    },
     "list-picker :: packages/agents/src/list-picker-renderer.tsx": {
       "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
@@ -30,18 +27,6 @@
         "src/components/ui/separator"
       ],
       "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
-    },
-    "packages/agents/src/cta-renderer.tsx": {
-      "topLevel": 1,
-      "imports": [
-        "packages/agents/src/cta-actions",
-        "packages/agents/src/humanize-field-name",
-        "react",
-        "src/components/ui/label",
-        "src/components/ui/select",
-        "src/components/ui/textarea"
-      ],
-      "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
     },
     "packages/agents/src/grouped-setup-form-renderer.tsx": {
       "topLevel": 2,

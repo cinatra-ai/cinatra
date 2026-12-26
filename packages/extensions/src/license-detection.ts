@@ -1,4 +1,9 @@
 // SPDX license detection.
+//
+// The `license` entry of package.json is judged by `judgeLicenseEntry`
+// (./license-entry.ts): every type of license passes, a name nobody knows
+// included. The rules below are for a package WITHOUT that entry,
+// whose SPDX-License-Identifier header is read:
 // Permissive (pass): MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unlicense, 0BSD
 // Copyleft (warn + acknowledge): GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-2.1, LGPL-3.0, MPL-2.0
 //   plus prefix variants: GPL-*, AGPL-*, LGPL-*, MPL-2.0*
@@ -10,15 +15,21 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { judgeLicenseEntry, LICENSE_ENTRY_REFUSALS, licenseEntryText, type LicenseEntryRefusal } from "./license-entry";
+
+export { licenseEntryText };
 
 // ---------------------------------------------------------------------------
-// LicenseDetectionResult — discriminated union for the three tiers.
+// LicenseDetectionResult — discriminated union for the tiers.
 // ---------------------------------------------------------------------------
+
+export type LicenseRejectReason = "unknown" | "missing" | "ambiguous" | "multi-license" | LicenseEntryRefusal;
 
 export type LicenseDetectionResult =
   | { tier: "permissive"; spdxId: string }
   | { tier: "copyleft"; spdxId: string }
-  | { tier: "reject"; reason: "unknown" | "missing" | "ambiguous" | "multi-license" };
+  | { tier: "other"; spdxId: string }
+  | { tier: "reject"; reason: LicenseRejectReason; message?: string };
 
 // ---------------------------------------------------------------------------
 // Static maps — zero deps; covers all 13 locked SPDX IDs.
@@ -110,26 +121,32 @@ function extractSpdxFromContent(content: string): LicenseDetectionResult | null 
  *   3. .spdx manifest with SPDX-License-Identifier header
  *
  * Returns LicenseDetectionResult discriminated by tier:
- *   - permissive: safe to proceed
- *   - copyleft: requires explicit acknowledgement before publish
- *   - reject: missing / unknown / ambiguous / multi-license — blocks publish
+ *   - permissive: open source, no acknowledgement asked
+ *   - copyleft: requires explicit acknowledgement before publish; an expression
+ *     only when none of its choices is free of a copyleft license
+ *   - other: declared, not open source (source-available, commercial, own text)
+ *   - reject: no license, or an entry that `judgeLicenseEntry` refuses
  */
 export async function detectSpdxLicense(packageDir: string): Promise<LicenseDetectionResult> {
   // ---------------------------------------------------------------------------
   // Source 1: package.json#license
   // ---------------------------------------------------------------------------
-  const packageJsonContent = await tryReadFile(join(packageDir, "package.json"));
+  // Read whole: a cut manifest does not parse, and its entry would go unjudged.
+  const packageJsonContent = await readFile(join(packageDir, "package.json"), "utf8").catch(() => null);
   if (packageJsonContent) {
     try {
       const parsed = JSON.parse(packageJsonContent) as { license?: unknown };
-      if (typeof parsed.license === "string" && parsed.license.length > 0) {
-        return classify(parsed.license);
+      const entry = parsed.license;
+      if (entry !== undefined && entry !== null && entry !== "") {
+        const verdict = judgeLicenseEntry(entry);
+        if (!verdict.ok) {
+          return { tier: "reject", reason: verdict.reason, message: LICENSE_ENTRY_REFUSALS[verdict.reason] };
+        }
+        const spdxId = (licenseEntryText(entry) ?? "").trim();
+        if (verdict.copyleft) return { tier: "copyleft", spdxId };
+        return { tier: verdict.class === "open-source" ? "permissive" : "other", spdxId };
       }
-      // Deprecated object form { type: "MIT" } — treat as ambiguous (not a string SPDX ID).
-      if (parsed.license !== undefined && parsed.license !== null && typeof parsed.license === "object") {
-        return { tier: "reject", reason: "ambiguous" };
-      }
-      // license field absent or null — fall through to file sources.
+      // license field absent, null or empty — fall through to file sources.
     } catch {
       // Malformed package.json — fall through.
     }
@@ -168,9 +185,11 @@ export async function detectSpdxLicense(packageDir: string): Promise<LicenseDete
 
 export class LicenseDetectionRejectedError extends Error {
   readonly code = "LICENSE_DETECTION_REJECTED";
-  constructor(public readonly reason: "unknown" | "missing" | "ambiguous" | "multi-license") {
+  constructor(public readonly reason: LicenseRejectReason) {
     super(
-      `License could not be determined (${reason}). Clarify the license upstream or use a different package.`,
+      reason in LICENSE_ENTRY_REFUSALS
+        ? LICENSE_ENTRY_REFUSALS[reason as LicenseEntryRefusal]
+        : `License could not be determined (${reason}). Clarify the license upstream or use a different package.`,
     );
     this.name = "LicenseDetectionRejectedError";
   }

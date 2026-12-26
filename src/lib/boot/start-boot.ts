@@ -21,13 +21,13 @@
  * reported here rather than thrown, because nothing is waiting to catch it —
  * the readiness surface carries the failing phase and `/api/health` answers 503.
  *
- * THE AUTH CONTEXT COMES FIRST. The authentication module reads its boot-time
- * Google OAuth settings while Better Auth builds its context, so that context is
- * what carries a read that cannot be answered. The boot WAITS for it here,
- * before either rule below applies, and a context that rejects rejects
- * `startBoot()` in every runtime — the development server included — so a failed
- * read fails the boot instead of leaving the process serving a context that can
- * only reject. The context is handed in by the framework entry point rather than
+ * THE AUTH CONTEXT COMES FIRST. Better Auth builds its context asynchronously,
+ * and every auth request needs it. The boot WAITS for it here, before either
+ * rule below applies, and a context that rejects rejects `startBoot()` in every
+ * runtime — the development server included — so the boot fails instead of
+ * leaving the process serving a context that can only reject. The context reads
+ * no sign-in client (`@/lib/sign-in-clients` does that per request), so a client
+ * that cannot be read does not fail the boot. The context is handed in by the framework entry point rather than
  * imported here, which keeps the authentication graph off every other caller of
  * this module.
  *

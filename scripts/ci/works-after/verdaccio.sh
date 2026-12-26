@@ -58,6 +58,8 @@ fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 
 wa_log "works-after verdaccio: candidate verdaccio/verdaccio:${VERDACCIO_TAG}"
 
+bash "${WORKS_AFTER_LIB_DIR}/../lib/pull-images.sh" "verdaccio/verdaccio:${VERDACCIO_TAG}" \
+  || fail "Could not prepare verdaccio images."
 docker network create "$NET" >/dev/null
 docker volume create "$VOL" >/dev/null
 # Mount the REAL repo config (the immutability/publish policy is the proof) and

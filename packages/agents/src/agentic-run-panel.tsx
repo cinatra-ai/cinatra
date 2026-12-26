@@ -1400,8 +1400,8 @@ export function AgenticRunPanel({
   //
   // This surface's setup-loop branch submits ON CHANGE, because the renderer's
   // own button was the send. A renderer that declares no submit control
-  // (`FieldRendererEntry.drawsOwnSubmit` absent — the pack-bound `cta` kind is
-  // the reported one) therefore offered the reader nothing to press: every
+  // (`FieldRendererEntry.drawsOwnSubmit` absent)
+  // therefore offered the reader nothing to press: every
   // keystroke or selection went straight to the server and the field could not
   // be passed deliberately at all.
   //
@@ -1418,7 +1418,7 @@ export function AgenticRunPanel({
   // state write would not be readable in the same turn.
   // ---------------------------------------------------------------------------
   // WHAT THE FIELD SHOWS WHILE ITS ANSWER IS STAGED (convergence finding 1).
-  // A field renderer is CONTROLLED by the `value` prop — CtaRenderer's textarea
+  // A field renderer is CONTROLLED by the `value` prop — a controlled textarea
   // reads it and keeps no state of its own — so a staging path that changed
   // nothing here would clear the box after every keystroke and leave the
   // Continue passing the last character. Held as state, not a ref, because it

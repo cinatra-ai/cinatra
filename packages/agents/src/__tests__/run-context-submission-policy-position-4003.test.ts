@@ -2,7 +2,7 @@ import {beforeEach,describe,expect,it,vi} from "vitest";
 // The actual policy cursor consumes stored prompt records. Only its session/run
 // authorization and persistence ports are mocked; the cursor/predicate stay real.
 const ports=vi.hoisted(()=>({session:vi.fn(),run:vi.fn(),prompts:vi.fn()}));
-vi.mock("@/lib/auth-session",()=>({requireAuthSession:ports.session}));
+vi.mock("@/lib/auth-session",()=>({requireAuthSession:ports.session,isPlatformAdmin:()=>false}));
 vi.mock("../store",()=>({readAgentRunById:ports.run,readAllHitlPromptsForRun:ports.prompts}));
 import {buildSubmissionMapByStepIndex} from "../run-actions";
 const context={slotId:"draftContext",resolutionMode:"accumulate",selectedRefs:[]};
@@ -48,6 +48,6 @@ describe("context answers never advance the policy prompt cursor",()=>{
   });
   it("keeps run-access denial fail closed before prompt reads",async()=>{
     ports.run.mockRejectedValue(new Error("access denied"));expect(await read([reviewA])).toEqual([]);expect(ports.prompts).not.toHaveBeenCalled();
-    expect(ports.run).toHaveBeenCalledExactlyOnceWith("run",{actorType:"human",source:"ui",userId:"reader"});
+    expect(ports.run).toHaveBeenCalledExactlyOnceWith("run",{actorType:"human",source:"ui",userId:"reader"},{platformRole:"member"});
   });
 });

@@ -33,7 +33,7 @@ vi.mock("../oas-compiler", () => ({
   compileOasAgentJson: vi.fn(async () => ({ ok: true, value: {} })),
 }));
 
-import { publishAgentPackageFromGitDir } from "../verdaccio/client";
+import { publishAgentPackageFromGitDir, publishExtensionPackageFromDir } from "../verdaccio/client";
 import { compileOasAgentJson } from "../oas-compiler";
 
 const PACKAGE_NAME = "@cinatra-fixtures/tools-agent";
@@ -253,5 +253,36 @@ describe("publishAgentPackageFromGitDir carries the run-read declarations (cinat
     expect(refused, "a failed compile must refuse the publish").toBe(true);
     await expect(publish).rejects.toThrow(/compile failed .*cinatra#4264/);
     expect(puts).toHaveLength(0);
+  });
+});
+
+// cinatra#6986: a package that passes with the old object form must not be
+// published without its license.
+describe("the declared license of the published package", () => {
+  it("publishes the license of the old object form as a text", async () => {
+    const agentDir = await writeAgentDir({});
+    const file = path.join(agentDir, "package.json");
+    const pkg = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
+    await fs.writeFile(file, JSON.stringify({ ...pkg, license: { type: "Acme Commercial License", url: "https://example.com" } }));
+    await publishAgentPackageFromGitDir({ agentDir }, CONFIG);
+    const { packument, tarball } = await publishedManifests();
+    expect([packument.license, tarball.license]).toEqual(["Acme Commercial License", "Acme Commercial License"]);
+  });
+
+  it("publishes it for an artifact as well", async () => {
+    const packageDir = path.join(tmpRoot, "artifact");
+    await fs.mkdir(packageDir);
+    await fs.writeFile(
+      path.join(packageDir, "package.json"),
+      JSON.stringify({
+        name: "@cinatra-fixtures/notes-artifact",
+        version: PACKAGE_VERSION,
+        license: { type: "Acme Commercial License" },
+        cinatra: { apiVersion: "cinatra.ai/v1", kind: "artifact" },
+      }),
+    );
+    await publishExtensionPackageFromDir({ packageDir, kind: "artifact" }, CONFIG);
+    const { packument, tarball } = await publishedManifests();
+    expect([packument.license, tarball.license]).toEqual(["Acme Commercial License", "Acme Commercial License"]);
   });
 });
