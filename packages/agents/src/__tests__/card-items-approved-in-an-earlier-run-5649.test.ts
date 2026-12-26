@@ -95,7 +95,7 @@ describe("cinatra#5649 — the items a run with no review of its own may show, r
     expect(await admitted(null)).toBeNull();
   });
 
-  it("admits nothing for an own review without targets, an output still waiting for review, or no known attempt", async () => {
+  it("admits nothing for a run with a review of its own, an output still waiting for review, or no known attempt", async () => {
     seam.own = [{ id: "g1", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON, resolvedBy: "user-a" }];
     expect(await admitted("user-r")).toBeNull();
     seam.own = [];
@@ -147,7 +147,7 @@ describe("cinatra#5649 — the card's island draws the admitted items", () => {
       targets: [T1, T2], itemsFrom: "earlier-reviews" });
   });
 
-  it("draws nothing the run did not make when its own review lacks targets or an item lacks approval", async () => {
+  it("draws nothing the run did not make for a run with a review of its own, or for an item not approved", async () => {
     seam.own = [{ id: "g1", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON, resolvedBy: "user-a" }];
     expect(await readPublishDecisionIslandSubject(ASK)).toBeNull();
     seam.own = [];

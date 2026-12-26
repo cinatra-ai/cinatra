@@ -9,7 +9,7 @@
  * stand-in that keeps the rows of each table; the graph is the repository's synthetic agent fixture with a made-up
  * bound tool on its publishing step. The review seam is a stand-in too. Made-up fixtures only: no extension is read.
  */
-// red-first-expect: expected null to be 'action_release_on_earlier_reviews'
+// red-first-expect: expected null to be 'action_bound_item_not_drawn'
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

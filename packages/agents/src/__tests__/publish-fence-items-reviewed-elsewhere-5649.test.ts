@@ -5,10 +5,10 @@ import type { SQL } from "drizzle-orm";
 
 // cinatra#5649 (owner decision of 2026-12-10): a review of the same items in an earlier run counts. A run with NO review
 // of its own in the attempt passes the publish fence only when EVERY artifact revision on its card's artifacts rows has
-// a review a person approved, in any run of the run's organization, and none open or settled otherwise; once someone
+// a review a person approved, in another run of the run's organization, and none open or settled otherwise; once someone
 // answers the card, that person must be able to read every one of the artifacts. A run that has a review of its own
 // keeps the rule it had. Made-up fixtures only: no extension is read.
-// red-first-expect: expected false to be true
+// red-first-expect: expected true to be false
 
 type Gate = {
   runId: string; orgId: string; status: string; pinnedTargets: Array<{ artifactId: string; representationRevisionId: string }>;
