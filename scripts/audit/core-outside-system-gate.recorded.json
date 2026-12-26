@@ -12,6 +12,19 @@
       "issue": "cinatra#5069"
     }
   ],
+  "connected-address-path": [
+    { "file": "src/lib/assistant-remote-target.ts", "name": "buildRemoteChatHref", "path": "/wp-admin/", "issue": "cinatra#4520" },
+    { "file": "src/lib/blog/wordpress.ts", "name": "buildWordPressAdminEditUrl", "path": "/wp-admin/post.php", "issue": "cinatra#4520" },
+    { "file": "src/lib/connect-provisioning.ts", "name": "CLIENT_CALLBACK_CONTRACT", "path": "/wp-admin/admin-post.php", "issue": "cinatra#4520" },
+    { "file": "src/lib/connect-provisioning.ts", "name": "CLIENT_CALLBACK_CONTRACT", "path": "/admin/config/services/cinatra/connect/callback", "issue": "cinatra#4520" },
+    { "file": "src/lib/connector-instance-server-enrollment.ts", "name": "reduceManualRouteInput", "path": "/wp-json/", "issue": "cinatra#4520" },
+    { "file": "src/lib/external-mcp-registry.ts", "name": "canonicalizeMcpEndpointUrl", "path": "/index.php", "issue": "cinatra#4520" },
+    { "file": "src/lib/external-mcp-registry.ts", "name": "canonicalizeMcpEndpointUrl", "path": "/wp-json", "issue": "cinatra#4520" },
+    { "file": "src/lib/external-mcp-registry.ts", "name": "normalizeTwentyInstanceUrl", "path": "/mcp", "issue": "cinatra#4528" },
+    { "file": "src/lib/external-mcp-registry.ts", "name": "probeTwentyKey", "path": "/rest/companies", "issue": "cinatra#4528" },
+    { "file": "src/lib/wordpress-mcp-connection.ts", "name": "resolveWordPressMcpEndpoint", "path": "/wp-json", "issue": "cinatra#4520" },
+    { "file": "src/lib/wordpress-mcp-connection.ts", "name": "resolveWordPressMcpFallbackEndpoint", "path": "/index.php", "issue": "cinatra#4520" }
+  ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [
     {

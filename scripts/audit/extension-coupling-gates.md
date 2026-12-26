@@ -188,8 +188,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      It does not read a head held in a variable, a prefix built from two
      parts, a separator inside the substitution, a fixed part after a
      substitution, or a name assembled by `concat()`, `join()` or `+=`.
-2. **Only connectors talk to outside systems: core names no outside host and
-   depends on no vendor SDK.**
+2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
      URLs in network calls in core's code. It runs as a unit test in the job
@@ -197,9 +196,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
-   - Not held yet: the limits stated in
-     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
-     the epic is open for this property.
+   - In the host scan, `connected-address-path` derives address fields from
+     instance, connection and server records and tables. It checks literal
+     joins to saved addresses, pathname tests and const path tables. Core's
+     own paths come from `src/app` routes and pages, including dynamic segments.
+     First-party endpoint files are exempt. The trace stops at file boundaries
+     unless the field name is still recognizable. It skips unrelated provider
+     `baseUrl` values, untraced prefix tests, paths requiring assembly from
+     fragments and connector `package.json` declarations.
+   - See `scripts/audit/core-outside-system-gate.md` for the full reading and limits.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each
