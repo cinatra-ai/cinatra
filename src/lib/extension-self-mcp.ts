@@ -45,6 +45,7 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import type { PlannedPassthroughStep, PlannedPrimitive } from "@cinatra-ai/mcp-server/capability-plan";
 import type { DelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import { getActivationGeneration } from "@/lib/extension-activation-generation";
+import { observeOutwardCall } from "./outward-call-outcome";
 
 type CapturedMcpToolHandler = (...args: unknown[]) => unknown | Promise<unknown>;
 
@@ -383,7 +384,7 @@ export async function callHostPrimitive(
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
     const dispatch = () => ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler();
-    const result = (await (decision.observeCall ? decision.observeCall(dispatch) : dispatch())) as
+    const result = (await (decision.observeCall ?? observeOutwardCall())(dispatch)) as
       | { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     return unwrapCallToolResult(result);
@@ -472,7 +473,7 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
     ? captured.handler(accepted.value, makeMinimalExtra())
     : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, accepted.value),
   );
-  const result = (await (decision.observeCall ? decision.observeCall(dispatch) : dispatch())) as
+  const result = (await (decision.observeCall ?? observeOutwardCall())(dispatch)) as
     Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
   // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
   if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");

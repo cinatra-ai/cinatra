@@ -536,9 +536,9 @@ export async function dispatchExtensionMcpToolEdgeBound(
     }
     // Same detached-invocation semantics for the retained handler.
     const versionedHandler = served.value.handler;
-    return versionedHandler(input);
+    return runRegisteredHandler(() => versionedHandler(input));
   }
-  return globalHandler(input);
+  return runRegisteredHandler(() => globalHandler(input));
 }
 
 /**
@@ -583,7 +583,7 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
     );
   }
   const versionedHandler = served.value.handler;
-  return versionedHandler(input);
+  return runRegisteredHandler(() => versionedHandler(input));
 }
 
 /**

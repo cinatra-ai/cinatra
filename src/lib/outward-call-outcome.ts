@@ -5,13 +5,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export type OutcomeWriter = (answer: "success" | "error") => Promise<void>;
 export type ObserveCall = <T>(invoke: () => T | Promise<T>) => Promise<T>;
 
+function isObject(value: unknown): value is object {
+  return value !== null && (typeof value === "object" || typeof value === "function");
+}
+
 function record(value: unknown): Record<string, unknown> {
-  return value !== null && (typeof value === "object" || typeof value === "function") ? value as Record<string, unknown> : {};
+  return isObject(value) ? value as Record<string, unknown> : {};
 }
 
 // Only the host's registration checks have this scope. Close it before
 // entering extension code so a nested dispatch cannot reopen its caller.
-const registration = new AsyncLocalStorage<{ refusal?: Error }>();
+type Registration = { writer?: () => OutcomeWriter | undefined; refusal?: Error };
+const registration = new AsyncLocalStorage<Registration>();
 
 export function refuseRegistration(error: Error): never {
   const check = registration.getStore();
@@ -19,25 +24,23 @@ export function refuseRegistration(error: Error): never {
   throw error;
 }
 
-export function runRegisteredHandler<T>(invoke: () => T): T {
-  return registration.exit(invoke);
+export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T> {
+  const check = registration.getStore();
+  const writer = check?.writer;
+  if (check) delete check.writer;
+  return registration.exit(() => observeOutwardCall(writer)(invoke));
 }
 
-// The transport itself assigns this code to every peer failure.
-const peerErrors = new WeakSet<object>();
+// Only the first boundary to catch an object may judge it. The transport
+// already knows its peer failures aren't the calling handler's refusals.
+const seenErrors = new WeakSet<object>();
 export function markPeerError(error: Error): Error {
-  peerErrors.add(error);
+  seenErrors.add(error);
   return error;
 }
 
-function marked(value: Record<string, unknown>): boolean {
-  return Object.hasOwn(value, "code") && value.code === "tool_error";
-}
-
-function classify(value: unknown, thrown: boolean): "success" | "error" | null {
+function classifyAnswer(value: unknown): "success" | null {
   const answer = record(value);
-  if (peerErrors.has(answer)) return null;
-  if (thrown) return marked(answer) ? "error" : null;
 
   const fields = [answer, record(answer.structuredContent)];
   if (Array.isArray(answer.content)) {
@@ -50,7 +53,7 @@ function classify(value: unknown, thrown: boolean): "success" | "error" | null {
   }
   // Returned data can signal uncertainty, but can never reopen an item.
   return fields.some((part) =>
-    peerErrors.has(part) || part.isError === true || part.ok === false || part.success === false || part.error
+    seenErrors.has(part) || part.isError === true || part.ok === false || part.success === false || part.error
   ) ? null : "success";
 }
 
@@ -70,16 +73,25 @@ export function recordPreDispatchRefusal(write: OutcomeWriter | undefined) {
 }
 
 // A handler can spend its own release during invoke, so read the writer afterwards.
-export function observeOutwardCall(writer: () => OutcomeWriter | undefined, checksRegistration = false): ObserveCall {
+export function observeOutwardCall(
+  writer: () => OutcomeWriter | undefined = () => undefined,
+  checksRegistration = false,
+): ObserveCall {
   return async (invoke) => {
-    const check: { refusal?: Error } = {};
+    const check: Registration | undefined = checksRegistration ? { writer } : undefined;
     try {
-      const answer = await (checksRegistration ? registration.run(check, invoke) : invoke());
-      await settle(writer, () => classify(answer, false));
+      if (check) return await registration.run(check, invoke);
+      const answer = await invoke();
+      await settle(writer, () => classifyAnswer(answer));
       return answer;
     } catch (error) {
-      if (check.refusal && check.refusal === error) await settle(writer, () => "error");
-      else await settle(writer, () => classify(error, true));
+      if (!isObject(error) || seenErrors.has(error)) throw error;
+      seenErrors.add(error);
+      if (!check) {
+        await settle(writer, () => Object.hasOwn(error, "code") && record(error).code === "tool_error" ? "error" : null);
+      } else if (check.writer && check.refusal === error) {
+        await settle(writer, () => "error");
+      }
       throw error;
     }
   };

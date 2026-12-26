@@ -1253,6 +1253,60 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(consumptions()[0]!.outcome).toBe("success");
     });
 
+    async function publish(handler: () => unknown) {
+      const registry = await import("@/lib/extension-mcp-registry");
+      const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const first = await consume(itemInput());
+      const registration = { name: BOUND_TOOL, packageName: boundAction.packageName, resolvedVersion: "1", handler };
+      const live = vi.spyOn(registry, "listExtensionMcpTools").mockReturnValue([registration]);
+      try {
+        return await observeOutwardCall(() => first.recordOutcome, true)(() =>
+          dispatchAuthorizedExtensionPrimitive({
+            kind: "extension-default", name: registration.name, packageName: registration.packageName,
+            version: registration.resolvedVersion, registration,
+          }, ITEM));
+      } finally {
+        live.mockRestore();
+      }
+    }
+
+    it.each([true, false])("keeps the sent item used when a nested call refuses (own release: %s)", async (released) => {
+      const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const failure = Object.assign(new Error("refused"), { code: "tool_error" });
+      const sent: unknown[] = [];
+      await expect(publish(async () => {
+        sent.push(ITEM);
+        const dispatch = () => dispatchPlannedExtensionMcpTool({
+          expected: "default",
+          tool: { name: BOUND_TOOL, packageName: boundAction.packageName, handler: () => { throw failure; } },
+        }, ITEMS[0]);
+        if (!released) return dispatch();
+        const second = await consume(itemInput({ subject: ITEMS[0] }));
+        return observeOutwardCall(() => second.recordOutcome, true)(dispatch);
+      })).rejects.toBe(failure);
+      expect(sent).toEqual([ITEM]);
+      expect(consumptions().map((entry) => entry.outcome ?? null)).toEqual(released ? [null, "error"] : [null]);
+      const again = restart();
+      expect(await codeOf(itemInput(again))).toBe("action_already_used_in_run");
+      if (released) expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBeNull();
+    });
+
+    it("keeps a successful send used when toJSON throws tool_error", async () => {
+      const failure = Object.assign(new Error("serialization failed"), { code: "tool_error" });
+      await expect(publish(() => ({ toJSON() { throw failure; } }))).rejects.toBe(failure);
+      expect(consumptions()[0]!.outcome).toBe("success");
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
+
+    it("reopens the item when the extension handler itself throws tool_error", async () => {
+      const failure = Object.assign(new Error("refused"), { code: "tool_error" });
+      await expect(publish(() => { throw failure; })).rejects.toBe(failure);
+      expect(consumptions()[0]!.outcome).toBe("error");
+      expect(await codeOf(itemInput(restart()))).toBeNull();
+    });
+
     it("reopens only the item that threw tool_error and keeps the returned isError item used", async () => {
       const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
       const returned = await consume(itemInput({ subject: ITEMS[0] }));
