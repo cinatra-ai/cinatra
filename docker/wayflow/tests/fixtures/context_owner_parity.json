@@ -4,7 +4,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -31,7 +31,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"again"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -63,7 +63,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -90,7 +90,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -119,7 +119,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"again"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -153,7 +153,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -182,7 +182,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -211,7 +211,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"again"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -245,7 +245,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -274,7 +274,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -303,7 +303,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"again"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -337,7 +337,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -366,7 +366,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -393,7 +393,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"again"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -425,7 +425,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -452,7 +452,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"relay"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -497,7 +497,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"again"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -529,7 +529,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -560,7 +560,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -592,7 +592,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {"packageName":"@example-org/root","contextSlots":[{"slotId":"topic","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}
       },
       "start_node": {"$component_ref":"rootStart"},
@@ -608,7 +608,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {"packageName":"@example-org/root","contextSlots":[{"slotId":"topic","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}
       },
       "start_node": {"$component_ref":"rootStart"},
@@ -640,7 +640,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {"packageName":"@example-org/root","contextSlots":[{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}]}
       },
       "start_node": {"$component_ref":"rootStart"},
@@ -671,7 +671,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"second"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -714,7 +714,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {
           "packageName": "@example-org/root",
           "contextSlots": [{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}],
@@ -749,7 +749,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {
           "packageName": "@example-org/root",
           "contextSlots": [{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}],
@@ -789,7 +789,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {
           "packageName": "@example-org/root",
           "contextSlots": [{"slotId":"brief","acceptedArtifactExtensions":["@example-org/note"],"selectionMode":"interactive","resolutionMode":"override"}],
@@ -842,7 +842,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -890,7 +890,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -928,7 +928,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -964,7 +964,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {
+      "metadata": {"madeUpFlow":true,
         "cinatra": {"packageName":"@example-org/root"},
         "saved": {
           "id": "saved",
@@ -1002,7 +1002,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -1031,7 +1031,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"second"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [
@@ -1076,7 +1076,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"},"saved":{"metadata":{"cinatra":{"purpose":"author-placed-context-resolution-for-brief"}}}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"},"saved":{"metadata":{"cinatra":{"purpose":"author-placed-context-resolution-for-brief"}}}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
@@ -1103,7 +1103,7 @@
     "flow": {
       "id": "root",
       "component_type": "Flow",
-      "metadata": {"cinatra":{"packageName":"@example-org/root"},"saved":{"metadata":{"cinatra":{"purpose":"loader-injected-context-resolution-for-brief"}}}},
+      "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example-org/root"},"saved":{"metadata":{"cinatra":{"purpose":"loader-injected-context-resolution-for-brief"}}}},
       "start_node": {"$component_ref":"rootStart"},
       "nodes": [{"$component_ref":"rootStart"},{"$component_ref":"ask"},{"$component_ref":"rootEnd"}],
       "control_flow_connections": [{"from_node":{"$component_ref":"rootStart"},"to_node":{"$component_ref":"ask"}},{"from_node":{"$component_ref":"ask"},"to_node":{"$component_ref":"rootEnd"}}],
