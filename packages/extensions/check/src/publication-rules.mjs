@@ -1,4 +1,4 @@
-import { INTERNAL_HOSTNAME_PATTERNS, PRIVATE_ORG_REPO_SLUGS } from "./conformance-rules.mjs";
+import { INTERNAL_HOSTNAME_PATTERNS, PRIVATE_ORG_REPO_SLUGS, SOURCE_EXTENSIONS } from "./conformance-rules.mjs";
 
 // ---------------------------------------------------------------------------
 // 4. Packaging — the published tarball contains exactly the intended files.
@@ -15,12 +15,16 @@ export function isEnvFile(path) {
   return !/[\r\n\u2028\u2029]/.test(path.slice(start + 5));
 }
 
+function isTestFile(path) {
+  return SOURCE_EXTENSIONS.some((ext) => path.endsWith(`.test${ext}`) || path.endsWith(`.spec${ext}`));
+}
+
 const FORBIDDEN_PACK_PATTERNS = [
   { re: { test: isEnvFile }, label: "an env file" },
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: { test: isTestFile }, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
@@ -80,7 +84,7 @@ function escapeRegExp(s) {
 const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+  re: new RegExp(`(?<!${REPO_NAME_CHAR})${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
 }));
 
 export function checkHygiene(readText, allRelFiles) {

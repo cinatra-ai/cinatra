@@ -315,6 +315,21 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
+  it.each([
+    ["src/**/*.js", true],
+    ["src/**/*.ts", false],
+  ])("checks private references only in files published by %s", (pattern, expected) => {
+    const file = "src/lib/notes.js";
+    const packageDir = writeFixture({
+      ...cleanConnectorFiles({ pkg: { files: [pattern, "src/register.ts", "cinatra"] } }),
+      [file]: `// ${conformanceRules.PRIVATE_ORG_REPO_SLUGS[0]}\n`,
+    });
+    const result = runConformanceGate({ packageDir, sdkRoot: REPO_ROOT });
+    rmSync(packageDir, { recursive: true, force: true });
+    expect(result.blocking.some((f) => f.rule === "packlist.pack-dry-run-failed")).toBe(false);
+    expect(result.blocking.some((f) => f.rule === "hygiene.private-repo-reference" && f.file === file)).toBe(expected);
+  });
+
   it("flags a reference to a non-public org repo (hygiene)", () => {
     const pkgDir = writeFixture(cleanConnectorFiles({ index: "// See cinatra-ai/engineering#123 for the design doc.\nexport {};\n" }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });

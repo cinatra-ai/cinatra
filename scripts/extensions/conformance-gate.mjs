@@ -1139,9 +1139,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // outside the extension→host boundary this gate polices. See `isInScope`.
   const inScope = scopedFiles(allFiles, pkg);
   const inScopeSource = inScope.filter(isSourceFile);
-  // Hygiene additionally covers the always-published root README/LICENSE
-  // even when a narrow `files` allowlist would otherwise exclude them.
-  const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  // Check the files npm publishes, including those selected by patterns.
+  // Fall back to the estimated list if packing fails and always include the README and package.json.
+  const published = resolvePacklist(packageDir).files ?? inScope;
+  const hygieneScope = [...new Set([...published, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;

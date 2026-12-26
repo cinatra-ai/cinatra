@@ -45,6 +45,24 @@ it("reports only the env file in the published list", async () => {
   ]);
 });
 
+it("reports test and spec files but accepts ordinary modules", async () => {
+  const { checkPacklist } = await publication();
+  const files = ["src/debug.test.mts", "src/debug.spec.cts", "src/debug.mts", "src/debug.cts"];
+  expect(checkPacklist({}, { files }, () => true)).toMatchObject([
+    { rule: "packlist.forbidden-file", file: "src/debug.test.mts", detail: expect.stringContaining("a test file") },
+    { rule: "packlist.forbidden-file", file: "src/debug.spec.cts", detail: expect.stringContaining("a test file") },
+  ]);
+});
+
+it("reports a private slug only where an organization name starts", async () => {
+  const { checkHygiene } = await publication();
+  const [slug] = PRIVATE_ORG_REPO_SLUGS;
+  for (const prefix of ["", "/", "@", '"', " "]) {
+    expect(checkHygiene(() => prefix + slug, ["a"])).toMatchObject([{ rule: "hygiene.private-repo-reference" }]);
+  }
+  expect(checkHygiene(() => `other-${slug}`, ["a"])).toEqual([]);
+});
+
 it("reports whole names in order and accepts longer names", async () => {
   const { checkHygiene } = await publication();
   const [name] = PRIVATE_ORG_REPO_SLUGS;
