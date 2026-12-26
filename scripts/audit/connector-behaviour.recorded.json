@@ -1,0 +1,3056 @@
+{
+  "note": "For each connector named in requests, this file records save and disconnect attempts in a test installation. A change of scripts/audit/connector-behaviour.recorded.json is a change of behaviour and needs a maintainer's approval.",
+  "connection service": "@cinatra-ai/nango-connector",
+  "requests": {
+    "@cinatra-ai/anthropic-connector": {
+      "save": {
+        "action": "saveConnection",
+        "body": {
+          "apiKey": "<key>",
+          "defaultModel": "latest",
+          "skillSyncEnabled": "false"
+        }
+      },
+      "disconnect": {
+        "action": "clearConnection",
+        "body": {
+          "apiKey": "",
+          "defaultModel": "latest",
+          "skillSyncEnabled": "false"
+        }
+      }
+    },
+    "@cinatra-ai/apify-connector": {
+      "save": {
+        "action": "saveConnection",
+        "body": {
+          "apiKey": "<key>"
+        }
+      },
+      "disconnect": {
+        "action": "clearConnection",
+        "body": {
+          "apiKey": ""
+        }
+      }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "save": {
+        "action": "saveConnection",
+        "body": {
+          "apiKey": "<key>"
+        }
+      },
+      "disconnect": {
+        "action": "clearConnection",
+        "body": {
+          "apiKey": ""
+        }
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "save": {
+        "action": "saveConnection",
+        "body": {
+          "apiKey": "<key>"
+        }
+      },
+      "disconnect": {
+        "action": "clearConnection",
+        "body": {
+          "apiKey": ""
+        }
+      }
+    },
+    "@cinatra-ai/openai-connector": {
+      "save": {
+        "action": "saveConnection",
+        "body": {
+          "apiKey": "<key>",
+          "projectId": "",
+          "organizationId": "",
+          "serviceTier": "default",
+          "defaultModel": ""
+        }
+      },
+      "disconnect": {
+        "action": "clearConnection",
+        "body": {
+          "apiKey": "",
+          "projectId": "",
+          "organizationId": "",
+          "serviceTier": "default",
+          "defaultModel": ""
+        }
+      }
+    }
+  },
+  "connectors": {
+    "@cinatra-ai/anthropic-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "POST",
+              "path": "/integrations",
+              "body": {
+                "provider": "anthropic",
+                "unique_key": "cinatra-anthropic",
+                "display_name": "Cinatra Anthropic"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-anthropic",
+                "connection_id": "cinatra-anthropic-connection",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "connection_config": {
+                  "version": "2023-06-01"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [
+                      {
+                        "connectorKey": "claude",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-anthropic-connection",
+                        "providerConfigKey": "cinatra-anthropic",
+                        "metadata": {}
+                      }
+                    ],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "written",
+              "row": {
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/anthropic-connector",
+                "connector_key": "claude",
+                "connection_id": "cinatra-anthropic-connection",
+                "owner_user_id": "administrator"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "written",
+              "row": {
+                "resource_kind": "connection",
+                "resource_id": "[\"claude\",\"cinatra-anthropic-connection\"]",
+                "policy": {
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ],
+                  "allowRunSharing": false,
+                  "seededDefault": true
+                },
+                "installed_by_user_id": "administrator",
+                "updated_at": "now()"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-anthropic",
+              "body": {
+                "display_name": "Cinatra Anthropic"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-anthropic",
+                "connection_id": "cinatra-anthropic-connection",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "connection_config": {
+                  "version": "2023-06-01"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [
+                      {
+                        "connectorKey": "claude",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-anthropic-connection",
+                        "providerConfigKey": "cinatra-anthropic",
+                        "metadata": {}
+                      }
+                    ],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            }
+          ]
+        },
+        "second save by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-anthropic",
+              "body": {
+                "display_name": "Cinatra Anthropic"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-anthropic",
+                "connection_id": "cinatra-anthropic-connection",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "connection_config": {
+                  "version": "2023-06-01"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [
+                      {
+                        "connectorKey": "claude",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-anthropic-connection",
+                        "providerConfigKey": "cinatra-anthropic",
+                        "metadata": {}
+                      }
+                    ],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            }
+          ]
+        },
+        "save that the connection service refuses": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "Request failed with status code 400"
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-anthropic",
+              "body": {
+                "display_name": "Cinatra Anthropic"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-anthropic",
+                "connection_id": "cinatra-anthropic-connection",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<third key>"
+                },
+                "connection_config": {
+                  "version": "2023-06-01"
+                }
+              }
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {}
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "disconnect by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-anthropic-connection?provider_config_key=cinatra-anthropic"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:anthropic",
+                "value": {}
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "second save over their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/apify-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "POST",
+              "path": "/integrations",
+              "body": {
+                "provider": "apify",
+                "unique_key": "cinatra-apify",
+                "display_name": "Apify"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apify",
+                "connection_id": "cinatra-apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "external_mcp_servers",
+              "change": "deleted",
+              "row": {
+                "id": "apify-connector"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apify",
+                "value": {
+                  "lastValidatedAt": "<time>",
+                  "username": "sample",
+                  "nangoConnectionId": "cinatra-apify"
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [
+                      {
+                        "connectorKey": "apify",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-apify",
+                        "providerConfigKey": "cinatra-apify",
+                        "displayName": "sample",
+                        "metadata": {}
+                      }
+                    ],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "written",
+              "row": {
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/apify-connector",
+                "connector_key": "apify",
+                "connection_id": "cinatra-apify",
+                "owner_user_id": "administrator"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "written",
+              "row": {
+                "resource_kind": "connection",
+                "resource_id": "[\"apify\",\"cinatra-apify\"]",
+                "policy": {
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ],
+                  "allowRunSharing": false,
+                  "seededDefault": true
+                },
+                "installed_by_user_id": "administrator",
+                "updated_at": "now()"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-apify",
+              "body": {
+                "display_name": "Apify"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apify",
+                "connection_id": "cinatra-apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "external_mcp_servers",
+              "change": "deleted",
+              "row": {
+                "id": "apify-connector"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apify",
+                "value": {
+                  "lastValidatedAt": "<time>",
+                  "username": "sample",
+                  "nangoConnectionId": "cinatra-apify"
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [
+                      {
+                        "connectorKey": "apify",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-apify",
+                        "providerConfigKey": "cinatra-apify",
+                        "displayName": "sample",
+                        "metadata": {}
+                      }
+                    ],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "second save by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-apify",
+              "body": {
+                "display_name": "Apify"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apify",
+                "connection_id": "cinatra-apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "external_mcp_servers",
+              "change": "deleted",
+              "row": {
+                "id": "apify-connector"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apify",
+                "value": {
+                  "lastValidatedAt": "<time>",
+                  "username": "sample",
+                  "nangoConnectionId": "cinatra-apify"
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [
+                      {
+                        "connectorKey": "apify",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-apify",
+                        "providerConfigKey": "cinatra-apify",
+                        "displayName": "sample",
+                        "metadata": {}
+                      }
+                    ],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "save that the connection service refuses": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "Request failed with status code 400"
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-apify",
+              "body": {
+                "display_name": "Apify"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apify",
+                "connection_id": "cinatra-apify",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<third key>"
+                }
+              }
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify"
+            }
+          ],
+          "database": [
+            {
+              "table": "external_mcp_servers",
+              "change": "deleted",
+              "row": {
+                "id": "apify-connector"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apify",
+                "value": {}
+              }
+            }
+          ]
+        },
+        "disconnect by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-apify?provider_config_key=cinatra-apify"
+            }
+          ],
+          "database": [
+            {
+              "table": "external_mcp_servers",
+              "change": "deleted",
+              "row": {
+                "id": "apify-connector"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apify",
+                "value": {}
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "second save over their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "POST",
+              "path": "/integrations",
+              "body": {
+                "provider": "apollo",
+                "unique_key": "cinatra-apollo",
+                "display_name": "Cinatra Apollo"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apollo",
+                "connection_id": "cinatra-apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [
+                      {
+                        "connectorKey": "apollo",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-apollo",
+                        "providerConfigKey": "cinatra-apollo",
+                        "metadata": {}
+                      }
+                    ],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "written",
+              "row": {
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/apollo-connector",
+                "connector_key": "apollo",
+                "connection_id": "cinatra-apollo",
+                "owner_user_id": "administrator"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "written",
+              "row": {
+                "resource_kind": "connection",
+                "resource_id": "[\"apollo\",\"cinatra-apollo\"]",
+                "policy": {
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ],
+                  "allowRunSharing": false,
+                  "seededDefault": true
+                },
+                "installed_by_user_id": "administrator",
+                "updated_at": "now()"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": {
+                  "lastValidatedAt": "<time>",
+                  "peopleSearchAvailable": true,
+                  "peopleSearchCheckedAt": "<time>",
+                  "peopleSearchDetail": "Apollo People API Search is available for this API key."
+                }
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-apollo",
+              "body": {
+                "display_name": "Cinatra Apollo"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apollo",
+                "connection_id": "cinatra-apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [
+                      {
+                        "connectorKey": "apollo",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-apollo",
+                        "providerConfigKey": "cinatra-apollo",
+                        "metadata": {}
+                      }
+                    ],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": {
+                  "lastValidatedAt": "<time>",
+                  "peopleSearchAvailable": true,
+                  "peopleSearchCheckedAt": "<time>",
+                  "peopleSearchDetail": "Apollo People API Search is available for this API key."
+                }
+              }
+            }
+          ]
+        },
+        "second save by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-apollo",
+              "body": {
+                "display_name": "Cinatra Apollo"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apollo",
+                "connection_id": "cinatra-apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [
+                      {
+                        "connectorKey": "apollo",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-apollo",
+                        "providerConfigKey": "cinatra-apollo",
+                        "metadata": {}
+                      }
+                    ],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": {
+                  "lastValidatedAt": "<time>",
+                  "peopleSearchAvailable": true,
+                  "peopleSearchCheckedAt": "<time>",
+                  "peopleSearchDetail": "Apollo People API Search is available for this API key."
+                }
+              }
+            }
+          ]
+        },
+        "save that the connection service refuses": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "Request failed with status code 400"
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-apollo",
+              "body": {
+                "display_name": "Cinatra Apollo"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-apollo",
+                "connection_id": "cinatra-apollo",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<third key>"
+                }
+              }
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": {}
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "disconnect by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-apollo?provider_config_key=cinatra-apollo"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": {}
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "second save over their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "POST",
+              "path": "/integrations",
+              "body": {
+                "provider": "google-gemini",
+                "unique_key": "cinatra-google-gemini",
+                "display_name": "Cinatra Gemini"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-google-gemini",
+                "connection_id": "cinatra-google-gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [
+                      {
+                        "connectorKey": "gemini",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-google-gemini",
+                        "providerConfigKey": "cinatra-google-gemini",
+                        "metadata": {}
+                      }
+                    ],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "written",
+              "row": {
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/gemini-connector",
+                "connector_key": "gemini",
+                "connection_id": "cinatra-google-gemini",
+                "owner_user_id": "administrator"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "written",
+              "row": {
+                "resource_kind": "connection",
+                "resource_id": "[\"gemini\",\"cinatra-google-gemini\"]",
+                "policy": {
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ],
+                  "allowRunSharing": false,
+                  "seededDefault": true
+                },
+                "installed_by_user_id": "administrator",
+                "updated_at": "now()"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-google-gemini",
+              "body": {
+                "display_name": "Cinatra Gemini"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-google-gemini",
+                "connection_id": "cinatra-google-gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [
+                      {
+                        "connectorKey": "gemini",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-google-gemini",
+                        "providerConfigKey": "cinatra-google-gemini",
+                        "metadata": {}
+                      }
+                    ],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            }
+          ]
+        },
+        "second save by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-google-gemini",
+              "body": {
+                "display_name": "Cinatra Gemini"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-google-gemini",
+                "connection_id": "cinatra-google-gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [
+                      {
+                        "connectorKey": "gemini",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-google-gemini",
+                        "providerConfigKey": "cinatra-google-gemini",
+                        "metadata": {}
+                      }
+                    ],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": {
+                  "lastSavedAt": "<time>"
+                }
+              }
+            }
+          ]
+        },
+        "save that the connection service refuses": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "Request failed with status code 400"
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-google-gemini",
+              "body": {
+                "display_name": "Cinatra Gemini"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-google-gemini",
+                "connection_id": "cinatra-google-gemini",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<third key>"
+                }
+              }
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": {}
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "disconnect by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": {}
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "second save over their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/openai-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "POST",
+              "path": "/integrations",
+              "body": {
+                "provider": "openai",
+                "unique_key": "cinatra-openai",
+                "display_name": "Cinatra OpenAI"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-openai",
+                "connection_id": "cinatra-openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<first key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [
+                      {
+                        "connectorKey": "openai",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-openai",
+                        "providerConfigKey": "cinatra-openai",
+                        "metadata": {
+                          "projectId": null,
+                          "organizationId": null
+                        }
+                      }
+                    ],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "written",
+              "row": {
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/openai-connector",
+                "connector_key": "openai",
+                "connection_id": "cinatra-openai",
+                "owner_user_id": "administrator"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "written",
+              "row": {
+                "resource_kind": "connection",
+                "resource_id": "[\"openai\",\"cinatra-openai\"]",
+                "policy": {
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ],
+                  "allowRunSharing": false,
+                  "seededDefault": true
+                },
+                "installed_by_user_id": "administrator",
+                "updated_at": "now()"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "openai_connection",
+                "value": {
+                  "defaultModel": "gpt-5.5",
+                  "serviceTier": "default",
+                  "promptCachingEnabled": true,
+                  "lastValidatedAt": "<time>",
+                  "availableModels": [
+                    "gpt-5.5"
+                  ],
+                  "apiKey": {
+                    "__enc": 1,
+                    "ciphertext": "<sealed first key>",
+                    "iv": "<iv>"
+                  }
+                }
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "written",
+              "row": {
+                "id": "<id>",
+                "user_id": "administrator",
+                "recipient_kind": "user",
+                "recipient_id": "administrator",
+                "topic": "user:administrator",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "body": "OpenAI API was successfully connected.",
+                "href": "/configuration/llm",
+                "metadata": null,
+                "source_job_id": null,
+                "source_job_name": null,
+                "dedupe_key": null,
+                "created_at": "now()",
+                "read_at": "NULL"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-openai",
+              "body": {
+                "display_name": "Cinatra OpenAI"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-openai",
+                "connection_id": "cinatra-openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [
+                      {
+                        "connectorKey": "openai",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-openai",
+                        "providerConfigKey": "cinatra-openai",
+                        "metadata": {
+                          "projectId": null,
+                          "organizationId": null
+                        }
+                      }
+                    ],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "openai_connection",
+                "value": {
+                  "defaultModel": "gpt-5.5",
+                  "serviceTier": "default",
+                  "promptCachingEnabled": true,
+                  "lastValidatedAt": "<time>",
+                  "availableModels": [
+                    "gpt-5.5"
+                  ],
+                  "apiKey": {
+                    "__enc": 1,
+                    "ciphertext": "<sealed second key>",
+                    "iv": "<iv>"
+                  }
+                }
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "written",
+              "row": {
+                "id": "<id>",
+                "user_id": "administrator",
+                "recipient_kind": "user",
+                "recipient_id": "administrator",
+                "topic": "user:administrator",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "body": "OpenAI API was successfully connected.",
+                "href": "/configuration/llm",
+                "metadata": null,
+                "source_job_id": null,
+                "source_job_name": null,
+                "dedupe_key": null,
+                "created_at": "now()",
+                "read_at": "NULL"
+              }
+            }
+          ]
+        },
+        "second save by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-openai",
+              "body": {
+                "display_name": "Cinatra OpenAI"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-openai",
+                "connection_id": "cinatra-openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<second key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false"
+            },
+            {
+              "method": "GET",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai&force_refresh=false&refresh_token=false&refresh_github_app_jwt_token=false"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [
+                      {
+                        "connectorKey": "openai",
+                        "connectedAt": "<time>",
+                        "scope": "app",
+                        "connectionId": "cinatra-openai",
+                        "providerConfigKey": "cinatra-openai",
+                        "metadata": {
+                          "projectId": null,
+                          "organizationId": null
+                        }
+                      }
+                    ],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "openai_connection",
+                "value": {
+                  "defaultModel": "gpt-5.5",
+                  "serviceTier": "default",
+                  "promptCachingEnabled": true,
+                  "lastValidatedAt": "<time>",
+                  "availableModels": [
+                    "gpt-5.5"
+                  ],
+                  "apiKey": {
+                    "__enc": 1,
+                    "ciphertext": "<sealed second key>",
+                    "iv": "<iv>"
+                  }
+                }
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "written",
+              "row": {
+                "id": "<id>",
+                "user_id": "another administrator",
+                "recipient_kind": "user",
+                "recipient_id": "another administrator",
+                "topic": "user:another administrator",
+                "kind": "success",
+                "title": "OpenAI connected",
+                "body": "OpenAI API was successfully connected.",
+                "href": "/configuration/llm",
+                "metadata": null,
+                "source_job_id": null,
+                "source_job_name": null,
+                "dedupe_key": null,
+                "created_at": "now()",
+                "read_at": "NULL"
+              }
+            }
+          ]
+        },
+        "save that the connection service refuses": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "savedWithoutConnectionService"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "GET",
+              "path": "/integrations"
+            },
+            {
+              "method": "PATCH",
+              "path": "/integrations/cinatra-openai",
+              "body": {
+                "display_name": "Cinatra OpenAI"
+              }
+            },
+            {
+              "method": "POST",
+              "path": "/connections",
+              "body": {
+                "provider_config_key": "cinatra-openai",
+                "connection_id": "cinatra-openai",
+                "credentials": {
+                  "type": "API_KEY",
+                  "apiKey": "<third key>"
+                },
+                "metadata": {
+                  "projectId": null,
+                  "organizationId": null
+                }
+              }
+            },
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "openai_connection",
+                "value": {
+                  "defaultModel": "gpt-5.5",
+                  "serviceTier": "default",
+                  "promptCachingEnabled": true,
+                  "lastValidatedAt": "<time>",
+                  "availableModels": [
+                    "gpt-5.5"
+                  ],
+                  "apiKey": {
+                    "__enc": 1,
+                    "ciphertext": "<sealed third key>",
+                    "iv": "<iv>"
+                  }
+                }
+              }
+            },
+            {
+              "table": "notifications",
+              "change": "written",
+              "row": {
+                "id": "<id>",
+                "user_id": "administrator",
+                "recipient_kind": "user",
+                "recipient_id": "administrator",
+                "topic": "user:administrator",
+                "kind": "warning",
+                "title": "OpenAI connected — connection-service copy not confirmed",
+                "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: Request failed with status code 400. Check the connection service, then save the key again so the copy is re-made and verified.",
+                "href": "/configuration/llm",
+                "metadata": null,
+                "source_job_id": null,
+                "source_job_name": null,
+                "dedupe_key": null,
+                "created_at": "now()",
+                "read_at": "NULL"
+              }
+            }
+          ]
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "openai_connection",
+                "value": {
+                  "defaultModel": "gpt-5.5",
+                  "serviceTier": "default",
+                  "promptCachingEnabled": true,
+                  "availableModels": []
+                }
+              }
+            }
+          ]
+        },
+        "disconnect by another administrator": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "connection service": [
+            {
+              "method": "DELETE",
+              "path": "/connections/cinatra-openai?provider_config_key=cinatra-openai"
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": {
+                  "connections": {
+                    "a2aServer": [],
+                    "apify": [],
+                    "apollo": [],
+                    "claude": [],
+                    "drupal": [],
+                    "gemini": [],
+                    "github": [],
+                    "gmail": [],
+                    "googleCalendar": [],
+                    "googleOAuth": [],
+                    "linkedin": [],
+                    "openai": [],
+                    "tailscale": [],
+                    "tailscaleOauth": [],
+                    "wordpress": [],
+                    "youtube": []
+                  }
+                }
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "written",
+              "row": {
+                "key": "openai_connection",
+                "value": {
+                  "defaultModel": "gpt-5.5",
+                  "serviceTier": "default",
+                  "promptCachingEnabled": true,
+                  "availableModels": []
+                }
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "second save over their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of their own connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "NEXT_REDIRECT"
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "save over an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        },
+        "disconnect of an administrator's connection": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "connection service": [],
+          "database": []
+        }
+      }
+    }
+  }
+}
