@@ -1375,6 +1375,13 @@ export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optio
   onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
+/** cinatra#6978: the model a run keeps for each provider it uses, one row per run, by provider. Written by
+ * run-model-store.ts. Removed with the run (ON DELETE CASCADE). DDL: agentRunModelSchemaQueries. */
+export const agentRunModels = cinatraSchema.table("agent_run_models", {
+  runId:             text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  models:            jsonb("models").$type<Record<string, string>>().notNull(),
+});
+
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
  * transiently in summarizeRecommendationEfficacy and DROPPED it). Mirrors
  * run_selected_skill_revisions (the ACCEPTED half). */

@@ -49,6 +49,7 @@
     "./schema": "./src/schema.ts",
     "./waiting-conversation-store": "./src/waiting-conversation-store.ts",
     "./optional-step-failure-store": "./src/optional-step-failure-store.ts",
+    "./run-model-store": "./src/run-model-store.ts",
     "./assignment-scope-snapshot": "./src/assignment-scope-snapshot.ts",
     "./effective-assigned-skills": "./src/effective-assigned-skills.ts",
     "./auditor-apply": "./src/auditor-apply.ts",

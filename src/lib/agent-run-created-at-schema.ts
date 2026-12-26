@@ -193,3 +193,21 @@ export function agentRunOptionalStepFailureSchemaQueries(schemaName: string): { 
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_optional_step_failures_once_idx ON "${s}"."agent_run_optional_step_failures" (run_id, execution_attempt_id, node_id)` },
   ];
 }
+
+// `agent_run_models` (cinatra#6978). A new table: the bootstrap carries it, and no migration artifact is required
+// (migrations/README.md, "Additive").
+//
+// WHAT ONE ROW IS. The models one run keeps (packages/agents/src/run-model-store.ts): `models` maps each provider the run
+// uses to the model of its first call there. One row per run and one value per provider, so two calls at once cannot keep
+// two.
+//
+// HOW LONG IT LIVES. As long as its run (ON DELETE CASCADE).
+export function agentRunModelSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_models" (
+  run_id     text PRIMARY KEY REFERENCES "${s}"."agent_runs"(id) ON DELETE CASCADE,
+  models     jsonb NOT NULL
+)` },
+  ];
+}
