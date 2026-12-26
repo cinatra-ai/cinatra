@@ -8794,13 +8794,14 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 
   it("records each word place once across all three groups in the real ledger", () => {
+    const stackRules = new Set(["vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file"]);
     const readings = new Set([
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
       "core-app-file-imports-vendor-named-module",
       "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
       "vendor-name-in-package-folder",
-      "vendor-name-in-stack-file",
+      ...stackRules,
     ]);
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
@@ -8812,7 +8813,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
       const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
       // Separate strings in one stack entry can name different systems.
-      const place = reading === "vendor-name-in-stack-file" ? `${reading}::${detail}` : `${reading}::${subject}${occurrence}`;
+      const place = stackRules.has(reading) ? `${reading}::${detail}` : `${reading}::${subject}${occurrence}`;
       expect(places.has(place), place).toBe(false);
       places.add(place);
     }
@@ -8845,8 +8846,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
-function inspectVendorPositions(files: Record<string, string>, entries: { rule: string; key: string }[] = []) {
-  const packages = ["@example-org/nib-connector"];
+function inspectVendorPositions(
+  files: Record<string, string>, entries: { rule: string; key: string }[] = [], packages = ["@example-org/nib-connector"],
+) {
   const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
   return withDeclaredTree(packages, files, (root) => {
     const baselinePath = path.join(root, "ledger.json");
@@ -9053,12 +9055,78 @@ describe("core/extension border — three more vendor name positions", () => {
   });
 });
 
+describe("client packages kept out of the app bundle", () => {
+  const rule = "vendor-client-in-bundle-externals";
+  const file = "config/build-config.manifest.json";
+  const manifest = (...names: string[]) => JSON.stringify({
+    nextServerExternalPackages: [{ comment: "ink" }, ...names.map((name) => ({ package: name }))],
+  });
+  const inspect = (files: Record<string, string>) =>
+    inspectVendorPositions({
+      ...files,
+      "scripts/audit/core-outside-system-gate.allow.json": JSON.stringify({ dependencies: { plume: "library" } }),
+      "scripts/audit/core-outside-system-gate.recorded.json": JSON.stringify({ dependencies: [{ name: "quill" }] }),
+      "extensions/example-org/nib-connector/package.json": JSON.stringify({
+        cinatra: { kind: "connector" }, dependencies: { ink: "1", plume: "1" },
+        devDependencies: { pen: "1" }, peerDependencies: { brush: "1" },
+      }),
+      "extensions/example-org/leaf-artifact/package.json": JSON.stringify({
+        cinatra: { kind: "artifact" }, dependencies: { paper: "1" },
+      }),
+    }, [], ["@example-org/nib-connector", "@example-org/leaf-artifact"]);
+
+  it("reports connector clients, recorded SDKs and their scopes once per package", () => {
+    const result = inspect({
+      [file]: manifest("ink", "plume", "pen", "brush", "paper", "blotter", "quill", "ink", "@quill/core", "@ink/core", "@quills/core"),
+    });
+    expect(result.violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line])).toEqual([
+      ["external package ink", 1], ["external package quill", 1], ["external package @quill/core", 1],
+    ]);
+  });
+
+  it.each(["{", "{}", '{"nextServerExternalPackages":"names"}', '{"nextServerExternalPackages":[{"other":"ink"}]}'])(
+    "fails closed on an unread form (%s)", (text) => {
+      expect(inspect({ [file]: text }).violations.filter((f) => f.rule === rule))
+        .toMatchObject([{ rule, detail: "form not read yet" }]);
+    },
+  );
+
+  it("ignores a client package listed only in next.config.ts", () => {
+    expect(inspect({
+      [file]: manifest("blotter"),
+      "next.config.ts": 'export default { serverExternalPackages: ["ink"] };',
+    }).violations).toEqual([]);
+  });
+
+  it("ignores build manifest comments while reading other package entries", () => {
+    const result = inspect({ [file]: JSON.stringify({
+      "//": ["quill"],
+      nextServerExternalPackages: [{ comment: "quill" }],
+      nextTranspilePackages: [{ comment: "sable" }, { package: "brisk" }],
+    }) });
+    expect(result.violations).toMatchObject([
+      { rule: "vendor-name-in-docker-and-config-file", detail: "entry nextTranspilePackages[1] carries brisk" },
+    ]);
+  });
+
+  it("has no recorded packages and no repository findings", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(rule);
+    expect(doc.entries.filter((e) => e.rule === rule)).toEqual([]);
+    expect(findings.filter((f) => f.rule === rule)).toEqual([]);
+  }, 60_000);
+});
+
 describe("vendor names in stack files", () => {
   const rule = "vendor-name-in-stack-file";
+  const dockerAndConfig = "vendor-name-in-docker-and-config-file";
   const compose = "docker-compose.dev.yaml";
   const matrix = "config/upgrade/upgrade-matrix.json";
-  const scan = (file: string, text: string) =>
-    inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line]);
+  const scan = (file: string, text: string) => {
+    const expected = file === matrix || !file.includes("/") ? rule : dockerAndConfig;
+    return inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === expected).map((f) => [f.detail, f.line]);
+  };
 
   it("groups service names, environment keys and values by entry and reads an anchor once", () => {
     expect(scan(compose, [
@@ -9086,6 +9154,12 @@ describe("vendor names in stack files", () => {
     [compose, "command: |\n  run\n  quill", "command: |\n  qui\n  ll"],
     [matrix, '{"use quill":true}', '{"use quills":true}'],
     [matrix, '{"image":"quill"}', '{"notes":"Use quill here."}'],
+    ["config/nested/tests/fixtures.json", '{"image":"quill"}', '{"notes":"Use quill here."}'],
+    ["config/services.json", '{"use quill":true}', '{"use quills":true}'],
+    ["docker/build/Dockerfile.dev", "RUN quill", "RUN quills"],
+    ["docker/build/Dockerfile", "FROM quill", "  # FROM quill"],
+    ["docker/build/service.yml", "command: run quill", "command: run quills"],
+    ["docker/build/settings.yaml", "quill: true", "quills: true"],
     ["Dockerfile", 'RUN pip install "quill"', 'RUN pip install "quills"'],
     ["Dockerfile", "ENV IMAGE=quill", "ENV IMAGE=libquill"],
     ["Dockerfile", "RUN x='quill'", "RUN x='qui'\"ll\""],
@@ -9102,6 +9176,15 @@ describe("vendor names in stack files", () => {
   ])("reads whole names in %s with %s", (file, refused, accepted) => {
     expect(scan(file, refused)).toEqual([[expect.stringMatching(/ carries quill$/), 1]]);
     expect(scan(file, accepted)).toEqual([]);
+  });
+
+  it("gives the same name in a second Dockerfile its own recorded key", () => {
+    const files = { "docker/a/Dockerfile": "RUN quill", "docker/b/Dockerfile": "RUN quill" };
+    const entries = Object.keys(files).map((file) => ({ rule: dockerAndConfig, key: `${file}::text carries quill` }));
+    expect(inspectVendorPositions(files, entries.slice(0, 1))).toMatchObject({
+      violations: [{ rule: dockerAndConfig, file: "docker/b/Dockerfile", detail: "text carries quill" }], stale: [],
+    });
+    expect(inspectVendorPositions(files, entries)).toMatchObject({ violations: [], stale: [] });
   });
 
   it("keeps literal matches and does not join quoted pieces", () => {
@@ -9197,8 +9280,10 @@ describe("vendor names in stack files", () => {
   it("matches the recorded places to the repository findings", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    expect(doc.rules).toContain(rule);
-    expect(doc.entries.filter((e) => e.rule === rule).map((e) => e.key).sort())
-      .toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+    for (const id of [rule, dockerAndConfig]) {
+      expect(doc.rules).toContain(id);
+      expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
+        .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
+    }
   }, 60_000);
 });

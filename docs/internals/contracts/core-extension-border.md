@@ -1744,26 +1744,30 @@ package from core code outside `src/app`. The import reading shares one resolver
 app rules above, prefers a recorded name over every other one on the imported path, and
 counts a `require()` only where the type checker resolves the name to the module loader.
 
-### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
+### `vendor-name-in-stack-file` and `vendor-name-in-docker-and-config-file` (cinatra#7328, stages 1 and 3)
 
-An extension brings its own service declaration. This rule uses the same combined names
-and whole word comparison as the three positions above. It reads the following files
-when present.
+An extension brings its own service declaration. Stage 1 keeps `vendor-name-in-stack-file`
+for root Compose files, the root `Dockerfile` and `Makefile`, and
+`config/upgrade/upgrade-matrix.json`. Stage 3 uses `vendor-name-in-docker-and-config-file`
+for Dockerfiles and YAML under `docker/` and all other JSON under `config/` so the
+stage 1 ledger can only shrink.
 
-- In every root `docker-compose*.yml` and `docker-compose*.yaml`, it reads all string
+Both rules use the same combined names and whole word comparison as the three positions above.
+
+- In root `docker-compose*.yml` and `docker-compose*.yaml` files and every `.yml`
+  and `.yaml` file at any depth under `docker/`, it reads all string
   keys and values in each YAML document. It reads anchored content where it is written
   and leaves aliases unexpanded.
-- In `config/upgrade/upgrade-matrix.json`, it reads every key and each string value
-  without whitespace. It treats values containing whitespace as prose. If a key
-  appears twice in one JSON object, the parser keeps only the last value, so the
-  rule reads only that occurrence.
+- In every `.json` file at any depth under `config/`, including the upgrade matrix,
+  it reads every key and each string value without whitespace. In
+  `config/build-config.manifest.json` it skips the top-level `//` member and
+  the `comment` members of items in `next*Packages` lists.
 
-The rule splits each string or build line at every character except Unicode letters,
+Each rule splits each string or build line at every character except Unicode letters,
 decimal digits, `.`, `_` and `-`. It reads the text as written and again with
 `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v` treated as spaces. Each matching
 name gets its own ledger entry. For example, `quill-login` carries both `quill` and
-`quillLogin`. The rule misses names glued to other letters in one word, such as
-`libquill`, and never assembles a name from separate pieces or across lines.
+`quillLogin`.
 
 In YAML and JSON, a place is the first two levels of a path, such as
 `services.worker`. A top-level scalar has its own entry. Each name counts once
@@ -1775,7 +1779,7 @@ Documents start at 1 in file order, including empty documents.
   appears as written. Other strings use JSON quoting, including `""`. Numbers,
   booleans and null use parentheses, as in `(1)`. A list, map or alias key uses
   `?<n>`, its position in the map starting at 1.
-- A list item uses its zero-based index, as in `services[0]`. A matrix item with
+- A list item uses its zero-based index, as in `services[0]`. A JSON list item with
   a string `id` uses that string under the same quoting rules, with digits alone
   always quoted, as in `services["0"]`. Repeated IDs in one list get a suffix
   after the bracket, as in `services[a]#2` and `services[a]#3`.
@@ -1783,16 +1787,43 @@ Documents start at 1 in file order, including empty documents.
 The finding points to the entry line in YAML and line 1 in JSON. A parse error in
 either format produces a finding, including a duplicate service key in one YAML map.
 
-In the root `Dockerfile` and `Makefile`, the rule reads each line except those whose
+In the root `Dockerfile` and `Makefile` and every file named `Dockerfile` or
+`Dockerfile.*` at any depth under `docker/`, the applicable rule reads each line except those whose
 first nonblank character is `#`. This includes host names in download addresses.
 Each line is a place. A name counts once per line. Its first matching line gets
 `<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
 ` (occurrence 3)` and so on.
 
-The next stage covers files under `docker/`, other JSON files under `config/` and
-systems whose names no connector declares as a host, provider or connection key.
-A separate gate is planned for packages in `serverExternalPackages` in `next.config.ts`
-that act as clients of named outside systems.
+The next stage covers Python and other source files under `docker/`, patches and
+README files. Neither rule reads them yet.
+
+### `vendor-client-in-bundle-externals` (cinatra#7328, stage 2)
+
+The build generates the `serverExternalPackages` list in `next.config.ts` from
+core's hand-kept list and the pinned connectors' declarations. This rule checks
+only the hand-kept list, `nextServerExternalPackages` in
+`config/build-config.manifest.json`. It reads `package` entries and skips
+`comment` entries. Each entry must have exactly one of these fields with a
+string value, and package names cannot be blank. Invalid JSON, a missing or
+non-array list, or an invalid entry produces one `form not read yet` finding.
+An absent manifest gives this rule nothing to read.
+
+The rule reports a package when either condition holds.
+
+- A pinned extension with `cinatra.kind` equal to `connector` lists it in
+  `dependencies` and the `dependencies` map in
+  `scripts/audit/core-outside-system-gate.allow.json` omits it. Development
+  and peer dependencies do not count.
+- It appears in `dependencies[].name` in
+  `scripts/audit/core-outside-system-gate.recorded.json` or belongs to the npm
+  scope of an unscoped name recorded there. For example, `quill` covers `@quill/core`.
+
+This rule starts with no recorded places. The gate fails closed on unreadable
+pinned manifests or either unreadable list.
+Each reported package has one key,
+`config/build-config.manifest.json::external package <name>`, at line 1.
+**Stated limit.** Helper packages identified by neither source
+produce no finding.
 
 ### Retired word rules (cinatra#5060)
 

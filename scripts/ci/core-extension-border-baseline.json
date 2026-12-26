@@ -54,7 +54,9 @@
     "vendor-name-in-sdk-member",
     "vendor-name-in-host-service-id",
     "vendor-name-in-package-folder",
-    "vendor-name-in-stack-file"
+    "vendor-name-in-stack-file",
+    "vendor-client-in-bundle-externals",
+    "vendor-name-in-docker-and-config-file"
   ],
   "entries": [
     {
@@ -5416,6 +5418,191 @@
       "rule": "vendor-short-name-type-in-core",
       "key": "packages/metric-contracts/src/events.ts::openai vs provider (identity type)",
       "reason": "A core usage event type fixes the provider the knowledge graph service bills against to one LLM provider's short name. cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/build-config.manifest.json::entry nextTranspilePackages[19] carries googleOAuth",
+      "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/build-config.manifest.json::entry tsconfigPaths[188] carries googleOAuth",
+      "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/build-config.manifest.json::entry tsconfigPaths[189] carries googleOAuth",
+      "reason": "The build list names the core package that holds the connection logic of one connector. It stood in core when this stage landed (cinatra#7328). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/postgres-sync-inventory.json::entry callers[13] carries anthropic",
+      "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/postgres-sync-inventory.json::entry callers[14] carries anthropic",
+      "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "config/skills-catalog-read-inventory.json::entry sites[24] carries anthropic",
+      "reason": "The read record names core files of one provider's setup and skill sync. It stood in core when this stage landed (cinatra#7328). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 10)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 11)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 12)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 13)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 14)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 2)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 3)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 4)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 5)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 6)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 7)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 8)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/drupal/Dockerfile::text carries drupal (occurrence 9)",
+      "reason": "The Drupal image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry embedder.provider carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry embedder.providers carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry llm.provider carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry llm.providers carries anthropic",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/config.yaml::entry llm.providers carries openai",
+      "reason": "The knowledge graph service's provider settings. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/Dockerfile::text carries github",
+      "reason": "The knowledge graph image is built from core and fetches its source from a code host. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/graphiti/Dockerfile::text carries github (occurrence 2)",
+      "reason": "The knowledge graph image is built from core and fetches its source from a code host. It stood in core when this stage landed (cinatra#7328). cinatra#5372 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wayflow/compose.clone.template.yml::entry services.tailscale carries tailscale",
+      "reason": "The development stack template of the agent runtime. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wayflow/compose.clone.template.yml::entry services.wayflow carries openai",
+      "reason": "The development stack template of the agent runtime. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries github",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries github (occurrence 2)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 2)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 3)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 4)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 5)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
+    },
+    {
+      "rule": "vendor-name-in-docker-and-config-file",
+      "key": "docker/wordpress/Dockerfile::text carries wordpress (occurrence 6)",
+      "reason": "The WordPress image is built from core. It stood in core when this stage landed (cinatra#7328). cinatra#5374 removes it."
     }
   ]
 }
