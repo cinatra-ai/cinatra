@@ -10,6 +10,8 @@ import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 vi.mock("@cinatra-ai/a2a", async (orig) => ({ ...(await orig<Record<string, unknown>>()) }));
+vi.unmock("@/lib/authz");
+vi.unmock("@/lib/authz/audit");
 
 const TEST_SCHEMA = "cinatra_test_bulk_stop_4245";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -45,6 +47,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!HAS_DB) return;
+  await globalThis.__cinatraAuditPool?.end();
+  globalThis.__cinatraAuditPool = undefined;
   await dbMod?.agentBuilderPool?.end().catch(() => {});
   const admin = new Client({ connectionString: DB_URL });
   await admin.connect();
@@ -53,11 +57,23 @@ afterAll(async () => {
   delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
 });
 
-async function seed(status: string, templateId: string) {
+async function stop(input: { templateId?: string; runIds?: string[] }) {
+  const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+  return createAgentBuilderPrimitiveHandlers().agent_runs_stop({
+    primitiveName: "agent_runs_stop", mode: "deterministic", input,
+    actor: {
+      actorType: "human", source: "ui", userId: "user-a", orgId: ORG,
+      orgRole: "member", platformRole: "member",
+      teamIds: [], projectGrants: [], orgWriteAuthority: SESSION,
+    },
+  });
+}
+
+async function seed(status: string, templateId: string, runBy = "user-a") {
   const id = `run-bulk-${randomUUID()}`;
   await dbMod.agentBuilderPool.query(
-    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, input_params, status, run_by) VALUES ($1,$2,$3,'{}',$4,'user-a')`,
-    [id, templateId, ORG, status],
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, input_params, status, run_by) VALUES ($1,$2,$3,'{}',$4,$5)`,
+    [id, templateId, ORG, status, runBy],
   );
   return id;
 }
@@ -84,6 +100,15 @@ async function seedSending(templateId: string) {
 }
 
 describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store)", () => {
+  it("stops and counts the only live run among 70,000 ids", async () => {
+    const live = await seed("running", await seedTemplate());
+    const ids = Array.from({ length: 69_999 }, (_, i) => `missing-${i}`);
+    ids.push(live);
+    const result = await store.bulkStopAgentRuns(ids, SESSION);
+    expect(result).toEqual({ stopped: 1, alreadyTerminal: 0, resuming: 0, total: 1 });
+    expect(await statusOf(live)).toBe("stopped");
+  });
+
   it("E1: by ids, the sending run is counted as resuming and stays running; the others stop", async () => {
     const t = await seedTemplate();
     const sending = await seedSending(t);
@@ -99,11 +124,78 @@ describe.skipIf(!HAS_DB)("cinatra#4245 — bulk stop and a live send (real store
     const t = await seedTemplate();
     const sending = await seedSending(t);
     const other = await seed("pending_approval", t);
-    const result = await store.bulkStopAgentRunsByTemplate(t, SESSION);
+    await seed("completed", t);
+    await seed("running", await seedTemplate());
+    const ids = await store.readStoppableRunIdsByTemplate(t);
+    expect(ids.sort()).toEqual([sending, other].sort());
+    const result = await store.bulkStopAgentRuns(ids, SESSION);
     expect(result).toMatchObject({ stopped: 1, alreadyTerminal: 0, resuming: 1, total: 2 });
     expect(await statusOf(sending)).toBe("running");
     expect(await statusOf(other)).toBe("stopped");
   });
+
+  it("agent_runs_stop leaves both runs running with an empty list and stops both by template alone", async () => {
+    const templateId = await seedTemplate();
+    const ids = [await seed("running", templateId), await seed("running", templateId)];
+
+    expect(await stop({ templateId, runIds: [] })).toEqual({
+      stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0,
+    });
+    expect(await Promise.all(ids.map(statusOf))).toEqual(["running", "running"]);
+
+    expect(await stop({ templateId })).toEqual({
+      stopped: 2, alreadyTerminal: 0, resuming: 0, total: 2,
+    });
+    expect(await Promise.all(ids.map(statusOf))).toEqual(["stopped", "stopped"]);
+  });
+
+  it("records three individual denials and one bulk stop for the caller's two runs", async () => {
+    const templateId = await seedTemplate();
+    const own = [await seed("running", templateId), await seed("running", templateId)];
+    const other = await Promise.all(Array.from({ length: 3 }, () => seed("running", templateId, "user-b")));
+
+    expect(await stop({ templateId })).toEqual({ stopped: 2, alreadyTerminal: 0, resuming: 0, total: 2 });
+    await vi.waitFor(async () => {
+      const { rows } = await dbMod.agentBuilderPool.query(
+        `SELECT operation, decision, resource_id, run_id, metadata FROM "${q(TEST_SCHEMA)}"."audit_events"
+         WHERE resource_type = 'agent_run' AND resource_id = ANY($1::text[])
+           AND operation IN ('stop', 'bulk_stop')`,
+        [[templateId, ...own, ...other]],
+      );
+      expect(rows).toHaveLength(4);
+      expect(rows).toEqual(expect.arrayContaining(other.map(id => expect.objectContaining({
+        operation: "stop", decision: "denied", resource_id: id, run_id: id,
+      }))));
+      const allowed = rows.filter(row => row.decision === "allowed");
+      expect(allowed).toMatchObject([{ operation: "bulk_stop", resource_id: templateId }]);
+      expect(allowed[0].metadata.runIds.sort()).toEqual([...own].sort());
+    }, { timeout: 5_000 });
+  });
+
+  it("stops 600 runs and records all 600 IDs in one allowed bulk stop", async () => {
+    const templateId = await seedTemplate();
+    const runIds = Array.from({ length: 600 }, () => randomUUID());
+    await dbMod.agentBuilderPool.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, input_params, status, run_by)
+       SELECT id, $2, $3, '{}', 'running', 'user-a' FROM unnest($1::text[]) AS runs(id)`,
+      [runIds, templateId, ORG],
+    );
+
+    expect(await stop({ runIds })).toEqual({ stopped: 600, alreadyTerminal: 0, resuming: 0, total: 600 });
+    const stopped = await dbMod.agentBuilderPool.query(
+      `SELECT id FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE template_id = $1 AND status = 'stopped'`,
+      [templateId],
+    );
+    expect(stopped.rowCount).toBe(600);
+    await vi.waitFor(async () => {
+      const { rows } = await dbMod.agentBuilderPool.query(
+        `SELECT metadata FROM "${q(TEST_SCHEMA)}"."audit_events"
+         WHERE resource_type = 'agent_run' AND resource_id = 'run_ids'
+           AND operation = 'bulk_stop' AND decision = 'allowed'`,
+      );
+      expect(rows).toEqual([{ metadata: { runIds } }]);
+    }, { timeout: 5_000 });
+  }, 120_000);
 
   it("no ids: the empty answer carries the new count", async () => {
     expect(await store.bulkStopAgentRuns([], SESSION)).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
