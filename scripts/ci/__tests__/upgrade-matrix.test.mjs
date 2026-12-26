@@ -78,7 +78,7 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
 
   it("a compose pin bump without a matrix update FAILS (pin drift)", () => {
     const drifted = composeText.replace(
-      "image: postgres:18-alpine@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2",
+      /image: postgres:18-alpine@sha256:[0-9a-fA-F]{64}\b/,
       "image: postgres:19-alpine",
     );
     expect(drifted).not.toBe(composeText); // the pin we expect to exist was found
@@ -101,7 +101,7 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
     // other three services still carry the pinned image, so the plain
     // "coupled image exists somewhere" check alone would pass this.
     const drifted = composeText.replace(
-      "image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139}", // the pinned release tag
+      /image: makeplane\/plane-backend:\$\{PLANE_TAG:-[\w.-]+@sha256:[0-9a-fA-F]{64}\}/, // the pinned release tag
       "image: makeplane/plane-backend:v2.0.0", // a drifted release tag
     );
     expect(drifted).not.toBe(composeText);
