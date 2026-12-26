@@ -1,8 +1,7 @@
 // Each gathering job has one accepted condition and one accepted set of steps.
 // Any change to either, even a harmless one, requires updating the expectation
 // in the same pull request. This test does not execute the scripts.
-// The design selector's step is not held to a text: its arguments are read in
-// any order.
+// The one call of the design selector is held to one exact text as well.
 // As GitHub documents, a matrix job reports one combined result.
 // https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
 import { readFileSync } from "node:fs";
@@ -77,56 +76,57 @@ it.each([
     expect(gathering.needs).toContain(id);
   }
   for (const job of [gathering, ...shards.map(([, shard]) => shard)]) {
-    expect(job).not.toHaveProperty("continue-on-error");
-    for (const step of job.steps) expect(step).not.toHaveProperty("continue-on-error");
+    expect(job["continue-on-error"] ?? false).toBe(false);
+    for (const step of job.steps) expect(step["continue-on-error"] ?? false).toBe(false);
   }
   expect(gathering.if).toBe(condition);
   expect(gathering.needs).toContain(find === design ? "select" : "detect");
-  expect(gathering.steps).toStrictEqual(steps);
+  // `continue-on-error: false` is the default and may stand written out.
+  expect(gathering.steps.map(({ "continue-on-error": _, ...step }) => step)).toStrictEqual(steps);
 });
 
 const designText = readFileSync(new URL("../../../.github/workflows/design-visual-verify.yml", import.meta.url), "utf8");
 const pixelCondition = "${{ ((needs.select.outputs.mode != 'none') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}";
 
+// Nothing splits or reads the command: a change of it, a harmless one included,
+// changes this text on purpose.
+const designCall = "timeout --kill-after=60 3600 node scripts/ci/design-select.mjs --run --plan design-select.json --shard ${{ matrix.shard }}/2";
+
 function checkDesign(text) {
-  const calls = [];
+  const found = [];
   for (const [id, job] of Object.entries(parseYaml(text).jobs)) {
     for (const step of job.steps ?? []) {
-      for (const line of (step.run ?? "").replace(/\\\r?\n/g, "").split("\n")) {
-        if (line.trimStart().startsWith("#")) continue;
-        const words = line.replace(/\$\{\{\s*matrix\.shard\s*\}\}/g, "${{matrix.shard}}").replace(/["']/g, "").trim().split(/\s+/);
-        const at = words.findIndex((word) => /(?:^|\/)scripts\/ci\/design-select\.mjs$/.test(word));
-        if (at < 0) continue;
-        const args = words.slice(at + 1);
-        if (args.includes("--run")) calls.push({ id, job, step, args });
-      }
+      if (!step.run?.includes("design-select.mjs") || !step.run.includes("--run")) continue;
+      found.push([id, step.run.trim()]);
+      expect(step, id).not.toHaveProperty("if");
+      expect(step["continue-on-error"] ?? false, id).toBe(false);
+      expect(job["continue-on-error"] ?? false, id).toBe(false);
+      expect(job.if, id).toBe(pixelCondition);
+      expect(job.strategy?.matrix, id).toStrictEqual(matrix);
     }
   }
-  expect(calls).toHaveLength(1);
-  const [{ id, job, step, args }] = calls;
-  expect(id).toBe("pixel-diff");
-  expect(job.if).toBe(pixelCondition);
-  expect(job.strategy.matrix).toStrictEqual(matrix);
-  expect(step).not.toHaveProperty("if");
-  expect(step).not.toHaveProperty("continue-on-error");
-  const values = (flag) => args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : []));
-  expect(args.filter((arg) => arg === "--run")).toHaveLength(1);
-  expect(values("--plan")).toStrictEqual(["design-select.json"]);
-  expect(values("--shard")).toStrictEqual(["${{matrix.shard}}/" + matrix.shard.length]);
+  expect(found).toStrictEqual([["pixel-diff", designCall]]);
 }
 
 it("each design shard passes its matrix index to the design selector", () => {
   checkDesign(designText);
 });
 
+it("design accepts a default written out", () => {
+  const name = "      - name: run functional acceptance + pixel-diff + axe";
+  expect(designText).toContain(name);
+  checkDesign(designText.replace(name, "$&\n        continue-on-error: false"));
+});
+
 it.each([
   ["a disabled step", "      - name: run functional acceptance + pixel-diff + axe", "$&\n        if: false"],
+  ["a tolerated command", "--shard ${{ matrix.shard }}/2", "$& || true"],
   ["an extra selector run", "\njobs:\n", `
 jobs:
   extra:
     runs-on: ubuntu-latest
     steps:
-      - run: node scripts/ci/design-select.mjs --run --plan design-select.json --shard 1/2
+      - run: node "scripts/ci/design-select.mjs" --run --plan design-select.json --shard 1/2
 `],
   ["a disabled job", `    if: ${pixelCondition}`, "    if: false"],
 ])("design rejects %s", (_, target, replacement) => {

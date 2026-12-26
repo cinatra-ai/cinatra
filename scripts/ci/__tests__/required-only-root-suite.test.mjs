@@ -8,9 +8,9 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 // The module is loaded inside each test.
-let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseCall, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseCall, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -1353,16 +1353,6 @@ describe("the workflow jobs", () => {
   };
   const header = (block, key) => block.match(new RegExp(`^    ${key}: (.+)$`, "m"))?.[1];
   const runs = (block) => [...block.matchAll(/^        run: (.+)$/gm)].map((m) => m[1]);
-  function call(line) {
-    const words = line.trim().split(/\s+/);
-    const at = words.findIndex((word) => /(?:^|\/)required-only-root-suite\.mjs$/.test(word));
-    if (at < 0 || line.trimStart().startsWith("#")) return line;
-    try {
-      return { command: words.slice(0, at + 1), ...parseCall(words.slice(at + 1)) };
-    } catch (error) {
-      throw new Error(`${line}: ${error.message}`, { cause: error });
-    }
-  }
   const prune = [
     "node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt",
     "rm -rf extensions/cinatra-ai/media-feeds-connector",
@@ -1384,68 +1374,71 @@ describe("the workflow jobs", () => {
     [`${ID}-1`, " --suite agents", " --shard 1/2"],
     [`${ID}-2`, " --suite agents", " --shard 2/2"],
     [PACKAGES, " --suite packages", ""],
-  ])("%s prunes like the build job, then checks the list and runs its assigned tests", async (id, flag, shard) => {
-    await load();
+  ])("%s prunes like the build job, then checks the list and runs its assigned tests", (id, flag, shard) => {
     const block = job(id);
     for (const key of ["needs", "if", "runs-on"]) expect(header(block, key), key).toBe(header(build, key));
     expect(block).toMatch(/^          fetch-depth: 0$/m);
-    expect(runs(block).map(call)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`].map(call));
+    // The parsed values, so that a command written as a block reads the same.
+    const commands = parseYaml(workflow).jobs[id].steps.flatMap((step) => (step.run ? [step.run.trim()] : []));
+    expect(commands).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`]);
     for (const line of prune) expect(runs(build), line).toContain(line);
   });
 
+  // Every step of every job that runs the suite, held to one exact text. Nothing
+  // splits or reads the command: a change of it, a harmless one included, changes
+  // this list on purpose.
   describe("agents shards", () => {
-    const suite = "agents";
     const condition = "${{ needs.detect.outputs.skip_runtime != 'true' }}";
-    function checkParts(text, suite) {
-      const jobs = parseYaml(text).jobs;
-      const parts = 2;
-      const runs = [];
-      for (const [id, job] of Object.entries(jobs)) {
+    const command = (rest) => `node scripts/ci/required-only-root-suite.mjs ${rest}`;
+    const expected = [1, 2].flatMap((i) => [
+      [`${ID}-${i}`, command("--check --suite agents")],
+      [`${ID}-${i}`, command(`--run --suite agents --shard ${i}/2`)],
+    ]);
+    function checkParts(text) {
+      const found = [];
+      for (const [id, job] of Object.entries(parseYaml(text).jobs)) {
         for (const step of job.steps ?? []) {
-          for (const line of (step.run ?? "").replace(/\\\r?\n/g, "").split("\n")) {
-            const { mode, name, shard } = call(line);
-            if (name !== suite) continue;
-            expect(["--check", "--run"], line).toContain(mode);
-            expect(step, line).not.toHaveProperty("if");
-            expect(step, line).not.toHaveProperty("continue-on-error");
-            expect(job, id).not.toHaveProperty("strategy");
-            expect(job, id).not.toHaveProperty("continue-on-error");
-            expect(job.needs, id).toBe("detect");
-            expect(job.if, id).toBe(condition);
-            if (mode === "--run") runs.push([id, shard]);
-          }
+          // Every step that names the runner and this suite, however it is written.
+          if (!step.run?.includes("required-only-root-suite.mjs") || !/(?<![\w-])agents(?![\w-])/.test(step.run)) continue;
+          found.push([id, step.run.trim()]);
+          expect(step, id).not.toHaveProperty("if");
+          expect(step["continue-on-error"] ?? false, id).toBe(false);
+          expect(job.strategy?.matrix, id).toBeUndefined();
+          expect(job["continue-on-error"] ?? false, id).toBe(false);
+          expect([job.needs].flat(), id).toEqual(["detect"]);
+          expect(job.if, id).toBe(condition);
         }
       }
-      const ids = Array.from({ length: parts }, (_, i) => `${ID}-${i + 1}`);
-      expect(Object.keys(jobs).filter((id) => new RegExp(`^${ID}-[0-9]+$`).test(id)).sort()).toEqual([...ids].sort());
-      expect(runs).toHaveLength(parts);
-      ids.forEach((id, i) => expect(runs).toContainEqual([id, { index: i + 1, count: parts }]));
+      expect(found.sort(([a], [b]) => a.localeCompare(b))).toStrictEqual(expected);
     }
 
-    it("runs every part exactly once across all jobs", async () => {
-      await load();
-      checkParts(workflow, suite);
+    it("runs every part exactly once across all jobs", () => {
+      checkParts(workflow);
+    });
+
+    it("accepts a default written out and a command written as a block", () => {
+      const line = `run: ${command("--run --suite agents --shard 1/2")}`;
+      expect(workflow).toContain(line);
+      checkParts(workflow.replace(line, `continue-on-error: false\n        run: |\n          ${command("--run --suite agents --shard 1/2")}`));
     });
 
     const first = `  ${ID}-1:`;
-    const step = "      - name: Agents unit suite with only the required extensions";
     it.each([
-      ["a disabled step", step, "$&\n        if: false"],
+      ["a disabled step", "      - name: Agents unit suite with only the required extensions", "$&\n        if: false"],
+      ["a tolerated command", "--run --suite agents --shard 1/2", "$& || true"],
       ["an extra run", /^jobs:$/m, `jobs:
   extra:
     needs: detect
     if: ${condition}
     runs-on: ubuntu-latest
     steps:
-      - run: node scripts/ci/required-only-root-suite.mjs --run --shard 1/2 --suite ${suite}`],
+      - run: node "scripts/ci/required-only-root-suite.mjs" --run --shard 1/2 --suite agents`],
       ["a matrix", first, "$&\n    strategy:\n      matrix: { copy: [1, 2] }"],
       ["a disabled job", new RegExp(`(${first}\\n    name: .*\\n    needs: detect\\n    if: ).+`), "$1false"],
-    ])("rejects %s", async (_, target, replacement) => {
-      await load();
-      checkParts(workflow, suite);
+    ])("rejects %s", (_, target, replacement) => {
+      checkParts(workflow);
       expect(workflow).toMatch(target);
-      const changed = workflow.replace(target, replacement);
-      expect(() => checkParts(changed, suite)).toThrow();
+      expect(() => checkParts(workflow.replace(target, replacement))).toThrow();
     });
   });
 

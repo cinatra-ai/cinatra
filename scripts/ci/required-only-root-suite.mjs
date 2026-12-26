@@ -1912,8 +1912,8 @@ export function suiteFiles(root, suite) {
   return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(x.file.startsWith(real + sep) ? real : root, x.file).split(sep).join("/"));
 }
 
-export function parseCall(argv) {
-  const [mode, ...rest] = argv;
+async function main() {
+  const [mode, ...rest] = process.argv.slice(2);
   const opt = (flag) => {
     const at = rest.indexOf(flag);
     return at >= 0 ? rest[at + 1] : undefined;
@@ -1924,14 +1924,8 @@ export function parseCall(argv) {
   const given = ["--suite", "--shard"].filter((f) => rest.includes(f)).length * 2;
   if (rest.length !== given || (shard && mode !== "--run")) throw new Error("usage: --check | --run [--shard <i>/<n>] | --derive [--suite <name>]");
   const suite = suiteOf(name);
-  if (mode === "--derive" && suite.group) throw new Error(`--derive takes a suite with one folder, not "${name}"`);
-  return { mode, name, shard };
-}
-
-async function main() {
-  const { mode, name, shard } = parseCall(process.argv.slice(2));
-  const suite = suiteOf(name);
   if (mode === "--derive") {
+    if (suite.group) throw new Error(`--derive takes a suite with one folder, not "${name}"`);
     console.log(JSON.stringify(await derive({ files: suiteFiles(REPO_ROOT, suite) }), null, 2));
     return 0;
   }
