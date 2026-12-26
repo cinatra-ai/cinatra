@@ -15,7 +15,8 @@ import {
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { isReservedWorkspaceSlug } from "./reserved-workspace-slugs";
-import { readZipFiles, createZipBuffer } from "./zip-helpers";
+import { listLicenseFiles } from "@cinatra-ai/extensions/license-files";
+import { readZipBytes, readZipFiles, createZipBuffer } from "./zip-helpers";
 import { importAgentTemplateCore } from "./import-agent-core";
 import { assertStoredRegenerateHonoured, packageNameFromAgentLayout } from "./retained-regenerate";
 
@@ -277,6 +278,7 @@ export async function ensureAgentPackage(opts: {
   // the OAS compiler reads them from the sibling package.json. If the input ZIP
   // doesn't already carry a package.json, synthesize one from opts.
   const files = readZipFiles(zipBuf);
+  const bytes = readZipBytes(zipBuf);
   const agentRaw = files.get("cinatra/oas.json");
   if (!agentRaw) {
     throw new Error(`[ensureAgentPackage] ${opts.zipFileName}: cinatra/oas.json not found in ZIP`);
@@ -293,7 +295,7 @@ export async function ensureAgentPackage(opts: {
 
   // Rebuild ZIP — keep every non-oas.json / non-package.json file verbatim;
   // inject the synthetic package.json and the (possibly renamed) cinatra/oas.json.
-  const allFiles: { name: string; content: string }[] = [];
+  const allFiles: { name: string; content: string | Uint8Array }[] = [];
   let packageJsonInjected = false;
   // Did the ZIP carry a REAL, parseable author manifest — or is the
   // `package.json` the importer will read one WE synthesized? (cinatra#2044 GAP 2,
@@ -322,7 +324,7 @@ export async function ensureAgentPackage(opts: {
       }
       packageJsonInjected = true;
     } else {
-      allFiles.push({ name: fileName, content });
+      allFiles.push({ name: fileName, content: bytes.get(fileName) ?? content });
     }
   }
   if (!packageJsonInjected) {
@@ -779,25 +781,13 @@ export async function ensureAgentPackageFromGitFile(opts: {
   // license-detection step finds them. Without this the
   // git-file loader synthesizes a license-less zip and EVERY agent that needs
   // re-import (version bumped vs DB) gets rejected with LicenseDetectionRejectedError.
-  const licenseEntries: Array<{ name: string; content: string }> = [];
-  for (const licenseFile of ["LICENSE", "LICENSE.md", "COPYING", ".spdx"]) {
-    try {
-      const licenseContent = await readFile(
-        join(dirname(opts.oasSourcePath), "..", licenseFile),
-        "utf8",
-      );
-      licenseEntries.push({ name: licenseFile, content: licenseContent });
-    } catch {
-      // try a license file beside oas.json inside cinatra/ (not a flat-layout rung)
-      try {
-        const licenseContent = await readFile(
-          join(/* turbopackIgnore: true */ dirname(opts.oasSourcePath), licenseFile),
-          "utf8",
-        );
-        licenseEntries.push({ name: licenseFile, content: licenseContent });
-      } catch {
-        // not present, skip
-      }
+  const licenseEntries: Array<{ name: string; content: Uint8Array }> = [];
+  const oasDir = dirname(opts.oasSourcePath);
+  // The package root, then a license file beside oas.json (not a flat-layout rung).
+  for (const [dir, entry] of [[join(oasDir, ".."), sibling?.license], [oasDir, undefined]] as const) {
+    for (const name of await listLicenseFiles(dir, entry)) {
+      if (licenseEntries.some((have) => have.name === name)) continue;
+      licenseEntries.push({ name, content: await readFile(join(/* turbopackIgnore: true */ dir, name)) });
     }
   }
   const zipBuf = createZipBuffer([

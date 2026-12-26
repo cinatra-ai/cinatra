@@ -40,6 +40,7 @@
     "./marketplace-submit-action": "./src/marketplace-submit-action.ts",
     "./destination-resolver": "./src/destination-resolver.ts",
     "./license-detection": "./src/license-detection.ts",
+    "./license-files": "./src/license-files.ts",
     "./screens": "./src/screens/index.ts",
     "./screens/marketplace-detail-modal": "./src/screens/marketplace-detail-modal.tsx",
     "./screens/marketplace-listing-card": "./src/screens/marketplace-listing-card.tsx",

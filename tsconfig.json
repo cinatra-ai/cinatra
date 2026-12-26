@@ -377,6 +377,7 @@
       "@cinatra-ai/extensions/promotion-errors": ["./packages/extensions/src/promotion-errors.ts"],
       "@cinatra-ai/extensions/destination-resolver": ["./packages/extensions/src/destination-resolver.ts"],
       "@cinatra-ai/extensions/license-detection": ["./packages/extensions/src/license-detection.ts"],
+      "@cinatra-ai/extensions/license-files": ["./packages/extensions/src/license-files.ts"],
       "@cinatra-ai/extensions/components/license-warning-dialog": ["./packages/extensions/src/components/license-warning-dialog.tsx"],
       "@cinatra-ai/metric-cost-api": ["./packages/metric-cost-api/src/index.ts"],
       "@cinatra-ai/metric-cost-api/pricing": ["./packages/metric-cost-api/src/pricing/index.ts"],
