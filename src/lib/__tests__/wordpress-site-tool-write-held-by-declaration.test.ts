@@ -4,7 +4,7 @@
  * The WordPress connector splits its site tool proxy: `wordpress_site_tool_call`
  * forwards reads only, and `wordpress_site_tool_write` forwards every other
  * ability. The write tool's registration declares `outward`, so the stop comes
- * from that declaration, never from the name set.
+ * from that declaration, never from its name.
  *
  * These cases drive the real `enforceMcpBoundary` and the real predicate. Only
  * the audit writer and the extension-registry reader are test doubles; every
@@ -53,15 +53,14 @@ describe("wordpress_site_tool_write is held by its outward declaration", () => {
     ["a platform administrator's run", runAdminCtx],
   ] as const;
 
-  it("is a classified primitive, not a member of the name set", () => {
+  it("is a classified primitive, held by its declaration only", () => {
     expect(augmentModule.lookupPrimitiveClassification(WRITE)).toEqual({
       resourceType: "connector_instance",
       action: "execute",
       status: "enforced",
     });
-    expect(boundary.OUTWARD_EFFECT_TOOL_NAMES.has(WRITE)).toBe(false);
-    expect(boundary.needsRecordedDecision(WRITE, runMemberCtx())).toBe(false);
-    expect(boundary.needsRecordedDecision(WRITE, runMemberCtx(), true)).toBe(true);
+    expect(boundary.needsRecordedDecision(runMemberCtx(), false)).toBe(false);
+    expect(boundary.needsRecordedDecision(runMemberCtx(), true)).toBe(true);
   });
 
   it.each(frames)("answers it with the named reason on %s when the registration declares outward", async (_label, ctx) => {
