@@ -111,6 +111,8 @@ vi.mock("../trigger-schedule", () => ({
   cancelTriggerSchedule: (...a: unknown[]) => cancelTriggerSchedule(...a),
 }));
 vi.mock("../trigger-gate", () => ({
+  openTriggerGateFlag: async () => undefined,
+  clearTriggerReleased: async () => undefined,
   markTriggerReleased: (...a: unknown[]) => markTriggerReleased(...a),
 }));
 vi.mock("@/lib/pm-integration-providers", () => ({

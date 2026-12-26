@@ -48,6 +48,8 @@ on:
       # lockfile, mostly in hashFiles cache keys; the closest install+e2e analog,
       # dashboard-live-verify, uses no paths filter at all). A broken install or
       # lockfile is caught by build-image's full install + vitest run.
+      # the queue path selector the `select` job runs
+      - 'scripts/ci/merge-group-path-select.mjs'
       - '.github/workflows/validate-agents.yml'
   pull_request:
     branches: [main]
@@ -96,7 +98,15 @@ on:
       # lockfile, mostly in hashFiles cache keys; the closest install+e2e analog,
       # dashboard-live-verify, uses no paths filter at all). A broken install or
       # lockfile is caught by build-image's full install + vitest run.
+      # the queue path selector the `select` job runs
+      - 'scripts/ci/merge-group-path-select.mjs'
       - '.github/workflows/validate-agents.yml'
+  # The queue event carries no `paths:` filter: GitHub fires a
+  # merge_group-triggered workflow on every queue candidate, so the `select` job
+  # below answers the path question over the group's own base..head range,
+  # against the pull_request list above (cinatra#6868, as in
+  # extension-conformance-gate.yml).
+  merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -110,14 +120,53 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 
 jobs:
+  # select — the path question for a merge-queue candidate. On every other
+  # event the `paths:` filters above already decided, and it says so.
+  select:
+    permissions:
+      contents: read
+    name: Agent validation queue path selection
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    outputs:
+      applies: ${{ steps.select.outputs.applies }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The range diff needs the group's base commit in the checkout.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - id: select
+        name: Does this group touch what the agent validation reads?
+        env:
+          MERGE_GROUP_SELECT_WORKFLOW: .github/workflows/validate-agents.yml
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: node scripts/ci/merge-group-path-select.mjs
+
   validate-shape:
     permissions:
       contents: read
     name: Validate agent definitions (cinatra/oas.json) and pin-advance host tools
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    needs: [select]
+    # A queue candidate that touches none of the paths above skips this job; the
+    # merge road accepts `skipped` for this context (skippable).
+    if: ${{ (needs.select.outputs.applies == 'true') && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
 
@@ -147,21 +196,22 @@ jobs:
       # step reads the synced flow and refuses a passthrough node whose
       # `data.tool` the allowlist of this tree does not carry. The base comes
       # from the event, never from a guess: the merge ref's first parent on a
-      # pull request, the head before the whole push on a push (fail-closed
-      # when that is all-zero or cannot be fetched).
+      # pull request, the group's own base on a merge group, the head before the
+      # whole push on a push (fail-closed when that is empty, all-zero or cannot
+      # be fetched).
       - name: Pin-advance host-tool check (changed pins only)
         env:
-          PIN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          PIN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
             if [ -z "$PIN_BASE" ] || [ -z "${PIN_BASE//0/}" ]; then
-              echo "::error::pin-advance host-tool check: the push carries no usable base (github.event.before is '${PIN_BASE}')"
+              echo "::error::pin-advance host-tool check: the $EVENT_NAME event carries no usable base (read '${PIN_BASE}')"
               exit 2
             fi
             git fetch --no-tags --depth=1 origin "$PIN_BASE" || {
-              echo "::error::pin-advance host-tool check: cannot fetch the push base ${PIN_BASE}"
+              echo "::error::pin-advance host-tool check: cannot fetch the $EVENT_NAME base ${PIN_BASE}"
               exit 2
             }
           fi
@@ -171,7 +221,10 @@ jobs:
     permissions:
       contents: read
     name: Validate OAS runtime invariants
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    needs: [select]
+    # A queue candidate that touches none of the paths above skips this job; the
+    # merge road accepts `skipped` for this context (skippable).
+    if: ${{ (needs.select.outputs.applies == 'true') && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     timeout-minutes: 10
 
@@ -208,7 +261,10 @@ jobs:
     permissions:
       contents: read
     name: WayFlow mount guard (standalone + orchestrated, pinned tree)
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    needs: [select]
+    # A queue candidate that touches none of the paths above skips this job; the
+    # merge road accepts `skipped` for this context (skippable).
+    if: ${{ (needs.select.outputs.applies == 'true') && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 10
     # cinatra#2140. Until now NOTHING in CI mounted the pinned extension tree:
