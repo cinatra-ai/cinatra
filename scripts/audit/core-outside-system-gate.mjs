@@ -58,8 +58,9 @@
 //
 // BOTH RECORDED LISTS only shrink against the base branch: a new recorded entry fails
 //   (scripts/audit/lib/floor-base-guard.mjs, the same base guard the other floors use:
-//   CORE_OUTSIDE_SYSTEM_BASE, else the pull request's base branch, fetched one commit deep
-//   when the checkout lacks it; no base on a push, a merge group or a local run). A base
+//   CORE_OUTSIDE_SYSTEM_BASE, else a merge group's base commit or the pull request's base
+//   branch, fetched one commit deep when the checkout lacks it; no base on a push or a local
+//   run). A base
 //   that holds neither this script nor the recorded list is the change that introduces the
 //   check: nothing is compared. A base that holds the script but not the list fails closed.
 //   A base list without the `fixed-outside-host-in-call` key is the change that introduces

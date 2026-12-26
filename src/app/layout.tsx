@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import localFont from "next/font/local";
-import { getGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { AppShell } from "@/components/app-shell";
 import { CrumbEpochProvider } from "@/components/crumb-epoch-context";
 import { ViewerAdminProvider } from "@/components/crumb-epoch-context";
@@ -15,6 +14,7 @@ import { evaluateSetupGate, type SetupGateState } from "@/lib/setup-wizard";
 import { getUserAccentColor } from "@/lib/accent-color-store";
 import type { ExtensionAccent } from "@/lib/extension-accent";
 import { Providers } from "@/app/providers";
+import { listSignInMethods, type SignInMethodId } from "@/lib/sign-in-clients";
 import { STORED_MODE_MIGRATION_SCRIPT, THEME_PACK_COOKIE } from "@/lib/mode";
 import { BrandingProvider } from "@/components/branding-slot";
 import { readOperatorTheme } from "@/lib/theme/operator-theme-store";
@@ -125,7 +125,7 @@ export default async function RootLayout({
   // wizard", which bounced a working instance into the `/ ↔ /setup` loop on a
   // transient DB refusal. Only a successfully-read "steps remain" redirects now.
   let setupGate: SetupGateState = "indeterminate";
-  let googleOAuthSettings: { clientId?: string; clientSecret?: string } = {};
+  let signInMethods: SignInMethodId[] = [];
   let canCreateProjects = false;
   let canCreateTeams = false;
   let canCreateOrganizations = false;
@@ -152,7 +152,7 @@ export default async function RootLayout({
   try {
     const [
       setupGateResult,
-      googleOAuthSettingsResult,
+      signInMethodsResult,
       session,
       singleOrgResult,
       registrationClosedResult,
@@ -166,7 +166,7 @@ export default async function RootLayout({
       evaluateSetupGate(),
       // Per-call .catch so one DB-dependent read failing does NOT reject the
       // whole Promise.all and discard the others. Critically, a failing
-      // getGoogleOAuthSettings()/getAuthSession() must NOT wipe out the
+      // listSignInMethods()/getAuthSession() must NOT wipe out the
       // CINATRA_E2E_SETUP_BYPASS-driven "complete" gate — otherwise the gate
       // falls back to its default and the app renders the first-run setup
       // wizard instead of the requested route (this is exactly what broke the
@@ -174,7 +174,7 @@ export default async function RootLayout({
       // Promise.all rejected → setup wizard rendered). Mirrors the existing
       // isSingleOrgMode().catch(); the post-Promise.all session reads are already
       // individually .catch-guarded below.
-      getGoogleOAuthSettings().catch(() => ({})),
+      listSignInMethods().catch(() => []),
       getAuthSession().catch(() => null),
       isSingleOrgMode().catch(() => false),
       // Fails to CLOSED, matching the reader itself: an unreadable
@@ -185,7 +185,7 @@ export default async function RootLayout({
       hasAnyBetterAuthUsers().catch(() => false),
     ]);
     setupGate = setupGateResult;
-    googleOAuthSettings = googleOAuthSettingsResult;
+    signInMethods = signInMethodsResult;
     singleOrg = singleOrgResult;
     // Hide sign-up only when the instance is past bootstrap (a human exists)
     // AND registration is closed. Zero humans → always show sign-up (bootstrap).
@@ -279,7 +279,6 @@ export default async function RootLayout({
   // (hopefully) recovered backend.
   const connectionReady = setupGate !== "incomplete";
   const setupGateIndeterminate = setupGate === "indeterminate";
-  const googleEnabled = Boolean(googleOAuthSettings.clientId && googleOAuthSettings.clientSecret);
 
   // The operator layer (cinatra#4730): the instance's validated override set,
   // read once per request from the cached connector-config store (null when
@@ -320,7 +319,7 @@ export default async function RootLayout({
             `/configuration` (S1, #2700) remain the boundary. */}
         <ViewerAdminProvider value={isAdmin}>
         <BrandingProvider value={operatorTheme?.branding ?? {}}>
-        <Providers googleEnabled={googleEnabled} signUpEnabled={signUpEnabled}>
+        <Providers signInMethods={signInMethods} signUpEnabled={signUpEnabled}>
           <CrumbEpochProvider value={crumbEpoch}>
           <AppShell
             connectionReady={connectionReady}

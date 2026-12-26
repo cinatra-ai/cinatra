@@ -747,7 +747,9 @@ export function scanOasForPackageVersionSync(
 export function scanAgentForRequiredLicense(
   packageJsonParsed: Record<string, unknown>,
 ): ReviewFinding[] {
-  const license = packageJsonParsed.license;
+  const entry = packageJsonParsed.license;
+  // The old object form names its license in `type` (cinatra#6986).
+  const license = entry !== null && typeof entry === "object" ? (entry as { type?: unknown }).type : entry;
   if (typeof license === "string" && license.length > 0) return [];
   return [
     {
