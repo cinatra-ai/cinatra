@@ -2424,7 +2424,9 @@ describe("host service members with a free name", () => {
       [`${SDK}/__tests__/jobs.ts`]: `export interface HostTestService { ${RUN} }`,
       [`${SDK}/jobs.test.ts`]: `export interface HostTestService { ${RUN} }`,
       [`${SDK}/jobs.d.ts`]: `export interface HostDeclaredService { ${RUN} }`,
-    })).toEqual(["HostJobsService.run", "HostQueueService.put"].map((key) => `${RULE}::${file}::${key}`));
+    }).sort()).toEqual([
+      `${RULE}::${SDK}/jobs.d.ts::HostDeclaredService.run`, `${RULE}::${file}::HostJobsService.run`, `${RULE}::${file}::HostQueueService.put`,
+    ]);
   });
 
   it.each([
@@ -2447,7 +2449,11 @@ describe("host service members with a free name", () => {
     expect(() => found({})).toThrow(/host service contract file .* is missing/);
     expect(() => found({ [CONTRACT]: "export const id = 1;" })).toThrow(/exports no type/);
     expect(() => found({ [CONTRACT]: "export type Jobs = Missing;" })).toThrow(/could not resolve/);
-    expect(() => found({ [CONTRACT]: "export interface Jobs { run(name: string, input: Missing): void }" })).toThrow(/could not resolve a type of input/);
+    expect(() => found({ [CONTRACT]: "export interface Jobs { run(name: string, input: Missing): void }" })).toThrow(/could not resolve .*Cannot find name 'Missing'/);
+    expect(() => found({ [CONTRACT]: "export interface Jobs extends Missing {}" })).toThrow(/could not resolve .*Cannot find name 'Missing'/);
+    expect(() => found({ [CONTRACT]: 'import type { Base } from "./base"; export interface Jobs extends Base {}', [`${SDK}/base.ts`]: "export interface Base extends Missing {}" }))
+      .toThrow(/could not resolve .*base\.ts:1 Cannot find name 'Missing'/);
+    expect(() => found({ [CONTRACT]: 'export type { Jobs } from "./gone";' })).toThrow(/could not resolve/);
   });
 
   it("refuses a new place, accepts a recorded one and refuses a stale entry", () => {

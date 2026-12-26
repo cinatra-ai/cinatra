@@ -4123,11 +4123,12 @@ function readSdkTypes(repoRoot, contractFile) {
     if (contractFile === SERVICE_CONTRACT) throw new Error(`[core-extension-border] the host service contract file ${contractFile} is missing`);
     throw new Error(`[core-extension-border] the registration contract file ${contractFile} is missing — the port rule fails closed rather than reading no port`);
   }
-  const options = productCompilerOptions(realRoot);
+  // Declaration modules of the SDK are read too, so the host service rule wants their diagnostics.
+  const options = { ...productCompilerOptions(realRoot), skipLibCheck: false };
   const extensions = [".ts", ".tsx", ".mts", ".cts"];
   if (options.allowJs) extensions.push(".js", ".jsx", ".mjs", ".cjs");
   const sdkFiles = ts.sys.readDirectory(dirname(join(realRoot, SERVICE_CONTRACT)), extensions, ["**/__tests__/**"])
-    .filter((file) => !DECLARATION_FILE_RE.test(file) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
+    .filter((file) => !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
   const program = ts.createProgram({ rootNames: [...new Set([contractPath, ...sdkFiles])], options });
   const checker = program.getTypeChecker();
   const F = ts.TypeFlags;
@@ -4270,6 +4271,15 @@ export function unboundedHostServiceMemberFindings({ repoRoot = DEFAULT_REPO_ROO
   const { program, checker, sdkFiles, rel, checked } = sdk;
   const contract = join(sdk.realRoot, SERVICE_CONTRACT);
   if (!sdkFiles.includes(contract)) throw new Error(`[core-extension-border] the host service contract file ${SERVICE_CONTRACT} is missing`);
+  // The compiler decides whether the SDK modules can be read: an error in one of them (an unresolved
+  // name, module or base type) could hide a member, so the rule does not run on it.
+  for (const file of sdkFiles) {
+    const source = program.getSourceFile(file);
+    const [error] = [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)];
+    if (!error) continue;
+    const line = source.getLineAndCharacterOfPosition(error.start ?? 0).line + 1;
+    throw new Error(`[core-extension-border] the border check could not resolve the SDK types: ${rel(file)}:${line} ${compact(ts.flattenDiagnosticMessageText(error.messageText, " "))}`);
+  }
   const typeOf = (sym) => checked(checker.getTypeOfSymbol(sym), sym);
   const { judge, walk, out } = unboundedMembers({ ...sdk, typeOf }, "service", 7329);
   const seen = new Set();
