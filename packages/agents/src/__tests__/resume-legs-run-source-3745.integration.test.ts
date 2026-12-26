@@ -177,7 +177,11 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: vi.fn(() => false),
   resolveOrgRoleForUser: vi.fn(async () => "owner"),
 }));
-vi.mock("../auth-policy", () => ({ enforceRunAccess: vi.fn(async () => undefined) }));
+// The real module, with only the access decision replaced.
+vi.mock("../auth-policy", async (orig) => ({
+  ...(await orig<typeof import("../auth-policy")>()),
+  enforceRunAccess: vi.fn(async () => undefined),
+}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
 

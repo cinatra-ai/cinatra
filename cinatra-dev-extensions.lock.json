@@ -180,12 +180,12 @@
     {
       "packageName": "@cinatra-ai/drupal-assistant-connector",
       "repo": "cinatra-ai/drupal-assistant-connector",
-      "resolvedSha": "b83f707fbb9248b135ca7eaca7233f2f9930f525"
+      "resolvedSha": "603ca4b488a0109fd54c8c43ee8344b580a4a20b"
     },
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "0a42b1d7046fe7a47fc70ce6c73d2974ddda0675"
+      "resolvedSha": "677ce0a66daa99853fc067fc485e015f1a831968"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -235,7 +235,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "00f610e1b3e89d080e16eede2a7eba8e71f23414"
+      "resolvedSha": "be67f4a390ceea33f363834316882643e5da69a3"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "365cd829915ea8c16267c1ca1c6518c51f82a854"
+      "resolvedSha": "37016864dcee6b01fc5e2d283287cdf1b9c93304"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",

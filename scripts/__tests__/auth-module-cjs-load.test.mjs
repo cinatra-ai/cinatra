@@ -8,22 +8,18 @@
 // so a module carrying one stops the command before it runs. The
 // authentication module sits on that import graph (the development
 // provisioning command reaches it through the skill-sync service, and the
-// first-administrator step imports it directly), and it keeps its boot-time
-// Google OAuth settings behind a lazy, memoised read for exactly that reason:
-// Better Auth awaits the social-provider factory while it builds the auth
-// context, so the settings are read once, before their first use, and the
-// module itself stays free of a top-level `await`.
+// first-administrator step imports it directly), so the module itself stays
+// free of a top-level `await`. It reads no sign-in client while it loads: a
+// lookup asks for the client when a request needs it.
 //
 // What this file gates:
 //   1) `src/lib/auth.ts` compiles AND evaluates under `node --import tsx` in
 //      this package's CommonJS form, and Better Auth's context settles.
-//   2) An install with no saved Google OAuth client registers no social
-//      provider at all — the shape the lazy factory has to preserve.
+//   2) With no sign-in client supplied, a lookup finds no social provider.
 //
 // Hermetic: no database. With no `SUPABASE_DB_URL` in the child's environment
-// the module takes its documented DB-unavailable arm (a warning, empty Google
-// OAuth settings) and auth still constructs, so this needs nothing but Node,
-// tsx and the `server-only` stub.
+// auth still constructs, so this needs nothing but Node, tsx and the
+// `server-only` stub.
 //
 // Runner: hosted by the root vitest include glob
 // `scripts/__tests__/**/*.test.{ts,mjs}`.
@@ -55,13 +51,13 @@ Module._resolveFilename = function (request, ...rest) {
 };
 `;
 
-// Awaiting `$context` is what makes this deterministic: Better Auth resolves
-// the social-provider factories there, so the boot-time read has finished by
-// the time the marker is printed.
+// Each entry of the provider list is a function that Better Auth calls on a
+// lookup; the loader calls them the same way.
 const LOADER = `import { pathToFileURL } from "node:url";
 const mod = await import(pathToFileURL(${JSON.stringify(AUTH_MODULE)}).href);
 const context = await mod.auth.$context;
-console.log("SOCIAL_PROVIDERS " + JSON.stringify(context.socialProviders.map((p) => p.id)));
+const found = await Promise.all(context.socialProviders.map((entry) => entry()));
+console.log("SOCIAL_PROVIDERS " + JSON.stringify([found.length > 0, ...found.flatMap((p) => p.id ?? [])]));
 console.log("AUTH_MODULE_LOADED");
 `;
 
@@ -73,8 +69,8 @@ function loadAuthModuleUnderScriptsRuntime() {
   writeFileSync(loader, LOADER);
 
   const env = { ...process.env, BETTER_AUTH_SECRET: "auth-module-cjs-load-test-secret" };
-  // Deliberately absent: the DB-unavailable arm is the one this test drives,
-  // and dropping it here keeps the run identical on a developer machine that
+  // Deliberately absent: the module must load without a database, and dropping
+  // it here keeps the run identical on a developer machine that
   // happens to export a database URL.
   delete env.SUPABASE_DB_URL;
   delete env.NEXT_PHASE;
@@ -111,10 +107,10 @@ describe("src/lib/auth.ts under the scripts' TypeScript loader", () => {
     expect(result.stdout).toContain("AUTH_MODULE_LOADED");
   });
 
-  it("registers no social provider when no Google OAuth client is saved", () => {
+  it("finds no social provider when no sign-in client is supplied", () => {
     expect(result.status, `stderr:\n${result.stderr}`).toBe(0);
     const line = result.stdout.split("\n").find((l) => l.startsWith("SOCIAL_PROVIDERS "));
     expect(line, `stdout:\n${result.stdout}`).toBeDefined();
-    expect(JSON.parse(line.slice("SOCIAL_PROVIDERS ".length))).toEqual([]);
+    expect(JSON.parse(line.slice("SOCIAL_PROVIDERS ".length))).toEqual([true]);
   });
 });
