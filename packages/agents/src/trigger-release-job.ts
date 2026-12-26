@@ -29,6 +29,7 @@ const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
   (err as { code?: string } | null)?.code === AGENT_TEMPLATE_SCOPE_DENIED_CODE;
 import {
+  type AgentRunRecord,
   transitionRunStatus,
   RunTransitionError,
   readAgentRunById,
@@ -277,6 +278,7 @@ export async function runAgentRunTriggerReleaseJob(
     // the transition below). The clone shares sourceRun.orgId (non-null,
     // checked above == newRun.orgId).
     const releaseAuthority = mintTriggerReleaseAuthority(sourceRun.orgId);
+    const launchScopeAnchor = await recurringLaunchScopeAnchor(sourceRun);
     try {
       await withTriggerClaim(data.runId, async (stillLive) => {
         const source = await sourceOfRecurringStart(data.runId, stillLive, scheduleId);
@@ -291,6 +293,7 @@ export async function runAgentRunTriggerReleaseJob(
           producer: "recurring_trigger_tick",
           frame: null,
           authority: releaseAuthority,
+          launchScopeAnchor,
           create: {
             kind: "pre_dispatch",
             input: {
@@ -581,6 +584,28 @@ export async function runAgentRunTriggerReleaseJob(
   // should keep the record of what it was waiting at.
   await clearRunLifecycleMoment(data.runId, releaseAuthority);
   console.log(`[trigger-release] enqueued execution for run ${data.runId}`);
+}
+
+// cinatra#6436 — A schedule can outlive team membership. Check each tick
+// because the anchor opens the team's waivers and extension data.
+async function recurringLaunchScopeAnchor(sourceRun: AgentRunRecord): Promise<unknown> {
+  const raw = sourceRun.launchScopeAnchor;
+  if (raw == null) return null;
+
+  const { parseLaunchScopeAnchor } = await import("@/lib/launch-scope-anchor");
+  const anchor = parseLaunchScopeAnchor(raw);
+  if (!anchor || anchor.kind === "workspace") return raw;
+
+  const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
+  const { resolveAssignmentReadAuthority } = await import("@/lib/authz/assignment-authority");
+  const actor = await buildActorContextFromRun(sourceRun);
+  const scope = { scopeKind: anchor.kind, scopeId: anchor.id };
+  if (resolveAssignmentReadAuthority(actor, scope).allowed) return raw;
+
+  console.log(
+    `[trigger-release] recurring tick for run ${sourceRun.id} — owner outside ${anchor.kind} scope, dropping anchor`,
+  );
+  return null;
 }
 
 // ---------------------------------------------------------------------------
