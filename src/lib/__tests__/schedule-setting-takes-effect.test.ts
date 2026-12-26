@@ -240,7 +240,7 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: async () => undefined,
 }));
 // A connector declares at its registration that a step may call its read without a model; none is registered here.
-vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read" }));
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read", readOutwardToolNames: async () => new Set<string>() }));
 vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
 vi.mock("../../../packages/agents/src/recommendation-hold", () => ({
   maybeHoldRunForRecommendation: async () => ({ held: false, reason: "not asked here" }),

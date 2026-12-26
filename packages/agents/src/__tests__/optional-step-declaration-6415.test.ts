@@ -11,7 +11,7 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/optional-step-declaration-6415.test.ts
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,14 +26,19 @@ import {
 } from "../validate-oas-runtime-invariants";
 import { validateOasAgentJson } from "../validate-agent-json";
 import { readTrustedOptionalStepToolLimit } from "../agent-run-serde";
-import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
+import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
+
+// The host's registration pass does not load under this package's aliases; the reading over the real pass is held by
+// src/lib/authz/__tests__/send-tools-carry-recorded-decision.test.ts.
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => null, readOutwardToolNames: async () => new Set<string>() }));
 
 type Node = Record<string, unknown>;
 type Doc = Record<string, unknown>;
 
 const BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
-const OUTWARD = [...OUTWARD_EFFECT_TOOL_NAMES][0]!;
+/** A tool of core whose registration states that it acts outward. */
+const OUTWARD = Object.keys(AGENT_BUILDER_TOOL_META).find((name) => AGENT_BUILDER_TOOL_META[name]!.outward !== undefined)!;
 
 const DECL = { tolerates: ["could_not_run"], defaults: { cues: "" }, reason: "The page may be down." };
 
@@ -281,19 +286,38 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
     expect(check(optionalAround([modelStep("think", [])]))).toBe("ok");
   });
   it("a model step's tools: outward, a write by name, a non-read or unclassified action are refused; a read is accepted", async () => {
-    expect(await compileError(optionalAround([modelStep("think", [OUTWARD])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that acts outward/);
+    expect(await compileError(optionalAround([modelStep("think", [OUTWARD])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" inside node "site_flow" names a tool that core does not classify as a read/);
     for (const tool of ["objects_save", "dashboards_create", "made_up_connector_post", "made_up_connector_lookup"]) {
       expect(check(optionalAround([modelStep("think", [tool])]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*does not classify as a read/);
     }
     await compiled(optionalAround([modelStep("think", ["objects_get"])]));
   });
   it("a passthrough step: outward, writes, other actions, an unreadable or missing tool are refused; a read is accepted", async () => {
-    expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*acts outward/);
+    expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*not classify as a read/);
     for (const tool of ["objects_save", "trigger_config_set", "dashboards_create", "artifact_image_generate", "extension_tool", "run_refuse", "{{ tool }}"]) {
       expect(check(optionalAround([passthroughStep("call", tool)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "call" .*not classify as a read/);
     }
     expect(check(optionalAround([passthroughStep("call")]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "call" .*tool cannot be read/);
     await compiled(optionalAround([passthroughStep("read", "artifact_content_read")]));
+  });
+  it("a tool classified as a read is refused when its registration states that it acts outward, or when no registration could be read (cinatra#6473)", () => {
+    const flows = [optionalAround([modelStep("step", ["objects_get"])]), optionalAround([passthroughStep("step", "artifact_content_read")])];
+    const judged = (outwardToolNames: ReadonlySet<string> | null) => flows.map((doc) => {
+      const res = checkOptionalSteps(doc, { ...READINGS, outwardToolNames });
+      return res.ok ? "ok" : res.error;
+    });
+    expect(judged(new Set())).toEqual(["ok", "ok"]);
+    for (const error of judged(new Set(["objects_get", "artifact_content_read"]))) {
+      expect(error).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" inside node "site_flow" names a tool whose registration states that it acts outward/);
+    }
+    for (const error of judged(null)) expect(error).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "step" .*could not be read, so it cannot be proven/);
+    // The built-in web search of a model step needs no registration. A passthrough step calls a registered tool, never a
+    // built-in kind, and a tool registered under that name is judged by what its registration states.
+    const search = (step: Node, outwardToolNames: ReadonlySet<string> | null) =>
+      checkOptionalSteps(optionalAround([step]), { ...READINGS, passthroughToolAction: () => "read", outwardToolNames }).ok;
+    const [model, passthrough] = [modelStep("step", ["web_search"]), passthroughStep("step", "web_search")];
+    expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(model, names))).toEqual([true, true, false]);
+    expect([null, new Set<string>(), new Set(["web_search"])].map((names) => search(passthrough, names))).toEqual([false, true, false]);
   });
   it("any other call that is not a GET is refused", () => {
     expect(check(optionalAround([apiNode("post", { riskClass: "read_only" }, { http_method: "POST" })]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "post" .*method other than GET/);

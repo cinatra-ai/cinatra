@@ -127,7 +127,7 @@ const ALLOWED_TOOLS = new Set([
   // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
   // does not draft a new agent: it starts the agent that holds the
   // `agent-author` role as a run, and that run's last flow step posts its
-  // draft here. The tool is on the outward-effect list, so the step is a
+  // draft here. The tool's registration states that it acts outward, so the step is a
   // PUBLISHING step: it is served only under the person's released publish
   // decision for it (the run's publish card), with arguments the host rebuilds
   // from the card's released values (any other argument is refused), and the
@@ -529,9 +529,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
     let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
-    if (publishCallClaim) {
-      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
-      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+    // Whether the tool sends is what its own registration states (cinatra#6473). A connector's tool that a flow step
+    // calls uses its release on its own road (callDeclaredStepPrimitive below), so it is not read here.
+    if (publishCallClaim && declaredStep === null) {
+      const { readStatesOutward } = await import("@/lib/extension-self-mcp");
+      if (await readStatesOutward(tool)) {
         if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
           spendPublishRelease = async (options) => {
             const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");

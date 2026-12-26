@@ -1,6 +1,4 @@
 {
-  "note": "cinatra#6473: the lists of tool names in core that decide whether a call writes to an outside system, on main when the check landed (see outward-tool-name-list-gate.md). Each entry names the declaring file, the list, how many places consult it to decide a write, and the issue whose work removes it. This list only shrinks: a list not on it fails, a listed list that is gone or consulted less must be removed or lowered, and against the base branch a new or widened entry fails.",
-  "lists": [
-    { "file": "src/lib/authz/mcp-boundary.ts", "name": "OUTWARD_EFFECT_TOOL_NAMES", "consults": 1, "issue": "cinatra#6471" }
-  ]
+  "note": "cinatra#6473: the lists of tool names in core that decide whether a call writes to an outside system, on main when the check landed (see outward-tool-name-list-gate.md). It held one list then; the change that removed it (cinatra#6473) emptied this record. Each entry names the declaring file, the list, how many places consult it to decide a write, and the issue whose work removes it. This list only shrinks: a list not on it fails, a listed list that is gone or consulted less must be removed or lowered, and against the base branch a new or widened entry fails.",
+  "lists": []
 }

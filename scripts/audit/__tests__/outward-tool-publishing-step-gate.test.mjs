@@ -117,7 +117,7 @@ function makeRoot({ packs, list = [], absent = [], required = [], outward = [OUT
   writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: pins.dev });
   const all = [...pins.required, ...pins.dev];
   writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries(all.map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-  writeFile(join(at, "src/lib/authz/mcp-boundary.ts"), boundary ?? boundaryModule(outward));
+  writeFile(join(at, "scripts/audit/lib/outward-effect-tool-names.mjs"), boundary ?? boundaryModule(outward));
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }
@@ -270,7 +270,7 @@ describe("core's outward set", () => {
     expect([...g.readOutwardSetFromText('const X = "x";\nexport const OUTWARD_EFFECT_TOOL_NAMES = new Set<string>(["a_send"] as const);\n')]).toEqual(["a_send"]);
     const spread = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, boundary: 'const MORE = ["b"];\nexport const OUTWARD_EFFECT_TOOL_NAMES = new Set(["a", ...MORE]);\n' }));
     expect(spread.ok).toBe(false);
-    expect(text(spread)).toContain("scanner error: an entry of OUTWARD_EFFECT_TOOL_NAMES in src/lib/authz/mcp-boundary.ts is not a text value the reader can read");
+    expect(text(spread)).toContain("scanner error: an entry of OUTWARD_EFFECT_TOOL_NAMES in scripts/audit/lib/outward-effect-tool-names.mjs is not a text value the reader can read");
     const empty = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, outward: [] }));
     expect(text(empty)).toContain("names no tool; refusing to pass vacuously");
     const none = await check(makeRoot({ packs: { "post-agent": agent(flow([])) }, boundary: "export const OTHER = new Set([]);\n" }));
@@ -324,10 +324,10 @@ describe("the recorded list", () => {
 });
 
 describe("the real tree", () => {
-  it("the reader reads exactly the set the boundary module holds", async () => {
+  it("the reader reads exactly the names of the checks' shared list", async () => {
     const g = await gate();
-    const boundary = await import("../../../src/lib/authz/mcp-boundary.ts");
-    expect([...g.readOutwardSet(g.REPO_ROOT)].sort()).toEqual([...boundary.OUTWARD_EFFECT_TOOL_NAMES].sort());
+    const list = await import("../lib/outward-effect-tool-names.mjs");
+    expect([...g.readOutwardSet(g.REPO_ROOT)].sort()).toEqual([...list.OUTWARD_EFFECT_TOOL_NAMES].sort());
   }, 120_000);
 
   it(

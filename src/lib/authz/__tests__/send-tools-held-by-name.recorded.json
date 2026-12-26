@@ -1,8 +1,8 @@
 {
-  "note": "Extension tools that src/lib/authz/mcp-boundary.ts holds by name in OUTWARD_EFFECT_TOOL_NAMES, because the pinned version of their package does not declare an outward effect on the tool. Read by send-tools-carry-recorded-decision.test.ts beside this file. The list only shrinks against the base branch: an entry leaves when the boundary set no longer names the tool (cinatra#4515), and a new outward tool of an extension declares `outward` on its own registration instead of standing here.",
+  "note": "The extension tools that core once held by name on an agent run's frame. Core holds no such list any more (cinatra#6473): each of these tools is held because its own registration, at the pinned version of its package, states that it acts outward. send-tools-carry-recorded-decision.test.ts beside this file fails by name when one of them states it no longer; the extension that registers each stands in scripts/audit/send-tools-held-by-name.packages.json. Nothing in the product reads this file. It only shrinks against the base branch: an entry leaves when its package registers the tool no longer, and the file goes with the `outward` statement (cinatra#6471).",
   "entries": [
-    { "name": "email_send", "issue": "cinatra#4515" },
-    { "name": "gmail_email_send", "issue": "cinatra#4515" },
-    { "name": "linkedin_post_publish", "issue": "cinatra#4515" }
+    { "name": "email_send", "issue": "cinatra#6471" },
+    { "name": "gmail_email_send", "issue": "cinatra#6471" },
+    { "name": "linkedin_post_publish", "issue": "cinatra#6471" }
   ]
 }

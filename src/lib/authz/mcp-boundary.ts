@@ -133,55 +133,34 @@ export function oboCeilingNonOrgTiers(
 // ---------------------------------------------------------------------------
 // Outward-effect tools and the person's recorded decision (cinatra#3745).
 //
-// A tool of this set acts outward on a person's behalf: it sends a message (a
-// mail through a connected mailbox, a campaign send, a test send, a member
-// invitation), publishes (a social post, a LinkedIn post, an agent, artifact
-// or skill package to a registry), or answers a person's pending gate in a
-// run. Called on an agent run's frame (a frame that carries a run id), such a
-// tool is served only together with the person's recorded decision for the
-// run's action. A caller that names the tool's planned owner gets the guarded
-// outward run action (the step proof, the owner's loaded identity, then the
-// single-use consumption of the decision, see `enforceMcpBoundary`); a caller
-// that names no owner is answered with
-// `outward_effect_requires_recorded_decision`. A call on a frame
-// without a run id, and every tool outside this set, take the boundary's other
-// rules. The set names tools, never packages; its census test is
-// __tests__/send-tools-carry-recorded-decision.test.ts. Kept inline in this
-// module, beside the boundary that reads it. A tool whose registration declares
-// that it acts outward (`declaresOutward`, read from the tool's planned entry)
-// is held the same way as a tool of this set.
+// A tool acts outward on a person's behalf when it sends a message (a mail
+// through a connected mailbox, a campaign send, a test send, a member
+// invitation), publishes (a social post, an agent, artifact or skill package to
+// a registry), or answers a person's pending gate in a run. The tool states that
+// itself, with `outward` on its own registration; the caller hands the statement
+// over as `declaresOutward`, read from the tool's planned entry. This module
+// holds no list of such tools (cinatra#6473). Called on an agent run's frame (a
+// frame that carries a run id), such a tool is served only together with the
+// person's recorded decision for the run's action. A caller that names the
+// tool's planned owner gets the guarded outward run action (the step proof, the
+// owner's loaded identity, then the single-use consumption of the decision, see
+// `enforceMcpBoundary`); a caller that names no owner is answered with
+// `outward_effect_requires_recorded_decision`. A call on a frame without a run
+// id, and every tool that does not state that it acts outward, take the
+// boundary's other rules. That each outward tool of core and of the pinned
+// connectors states it is held by name in
+// __tests__/send-tools-carry-recorded-decision.test.ts.
 // ---------------------------------------------------------------------------
 
-/** The reason `enforceMcpBoundary` answers a call of the outward-effect set with. */
+/** The reason `enforceMcpBoundary` answers an outward call on a run frame with. */
 export const RECORDED_DECISION_REQUIRED_REASON = "outward_effect_requires_recorded_decision";
 
-export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([
-  // Messages: a mail through a connected mailbox, an invitation.
-  "email_send",
-  "gmail_email_send",
-  "permissions_members_invite",
-  // Publishing: posts and packages.
-  "linkedin_post_publish",
-  "agent_registry_publish",
-  "agent_source_publish",
-  "artifact_source_publish",
-  "skill_source_publish",
-  // Publishing: an agent package through a creation request.
-  "agent_creation_request_propose",
-  "agent_creation_request_decide",
-  "agent_creation_request_retry_publish",
-  // An answer to a person's pending gate in a run.
-  "agent_run_resume",
-  // A person's decision on an approval at its source.
-  "approvals_decide",
-]);
-
 /**
- * cinatra#3745: a tool of the outward-effect set belongs here when it decides
- * for a person, grants access, or runs an organization-wide job; a person's
- * publish release never covers such a call, which takes arbitrary arguments and
- * no subject. These tools never take the guarded outward run action: on a run
- * frame they stay refused exactly as before it.
+ * cinatra#3745: an outward tool belongs here when it decides for a person,
+ * grants access, or runs an organization-wide job; a person's publish release
+ * never covers such a call, which takes arbitrary arguments and no subject.
+ * These tools never take the guarded outward run action: on a run frame they
+ * stay refused exactly as before it.
  */
 const NEVER_ADMITTED_ON_RUN_FRAME: ReadonlySet<string> = new Set([
   // Decides for a person: answers a pending gate, decides an approval, or
@@ -194,19 +173,16 @@ const NEVER_ADMITTED_ON_RUN_FRAME: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * True when the call is a tool of the outward-effect set, or a tool whose
- * registration declares that it acts outward, on an agent run's frame, so it is
- * served only together with the person's recorded decision for the run's
- * action. False for every other call, which this rule leaves to the boundary's
- * other rules.
+ * True when the call is on an agent run's frame and the tool's registration
+ * states that it acts outward, so it is served only together with the person's
+ * recorded decision for the run's action. False for every other call, which
+ * this rule leaves to the boundary's other rules.
  */
 export function needsRecordedDecision(
-  primitiveName: string,
   ctx: McpBoundaryRequest["ctx"] | null,
-  declaresOutward = false,
+  declaresOutward: boolean,
 ): boolean {
-  if (!OUTWARD_EFFECT_TOOL_NAMES.has(primitiveName) && declaresOutward !== true) return false;
-  return ctx?.runId !== undefined && ctx?.runId !== null;
+  return declaresOutward === true && ctx?.runId !== undefined && ctx?.runId !== null;
 }
 
 export type McpBoundaryDecision =
@@ -351,7 +327,7 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
   const jobRun = req.ctx?.runId ? undefined : packageJobAgentRun();
   if (jobRun !== undefined) return decideJobCarriedDecision(req, jobRun);
   if (req.outwardOwner === undefined || NEVER_ADMITTED_ON_RUN_FRAME.has(req.primitiveName) ||
-      !needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
+      !needsRecordedDecision(req.ctx, req.declaresOutward === true)) {
     return decideMcpBoundary(req, false);
   }
   const perimeter = req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch";
@@ -414,7 +390,7 @@ function packageJobAgentRun(): PackageJobAgentRun | undefined {
 async function decideJobCarriedDecision(req: McpBoundaryRequest, jobRun: PackageJobAgentRun): Promise<McpBoundaryDecision> {
   const auditReq: McpBoundaryRequest = { ...req, ctx: { ...req.ctx, runId: jobRun.runId } };
   // A call that the job's run would not need a decision for keeps today's decision.
-  if (!needsRecordedDecision(req.primitiveName, auditReq.ctx, req.declaresOutward === true)) {
+  if (!needsRecordedDecision(auditReq.ctx, req.declaresOutward === true)) {
     return decideMcpBoundary(req, false);
   }
   const refuse = async (code: string): Promise<McpBoundaryDecision> => {
@@ -551,7 +527,7 @@ async function decideMcpBoundary(req: McpBoundaryRequest, outwardAdmitted: boole
   // carve-outs, the unenforced shadow step and every role short-circuit, so it
   // holds whatever the caller's role, the tool's classification status, a
   // carve-out or the enforcement mode.
-  if (!outwardAdmitted && needsRecordedDecision(req.primitiveName, req.ctx, req.declaresOutward === true)) {
+  if (!outwardAdmitted && needsRecordedDecision(req.ctx, req.declaresOutward === true)) {
     await audit(req, classification.resourceType, "denied", {
       mode: "enforced",
       boundary: req.delegatedRestricted ? "delegated_chat_token" : "mcp_handler_dispatch",

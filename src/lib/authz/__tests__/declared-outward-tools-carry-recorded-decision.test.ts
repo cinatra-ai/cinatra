@@ -4,12 +4,11 @@
  *
  * A tool whose registration declares that it acts outward on a person's behalf
  * reaches the boundary with `declaresOutward: true`. On an agent run's frame (a
- * frame that carries a run id) the boundary holds such a tool exactly as it
- * holds a tool of its name list: it answers with the named reason
- * `outward_effect_requires_recorded_decision`. A call without the declaration,
- * and a call on a frame without a run id, keep the decision of the boundary's
- * other rules, and every tool of the name list stays held whatever the
- * declaration says, so the set of held tools can only grow.
+ * frame that carries a run id) the boundary holds such a tool: it answers with
+ * the named reason `outward_effect_requires_recorded_decision`. A call without
+ * the declaration, and a call on a frame without a run id, keep the decision of
+ * the boundary's other rules. The declaration alone decides: the boundary holds
+ * no list of tool names (cinatra#6473).
  *
  * These cases drive the real `enforceMcpBoundary` and the real predicate. Only
  * the audit writer, the classification reader and the extension-registry reader
@@ -27,25 +26,8 @@ const { enforceMcpBoundary, needsRecordedDecision } = boundary;
 
 const REASON = "outward_effect_requires_recorded_decision";
 
-// An invented tool name outside the rule's name list.
+// An invented tool name.
 const DECLARED_TOOL = "example_outward_tool";
-
-// The 13 names of the rule's list, as its census test names them.
-const LISTED_NAMES = [
-  "email_send",
-  "gmail_email_send",
-  "permissions_members_invite",
-  "linkedin_post_publish",
-  "agent_registry_publish",
-  "agent_source_publish",
-  "artifact_source_publish",
-  "skill_source_publish",
-  "agent_creation_request_propose",
-  "agent_creation_request_decide",
-  "agent_creation_request_retry_publish",
-  "agent_run_resume",
-  "approvals_decide",
-] as const;
 
 // A classification for the names the host inventory does not list, so every
 // name of these cases reaches the rule under test.
@@ -81,7 +63,7 @@ describe("a tool whose registration declares that it acts outward, on an agent r
     vi.restoreAllMocks();
   });
 
-  describe("is held exactly as a tool of the name list", () => {
+  describe("is held", () => {
     it("answers a declared tool with the named reason for an organisation member's run", async () => {
       const d = await enforceMcpBoundary({
         primitiveName: DECLARED_TOOL,
@@ -113,8 +95,8 @@ describe("a tool whose registration declares that it acts outward, on an agent r
       );
     });
 
-    it("holds a declared tool outside the name list on a run's frame in the predicate", () => {
-      expect(needsRecordedDecision(DECLARED_TOOL, runMemberCtx(), true)).toBe(true);
+    it("holds a declared tool on a run's frame in the predicate", () => {
+      expect(needsRecordedDecision(runMemberCtx(), true)).toBe(true);
     });
   });
 
@@ -153,33 +135,12 @@ describe("a tool whose registration declares that it acts outward, on an agent r
       expect(declared).toEqual(without);
     });
 
-    it("answers the predicate's two-argument call as it answers it without a declaration", () => {
-      expect(needsRecordedDecision(DECLARED_TOOL, runMemberCtx())).toBe(false);
-      expect(needsRecordedDecision(DECLARED_TOOL, personMemberCtx())).toBe(false);
-      expect(needsRecordedDecision(DECLARED_TOOL, undefined)).toBe(false);
-      expect(needsRecordedDecision(DECLARED_TOOL, personMemberCtx(), true)).toBe(false);
-      expect(needsRecordedDecision(DECLARED_TOOL, undefined, true)).toBe(false);
-    });
-  });
-
-  describe("holds every tool of the name list whatever the declaration says", () => {
-    it("keeps exactly the 19 names of the list", () => {
-      expect([...boundary.OUTWARD_EFFECT_TOOL_NAMES].sort()).toEqual([...LISTED_NAMES].sort());
-    });
-
-    it.each(LISTED_NAMES)("answers %s with the named reason on a run's frame with the declaration absent, false or true", async (primitiveName) => {
-      for (const flag of [{}, { declaresOutward: false }, { declaresOutward: true }]) {
-        const d = await enforceMcpBoundary({
-          primitiveName,
-          ctx: runMemberCtx(),
-          delegatedRestricted: false,
-          ...flag,
-        });
-        expect(d).toEqual({ allowed: false, reason: REASON, shouldBlock: true });
-      }
-      expect(needsRecordedDecision(primitiveName, runMemberCtx())).toBe(true);
-      expect(needsRecordedDecision(primitiveName, personMemberCtx())).toBe(false);
-      expect(needsRecordedDecision(primitiveName, undefined)).toBe(false);
+    it("answers the predicate with no for a tool without a declaration, and for a call without a run", () => {
+      expect(needsRecordedDecision(runMemberCtx(), false)).toBe(false);
+      expect(needsRecordedDecision(personMemberCtx(), false)).toBe(false);
+      expect(needsRecordedDecision(undefined, false)).toBe(false);
+      expect(needsRecordedDecision(personMemberCtx(), true)).toBe(false);
+      expect(needsRecordedDecision(undefined, true)).toBe(false);
     });
   });
 });
