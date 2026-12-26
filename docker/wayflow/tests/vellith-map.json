@@ -1,7 +1,7 @@
 {
   "agentspec_version": "26.1.0",
   "component_type": "Flow", "id": "vellith-map", "name": "Vellith map",
-  "metadata": {"cinatra": {"type": "flow"}},
+  "metadata": {"cinatra": {"type": "flow"}, "madeUpFlow": true},
   "inputs": [
     {"title": "rows", "type": "array", "items": {"type": "string"}},
     {"title": "agent_run_id", "type": "string"}

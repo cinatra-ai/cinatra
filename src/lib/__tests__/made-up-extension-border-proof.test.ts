@@ -2199,14 +2199,14 @@ const ARTIFACT_TYPE_CLAIM = {
 };
 
 // The reader agent's manifest block as the registry gives it: with or without the artifact dependency.
-function readerCinatra(declaresArtifact: boolean, artifact = ARTIFACT): Record<string, unknown> {
+function readerCinatra(declaresArtifact: boolean): Record<string, unknown> {
   return {
     kind: "agent",
     packageType: "agent",
     dependencies: declaresArtifact
       ? [
           {
-            packageName: artifact,
+            packageName: ARTIFACT,
             kind: "artifact",
             edgeType: "runtime",
             requirement: "required",
@@ -3702,9 +3702,12 @@ const POINTS: Record<string, () => Promise<void>> = {
     const write = vi.spyOn(store, "upsertObjectAndEnqueue").mockImplementation(({ upsertInput }) =>
       ({ ...upsertInput, version: 1, changeSetId: "made-up-change" }) as never,
     );
+    // The reader's manifest with its artifact dependency pointed at the made-up list pack.
+    const manifest = readerCinatra(true);
+    const dependencies = (manifest.dependencies as Record<string, unknown>[]).map((edge) => ({ ...edge, packageName: pack }));
     artifactStore.context = {
       templateId: READ_TEMPLATE,
-      value: { packageName: READER, packageVersion: VERSION, cinatra: readerCinatra(true, pack) },
+      value: { packageName: READER, packageVersion: VERSION, cinatra: { ...manifest, dependencies } },
     };
     artifactStore.claims = [{ ...ARTIFACT_TYPE_CLAIM, extensionPackage: pack, objectTypeId: record }];
     try {
