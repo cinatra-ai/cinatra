@@ -5,11 +5,6 @@
       "name": "@nangohq/frontend",
       "manifest": "packages/sdk-ui/package.json",
       "issue": "cinatra#5067"
-    },
-    {
-      "name": "octokit",
-      "manifest": "packages/skills/package.json",
-      "issue": "cinatra#5069"
     }
   ],
   "fixed-outside-host-in-call-stage": 3,

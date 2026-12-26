@@ -36,6 +36,8 @@ const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(async (): Promise<unknown> => SESSION_WITH_ORG),
   isPlatformAdmin: vi.fn(() => false),
   requireAuthSession: vi.fn(),
+  resolveOrgRoleForUser: vi.fn(async () => "member"),
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -65,7 +67,6 @@ const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readAgentRuns: vi.fn(),
   readAgentRunsByTemplate: vi.fn(),
-  readAgentRunsByTemplateRaw: vi.fn(),
   readAgentRunMessages: vi.fn(),
   appendAgentRunMessage: vi.fn(),
   transitionRunStatus: vi.fn(async () => undefined),
@@ -92,8 +93,19 @@ const storeMock = vi.hoisted(() => ({
   writeHitlPrompt: vi.fn(async () => undefined),
   readRunCoOwners: vi.fn(async () => []),
   resolveRunCoOwnerUserIds: vi.fn(async () => []),
+  runListWhere: vi.fn(),
 }));
 vi.mock("../store", () => storeMock);
+
+// The database handle under the run list: every query of it answers these rows.
+const runRows = vi.hoisted(() => ({ current: [] as Record<string, unknown>[] }));
+vi.mock("../db", () => {
+  const query: unknown = new Proxy({}, {
+    get: (_target, step) =>
+      step === "then" ? (done: (rows: unknown) => unknown) => Promise.resolve(runRows.current).then(done) : () => query,
+  });
+  return { db: { select: () => query } };
+});
 
 // ---------------------------------------------------------------------------
 // auth-policy mock
@@ -101,7 +113,10 @@ vi.mock("../store", () => storeMock);
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({
+  resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  ...authPolicyMock,
+}));
 
 // ---------------------------------------------------------------------------
 // authz mock — for logAuditEvent + AuthzError + POLICY_VERSION
@@ -259,7 +274,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_get"]({
       primitiveName: "agent_run_get",
       input: { runId: "run-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -288,7 +303,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_get"]({
       primitiveName: "agent_run_get",
       input: { runId: "run-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -315,7 +330,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
       { ...BASE_RUN, id: "run-b" },
       { ...BASE_RUN, id: "run-c" },
     ];
-    storeMock.readAgentRunsByTemplateRaw.mockResolvedValueOnce({ items: rows, total: 3 });
+    runRows.current = rows.map((row) => ({ ...row, inputParams: "{}" }));
     authPolicyMock.enforceRunAccess.mockRejectedValue(
       new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "denied" }),
     );
@@ -324,7 +339,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_list"]({
       primitiveName: "agent_run_list",
       input: { templateId: "tpl-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -353,7 +368,8 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
       { ...BASE_RUN, id: "run-b", runBy: "user-3" },
       { ...BASE_RUN, id: "run-c" },
     ];
-    storeMock.readAgentRunsByTemplateRaw.mockResolvedValueOnce({ items: rows, total: 3 });
+    // The same rows answer both reads: the access of each run, and then the whole run of the page.
+    runRows.current = rows.map((row) => ({ ...row, inputParams: "{}", run: { ...row, inputParams: "{}" } }));
     authPolicyMock.enforceRunAccess
       .mockRejectedValueOnce(new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "denied" }))
       .mockResolvedValueOnce(undefined)
@@ -363,7 +379,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_list"]({
       primitiveName: "agent_run_list",
       input: { templateId: "tpl-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 
@@ -412,7 +428,7 @@ describe("run read primitives: co-owner + empty-list + denial audit", () => {
     const result = await handlers["agent_run_messages_list"]({
       primitiveName: "agent_run_messages_list",
       input: { runId: "run-1" },
-      actor: { userId: "user-3", actorType: "human", source: "mcp" },
+      actor: { userId: "user-3", orgId: "org-1", actorType: "human", source: "mcp" },
       mode: "deterministic",
     });
 

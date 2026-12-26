@@ -6,14 +6,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // the (mocked) `buildHostSelfPrimitiveHandlers` is invoked across calls, bumping
 // the generation between them.
 
-const buildSpy = vi.fn();
+const buildSpy = vi.fn<() => void | Promise<void>>();
 
 // Mock the heavy MCP server module — we only need the build function + a no-op
 // AsyncLocalStorage-shaped request-context store + the delegated-chat allowlist so
 // `callHostPrimitive` runs without pulling the real transport.
 vi.mock("@/lib/mcp-server", () => ({
-  buildHostSelfPrimitiveHandlers: () => {
-    buildSpy();
+  buildHostSelfPrimitiveHandlers: async () => {
+    await buildSpy();
     // A map with one always-allowed primitive that echoes its input. The map
     // now holds `{ handler, delegatedChat }` per name (cinatra#2771): the
     // typed delegated-chat declaration travels WITH the handler so a
@@ -62,14 +62,14 @@ vi.mock("@/lib/authz/mcp-boundary", () => ({
   enforceMcpBoundary: async () => ({ allowed: true }),
 }));
 
-import { callHostPrimitive, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
+import { callHostPrimitive, readDeclaredStepOf, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
 import {
   bumpActivationGeneration,
   __resetActivationGenerationForTests,
 } from "@/lib/extension-activation-generation";
 
 beforeEach(() => {
-  buildSpy.mockClear();
+  buildSpy.mockReset();
   __resetHostSelfPrimitiveHandlers();
   __resetActivationGenerationForTests();
 });
@@ -100,5 +100,37 @@ describe("self-MCP handler cache keyed by control-plane generation", () => {
   it("returns the primitive's structuredContent through the cached handler", async () => {
     const out = await callHostPrimitive("echo_primitive", { hello: "world" });
     expect(out).toEqual({ hello: "world" });
+  });
+
+  // red-first-expect: the pass failed under test
+  it("does not keep a failed build: the next caller builds again, and that build is kept", async () => {
+    buildSpy.mockRejectedValueOnce(new Error("the pass failed under test"));
+    await expect(callHostPrimitive("echo_primitive", { a: 1 })).rejects.toThrow("the pass failed under test");
+    await expect(callHostPrimitive("echo_primitive", { a: 2 })).resolves.toEqual({ a: 2 });
+    await expect(callHostPrimitive("echo_primitive", { a: 3 })).resolves.toEqual({ a: 3 });
+    expect(buildSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one build between callers at the same time, when it fails and when it is built again", async () => {
+    buildSpy.mockRejectedValueOnce(new Error("the pass failed under test"));
+    // This reader asks for the map before its first await, so both ask at the same time.
+    const both = () => Promise.allSettled([readDeclaredStepOf("echo_primitive"), readDeclaredStepOf("echo_primitive")]);
+    expect((await both()).map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    expect((await both()).map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(buildSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("a build of an older generation that fails late neither refuses its caller nor drops the current build", async () => {
+    let failOld!: (error: Error) => void;
+    buildSpy.mockImplementationOnce(() => new Promise<void>((_, reject) => { failOld = reject; }));
+    const early = callHostPrimitive("echo_primitive", { a: 1 });
+    await vi.waitFor(() => expect(buildSpy).toHaveBeenCalledTimes(1));
+    bumpActivationGeneration("activate", "@cinatra-ai/foo");
+    await callHostPrimitive("echo_primitive", { a: 2 });
+    failOld(new Error("the pass failed under test"));
+    await expect(early).resolves.toEqual({ a: 1 });
+    await callHostPrimitive("echo_primitive", { a: 3 });
+    expect(buildSpy).toHaveBeenCalledTimes(2);
   });
 });

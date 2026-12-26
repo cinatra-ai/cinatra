@@ -1122,8 +1122,8 @@ export async function approveReviewTaskInternal(
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
     // Everything between here and the dispatch is this answer's own bookkeeping,
-    // and parts of it fail closed by design (the answered-gate provenance mint
-    // says so in as many words). Before the claim existed such a failure left the
+    // and parts of it fail closed by design (the write of the run's latest gate
+    // task below does). Before the claim existed such a failure left the
     // gate open and the person could press Continue again; the claim must not
     // turn that into a run stranded in `running` with nothing dispatched. So a
     // failure BEFORE the dispatch puts the gate back the way it was found.
@@ -1170,7 +1170,7 @@ export async function approveReviewTaskInternal(
       // credential of this run that is never sent (the credential set is additive
       // by design, run-token-store.ts).
       // The preparation draws the message id too: past the fence a failure counts
-      // as possibly sent (except the answered-gate record below, whose failure is
+      // as possibly sent (except the latest-gate-task write below, whose failure is
       // known to come before any send: it tries to put the gate back, and when that
       // move fails or loses to another writer it answers an error that says so),
       // so nothing that can fail before the send may wait there to be drawn
@@ -1204,43 +1204,23 @@ export async function approveReviewTaskInternal(
 
       // cinatra#4245: what records THIS answer runs only under a fence this answer
       // won. A claimer whose lease expired and was taken over stops at the fence
-      // above, so it writes no answered-gate digest over the winner's, no latest-task
-      // key over the run's next pause, and no prompt row for an answer it never sent
-      // (`buildSubmissionMapByStepIndex` reads the rows by position; the capture
-      // below stays best-effort, so a sent answer can still lack its row).
+      // above, so it writes no latest-task key over the run's next pause, and no
+      // prompt row for an answer it never sent (`buildSubmissionMapByStepIndex`
+      // reads the rows by position; the capture below stays best-effort, so a sent
+      // answer can still lack its row).
       //
-      // #1987 (F1 deferred from #1960) — mint the ANSWERED-gate-submission
-      // provenance BEFORE the WayFlow resume dispatch, so the post-resume `apply`
-      // node's run-scoped PERSIST primitive can bind its write to THIS operator
-      // answer (run + exact gate task id + canonical payload), single-use. Only the
-      // STRUCTURED userResponse path is minted — the persist-driving gates
-      // (#1959/#1960/#1961) always carry one; a bare click-to-approve / note has no
-      // structured payload to persist and needs no binding. Keyed by the bare gate
-      // `taskId` (== the passthrough seam's `verifiedSubmissionId`, which resolves
-      // the same latest-task id set at this gate's interrupt-emit). AWAITED and
-      // fail-closed: a Redis failure THROWS and the resume is NOT dispatched (an
-      // unrecorded answer means the persist denies rather than persisting an unbound
-      // write), mirroring `rememberLatestWayflowGateTask`. The digest hashes
-      // `userResponseRaw` — the exact byte string WayFlow forwards VERBATIM to the
-      // apply node as `resumePayloadJson`, which the persist seam re-hashes.
+      // The run's latest gate task is written again BEFORE the resume dispatch. It
+      // was written at the gate's interrupt with a TTL, so a gate that stays
+      // pending past that TTL would leave the steps after this answer with no gate
+      // identity (the passthrough's `verifiedSubmissionId`). It is IDEMPOTENT: a
+      // WayFlow run is suspended at exactly ONE gate at a time and `taskId` IS that
+      // gate, and the next gate's interrupt advances the key afterwards. Only the
+      // STRUCTURED userResponse path writes it. AWAITED and fail-closed: a Redis
+      // failure THROWS and the resume is NOT dispatched.
       if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
         try {
-          const { rememberAnsweredGateSubmission, rememberLatestWayflowGateTask } =
-            await import("@cinatra-ai/a2a");
-          // RE-ASSERT the latest-task join key to THIS answered gate before minting.
-          // The passthrough seam derives the persist's `verifiedSubmissionId` from the
-          // latest-task map, stamped at interrupt-EMIT with a TTL; a gate that stays
-          // pending PAST that TTL before the operator answers would leave the key
-          // expired, so the post-resume consume would resolve no `verifiedSubmissionId`
-          // and FALSELY deny a genuine answer. Re-asserting it here guarantees the
-          // immediate post-resume consume resolves the same gate identity we mint
-          // under. It is IDEMPOTENT: a WayFlow run is suspended at exactly ONE gate at
-          // a time and `taskId` IS that gate, so this only re-writes the value already
-          // present (or restores it after a TTL expiry); concurrent answers to the
-          // same gate write the identical `taskId`, and the next gate's interrupt-emit
-          // legitimately advances the key afterwards.
+          const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
           await rememberLatestWayflowGateTask(run.id, taskId);
-          await rememberAnsweredGateSubmission(run.id, taskId, userResponseRaw);
         } catch (recordError) {
           // Nothing was sent. The fence already moved the run to `running`, so the
           // gate is put back by the status edge (#3423's release edge): the run waits
@@ -1383,7 +1363,7 @@ export type PreparedWayflowResume = {
  * rides in the message METADATA, because the text reaches the gate's InputMessageNode verbatim) and the message id.
  * The caller runs it under its pause claim and BEFORE its fence (cinatra#4245): a failure here gives the claim back,
  * while past the fence a failure of the send counts as possibly sent (a caller's own step between its fence and the send
- * that is known to fail before any send, such as Continue's answered-gate record, tries to put the gate back instead; when
+ * that is known to fail before any send, such as Continue's write of the latest gate task, tries to put the gate back instead; when
  * that move fails or another writer moved the run first, the run can stay where it is and the error says so). A claimer that then loses its fence leaves one more
  * credential of this run that is never sent (the credential set is additive by design, run-token-store.ts).
  */

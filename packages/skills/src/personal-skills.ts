@@ -180,6 +180,73 @@ async function getSkillSavedUnderFullPackageName(ownerUserId: string, slug: stri
   return agent.ok ? (saved.find((skill) => skill.agentId === agent.packageName) ?? null) : null;
 }
 
+/** A package name names the agent of that very package id; a name without a scope names an agent id. */
+function isNamedAgent(agent: { id: string; packageId: string }, name: string) {
+  return name.includes("/") ? agent.packageId === name : agent.id === name;
+}
+
+/** The id the skills page saves this package's skill under, when that id is this package's alone. */
+async function pageSkillKeyFor(packageName: string) {
+  if (!packageName.includes("/")) return null;
+  // An unreadable installed list names no agent: the autosave then saves beside the page's skill.
+  const agents = await readAgentsForSkillMatching({ throwOnError: true }).catch(() => []);
+  const own = agents.find((agent) => agent.packageId === packageName);
+  return own && agents.filter((agent) => agent.id === own.id).length === 1 ? own.id : null;
+}
+
+/**
+ * The skill the person made on the skills page for this package's agent, which
+ * an autosave updates instead of adding a second one. Only one that its owner
+ * alone reads is taken.
+ */
+async function getPageSkillForAutosave(packageName: string, ownerUserId: string) {
+  const key = await pageSkillKeyFor(packageName);
+  if (!key) return null;
+  const skill = await getCustomSkillForAgent({ ownerUserId, agentId: key });
+  return skill && (await isReadByItsOwnerOnly(skill, ownerUserId)) ? skill : null;
+}
+
+/**
+ * The write's own check of what was decided before the model call: the slug
+ * still names only the run's agent (read just before the write; the installed
+ * agents are not one table), and, under the catalog's lock, the skill is the row
+ * that was read and is still read by its owner alone.
+ */
+async function guardPageSkillWrite(
+  packageName: string,
+  ownerUserId: string,
+  read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+) {
+  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  if ((await pageSkillKeyFor(packageName)) !== (read.agentId ?? "")) throw new Error(PRIVATE_SKILL_CHANGED);
+  return guardPrivateSkillWrite(ownerUserId, read);
+}
+
+async function guardPrivateSkillWrite(
+  ownerUserId: string,
+  read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+) {
+  const { buildPrivateSkillUnchangedGuard } = await import("./skill-packages");
+  const { postgresSchema } = await import("@/lib/database");
+  return buildPrivateSkillUnchangedGuard(postgresSchema, {
+    id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
+    description: read.description,
+  });
+}
+
+/** Reads the access policy (its own or its package's), the access labels and the co-owners. */
+async function isReadByItsOwnerOnly(
+  skill: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+  ownerUserId: string,
+  packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
+) {
+  const { readSkillCoOwners, readSkillsCatalogSnapshot, resolveEffectiveSkillAccessPolicy } = await import("./skill-packages");
+  const policy = resolveEffectiveSkillAccessPolicy(skill, packages ?? (await readSkillsCatalogSnapshot()).skillPackages ?? []);
+  if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return false;
+  if (skill.level !== "personal" || (skill.scope && skill.scope !== ownerUserId)) return false;
+  return (await readSkillCoOwners(skill.id)).every((row) => row.userId === ownerUserId);
+}
+
 /** @deprecated Use getCustomSkillForCurrentUserAndAgent instead. */
 export const getPersonalSkillForCurrentUserAndAgent = getCustomSkillForCurrentUserAndAgent;
 
@@ -251,6 +318,11 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   promptEntries: SavedDraftUpdatePrompt[];
   skillName: string;
   existingSkillId?: string;
+  /**
+   * Set by the run-completion autosave: a skill the person made on the skills
+   * page for this agent is updated, under the key and name it has there.
+   */
+  updatePageSkill?: boolean;
   connection?: CampaignStore["openAIConnection"];
   userId?: string;
   // Optional run id; when set, the resolver reads run.projectId from the
@@ -272,6 +344,10 @@ export async function createOrUpdateCustomSkillForAgent(input: {
 
   const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");
 
+  const pageSkill =
+    input.updatePageSkill && input.userId ? await getPageSkillForAutosave(input.agentId, input.userId) : null;
+  const savedUnder = pageSkill?.agentId ?? input.agentId;
+
   const [allAgents, assignedSkillIds, installedSkills, existingPersonalSkill] = await Promise.all([
     readAgentsForSkillMatching(),
     // Thread actor so the resolver's custom + workspace assignments resolve
@@ -279,16 +355,15 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     // so system-level skills are not exposed without authorization.
     getAssignedSkillIdsForAgent(input.agentId, input.actor),
     listInstalledSkills(),
-    input.existingSkillId
-      ? listCustomSkillsForCurrentUserAndAgent(input.agentId, input.userId).then((skills) => skills.find((skill) => skill.id === input.existingSkillId) ?? null)
-      : Promise.resolve(null),
+    pageSkill
+      ? Promise.resolve(pageSkill)
+      : input.existingSkillId
+        ? listCustomSkillsForCurrentUserAndAgent(input.agentId, input.userId).then((skills) => skills.find((skill) => skill.id === input.existingSkillId) ?? null)
+        : Promise.resolve(null),
   ]);
 
   const agents = selectAttachableAgents(allAgents);
-  const npmSuffix = input.agentId.includes("/")
-    ? (input.agentId.split("/").pop() ?? input.agentId)
-    : input.agentId;
-  const agent = agents.find((entry) => entry.id === input.agentId || entry.id === npmSuffix);
+  const agent = agents.find((entry) => isNamedAgent(entry, input.agentId));
   if (!agent) {
     throw new Error("The requested agent is not installed.");
   }
@@ -435,7 +510,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     throw new Error("The LLM provider did not return a custom skill definition.");
   }
 
-  const name = input.skillName.trim() || `${agent.humanReadableName} Custom Skill`;
+  const name = pageSkill?.name || input.skillName.trim() || `${agent.humanReadableName} Custom Skill`;
   const description = String(parsed?.description ?? `Custom skill for ${agent.humanReadableName}.`).trim() || `Custom skill for ${agent.humanReadableName}.`;
   const normalizedContent = syncSkillContentName(content, name);
   const basedOnIds = matchedSkills.map((skill) => skill.id);
@@ -468,10 +543,11 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   } catch {
     resolvedOwner = { ownerType: "user", ownerId: resolvedOwnerUserId };
   }
-  return upsertCustomSkill({
+  const ownerId = resolvedOwnerUserId;
+  const write = {
     skillId: existingPersonalSkill?.id,
     ownerUserId: resolvedOwnerUserId,
-    agentId: input.agentId,
+    agentId: savedUnder,
     name,
     description,
     content: contentWithBasedOn,
@@ -480,7 +556,20 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     ownerType: resolvedOwner.ownerType,
     ownerId: resolvedOwner.ownerId,
     createdBy: resolvedOwnerUserId,
-  });
+  };
+  if (!pageSkill) return upsertCustomSkill(write);
+  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  try {
+    return await upsertCustomSkill({
+      ...write,
+      guardWrite: () => guardPageSkillWrite(input.agentId, ownerId, pageSkill),
+    });
+  } catch (err) {
+    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+    // The page's skill changed during the model call: it is left as it is, and
+    // the autosave goes its own road.
+    return createOrUpdateCustomSkillForAgent({ ...input, updatePageSkill: false });
+  }
 }
 
 /** @deprecated Use createOrUpdateCustomSkillForAgent instead. */
@@ -545,17 +634,55 @@ export async function createOrUpdateChatCaptureSkill(input: {
     throw new Error("createOrUpdateChatCaptureSkill: instruction is required.");
   }
 
+  const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, runSkillGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
+    await import("./skill-packages");
   const skillId = buildChatCaptureSkillId(ownerUserId);
-  const existingSkills = await listCustomSkills(ownerUserId);
-  const existing = existingSkills.find((skill) => skill.id === skillId) ?? null;
-  // Owner guard (defense-in-depth — the id embeds the owner hash, but a
-  // catalog row is authoritative): never amend a row owned by someone else.
-  if (existing && existing.ownerUserId && existing.ownerUserId !== ownerUserId) {
-    throw new Error(
-      `createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`,
-    );
+  const { skills, skillPackages } = await readSkillsCatalogSnapshot();
+  const existing = skills.find((skill) => skill.id === skillId);
+  const shared = !!existing && (
+    existing.ownerUserId !== ownerUserId ||
+    !(await isReadByItsOwnerOnly(existing, ownerUserId, skillPackages))
+  );
+  if (shared) return null;
+
+  const guardWrite = async () => existing
+    ? guardPrivateSkillWrite(ownerUserId, existing)
+    : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId);
+  const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
+  try {
+    await runSkillGuard(await guardWrite());
+  } catch (err) {
+    if (guardRefused(err)) return null;
+    throw err;
   }
 
+  const { content, description } = await distillChatCaptureSkill(instruction, input.provenance, existing);
+  const name = existing?.name ?? CHAT_CAPTURE_SKILL_NAME;
+  const skillContent = syncSkillContentName(content, name);
+  try {
+    return await retryWhileSkillCatalogMoves(() => upsertSkill({
+      type: "personal",
+      packageName: "Custom Skills",
+      skillId,
+      ownerUserId,
+      name,
+      description,
+      content: skillContent,
+      revisionSource: "chat-capture",
+      ownerOnly: !existing,
+      guardWrite,
+    }));
+  } catch (err) {
+    if (guardRefused(err)) return null;
+    throw err;
+  }
+}
+
+async function distillChatCaptureSkill(
+  instruction: string,
+  provenance: { threadId: string; turnId: string },
+  existing?: Pick<import("./skills-store").PersistedSkill, "description" | "content">,
+) {
   const outputSchema = {
     type: "object",
     additionalProperties: false,
@@ -583,7 +710,7 @@ export async function createOrUpdateChatCaptureSkill(input: {
     "New durable instruction to merge:",
     instruction,
     "",
-    `Provenance (record under a final "## Provenance" section as a bullet, appending to any existing bullets): captured from chat thread ${input.provenance.threadId}, turn ${input.provenance.turnId}.`,
+    `Provenance (record under a final "## Provenance" section as a bullet, appending to any existing bullets): captured from chat thread ${provenance.threadId}, turn ${provenance.turnId}.`,
   ].join("\n");
 
   // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
@@ -629,14 +756,5 @@ export async function createOrUpdateChatCaptureSkill(input: {
     existing?.description ||
     "Durable personal instructions captured from chat conversations.";
 
-  return upsertSkill({
-    type: "personal",
-    packageName: "Custom Skills",
-    skillId,
-    ownerUserId,
-    name: existing?.name ?? CHAT_CAPTURE_SKILL_NAME,
-    description,
-    content: syncSkillContentName(content, existing?.name ?? CHAT_CAPTURE_SKILL_NAME),
-    revisionSource: "chat-capture",
-  });
+  return { content, description };
 }

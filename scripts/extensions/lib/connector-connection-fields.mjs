@@ -43,4 +43,4 @@ export {
   CONNECTOR_CONNECTION_FIELDS,
   connectorConnectionDeclarationOf,
   connectorConnectionProblems,
-} from "./conformance-rules.mjs";
+} from "../../../packages/extensions/check/src/conformance-rules.mjs";

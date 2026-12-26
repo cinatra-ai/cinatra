@@ -3,7 +3,7 @@
  * epic cinatra#5056).
  *
  * THE RULE. During an agent run the host holds a tool call for a person's recorded
- * decision when the tool's name is in core's own set or its registration states that
+ * decision when the tool's registration states that
  * it acts outward. The SDK contract (packages/sdk-extensions/src/mcp-connector-contract.ts,
  * `ExtensionToolOutwardDeclaration`) gives a registration three states: `outward: {}`
  * (or a subject or binding) ACTS OUTWARD, `outward: "none"` DOES NOT, and no field
@@ -39,8 +39,8 @@
  * guard (scripts/audit/lib/floor-base-guard.mjs, own variable TOOLS_STATE_OUTWARD_BASE):
  * an item the base does not hold, or a higher core count, is growth and fails.
  *
- * NEXT STAGES. Stage 2: core's registrations and the generated authorization inventory
- * carry the statement, and core's name set shrinks as they state it. Stage 3: the
+ * NEXT STAGES. Stage 2: the rest of core's registrations and the generated authorization
+ * inventory carry the statement (core's own outward tools state it). Stage 3: the
  * publishing-step check of cinatra#6422 reads the connectors' statements.
  * Rules and the list: scripts/audit/extension-coupling-gates.md.
  */

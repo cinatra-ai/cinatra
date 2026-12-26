@@ -43,8 +43,8 @@
 // and deliberately NEVER binds or mentions the committed tree, whose presence
 // universe may legitimately differ.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, relative, dirname, resolve, sep } from "node:path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { join, relative, dirname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildInventory, readDeclaredExtensionUniverse, assertDeclarationShapes } from "./inventory.mjs";
 import { GENERATED_MANIFEST_FILES } from "./generated-manifest-files.mjs";
@@ -57,7 +57,9 @@ import {
   resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
-import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "./lib/conformance-rules.mjs";
+import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
+import { resolveDeclaredLogoInPackage } from "./lib/declared-logo.mjs";
+import { widgetStreamSitePathProblems } from "./lib/widget-stream-site-paths.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "./lib/connector-connection-fields.mjs";
 
 // The setup form validator lives in the shared rules (cinatra#3828), so an
@@ -182,6 +184,94 @@ export function emitConnectorConnectionDeclarations(records) {
     .join("");
 }
 
+// The server-only dependencies a connector asks the host to keep external in
+// its Next server build (cinatra#5318): `cinatra.serverExternalPackages`, a list
+// of package names, each one a runtime dependency of the declaring connector
+// (`dependencies` of its own package.json). A large SDK that only the server
+// imports need not be bundled; keeping it external lets Node resolve it from
+// node_modules at run time. The knowledge stays with the package that owns the
+// dependency, so core's hand-kept build configuration names no such package:
+// this generator collects the declarations into
+// src/lib/generated/server-external-packages.json, and
+// scripts/config/generate-build-config.mjs adds them to next.config.ts.
+//
+// FAIL-CLOSED: a value that is not a list, an entry that is not a package name,
+// a repeated entry, an entry the connector does not depend on, and the key on a
+// package of another kind are generation errors, never a silent drop (a dropped
+// entry would bundle the SDK and grow the server build without a word).
+export const SERVER_EXTERNAL_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+
+/**
+ * Read and judge `cinatra.serverExternalPackages` of one package.json.
+ * Pure; exported for unit testing.
+ *
+ * @param {unknown} pkg the parsed package.json
+ * @returns {{ packages: string[], problems: string[] }}
+ */
+export function serverExternalPackagesOf(pkg) {
+  const cin = isObj(pkg) && isObj(pkg.cinatra) ? pkg.cinatra : {};
+  if (!Object.prototype.hasOwnProperty.call(cin, "serverExternalPackages")) return { packages: [], problems: [] };
+  const value = cin.serverExternalPackages;
+  if (cin.kind !== "connector") {
+    return {
+      packages: [],
+      problems: [`cinatra.serverExternalPackages is read only on a connector (this package is kind ${JSON.stringify(cin.kind)})`],
+    };
+  }
+  if (!Array.isArray(value)) {
+    return { packages: [], problems: ["cinatra.serverExternalPackages must be a list of package names"] };
+  }
+  const deps = isObj(pkg.dependencies) ? pkg.dependencies : {};
+  const problems = [];
+  const seen = new Set();
+  for (const [i, name] of value.entries()) {
+    if (typeof name !== "string" || !SERVER_EXTERNAL_PACKAGE_NAME_RE.test(name)) {
+      problems.push(`cinatra.serverExternalPackages[${i}] is not a package name: ${JSON.stringify(name)}`);
+      continue;
+    }
+    if (seen.has(name)) {
+      problems.push(`cinatra.serverExternalPackages names ${name} twice`);
+      continue;
+    }
+    seen.add(name);
+    if (!Object.prototype.hasOwnProperty.call(deps, name)) {
+      problems.push(`cinatra.serverExternalPackages names ${name}, which is not in this package's dependencies`);
+    }
+  }
+  return { packages: problems.length > 0 ? [] : [...seen], problems };
+}
+
+/**
+ * The union of the declared server externals of the records, sorted by package,
+ * each with the sorted packages that declare it. Pure; exported for unit testing.
+ */
+export function serverExternalPackageEntries(records) {
+  const byPackage = new Map();
+  for (const r of records) {
+    for (const name of r.serverExternalPackages ?? []) {
+      byPackage.set(name, [...(byPackage.get(name) ?? []), r.packageName]);
+    }
+  }
+  const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  return [...byPackage.entries()]
+    .sort(([x], [y]) => cmp(x, y))
+    .map(([name, declaredBy]) => ({ package: name, declaredBy: [...declaredBy].sort(cmp) }));
+}
+
+export function emitServerExternalPackages(records) {
+  const entries = serverExternalPackageEntries(records);
+  return (
+    `{\n` +
+    `  "//": "@generated by scripts/extensions/generate-extension-manifest.mjs — DO NOT EDIT BY HAND. The server-only dependencies the installed connectors declare in cinatra.serverExternalPackages; scripts/config/generate-build-config.mjs adds them to next.config.ts serverExternalPackages.",\n` +
+    `  "nextServerExternalPackages": [` +
+    (entries.length > 0
+      ? `\n${entries.map((e) => `    { "package": ${JSON.stringify(e.package)}, "declaredBy": ${JSON.stringify(e.declaredBy)} }`).join(",\n")}\n  `
+      : ``) +
+    `]\n` +
+    `}\n`
+  );
+}
+
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
 export function resolveDisplayName(cin) {
   return typeof cin.displayName === "string" && cin.displayName.trim().length > 0
@@ -201,75 +291,6 @@ export function resolveVendor(cin) {
   const name = typeof v.name === "string" ? v.name.trim() : "";
   if (key.length === 0 || name.length === 0) return null;
   return { key, name };
-}
-
-// PURE SVG sanitizer — given raw SVG text, return a bounded inline data URI
-// or null. Defends the host card surface from a hostile/marketplace logo asset.
-// A logo icon needs only a tiny shape/group/gradient vocabulary, so this FAILS
-// CLOSED via an ALLOWLIST of element + attribute names (rather than a fragile
-// denylist that namespace-prefixes / CSS-escapes can slip past): every tag and
-// attribute name must be in the safe set, no namespaced (`ns:tag`) elements, no
-// backslashes (CSS escapes), no entities (encoding bypass), no doctype/entity/
-// CDATA, and only INTERNAL `url(#id)` references (e.g. a gradient).
-export const MAX_LOGO_BYTES = 16 * 1024;
-const ALLOWED_SVG_TAGS = new Set([
-  "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
-  "defs", "lineargradient", "radialgradient", "stop", "clippath", "mask",
-  "symbol", "title", "desc", "metadata", "text", "tspan",
-]);
-const ALLOWED_SVG_ATTRS = new Set([
-  "id", "class", "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
-  "cx", "cy", "r", "rx", "ry", "fx", "fy", "fr", "d", "points", "transform",
-  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linecap",
-  "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
-  "stroke-opacity", "opacity", "clip-path", "clip-rule", "mask", "offset",
-  "stop-color", "stop-opacity", "gradientunits", "gradienttransform", "spreadmethod",
-  "preserveaspectratio", "version", "color", "vector-effect", "shape-rendering",
-  "color-interpolation", "color-interpolation-filters", "role", "aria-hidden",
-  "aria-label", "focusable",
-]);
-export function sanitizeSvgToDataUri(svg) {
-  if (typeof svg !== "string") return null;
-  if (Buffer.byteLength(svg, "utf8") > MAX_LOGO_BYTES) return null;
-  const s = svg.trim();
-  // Bare SVG document (optional XML prolog) — nothing executable before the root.
-  if (!/^(?:<\?xml[^>]*\?>\s*)?<svg[\s>]/i.test(s)) return null;
-  // Reject numeric + non-XML-predefined named entities (entity-encoding bypass),
-  // backslashes (CSS hex escapes like `u\72l(`), and DTD/CDATA constructs.
-  if (/&#/.test(s) || /&(?!(?:amp|lt|gt|quot|apos);)[a-z0-9]+;/i.test(s)) return null;
-  if (/\\/.test(s)) return null;
-  if (/<!doctype|<!entity|<!\[cdata/i.test(s)) return null;
-  // Element allowlist — every (possibly-namespaced) tag name must be safe; a
-  // namespace prefix (`ns:script`) is rejected outright.
-  for (const m of s.matchAll(/<\s*\/?\s*([a-zA-Z_][\w.:-]*)/g)) {
-    const tag = m[1].toLowerCase();
-    if (tag.includes(":") || !ALLOWED_SVG_TAGS.has(tag)) return null;
-  }
-  // Attribute allowlist — every attribute name must be safe; xmlns / xmlns:* and
-  // the xml: namespace are the only permitted namespaced attrs (declarations
-  // only — no xlink:href / data refs).
-  for (const m of s.matchAll(/[\s"'\/]([a-zA-Z_][\w.:-]*)\s*=/g)) {
-    const attr = m[1].toLowerCase();
-    if (attr === "xmlns" || attr.startsWith("xmlns:") || attr === "xml:space") continue;
-    if (!ALLOWED_SVG_ATTRS.has(attr)) return null;
-  }
-  // Attribute VALUES must carry no external-reference vector. xmlns/xmlns:* alone
-  // legitimately hold the SVG namespace URI; every other quoted attribute value
-  // is rejected if it contains a scheme (`://`), an external `url()` (anything
-  // but an internal `url(#id)`), or any CSS function that can fetch a resource
-  // (image-set / cross-fade / image() / element() / paint() / src() / -webkit-*).
-  for (const m of s.matchAll(/([a-zA-Z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    const name = m[1].toLowerCase();
-    if (name === "xmlns" || name.startsWith("xmlns:")) continue;
-    const value = m[2] ?? m[3] ?? "";
-    if (/:\/\//.test(value)) return null;
-    if (/url\(\s*['"]?\s*(?!#)/i.test(value)) return null;
-    if (/(?:image-set|cross-fade|\bimage|\belement|\bpaint|\bsrc)\s*\(/i.test(value)) return null;
-    if (/-webkit-/i.test(value)) return null;
-  }
-  // Belt-and-suspenders: no external url(...) anywhere (only internal url(#id)).
-  if (/url\(\s*['"]?\s*(?!#)/i.test(s)) return null;
-  return `data:image/svg+xml;base64,${Buffer.from(s, "utf8").toString("base64")}`;
 }
 
 /**
@@ -323,91 +344,19 @@ export function validateAgentAssistantDeclaration(dir, packageName) {
   );
 }
 
+export { MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./lib/declared-logo.mjs";
+
 /**
- * Resolve a DECLARED `cinatra.logo` to `{ dataUri, error }` (cinatra#1482).
- *
- * Same resolution + containment + sanitizer rules {@link sanitizeLogoDataUri}
- * has always applied — this form additionally REPORTS WHY a declared logo did
- * not resolve, so the per-connector `cinatra.logo` rollout cannot degrade
- * SILENTLY. The distinction that matters:
- *
- *   - ABSENT (`undefined` / `null`) → `{ dataUri: null, error: null }`. The
- *     documented default: the host falls back through its client icon map →
- *     catalog icon → vendor logo → kind emblem exactly as before. NOT an error.
- *   - DECLARED but unresolvable (wrong extension, missing file, escapes the
- *     package, unreadable, or REJECTED by the SVG sanitizer) →
- *     `{ dataUri: null, error: "<why>" }`. The author asked for a self-describing
- *     logo and would otherwise get the generic fallback with no signal at all;
- *     the generation gate turns that into a loud build failure.
- *
- * @param {string} dir source dir (relative to REPO_ROOT), e.g. `extensions/cinatra-ai/x`
+ * Resolve a DECLARED `cinatra.logo` of a repo-relative source dir to
+ * `{ dataUri, error }` (cinatra#1482). The rules live in
+ * `./lib/declared-logo.mjs`, shared with the reader of an extension that is
+ * installed while the app runs.
+ * @param {string} dir source dir (relative to REPO_ROOT)
  * @param {unknown} logoRel the raw `cinatra.logo` value
  * @returns {{ dataUri: string | null, error: string | null }}
  */
 export function resolveDeclaredLogo(dir, logoRel) {
-  if (logoRel === undefined || logoRel === null) return { dataUri: null, error: null };
-  if (typeof logoRel !== "string" || logoRel.trim().length === 0) {
-    return {
-      dataUri: null,
-      error:
-        `cinatra.logo must be a non-empty package-relative ".svg" path ` +
-        `(got ${typeof logoRel === "string" ? "an empty/blank string" : typeof logoRel})`,
-    };
-  }
-  // NOTE (codex round-1): resolution runs on the RAW value, exactly as before —
-  // `trim()` is used only for the emptiness + ".svg" suffix checks, which is
-  // what the pre-#1482 function did. Trimming the path before `resolve` would
-  // silently START resolving `" ./logo.svg "` (a declaration that used to fail);
-  // that stays a failure, now with a reason instead of a silent null.
-  const rel = logoRel;
-  if (!rel.trim().toLowerCase().endsWith(".svg")) {
-    return {
-      dataUri: null,
-      error: `cinatra.logo "${rel}" is not a ".svg" path — the host inlines a sanitized SVG, no other format is read`,
-    };
-  }
-  const pkgRoot = resolve(join(REPO_ROOT, dir));
-  const abs = resolve(pkgRoot, rel);
-  // Lexical containment first (cheap reject of `../` escapes).
-  if (abs !== pkgRoot && !abs.startsWith(pkgRoot + sep)) {
-    return { dataUri: null, error: `cinatra.logo "${rel}" escapes the package directory` };
-  }
-  let realRoot;
-  let realAbs;
-  try {
-    realRoot = realpathSync(pkgRoot);
-    realAbs = realpathSync(abs); // follows symlinks — then re-check containment
-  } catch {
-    // realpath fails for a missing path AND for an unreadable/permission-denied
-    // one (codex round-2) — say both rather than assert the file is absent.
-    return {
-      dataUri: null,
-      error: `cinatra.logo "${rel}" does not resolve to a readable file inside the package`,
-    };
-  }
-  if (realAbs !== realRoot && !realAbs.startsWith(realRoot + sep)) {
-    return {
-      dataUri: null,
-      error: `cinatra.logo "${rel}" resolves (through a symlink) outside the package directory`,
-    };
-  }
-  let svg;
-  try {
-    svg = readFileSync(realAbs, "utf8");
-  } catch {
-    return { dataUri: null, error: `cinatra.logo "${rel}" could not be read` };
-  }
-  const dataUri = sanitizeSvgToDataUri(svg);
-  if (dataUri === null) {
-    return {
-      dataUri: null,
-      error:
-        `cinatra.logo "${rel}" was REJECTED by the SVG sanitizer — it must be a bare <svg> document ` +
-        `of at most ${MAX_LOGO_BYTES} bytes using only the allowed element/attribute vocabulary, with no ` +
-        `external reference (no script/style/use/image, no url() outside url(#id), no entities/CDATA/doctype)`,
-    };
-  }
-  return { dataUri, error: null };
+  return resolveDeclaredLogoInPackage(join(REPO_ROOT, dir), logoRel);
 }
 
 // Read + sanitize `cinatra.logo` (a package-relative .svg) into a data URI,
@@ -654,6 +603,8 @@ export function resolveExecutionEnvironmentClaim(kind, cin) {
 //   - `auth`             — `{ tokenConfigKey, instancesConfigKey,
 //                          requiredInstanceFields }` driving the generic
 //                          origin-allowlist + bearer-token validation
+//   - `connectCallback`  — optional site path and query for the connect answer
+//   - `remoteChatPath`   — optional path to chat on the connected site
 // The package must also ship `src/widget-chat-tool.ts` exporting exactly one
 // `create*WidgetChatTool()` factory; the generator records the factory name next
 // to a literal dynamic-import loader (Turbopack-safe), exactly like the
@@ -669,6 +620,7 @@ export function validateWidgetStreamDeclaration(pkgName, ws) {
   const errors = [];
   const at = `${pkgName} cinatra.widgetStream`;
   if (!isObj(ws)) return [`${at}: must be an object`];
+  for (const problem of widgetStreamSitePathProblems(ws)) errors.push(`${at}.${problem}`);
   if (typeof ws.agentSlug !== "string" || !WIDGET_AGENT_SLUG_RE.test(ws.agentSlug)) {
     errors.push(`${at}.agentSlug: must be a kebab-case slug`);
   }
@@ -1342,6 +1294,13 @@ export async function buildManifest() {
     if (connectionProblems.length > 0) {
       throw new Error(`[extension-manifest] ${x.name}:\n  - ${connectionProblems.join("\n  - ")}`);
     }
+    // FAIL-CLOSED (cinatra#5318): the declared server externals (see serverExternalPackagesOf).
+    const serverExternals = serverExternalPackagesOf(
+      JSON.parse(readFileSync(join(REPO_ROOT, x.dir, "package.json"), "utf8")),
+    );
+    if (serverExternals.problems.length > 0) {
+      throw new Error(`[extension-manifest] ${x.name}:\n  - ${serverExternals.problems.join("\n  - ")}`);
+    }
     // FAIL-CLOSED (#118): host migrations are a STORE-install capability — the
     // host applies `cinatra.migrationsDir` modules only for trusted-signed
     // store records (runtime loader / install pipeline). A bundled workspace
@@ -1448,6 +1407,9 @@ export async function buildManifest() {
       // above — emitted as their own core-side map
       // (GENERATED_CONNECTOR_CONNECTION_DECLARATIONS), never on the SDK record type.
       connectorConnectionDeclaration,
+      // The declared server externals (cinatra#5318), judged above — emitted as
+      // src/lib/generated/server-external-packages.json, never on the SDK record type.
+      serverExternalPackages: serverExternals.packages,
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -1609,6 +1571,8 @@ export async function buildManifest() {
         subjectNoun: ws.subjectNoun,
         skillCapability: ws.skillCapability,
         relayAgentPackage: ws.relayAgentPackage,
+        ...(Object.hasOwn(ws, "connectCallback") ? { connectCallback: ws.connectCallback } : {}),
+        ...(Object.hasOwn(ws, "remoteChatPath") ? { remoteChatPath: ws.remoteChatPath } : {}),
         contextFields: ws.contextFields.map((f) => ({ key: f.key, maxLength: f.maxLength })),
         auth: {
           tokenConfigKey: ws.auth.tokenConfigKey,
@@ -2375,6 +2339,8 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
         subjectNoun: w.subjectNoun,
         skillCapability: w.skillCapability,
         relayAgentPackage: w.relayAgentPackage,
+        connectCallback: w.connectCallback,
+        remoteChatPath: w.remoteChatPath,
         contextFields: w.contextFields,
         auth: w.auth,
       };
@@ -2505,6 +2471,8 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `  subjectNoun: string;\n` +
     `  skillCapability: string;\n` +
     `  relayAgentPackage?: string;\n` +
+    `  connectCallback?: { path: string; query?: Record<string, string> };\n` +
+    `  remoteChatPath?: string;\n` +
     `  contextFields: GeneratedWidgetStreamContextField[];\n` +
     `  auth: GeneratedWidgetStreamAuth;\n` +
     `};\n\n` +
@@ -3620,6 +3588,7 @@ const OUT_STREAM_PATHS = generatedOutPath("stream-public-paths.ts");
 const OUT_GUARDED_TEST = generatedOutPath("guarded-optional-loaders.test.ts");
 const OUT_ARTIFACT_RENDERERS = generatedOutPath("artifact-renderers.ts");
 const OUT_ARTIFACT_RENDERER_ALIASES = generatedOutPath("artifact-renderer-aliases.json");
+const OUT_SERVER_EXTERNAL_PACKAGES = generatedOutPath("server-external-packages.json");
 const OUT_ARTIFACT_KIND_LABELS = generatedOutPath("artifact-kind-labels.ts");
 const OUT_EXTENSION_SHORT_NAMES = generatedOutPath("extension-short-names.ts");
 const OUT_FIELD_RENDERER_COMPONENTS = generatedOutPath("field-renderer-components.ts");
@@ -3673,6 +3642,7 @@ async function main() {
     [OUT_STREAM_PATHS, emitStreamPublicPaths(streamDeclarations)],
     [OUT_ARTIFACT_RENDERERS, emitArtifactRenderers(artifactRenderers)],
     [OUT_ARTIFACT_RENDERER_ALIASES, emitArtifactRendererAliases(artifactRenderers)],
+    [OUT_SERVER_EXTERNAL_PACKAGES, emitServerExternalPackages(records)],
     [OUT_ARTIFACT_KIND_LABELS, emitArtifactKindLabels(records)],
     [OUT_EXTENSION_SHORT_NAMES, emitExtensionShortNames(records)],
     [OUT_FIELD_RENDERER_COMPONENTS, emitFieldRendererComponents(fieldRendererComponents)],

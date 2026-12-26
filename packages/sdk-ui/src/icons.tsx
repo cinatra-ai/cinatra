@@ -23,6 +23,8 @@ import { createLucideIcon, type IconNode, type LucideProps } from "lucide-react"
 // nodes are exported alongside the components so a consumer (or a lock test)
 // can assert the exact geometry without rendering.
 //
+// The file also passes on the connector logo tile (`ConnectorLogoTile`, cinatra#4517).
+//
 // Ships from its OWN `@cinatra-ai/sdk-ui/icons` subpath and is NOT added to
 // the root barrel or the `/marketplace` barrel — those are ratchet-locked
 // module graphs (see the `./tabs` precedent in ui/tabs.tsx).
@@ -134,3 +136,6 @@ export const PlugConnectorKind = createLucideIcon(
   "plug-connector-kind",
   PLUG_CONNECTOR_KIND_ICON_NODE,
 );
+
+export { ConnectorLogoTile } from "./connector-logo-tile";
+export type { ConnectorLogoTileProps } from "./connector-logo-tile";

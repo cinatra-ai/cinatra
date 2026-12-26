@@ -44,6 +44,12 @@ concurrency:
   group: dashboard-live-verify-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # ---------------------------------------------------------------------------
   # detect — decide whether the dashboard surface changed.
@@ -155,11 +161,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for one host port (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -171,11 +177,11 @@ jobs:
           username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
           password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -478,7 +484,7 @@ jobs:
 
           cp -r .next/static .next/standalone/.next/static
           [ -d public ] && cp -r public .next/standalone/public || true
-          (cd .next/standalone && PORT=3100 HOSTNAME=0.0.0.0 node server.js > /tmp/dashboard-server.log 2>&1) &
+          (cd .next/standalone && PORT=3100 HOSTNAME=127.0.0.1 node server.js > /tmp/dashboard-server.log 2>&1) &
           echo "standalone server launched as PID $!"
 
           ready=""

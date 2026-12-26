@@ -73,6 +73,7 @@ const KNOWN_DB_PRICED_MODELS: ReadonlySet<string> = new Set<string>([
   "gpt-4.1-mini",
   // Anthropic — the hardcoded fallback carries older/aliased ids; the declared
   // catalog ids are DB-priced pending the S3 sweep.
+  "claude-opus-5-6",
   "claude-sonnet-4-6",
   "claude-opus-4-7",
   "claude-3-7-sonnet-latest",
