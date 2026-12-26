@@ -301,6 +301,43 @@ export function buildRunFailedNotificationInput(input: {
   };
 }
 
+/** cinatra#5961 — dedupeKey prefix of the note that a requested change was not
+ *  made. Its own family, keyed per repair, so it never touches a run's
+ *  awaiting-human or failure row. */
+export const REPAIR_ENDED_WITHOUT_WORK_DEDUPE_PREFIX = "repair-ended-without-work:";
+
+/** Stable per-user idempotency key for one repair's note. */
+export function repairEndedWithoutWorkDedupeKey(repairId: string): string {
+  return `${REPAIR_ENDED_WITHOUT_WORK_DEDUPE_PREFIX}${repairId}`;
+}
+
+/**
+ * PURE: build the note for a repair escalated because its run ended with nothing
+ * that answers it (cinatra#5961, cinatra#6861). A person asked for changes on a
+ * review; the run that was to make them ended with no new version of the reviewed
+ * work (it wrote nothing, or only other artifacts), so the change was not made and
+ * the reviewed work is unchanged. No other text tells them: the settled review
+ * reads "changes requested" either way. Deep-links to the reviewed run.
+ */
+export function buildRepairEndedWithoutWorkNotificationInput(input: {
+  runId: string;
+  repairId: string;
+  runTitle?: string | null;
+  href?: string;
+}): NotificationInput {
+  const name = input.runTitle?.trim();
+  return {
+    title: name ? `"${name}": the requested change was not made` : "The requested change was not made",
+    body: "The run that was to make the change ended without a new version of the reviewed work. The reviewed work is unchanged.",
+    kind: "warning",
+    ...(input.href ? { href: input.href } : {}),
+    dedupeKey: repairEndedWithoutWorkDedupeKey(input.repairId),
+    metadata: {
+      repairEndedWithoutWork: { runId: input.runId, repairId: input.repairId },
+    },
+  };
+}
+
 /** True while a run is parked on a human gate (either wait status). Used only by
  *  the pre-insert fast-path guard below. */
 function isRunWaitStatus(status: string | undefined): boolean {
@@ -685,12 +722,20 @@ export const runWaitNotifier: RunWaitNotifier = {
       const { readAgentRunById } = await import("@cinatra-ai/agents");
       const run = await readAgentRunById(runId);
       const userId = run?.runBy;
-      // The row is addressed by (user, key, park). Without the initiator there is
-      // no address — and no row either: the enter writes only for a resolvable
-      // initiator, so a park marked `live` always had one. An unreadable run here
-      // is a purged run, and retrying forever would never find it, so the
-      // obligation is retired rather than left to spin.
-      if (!userId) return true;
+      // The row is addressed by (user, key, park). An unreadable run here is a
+      // deleted run (cinatra#6437: the sweeper ends the wait of a run that is gone),
+      // but its row may still stand: the enter wrote it while the run had its
+      // initiator. So the row is deleted by the key and the park id alone, which
+      // no other writer sets, and the ack is only given once that delete committed.
+      if (!userId) {
+        const { deleteHoldNotificationByParkAsync } = await import(
+          "@cinatra-ai/notifications/server"
+        );
+        return await deleteHoldNotificationByParkAsync({
+          dedupeKey: runAwaitingHumanDedupeKey(runId),
+          holdParkId: parkId,
+        });
+      }
       // cinatra#2882 — the ASYNC seam, same as the three status-transition
       // clears above. The synchronous twin parks this thread on `Atomics.wait`
       // for the whole round trip (up to POSTGRES_SYNC_TIMEOUT_MS, 30s), freezing
@@ -754,6 +799,35 @@ export const runWaitNotifier: RunWaitNotifier = {
         err instanceof Error ? err.message : err,
       );
     }
+  },
+
+  // cinatra#5961 — one owed repair-ended notice: the notification row and the
+  // repair's move from 'owed' to 'sent' in ONE fenced statement, so the notice is
+  // written at most once and a failed write leaves it owed for the next sweep.
+  // The owed-notice pass discharges a run with no initiator itself; this reads
+  // the initiator again and writes nothing without one.
+  async onRepairEndedWithoutWork({ runId, repairId }) {
+    await import("@/lib/notifications-host");
+    const { readAgentRunById } = await import("@cinatra-ai/agents");
+    const run = await readAgentRunById(runId);
+    const userId = run?.runBy;
+    if (!userId) return;
+    const { buildRepairEndedNoticeFence } = await import("@cinatra-ai/agents/run-wait-notifier");
+    const { resolveAgentRunHref, createNotificationForRecipient, NOTIFICATION_WRITE_CTE } = await import(
+      "@cinatra-ai/notifications/server"
+    );
+    const fence = buildRepairEndedNoticeFence({ schema: appSchemaName(), repairId, insertedCte: NOTIFICATION_WRITE_CTE });
+    const href = await resolveAgentRunHref({ runId });
+    await createNotificationForRecipient(
+      { kind: "user", userId },
+      buildRepairEndedWithoutWorkNotificationInput({ runId, repairId, runTitle: run.title, href }),
+      {
+        // Single, already-resolved recipient: the fence takes ONE repair row lock
+        // for ONE insert (the hold notification's shape).
+        recipientUserIds: [userId],
+        fence: { values: fence.values, precondition: fence.guard, after: [fence.mark] },
+      },
+    );
   },
 
   // cinatra#2413 — the run left a human-wait state because it FAILED (never a

@@ -7,11 +7,20 @@ import { deriveDashboardScopeTuple } from "@/lib/dashboards/dashboard-scope-tupl
 import { buildBindingReconcileQueries } from "@/lib/objects/binding-write-path";
 import { buildObjectsWithOutboxQuery, buildSoftDeleteObjectQuery } from "@/lib/objects-store";
 import { buildAssertSemanticTypeQueries } from "@/lib/artifacts/semantic-assertion-store";
-import { maybeBuildProducedEventInsertOp } from "@/lib/lifecycle/lifecycle-emit";
+import {
+  maybeBuildProducedEventInsertOp,
+  producerAttemptForRun,
+  producerRunLockOps,
+  producerRunLockOpsBeforeEvent,
+  publishCallInFlightOr,
+} from "@/lib/lifecycle/lifecycle-emit";
 import { PINNED_CONFIGURATION_SIGNAL_KEY } from "@/lib/artifacts/artifact-read";
+import { resolveExtensionRoleArtifactType } from "@/lib/extension-roles";
 import {
   setDashboardArtifactTwinWriter,
+  setDashboardTwinProducerRunLock,
   type DashboardArtifactTwinWriter,
+  type DashboardTwinProducerRunLock,
   type DashboardTwinContext,
   type TwinTx,
 } from "@cinatra-ai/dashboards/twin-writer-seam";
@@ -54,8 +63,9 @@ import {
  *      column stays NULL, as before.
  *   4. `artifact_audit` — the substrate audit row. NOT outbox-gated (D3).
  *   5. `buildBindingReconcileQueries` — spliced VERBATIM (drift tier a). The
- *      dashboard object type is self-registered + NON-dedicated-claim, so the
- *      winner CTE is empty and this is a no-op; splicing it pins the invariant.
+ *      dashboard pack declares its type with `claim: dedicated`, so the winner
+ *      CTE finds that claim wherever it is active in the org and the reconcile
+ *      then writes the winner binding.
  *   6. MEANING ASSERTION (cinatra#1896 Scope 2) — ONLY when the MATERIALIZE
  *      writers explicitly request it (`ctx.mintMeaningAssertion` true) AND a pack
  *      is named (`ctx.extensionId` non-null). Splices `buildAssertSemanticTypeQueries`
@@ -70,17 +80,19 @@ import {
  *   0. `pg_advisory_xact_lock(hashtext(dashboardId))`.
  *   1. `buildSoftDeleteObjectQuery` VERBATIM (drift tier a): objects `deleted_at`
  *      tombstone + a 'delete' graphiti outbox op + change_set + object_change_event,
- *      one atomic CTE. No explicit claim-binding withdraw is required — a dashboard
- *      mints no dedicated claim binding, so the tombstone + delete outbox suffice.
+ *      one atomic CTE. This path writes no explicit claim-binding withdraw; it
+ *      writes the tombstone + delete outbox only.
  *   2. `artifact_audit` (action='delete').
  */
 
-/** The `objects.type` a dashboard artifact carries — the self-registered,
- *  NON-dedicated-claim type enrolled by `@cinatra-ai/dashboard-artifact` (B1a).
- *  Namespaced `<package>:<type>` per the artifact object-type convention. Because
- *  no dedicated claim is minted for it, `buildBindingReconcileQueries`' winner CTE
- *  is always empty (self-claim only). */
-export const DASHBOARD_OBJECT_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
+/** The `objects.type` a dashboard artifact carries: the type owned by the
+ *  claimant of the `artifact-dashboard-twin` role, read from the generated
+ *  bindings (cinatra#4849) so core spells no pack type id. A role has exactly
+ *  one claimant (the generator refuses a second). Null only in a build where no
+ *  present pack claims the role; a twin upsert then fails with the reason (see
+ *  `buildDashboardTwinQueries`). */
+export const DASHBOARD_OBJECT_TYPE: string | null =
+  resolveExtensionRoleArtifactType("artifact-dashboard-twin") ?? null;
 
 /** The substrate `resource.kind` + `representation.form` a dashboard uses (both
  *  admitted by the B1a CHECK-constraint widening). */
@@ -121,6 +133,7 @@ function buildDashboardRepresentationQuery(
   schema: string,
   ctx: DashboardTwinContext,
   representationRevisionId: string,
+  producerRunId: string | null,
 ): SubstrateQuery {
   const s = schema.replaceAll('"', '""');
   // THE PINNED CONFIGURATION RECORD (cinatra#3092): the configuration the
@@ -130,11 +143,15 @@ function buildDashboardRepresentationQuery(
   // reader (`resolveNonFileArtifactRevision`) reads. A context without one
   // writes NULL, byte for byte the statement it wrote before.
   const pinned = ctx.configuration != null;
+  // THE PRODUCING RUN (cinatra#3092): the run id the writer validated in this
+  // organization is the revision's `created_by_run_id`; without one the column
+  // stays NULL, byte for byte the statement it wrote before.
+  const runParam = producerRunId != null ? `$${pinned ? 7 : 6}::text` : "NULL";
   return {
     text: `INSERT INTO "${s}"."representation"
   (id, org_id, artifact_id, resource_id, revision, form, created_by, created_by_run_id, classifier_signals)
 SELECT $1::text, $2::text, $3::text, $4::text,
-       COALESCE(MAX(r.revision), 0) + 1, '${DASHBOARD_REPRESENTATION_FORM}', $5::text, NULL, ${pinned ? "$6::jsonb" : "NULL"}
+       COALESCE(MAX(r.revision), 0) + 1, '${DASHBOARD_REPRESENTATION_FORM}', $5::text, ${runParam}, ${pinned ? "$6::jsonb" : "NULL"}
 FROM "${s}"."representation" r
 WHERE r.org_id = $2::text AND r.artifact_id = $3::text`,
     values: [
@@ -146,6 +163,7 @@ WHERE r.org_id = $2::text AND r.artifact_id = $3::text`,
       ...(pinned
         ? [JSON.stringify({ [PINNED_CONFIGURATION_SIGNAL_KEY]: ctx.configuration })]
         : []),
+      ...(producerRunId != null ? [producerRunId] : []),
     ],
   };
 }
@@ -173,8 +191,13 @@ VALUES (gen_random_uuid()::text, $1::text, $2::text, NULL, $3::text, $4::text, $
 }
 
 /** Build the ORDERED substrate query list for a twin call. Pure — the caller runs
- *  each `{text,values}` on the dashboards tx via `tx.execute(rawWithParams(...))`. */
-export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQuery[] {
+ *  each `{text,values}` on the dashboards tx via `tx.execute(rawWithParams(...))`.
+ *  `producerRunId` is the producing run AFTER the writer read it in this
+ *  organization (`readSameOrgProducerRunId`); never `ctx.producerRunId` raw. */
+export function buildDashboardTwinQueries(
+  ctx: DashboardTwinContext,
+  producerRunId: string | null = null,
+): SubstrateQuery[] {
   const schema = postgresSchema;
 
   // 0. Advisory lock FIRST (delta D2) — serializes representation revision.
@@ -195,6 +218,16 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
   }
 
   // operation === "upsert".
+  // No role-claimed dashboard type in this build: fail like any other twin write
+  // failure, with the reason, never write an undeclared type (cinatra#4849).
+  if (DASHBOARD_OBJECT_TYPE === null) {
+    throw new Error(
+      "dashboards-artifact twin: no artifact pack in this build claims the " +
+        "artifact-dashboard-twin role with a single type of its own, so the twin has " +
+        "no object type to write. Re-run: node scripts/extensions/generate-extension-manifest.mjs",
+    );
+  }
+  const dashboardObjectType = DASHBOARD_OBJECT_TYPE;
   // The append-only representation revision id for THIS twin write — generated
   // here (not inside the builder) so the lifecycle produced-event (below) can pin
   // it as its review target, matching the substrate revision the twin allocates.
@@ -215,7 +248,7 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
   });
   const objectsOutbox = buildObjectsWithOutboxQuery(schema, "upsert", {
     id: ctx.dashboardId,
-    type: DASHBOARD_OBJECT_TYPE,
+    type: dashboardObjectType,
     parentId: null,
     parentType: null,
     // Minimal IDENTITY payload — the config body lives in dashboards.config_json;
@@ -267,11 +300,11 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
   // equal-rank authoring_skill and the INSERT re-creates it (net one eligible row;
   // the shared builder's supersede semantics, same as every other materializer that
   // calls `assertSemanticType`). A `user` pin (rank 3) OUTRANKS authoring_skill
-  // (rank 2) — the INSERT's `WHERE NOT EXISTS` guard leaves it untouched. No binding
-  // collision on `sa_active_unique_idx` is reachable: the twin artifact's object type
-  // is the self-registered NON-dedicated generic `@cinatra-ai/dashboard-artifact:dashboard`,
-  // so `buildBindingReconcileQueries`' winner CTE is always empty ⇒ no active binding
-  // row for this artifact to collide with the classic INSERT.
+  // (rank 2) — the INSERT's `WHERE NOT EXISTS` guard leaves it untouched. On
+  // `sa_active_unique_idx` (unique per org, artifact and extension): the twin's
+  // object type is the type its pack declares with `claim: dedicated`, so a winner
+  // binding row can exist; it carries the claiming pack, while this classic row
+  // carries the materializing pack (`ctx.extensionId`), a different package.
   //
   // No migration: the `semantic_assertion` table + the `authoring_skill` source
   // already exist (semantic-assertion-schema.ts / semantic-assertion-store.ts).
@@ -286,11 +319,11 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
         }).queries
       : [];
 
-  // ORDER: `meaningOps` BEFORE `bindingOps`. For the real fleet this is
-  // immaterial — a dashboard twin's object type is the self-registered
-  // NON-dedicated generic `dashboard`, so `bindingOps`' winner CTE is empty and
-  // the reconcile is a total no-op (it neither archives nor inserts). The order
-  // only matters in the (grep-verified-absent, hypothetical) case where a pack
+  // ORDER: `meaningOps` BEFORE `bindingOps`. The dashboard pack declares the twin
+  // type with `claim: dedicated`, so the reconcile writes that pack's winner
+  // binding where the claim is active; that row carries a different extension
+  // than the classic meaning row. The order only matters in the
+  // (grep-verified-absent, hypothetical) case where a pack
   // holds a DEDICATED cross-claim over the base `dashboard` type AND materializes:
   // then the binding reconcile is the STRONGER identity, and running it AFTER the
   // classic mint lets its same-extension supersede archive the just-minted classic
@@ -307,10 +340,13 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
   // in which case `maybeBuildProducedEventInsertOp` returns null and this splices
   // NOTHING (the twin query list is byte-identical to the pre-flip one).
   // ORIGIN: an extension-MATERIALIZED dashboard
-  // (`extensionId` set) is `agent_generated` (review-eligible per policy); a
-  // user/operator-built dashboard is `upload` (→ user_provided → the review core
-  // default SKIPS, unless an org bound requires it). The dashboard produces no
-  // external effect at write time, so `destinationClass` defaults to `none`.
+  // (`extensionId` set) is `agent_generated` (review-eligible per policy), and so
+  // is a dashboard an agent RUN wrote (cinatra#3092: the validated producing run
+  // is the event's `producer_run_id`, so the gate binds to that real run and the
+  // run page finds it); a user/operator-built dashboard is `upload` (→
+  // user_provided → the review core default SKIPS, unless an org bound requires
+  // it). The dashboard produces no external effect at write time, so
+  // `destinationClass` defaults to `none`.
   // Appended LAST — the twin's result rows are positional only for the pinned
   // substrate ops above (all before this); the event's result is never read.
   const s = schema.replaceAll('"', '""');
@@ -319,16 +355,22 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
     artifactId: ctx.dashboardId,
     representationRevisionId,
     emitter: "dashboard_twin_writer",
-    originKind: ctx.extensionId != null ? "agent_generated" : "upload",
-    producerRunId: null,
+    originKind: ctx.extensionId != null || producerRunId != null ? "agent_generated" : "upload",
+    producerRunId,
     producerAgentId: null,
+    producerAttempt: producerAttemptForRun(producerRunId),
   });
 
   return [
     lock,
+    // cinatra#4762: the producing run's row FOR KEY SHARE before the twin's first
+    // write, held to commit, so a Publish's locked fence read never runs while
+    // the twin's rows are written but its event (last) is not. Empty when no
+    // event is spliced or no run is named (see `producerRunLockOps`).
+    ...producerRunLockOps(s, producerRunId, producedEventOp),
     buildDashboardResourceQuery(schema, ctx),
     objectsOutbox,
-    buildDashboardRepresentationQuery(schema, ctx, representationRevisionId),
+    buildDashboardRepresentationQuery(schema, ctx, representationRevisionId, producerRunId),
     buildDashboardAuditQuery(schema, ctx, "upsert"),
     ...meaningOps,
     ...bindingOps,
@@ -336,20 +378,78 @@ export function buildDashboardTwinQueries(ctx: DashboardTwinContext): SubstrateQ
   ];
 }
 
+/** The rows of a `tx.execute` result: node-postgres answers `{ rows }`, other
+ *  drivers an array. Anything else reads as no rows. */
+function resultRows(result: unknown): readonly unknown[] {
+  if (Array.isArray(result)) return result;
+  const rows = (result as { rows?: unknown } | null | undefined)?.rows;
+  return Array.isArray(rows) ? rows : [];
+}
+
+/**
+ * THE PRODUCING RUN, VALIDATED (cinatra#3092). The context's run id comes from
+ * the caller's verified MCP frame; it is trusted only when an `agent_runs` row
+ * with that id exists in THIS organization, read on the same transaction. A
+ * missing or cross-organization run reads as no run (the write goes on
+ * without run attribution; an extension-materialized row keeps its
+ * `agent_generated` origin), mirroring `resolveProducerAssertionPlan`, which never
+ * persists a cross-tenant run id. No run id on the context ⇒ no read at all.
+ */
+export async function readSameOrgProducerRunId(
+  tx: TwinTx,
+  ctx: DashboardTwinContext,
+): Promise<string | null> {
+  const runId = ctx.producerRunId;
+  if (ctx.operation !== "upsert" || typeof runId !== "string" || runId.length === 0) {
+    return null;
+  }
+  const s = postgresSchema.replaceAll('"', '""');
+  const result = await tx.execute(
+    rawWithParams(
+      `SELECT id FROM "${s}"."agent_runs" WHERE id = $1::text AND org_id = $2::text LIMIT 1`,
+      [runId, ctx.orgId],
+    ),
+  );
+  return resultRows(result).length > 0 ? runId : null;
+}
+
 /** The registered twin writer: run each substrate query on the dashboards tx. */
 export const dashboardArtifactTwinWriter: DashboardArtifactTwinWriter = async (
   tx: TwinTx,
   ctx: DashboardTwinContext,
 ): Promise<void> => {
-  for (const q of buildDashboardTwinQueries(ctx)) {
+  const producerRunId = await readSameOrgProducerRunId(tx, ctx);
+  try {
+    for (const q of buildDashboardTwinQueries(ctx, producerRunId)) {
+      await tx.execute(rawWithParams(q.text, q.values));
+    }
+  } catch (err) {
+    // cinatra#4762: the in-flight fence of the twin's produced event is surfaced
+    // typed (PublishCallInFlightError); the dashboards transaction rolls back
+    // whole. Any other failure is thrown as it was.
+    throw publishCallInFlightOr(err);
+  }
+};
+
+/** cinatra#4762 — the producing-run lock a content writer takes before its
+ *  first dashboards write (the seam's `lockTwinProducerRun`): the run row FOR
+ *  KEY SHARE when the review orchestration is active, else nothing, as the
+ *  twin's own `producerRunLockOps`. */
+export const dashboardTwinProducerRunLock: DashboardTwinProducerRunLock = async (
+  tx: TwinTx,
+  producerRunId: string,
+): Promise<void> => {
+  for (const q of producerRunLockOpsBeforeEvent(postgresSchema.replaceAll('"', '""'), producerRunId)) {
     await tx.execute(rawWithParams(q.text, q.values));
   }
 };
 
-/** Register the host twin writer into the dashboards seam. Idempotent for the
- *  same reference (delta D4) — the boot phase may re-import this module. */
+/** Register the host twin writer (and its producing-run lock) into the
+ *  dashboards seam. Idempotent for the same reference (delta D4) — the boot
+ *  phase may re-import this module. */
 export function registerDashboardArtifactTwinWriter(): void {
   setDashboardArtifactTwinWriter(dashboardArtifactTwinWriter);
+  setDashboardTwinProducerRunLock(dashboardTwinProducerRunLock);
 }
 
 // Self-register on import (mirrors extension-dashboard-lifecycle-wiring): a

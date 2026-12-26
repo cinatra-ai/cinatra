@@ -112,18 +112,24 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # the flow must still declare it (the rejection case). The rejection case reads
 # every declared input from the flow itself.
 _STANDALONE_GATE_AGENTS: Dict[str, Tuple[str, str]] = {
-    "email-drafting-agent": ("approval_gate", "draftBodyArtifacts"),
-    "email-recipient-selection-agent": ("approval_gate", "confirmedRecipients"),
+    "email-drafting-agent": ("approval_gate", "reviewTargets"),
+    # Since the pin at ``8e48876d`` (cinatra#3828) the recipients review is a
+    # declared choice over the ``rows`` the flow read, not a gate over
+    # ``confirmedRecipients``.
+    "email-recipient-selection-agent": ("approval_gate", "rows"),
 }
 _ORCHESTRATOR = "email-outreach-agent"
-#: The orchestrator's INLINED copies of the same two gates, mapped to the gate
-#: ``inputs`` each one declares at the current pin. Named explicitly so the
+#: The orchestrator's OWN copies of the same two gates, mapped to the gate
+#: ``inputs`` each one declares at the current pin. Since the pin at
+#: ``4840232a`` the orchestrator writes both reviews as gates of its root flow
+#: (same ``a2uiSurfaceId`` as the recipient-selection and drafting reviews)
+#: instead of inlining the two packages' subflows. Named explicitly so the
 #: orchestrated assertions cannot pass vacuously if the gates disappear, and so
-#: an unrelated declared-input gate elsewhere in the orchestrator (the flow's
-#: ``sender-approval_gate`` declares inputs too) does not red this suite.
+#: an unrelated declared-input gate elsewhere in the orchestrator (its sender,
+#: call-to-action and scope gates declare inputs too) does not red this suite.
 _ORCHESTRATED_GATE_INPUTS: Dict[str, Tuple[str, ...]] = {
-    "recipients-review_gate": ("confirmedRecipients", "recipientCount"),
-    "drafts-approval_gate": ("draftBodyArtifacts", "draftBundleRef"),
+    "review_gate": ("rows",),
+    "drafts_review_gate": ("reviewTargets",),
 }
 
 
@@ -201,6 +207,20 @@ def _declared_gate_inputs(doc: Any, gate_id: str) -> Tuple[str, ...]:
     return tuple(titles)
 
 
+def _declared_inputs_of_every_gate(doc: Any) -> Tuple[str, ...]:
+    """The ``title`` of every declared input of EVERY gate of the flow, in
+    document order. A flow with several gates that declare inputs (the recipient
+    selection agent's list step and recipients review, since cinatra#3828) is
+    refused at whichever of them the bare load reaches first, so the message of
+    the refusal names an input of any one of them."""
+    titles: List[str] = []
+    for gate in _iter_gates(doc):
+        for entry in gate.get("inputs") or []:
+            if isinstance(entry, dict) and "title" in entry:
+                titles.append(entry["title"])
+    return tuple(titles)
+
+
 # --------------------------------------------------------------------------
 # 1 + 2 — the STANDALONE path.
 # --------------------------------------------------------------------------
@@ -247,7 +267,12 @@ def test_standalone_authored_form_is_rejected_without_the_shim(slug: str) -> Non
         AgentSpecLoader().load_json(_bare(doc))
     message = str(excinfo.value)
     assert "did not expect any properties" in message, message
-    assert any(title in message for title in declared), message
+    # The refusal names an input of a gate of the flow: of the pinned gate when it
+    # is the only gate that declares inputs, of whichever gate the load reaches
+    # first when the flow has several.
+    every_declared = _declared_inputs_of_every_gate(doc)
+    assert set(declared) <= set(every_declared)
+    assert any(title in message for title in every_declared), message
 
 
 # --------------------------------------------------------------------------

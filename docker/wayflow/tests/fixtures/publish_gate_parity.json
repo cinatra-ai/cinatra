@@ -1,0 +1,1159 @@
+{
+  "$comment": "cinatra#4150 PR 4 (A3): ONE fixture both sides read. docker/wayflow/tests (the loader inserts a gate in front of each node declared metadata.cinatra.publishes: true) and packages/agents/src/__tests__/publish-gate-parity.test.ts (the host compiler's publishingSteps) both assert their ids equal publishingSteps below, gate ids = gatePrefix + step. Every flow is made up and says so in its own metadata; none copies a flow of an extension, whose own repository checks what it declares. The first publishes a notice in one step on a straight path and then records the link; the second publishes an event behind a branch, with values from three steps; the third has a publishing step first after start and a second one. No flow has a step that waits for a person, so the only stop is the gate the loader inserts. Every value is a string.",
+  "gatePrefix": "cinatra_publish_gate__",
+  "flows": [
+    {
+      "name": "one-publishing-step",
+      "publishingSteps": [
+        "publish"
+      ],
+      "flow": {
+        "agentspec_version": "26.1.0",
+        "component_type": "Flow",
+        "id": "one-publishing-step",
+        "name": "one-publishing-step",
+        "metadata": {
+          "madeUpFlow": true,
+          "cinatra": {
+            "type": "flow"
+          }
+        },
+        "inputs": [
+          {
+            "title": "noticeId",
+            "type": "string"
+          },
+          {
+            "title": "boardId",
+            "type": "string"
+          },
+          {
+            "title": "pinned",
+            "type": "string"
+          },
+          {
+            "title": "cinatra_run_id",
+            "type": "string"
+          }
+        ],
+        "outputs": [],
+        "start_node": {
+          "$component_ref": "start"
+        },
+        "nodes": [
+          {
+            "$component_ref": "start"
+          },
+          {
+            "$component_ref": "read_notice"
+          },
+          {
+            "$component_ref": "publish"
+          },
+          {
+            "$component_ref": "record_link"
+          },
+          {
+            "$component_ref": "end"
+          }
+        ],
+        "control_flow_connections": [
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "start_to_read_notice",
+            "from_node": {
+              "$component_ref": "start"
+            },
+            "to_node": {
+              "$component_ref": "read_notice"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "read_notice_to_publish",
+            "from_node": {
+              "$component_ref": "read_notice"
+            },
+            "to_node": {
+              "$component_ref": "publish"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "publish_to_record_link",
+            "from_node": {
+              "$component_ref": "publish"
+            },
+            "to_node": {
+              "$component_ref": "record_link"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "record_link_to_end",
+            "from_node": {
+              "$component_ref": "record_link"
+            },
+            "to_node": {
+              "$component_ref": "end"
+            }
+          }
+        ],
+        "data_flow_connections": [
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_noticeId_to_read_notice_noticeId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "noticeId",
+            "destination_node": {
+              "$component_ref": "read_notice"
+            },
+            "destination_input": "noticeId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_cinatra_run_id_to_read_notice_cinatra_run_id",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "cinatra_run_id",
+            "destination_node": {
+              "$component_ref": "read_notice"
+            },
+            "destination_input": "cinatra_run_id"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_noticeId_to_publish_noticeId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "noticeId",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "noticeId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_boardId_to_publish_boardId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "boardId",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "boardId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_pinned_to_publish_pinned",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "pinned",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "pinned"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_notice_headline_to_publish_headline",
+            "source_node": {
+              "$component_ref": "read_notice"
+            },
+            "source_output": "headline",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "headline"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_notice_body_to_publish_body",
+            "source_node": {
+              "$component_ref": "read_notice"
+            },
+            "source_output": "body",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "body"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_notice_language_to_publish_language",
+            "source_node": {
+              "$component_ref": "read_notice"
+            },
+            "source_output": "language",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "language"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_noticeId_to_record_link_noticeId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "noticeId",
+            "destination_node": {
+              "$component_ref": "record_link"
+            },
+            "destination_input": "noticeId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "publish_noticeLink_to_record_link_noticeLink",
+            "source_node": {
+              "$component_ref": "publish"
+            },
+            "source_output": "noticeLink",
+            "destination_node": {
+              "$component_ref": "record_link"
+            },
+            "destination_input": "noticeLink"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_cinatra_run_id_to_record_link_cinatra_run_id",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "cinatra_run_id",
+            "destination_node": {
+              "$component_ref": "record_link"
+            },
+            "destination_input": "cinatra_run_id"
+          }
+        ],
+        "$referenced_components": {
+          "start": {
+            "component_type": "StartNode",
+            "id": "start",
+            "name": "start",
+            "inputs": [
+              {
+                "title": "noticeId",
+                "type": "string"
+              },
+              {
+                "title": "boardId",
+                "type": "string"
+              },
+              {
+                "title": "pinned",
+                "type": "string"
+              },
+              {
+                "title": "cinatra_run_id",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "required": [],
+                "hidden": []
+              }
+            }
+          },
+          "read_notice": {
+            "component_type": "ApiNode",
+            "id": "read_notice",
+            "name": "read_notice",
+            "url": "https://example.invalid/read_notice",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "noticeId": "{{ noticeId }}",
+                "cinatra_run_id": "{{ cinatra_run_id }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "noticeId",
+                "type": "string"
+              },
+              {
+                "title": "cinatra_run_id",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "headline",
+                "type": "string"
+              },
+              {
+                "title": "body",
+                "type": "string"
+              },
+              {
+                "title": "language",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "read_only",
+                "requiresApproval": false
+              }
+            }
+          },
+          "publish": {
+            "component_type": "ApiNode",
+            "id": "publish",
+            "name": "publish",
+            "url": "https://example.invalid/publish",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "noticeId": "{{ noticeId }}",
+                "boardId": "{{ boardId }}",
+                "pinned": "{{ pinned }}",
+                "headline": "{{ headline }}",
+                "body": "{{ body }}",
+                "language": "{{ language }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "noticeId",
+                "type": "string"
+              },
+              {
+                "title": "boardId",
+                "type": "string"
+              },
+              {
+                "title": "pinned",
+                "type": "string"
+              },
+              {
+                "title": "headline",
+                "type": "string"
+              },
+              {
+                "title": "body",
+                "type": "string"
+              },
+              {
+                "title": "language",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "noticeLink",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "write",
+                "requiresApproval": false,
+                "publishes": true
+              }
+            }
+          },
+          "record_link": {
+            "component_type": "ApiNode",
+            "id": "record_link",
+            "name": "record_link",
+            "url": "https://example.invalid/record_link",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "noticeId": "{{ noticeId }}",
+                "noticeLink": "{{ noticeLink }}",
+                "cinatra_run_id": "{{ cinatra_run_id }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "noticeId",
+                "type": "string"
+              },
+              {
+                "title": "noticeLink",
+                "type": "string"
+              },
+              {
+                "title": "cinatra_run_id",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "ok",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "write",
+                "requiresApproval": false,
+                "publishes": false
+              }
+            }
+          },
+          "end": {
+            "component_type": "EndNode",
+            "id": "end",
+            "name": "end",
+            "outputs": []
+          }
+        }
+      }
+    },
+    {
+      "name": "publishing-step-behind-a-branch",
+      "publishingSteps": [
+        "publish"
+      ],
+      "flow": {
+        "agentspec_version": "26.1.0",
+        "component_type": "Flow",
+        "id": "publishing-step-behind-a-branch",
+        "name": "publishing-step-behind-a-branch",
+        "metadata": {
+          "madeUpFlow": true,
+          "cinatra": {
+            "type": "flow"
+          }
+        },
+        "inputs": [
+          {
+            "title": "eventId",
+            "type": "string"
+          },
+          {
+            "title": "calendarId",
+            "type": "string"
+          },
+          {
+            "title": "audience",
+            "type": "string"
+          },
+          {
+            "title": "cinatra_run_id",
+            "type": "string"
+          }
+        ],
+        "outputs": [],
+        "start_node": {
+          "$component_ref": "start"
+        },
+        "nodes": [
+          {
+            "$component_ref": "start"
+          },
+          {
+            "$component_ref": "read_event"
+          },
+          {
+            "$component_ref": "check_state"
+          },
+          {
+            "$component_ref": "event_not_ready"
+          },
+          {
+            "$component_ref": "read_place"
+          },
+          {
+            "$component_ref": "publish"
+          },
+          {
+            "$component_ref": "end"
+          }
+        ],
+        "control_flow_connections": [
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "start_to_read_event",
+            "from_node": {
+              "$component_ref": "start"
+            },
+            "to_node": {
+              "$component_ref": "read_event"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "read_event_to_check_state",
+            "from_node": {
+              "$component_ref": "read_event"
+            },
+            "to_node": {
+              "$component_ref": "check_state"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "check_state_ready_to_read_place",
+            "from_node": {
+              "$component_ref": "check_state"
+            },
+            "from_branch": "ready",
+            "to_node": {
+              "$component_ref": "read_place"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "check_state_default_to_event_not_ready",
+            "from_node": {
+              "$component_ref": "check_state"
+            },
+            "from_branch": "default",
+            "to_node": {
+              "$component_ref": "event_not_ready"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "event_not_ready_to_end",
+            "from_node": {
+              "$component_ref": "event_not_ready"
+            },
+            "to_node": {
+              "$component_ref": "end"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "read_place_to_publish",
+            "from_node": {
+              "$component_ref": "read_place"
+            },
+            "to_node": {
+              "$component_ref": "publish"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "publish_to_end",
+            "from_node": {
+              "$component_ref": "publish"
+            },
+            "to_node": {
+              "$component_ref": "end"
+            }
+          }
+        ],
+        "data_flow_connections": [
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_eventId_to_read_event_eventId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "eventId",
+            "destination_node": {
+              "$component_ref": "read_event"
+            },
+            "destination_input": "eventId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_cinatra_run_id_to_read_event_cinatra_run_id",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "cinatra_run_id",
+            "destination_node": {
+              "$component_ref": "read_event"
+            },
+            "destination_input": "cinatra_run_id"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_event_state_to_check_state_state",
+            "source_node": {
+              "$component_ref": "read_event"
+            },
+            "source_output": "state",
+            "destination_node": {
+              "$component_ref": "check_state"
+            },
+            "destination_input": "state"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_eventId_to_read_place_eventId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "eventId",
+            "destination_node": {
+              "$component_ref": "read_place"
+            },
+            "destination_input": "eventId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_eventId_to_publish_eventId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "eventId",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "eventId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_calendarId_to_publish_calendarId",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "calendarId",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "calendarId"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_audience_to_publish_audience",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "audience",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "audience"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_event_eventTitle_to_publish_eventTitle",
+            "source_node": {
+              "$component_ref": "read_event"
+            },
+            "source_output": "eventTitle",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "eventTitle"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_event_startsAt_to_publish_startsAt",
+            "source_node": {
+              "$component_ref": "read_event"
+            },
+            "source_output": "startsAt",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "startsAt"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_place_placeName_to_publish_placeName",
+            "source_node": {
+              "$component_ref": "read_place"
+            },
+            "source_output": "placeName",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "placeName"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "read_place_directions_to_publish_directions",
+            "source_node": {
+              "$component_ref": "read_place"
+            },
+            "source_output": "directions",
+            "destination_node": {
+              "$component_ref": "publish"
+            },
+            "destination_input": "directions"
+          }
+        ],
+        "$referenced_components": {
+          "start": {
+            "component_type": "StartNode",
+            "id": "start",
+            "name": "start",
+            "inputs": [
+              {
+                "title": "eventId",
+                "type": "string"
+              },
+              {
+                "title": "calendarId",
+                "type": "string"
+              },
+              {
+                "title": "audience",
+                "type": "string"
+              },
+              {
+                "title": "cinatra_run_id",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "required": [],
+                "hidden": []
+              }
+            }
+          },
+          "read_event": {
+            "component_type": "ApiNode",
+            "id": "read_event",
+            "name": "read_event",
+            "url": "https://example.invalid/read_event",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "eventId": "{{ eventId }}",
+                "cinatra_run_id": "{{ cinatra_run_id }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "eventId",
+                "type": "string"
+              },
+              {
+                "title": "cinatra_run_id",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "state",
+                "type": "string"
+              },
+              {
+                "title": "eventTitle",
+                "type": "string"
+              },
+              {
+                "title": "startsAt",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "read_only",
+                "requiresApproval": false
+              }
+            }
+          },
+          "check_state": {
+            "component_type": "BranchingNode",
+            "id": "check_state",
+            "name": "check_state",
+            "metadata": {
+              "cinatra": {
+                "riskClass": "read_only",
+                "requiresApproval": false
+              }
+            },
+            "inputs": [
+              {
+                "title": "state",
+                "type": "string"
+              }
+            ],
+            "outputs": [],
+            "branches": [
+              "default",
+              "ready"
+            ],
+            "mapping": {
+              "ready": "ready"
+            }
+          },
+          "event_not_ready": {
+            "component_type": "OutputMessageNode",
+            "id": "event_not_ready",
+            "name": "event_not_ready",
+            "inputs": [],
+            "message": "The event is not ready, so nothing is published."
+          },
+          "read_place": {
+            "component_type": "ApiNode",
+            "id": "read_place",
+            "name": "read_place",
+            "url": "https://example.invalid/read_place",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "eventId": "{{ eventId }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "eventId",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "placeName",
+                "type": "string"
+              },
+              {
+                "title": "directions",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "read_only",
+                "requiresApproval": false
+              }
+            }
+          },
+          "publish": {
+            "component_type": "ApiNode",
+            "id": "publish",
+            "name": "publish",
+            "url": "https://example.invalid/publish",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "eventId": "{{ eventId }}",
+                "calendarId": "{{ calendarId }}",
+                "audience": "{{ audience }}",
+                "eventTitle": "{{ eventTitle }}",
+                "startsAt": "{{ startsAt }}",
+                "placeName": "{{ placeName }}",
+                "directions": "{{ directions }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "eventId",
+                "type": "string"
+              },
+              {
+                "title": "calendarId",
+                "type": "string"
+              },
+              {
+                "title": "audience",
+                "type": "string"
+              },
+              {
+                "title": "eventTitle",
+                "type": "string"
+              },
+              {
+                "title": "startsAt",
+                "type": "string"
+              },
+              {
+                "title": "placeName",
+                "type": "string"
+              },
+              {
+                "title": "directions",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "entryLink",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "write",
+                "requiresApproval": false,
+                "publishes": true
+              }
+            }
+          },
+          "end": {
+            "component_type": "EndNode",
+            "id": "end",
+            "name": "end",
+            "outputs": []
+          }
+        }
+      }
+    },
+    {
+      "name": "two-publishing-steps",
+      "publishingSteps": [
+        "announce",
+        "post"
+      ],
+      "flow": {
+        "agentspec_version": "26.1.0",
+        "component_type": "Flow",
+        "id": "two-publishing-steps",
+        "name": "two-publishing-steps",
+        "metadata": {
+          "madeUpFlow": true,
+          "cinatra": {
+            "type": "flow"
+          }
+        },
+        "inputs": [
+          {
+            "title": "message",
+            "type": "string"
+          },
+          {
+            "title": "cinatra_run_id",
+            "type": "string"
+          }
+        ],
+        "outputs": [],
+        "start_node": {
+          "$component_ref": "start"
+        },
+        "nodes": [
+          {
+            "$component_ref": "start"
+          },
+          {
+            "$component_ref": "announce"
+          },
+          {
+            "$component_ref": "between"
+          },
+          {
+            "$component_ref": "post"
+          },
+          {
+            "$component_ref": "end"
+          }
+        ],
+        "control_flow_connections": [
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "start_to_announce",
+            "from_node": {
+              "$component_ref": "start"
+            },
+            "to_node": {
+              "$component_ref": "announce"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "announce_to_between",
+            "from_node": {
+              "$component_ref": "announce"
+            },
+            "to_node": {
+              "$component_ref": "between"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "between_to_post",
+            "from_node": {
+              "$component_ref": "between"
+            },
+            "to_node": {
+              "$component_ref": "post"
+            }
+          },
+          {
+            "component_type": "ControlFlowEdge",
+            "name": "post_to_end",
+            "from_node": {
+              "$component_ref": "post"
+            },
+            "to_node": {
+              "$component_ref": "end"
+            }
+          }
+        ],
+        "data_flow_connections": [
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_message_to_announce_message",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "message",
+            "destination_node": {
+              "$component_ref": "announce"
+            },
+            "destination_input": "message"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_message_to_between_message",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "message",
+            "destination_node": {
+              "$component_ref": "between"
+            },
+            "destination_input": "message"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "between_note_to_post_note",
+            "source_node": {
+              "$component_ref": "between"
+            },
+            "source_output": "note",
+            "destination_node": {
+              "$component_ref": "post"
+            },
+            "destination_input": "note"
+          },
+          {
+            "component_type": "DataFlowEdge",
+            "name": "start_message_to_post_message",
+            "source_node": {
+              "$component_ref": "start"
+            },
+            "source_output": "message",
+            "destination_node": {
+              "$component_ref": "post"
+            },
+            "destination_input": "message"
+          }
+        ],
+        "$referenced_components": {
+          "start": {
+            "component_type": "StartNode",
+            "id": "start",
+            "name": "start",
+            "inputs": [
+              {
+                "title": "message",
+                "type": "string"
+              },
+              {
+                "title": "cinatra_run_id",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "required": [],
+                "hidden": []
+              }
+            }
+          },
+          "announce": {
+            "component_type": "ApiNode",
+            "id": "announce",
+            "name": "announce",
+            "url": "https://example.invalid/announce",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "message": "{{ message }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "message",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "announced",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "write",
+                "publishes": true
+              }
+            }
+          },
+          "between": {
+            "component_type": "ApiNode",
+            "id": "between",
+            "name": "between",
+            "url": "https://example.invalid/between",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "message": "{{ message }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "message",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "note",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "read_only"
+              }
+            }
+          },
+          "post": {
+            "component_type": "ApiNode",
+            "id": "post",
+            "name": "post",
+            "url": "https://example.invalid/post",
+            "http_method": "POST",
+            "data": {
+              "input": {
+                "note": "{{ note }}",
+                "message": "{{ message }}"
+              }
+            },
+            "inputs": [
+              {
+                "title": "note",
+                "type": "string"
+              },
+              {
+                "title": "message",
+                "type": "string"
+              }
+            ],
+            "outputs": [
+              {
+                "title": "postedUrl",
+                "type": "string"
+              }
+            ],
+            "metadata": {
+              "cinatra": {
+                "riskClass": "write",
+                "publishes": true
+              }
+            }
+          },
+          "end": {
+            "component_type": "EndNode",
+            "id": "end",
+            "name": "end",
+            "outputs": []
+          }
+        }
+      }
+    }
+  ]
+}

@@ -422,7 +422,73 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
   // a terminal policy_unresolved blocked state"). Before this lane
   // `resolveArtifactEffectDisposition` never joined the park, so the always-resume
   // path reported an APPROVED (appliable) effect whose policy was never resolved.
-  it("D-7: a TTL-expired park blocks the protected EFFECT, and a LATER gate resolution does not unblock it", async () => {
+  // cinatra#6437 (maintainer decision of 2026-12-19): a park that waits for a
+  // person's review decision has no expiry. Left unanswered beyond 24 hours, with
+  // the PARK's own time past (the 24 hours an older row was given) and the gate's
+  // too, a maintenance pass ends nothing, and a person's approval afterwards still
+  // releases the protected effect. (Before, the pass ended the park as
+  // policy_unresolved and the later approval could no longer release it.)
+  it("NO EXPIRY: a review park unanswered beyond 24 hours is not ended; a later approval releases the effect", async () => {
+    const ev = await produce("document", {
+      destinationClass: "external_publish",
+      originKind: "agent_produced",
+      continuationMode: "checkpointed",
+    });
+    await orch.sweepReviewOrchestration();
+    const gate = await readGate(ev.producerRunId!, autoReviewTaskId(ev.eventId));
+    expect(gate).not.toBeNull();
+
+    // The park is written with no expiry.
+    const created = await pool(
+      `SELECT ttl_expires_at = 'infinity'::timestamptz AS none FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
+        WHERE run_id=$1 AND event_id=$2 AND checkpoint='review'`,
+      [ev.producerRunId, ev.eventId],
+    );
+    expect(created.rows).toEqual([{ none: true }]);
+
+    // Unanswered beyond 24 hours: the park's own time and the gate's both past.
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
+          SET ttl_expires_at = now() - interval '1 hour', created_at = now() - interval '25 hours'
+        WHERE run_id=$1 AND event_id=$2 AND checkpoint='review'`,
+      [ev.producerRunId, ev.eventId],
+    );
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET expires_at = now() - interval '1 hour' WHERE id = $1`,
+      [gate!.id],
+    );
+    const drain = await orch.sweepLifecycleGateMaintenance({ limit: 50 });
+    expect(drain.parksPolicyUnresolved).toBe(0);
+    const parkAfterSweep = await pool(
+      `SELECT status FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE run_id=$1 AND event_id=$2`,
+      [ev.producerRunId, ev.eventId],
+    );
+    expect((parkAfterSweep.rows[0] as { status: string }).status).toBe("parked");
+    const stillHeld = await orch.resolveArtifactEffectDisposition({
+      artifactId: ev.artifactId,
+      representationRevisionId: ev.representationRevisionId,
+    });
+    expect(stillHeld.disposition).toBe("held");
+
+    // A person approves, after any length of time: the next pass releases the park and the effect.
+    await resolveGate(gate!.id);
+    await orch.sweepLifecycleGateMaintenance({ limit: 50 });
+    const parkAfterApproval = await pool(
+      `SELECT status FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE run_id=$1 AND event_id=$2`,
+      [ev.producerRunId, ev.eventId],
+    );
+    expect((parkAfterApproval.rows[0] as { status: string }).status).toBe("released");
+    const released = await orch.isArtifactEffectHeld({
+      artifactId: ev.artifactId,
+      representationRevisionId: ev.representationRevisionId,
+    });
+    expect(released.held).toBe(false);
+  });
+
+  // ── cinatra#2047 D-7, moved by cinatra#6437: no review park is ended by its age
+  // any more, but a park an EARLIER version ended as policy_unresolved stays a
+  // terminal block ON THE EFFECT, and a later gate resolution does not unblock it.
+  it("D-7: a park an earlier version ended as policy_unresolved blocks the protected EFFECT, and a LATER gate resolution does not unblock it", async () => {
     const ev = await produce("document", {
       destinationClass: "external_publish",
       originKind: "agent_produced",
@@ -440,26 +506,15 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     });
     expect(pendingDisp.disposition).toBe("held");
 
-    // The park passes its TTL with the gate still undecided → the PRODUCTION
-    // maintenance drain fail-closes it. (Driven through the drain, not
-    // `sweepParks` directly: before the #2047 Codex round the drain returned early
-    // whenever no park had a resolved gate to release, so this transition had no
-    // production driver at all.)
+    // The row as an earlier version's TTL fail-close left it.
     await pool(
       `UPDATE "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
-          SET ttl_expires_at = now() - interval '1 minute'
+          SET status = 'policy_unresolved', resolved_at = now(), ttl_expires_at = now() - interval '1 minute'
         WHERE run_id=$1 AND event_id=$2 AND checkpoint='review'`,
       [ev.producerRunId, ev.eventId],
     );
-    const drain = await orch.sweepLifecycleGateMaintenance({ limit: 50 });
-    expect(drain.parksPolicyUnresolved).toBeGreaterThanOrEqual(1);
-    const parkRow = await pool(
-      `SELECT status FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE run_id=$1 AND event_id=$2`,
-      [ev.producerRunId, ev.eventId],
-    );
-    expect((parkRow.rows[0] as { status: string }).status).toBe("policy_unresolved");
 
-    // THE DEFECT: the effect layer now reports the terminal block.
+    // The effect layer reports the terminal block.
     const blocked = await orch.resolveArtifactEffectDisposition({
       artifactId: ev.artifactId,
       representationRevisionId: ev.representationRevisionId,
@@ -612,11 +667,12 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     expect(await policyStore.readLifecycleDecisionsForRun(`run-${randomUUID()}`)).toEqual([]);
   });
 
-  it("D-7: a due park with NO releasable sibling is STILL TTL-swept by the production drain", async () => {
-    // The regression the Codex round caught: the drain used to return early when
-    // no park had a resolved gate, so a lone due park sat un-swept forever and
-    // `policy_unresolved` was unreachable in production. This case has exactly
-    // ONE park, still linked to a PENDING gate, past its TTL.
+  // cinatra#2047 D-7, moved by cinatra#6437: the production drain still runs the
+  // TTL step when no park has a resolved gate (the regression the Codex round
+  // caught: it used to return early), so a due park of another checkpoint is
+  // still swept; a REVIEW park past the time an older row's TTL named is not,
+  // because it waits for a person's review decision without end.
+  it("D-7: with NO releasable sibling the drain still TTL-sweeps a due non-review park, and never a review park", async () => {
     const ev = await produce("document", {
       destinationClass: "visibility_promotion",
       originKind: "agent_produced",
@@ -629,19 +685,34 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
         WHERE run_id=$1 AND event_id=$2`,
       [ev.producerRunId, ev.eventId],
     );
+    // A due park of another checkpoint (as a run-start recommendation hold is).
+    const otherId = randomUUID();
+    await pool(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."lifecycle_continuation_park"
+         (id, run_id, event_id, checkpoint, policy_decision_id, protected_effect,
+          reevaluation_intent, status, ttl_expires_at, resolved_at)
+       VALUES ($1,$2,$3,'recommendation',NULL,'none',false,'parked',
+               now() - interval '1 minute', NULL)`,
+      [otherId, `run-${randomUUID()}`, `recommendation-hold:${randomUUID()}`],
+    );
     const drain = await orch.sweepLifecycleGateMaintenance({ limit: 50 });
     expect(drain.parksPolicyUnresolved).toBeGreaterThanOrEqual(1);
 
+    const other = await pool(
+      `SELECT status FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE id=$1`,
+      [otherId],
+    );
+    expect((other.rows[0] as { status: string }).status).toBe("policy_unresolved");
     const row = await pool(
       `SELECT status FROM "${q(TEST_SCHEMA)}"."lifecycle_continuation_park" WHERE run_id=$1 AND event_id=$2`,
       [ev.producerRunId, ev.eventId],
     );
-    expect((row.rows[0] as { status: string }).status).toBe("policy_unresolved");
+    expect((row.rows[0] as { status: string }).status).toBe("parked");
     const disp = await orch.resolveArtifactEffectDisposition({
       artifactId: ev.artifactId,
       representationRevisionId: ev.representationRevisionId,
     });
-    expect(disp.disposition).toBe("policy_unresolved");
+    expect(disp.disposition).toBe("held");
   });
 
   it("D-7: a terminal park guarding a DIFFERENT effect class never blocks this revision", async () => {
@@ -718,7 +789,9 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     void ev;
   });
 
-  it("EXPIRY: a due OPTIONAL gate auto-resolves; a due REQUIRED gate keeps blocking (still pending)", async () => {
+  // cinatra#6437 (maintainer decision of 2026-12-19): an automatic review has no expiry. It is created with none and
+  // waits for a person without end, optional or required; nothing counts as approved on its own.
+  it("NO EXPIRY: an automatic review is created with none, and past a former expiry an optional and a required one stay pending", async () => {
     // OPTIONAL (org silent): agent-produced document.
     const optional = await produce("optional-doc");
     await orch.sweepReviewOrchestration();
@@ -739,22 +812,26 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     const reqGate = await readGate(required.producerRunId!, autoReviewTaskId(required.eventId));
     expect(reqGate).not.toBeNull();
 
-    // Force BOTH gates past their TTL.
+    const created = await pool(
+      `SELECT expires_at FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE id = ANY($1)`,
+      [[optGate!.id, reqGate!.id]],
+    );
+    expect(created.rows).toEqual([{ expires_at: null }, { expires_at: null }]);
+
+    // A gate an earlier version created carries the time its former seven-day expiry named: put it in the past.
     await pool(
       `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET expires_at = now() - interval '1 hour' WHERE id = ANY($1)`,
       [[optGate!.id, reqGate!.id]],
     );
 
     const maint = await orch.sweepLifecycleGateMaintenance();
-    expect(maint.optionalExpired).toBeGreaterThanOrEqual(1);
-    expect(maint.requiredExpiredBlocked).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(maint).filter((key) => /expired/i.test(key))).toEqual([]);
 
+    // The optional review does not lapse into a release: it stays pending, decided by nobody, and its effect held.
     const optAfter = await readGate(optional.producerRunId!, autoReviewTaskId(optional.eventId));
-    expect(optAfter!.status).toBe("resolved");
-    // An expired optional gate lapses into a release ('approve'); the
-    // `expiry:<gateId>` fingerprint marks it as an auto-expiry resolution.
-    expect(optAfter!.disposition).toBe("approve");
-    expect(optAfter!.fingerprint).toBe(`expiry:${optGate!.id}`);
+    expect(optAfter!.status).toBe("pending");
+    expect(optAfter!.disposition ?? null).toBeNull();
+    expect(optAfter!.fingerprint ?? null).toBeNull();
 
     const reqAfter = await readGate(required.producerRunId!, autoReviewTaskId(required.eventId));
     expect(reqAfter!.status).toBe("pending"); // required stays blocking
@@ -785,8 +862,7 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
         [gate!.id],
       );
 
-      const maint = await orch.sweepLifecycleGateMaintenance();
-      expect(maint.requiredExpiredBlocked).toBeGreaterThanOrEqual(1);
+      await orch.sweepLifecycleGateMaintenance();
 
       const after = await readGate(ev.producerRunId!, autoReviewTaskId(ev.eventId));
       expect(after!.status).toBe("pending");
@@ -830,7 +906,8 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     return gates;
   }
 
-  it.each(["external_publish", "none"] as const)("EXPIRY (batch, %s): each singleton retains its own requiredness and frozen pin", async destinationClass => {
+  // cinatra#6437: neither class lapses any more; each singleton stays pending with its frozen pin.
+  it.each(["external_publish", "none"] as const)("NO EXPIRY (batch, %s): each singleton stays pending with its frozen pin past a former expiry", async destinationClass => {
     const runId = `run-${randomUUID()}`;
     const events: ArtifactProducedEvent[] = [];
     for (let i = 0; i < 2; i++) events.push(await produce(destinationClass === "none" ? "inside-expiry-batch-doc" : "outward-expiry-batch-doc", {
@@ -845,9 +922,9 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     await orch.sweepLifecycleGateMaintenance();
     const after = await expectSingletonGates(runId, events);
     for (const gate of after) {
-      expect(gate.status).toBe(destinationClass === "none" ? "resolved" : "pending");
-      expect(gate.disposition).toBe(destinationClass === "none" ? "approve" : null);
-      expect(gate.fingerprint).toBe(destinationClass === "none" ? `expiry:${gate.id}` : null);
+      expect(gate.status).toBe("pending");
+      expect(gate.disposition).toBeNull();
+      expect(gate.fingerprint).toBeNull();
     }
     await orch.sweepLifecycleGateMaintenance();
     expect(await expectSingletonGates(runId, events)).toEqual(after);
@@ -1048,12 +1125,12 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     // Every gate task names exactly its frozen produced event.
     expect(new Set(gates.map((g) => g.review_task_id))).toEqual(expectedTaskIds);
 
-    // Every gate has one frozen pin and an expiry; all 120 exact revisions are
-    // covered once, disjoint and complete.
+    // Every gate has one frozen pin and no expiry (cinatra#6437); all 120 exact
+    // revisions are covered once, disjoint and complete.
     const coveredKeys = new Set<string>();
     for (const g of gates) {
       expect(g.pinned_targets).toHaveLength(1);
-      expect(g.expires_at).not.toBeNull();
+      expect(g.expires_at).toBeNull();
       for (const t of g.pinned_targets) coveredKeys.add(`${t.artifactId} ${t.representationRevisionId}`);
     }
     expect(coveredKeys.size).toBe(N);
@@ -1172,24 +1249,21 @@ describe.skipIf(!HAS_DB)("cinatra#2039 — review orchestration (real store)", (
     expect(maintSummary).toEqual({
       tombstonesApplied: 0,
       tombstoneFailures: 0,
-      optionalExpired: 0,
-      requiredExpiredBlocked: 0,
       parksReleased: 0,
       parksPolicyUnresolved: 0,
       // cinatra#2047 D-1 added the repair-DELIVERY sub-drain to this pass; it is
       // fenced with the rest (the whole sweep short-circuits before it runs).
       repairsDispatched: 0,
       repairsEscalated: 0,
-      // cinatra#2286 S10 PR2 added the CMS repair-COMPLETION sub-drain; same
-      // fence, same short-circuit.
-      cmsRepairsCompleted: 0,
-      cmsRepairsUnresolved: 0,
-      cmsRepairsUncaptured: 0,
       // cinatra#3862 leg 1 (the completer of cinatra#3080) added the GENERIC
-      // repair-completion sub-drain right after the CMS one; same fence, same
-      // short-circuit.
+      // repair-completion sub-drain; same fence, same short-circuit. Since leg 7
+      // (slice 2) it is the only completion sub-drain: the CMS one and its
+      // three counters are gone.
       producerRepairsCompleted: 0,
       producerRepairsUnresolved: 0,
+      // The completer's escalation of a Regenerate run in another input form;
+      // same fence, same short-circuit.
+      producerRepairsEscalated: 0,
     });
     // The event stays pending (unprocessed) while the fence is off.
     const row = await readEventRow(ev.eventId);

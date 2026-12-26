@@ -35,7 +35,7 @@ import { PrimitiveRow } from "./primitive-row";
 export function ComplexPrimitives() {
   return (
     <div className="flex flex-col">
-      <PrimitiveRow name="Table" spec="@/components/ui/table" conformance="Mono-uppercase header; navy underline; seersucker zebra (--stripe-light / --stripe-mid); IDs/times mono 11px slate.">
+      <PrimitiveRow name="Table" spec="@/components/ui/table" conformance="Mono-uppercase header; navy underline; even rows one flat band (--surface-muted light, --surface on --background dark); IDs/times mono 11px slate.">
         <Table className="w-full">
           <TableHeader>
             <TableRow>
@@ -60,7 +60,7 @@ export function ComplexPrimitives() {
       </PrimitiveRow>
 
       <PrimitiveRow name="Tooltip" spec="@/components/ui/tooltip" conformance="Navy ground · cream text · 200ms delay · 12px text.">
-        <TooltipProvider>
+        <TooltipProvider delayDuration={200}>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="outline" size="sm">Hover me</Button>

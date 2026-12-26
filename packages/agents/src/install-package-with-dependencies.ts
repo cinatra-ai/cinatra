@@ -378,8 +378,10 @@ export function buildAgentDependencyPlanDeps(opts: {
               opts.config,
             );
             if (!resolved) {
-              throw new Error(
-                `[agent-dependency-plan] no published version of ${packageName} satisfies "${versionOrRange}"`,
+              // cinatra#6400: the code the planner reads (NO_SATISFYING_VERSION_CODE).
+              throw Object.assign(
+                new Error(`[agent-dependency-plan] no published version of ${packageName} satisfies "${versionOrRange}"`),
+                { code: "NO_SATISFYING_VERSION" },
               );
             }
             exact = resolved;
@@ -474,6 +476,8 @@ export type InstallAgentPackageWithDependenciesInput = {
    * same-scope dedupe-upward still executes, cross-scope refuses.
    */
   actor?: InstallActorRoleBag;
+  /** cinatra#5567: see InstallAgentFromPackageInput; run for the ROOT only. */
+  whileReversible?: () => Promise<void>;
 };
 
 export type InstallAgentPackageWithDependenciesResult = {
@@ -617,6 +621,35 @@ async function _installAgentPackageWithDependenciesImpl(
       });
     }
 
+  // cinatra#6316 — ADMISSION PREFLIGHT, in the same all-or-nothing window: every
+  // member this path fetches by registry extract (the root unless its finalized
+  // store payload was admitted by the install pipeline, and every transitive
+  // node) passes the pipeline's admission when the registry is the instance's
+  // own local registry, or the whole install refuses before anything mutates.
+  // The integrity that was checked is the one the fetch enforces (cinatra#6362).
+  const checkedIntegrity = new Map<string, string>();
+  {
+    const { admitLocalRegistryPackage } = await import("@/lib/extension-trust-config");
+    const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
+    for (const member of plan.ordered) {
+      const isRootNode = member.packageName === input.packageName;
+      if (isRootNode && input.requireStorePayloadForRoot) continue;
+      if (member.alreadyInstalled && !isRootNode) {
+        const template = await readAgentTemplateByPackageName(member.packageName);
+        if (template && template.packageVersion === member.version) continue;
+      }
+      const admission = await admitLocalRegistryPackage({
+        registryUrl: resolvedConfig.registryUrl,
+        packageName: member.packageName,
+        version: member.version,
+        resolveIntegrity: async () =>
+          (await resolveExtensionDistIntegrity({ packageName: member.packageName, packageVersion: member.version }, resolvedConfig)).integrity,
+      });
+      if ("refusal" in admission) throw new Error(`[installAgentPackageWithDependencies] ${admission.refusal}`);
+      if (admission.checkedIntegrity) checkedIntegrity.set(member.packageName, admission.checkedIntegrity);
+    }
+  }
+
   const installedTemplateIds: string[] = [];
   let rootTemplateId: string | null = null;
   for (const member of plan.ordered) {
@@ -657,6 +690,8 @@ async function _installAgentPackageWithDependenciesImpl(
           ? { anchorOrgId: input.anchorOrgId }
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
+        ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
+        ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple
         // (member.rowOwnership === the derived root tuple — the planner forces
         // it), so the input owner tier is forwarded verbatim to every

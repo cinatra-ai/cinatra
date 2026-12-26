@@ -1,7 +1,7 @@
 import "server-only";
 
 export { insertUsageEvent } from "./store";
-export { computeLlmCostUsd, computeApolloCostUsd } from "./pricing";
+export { computeLlmCostUsd } from "./pricing";
 export { startUsageEventSubscriber } from "./event-subscriber";
 export { createMetricsCostModule } from "./integration/module";
 export { MetricsCostOverviewScreen } from "./screens";
@@ -54,6 +54,7 @@ export {
 export type { ModelPricingRow } from "./store";
 
 // --- LiteLLM sync ---
+export { hasStoredPriceList } from "./price-list-record";
 export { runLiteLlmSync, runLiteLlmPricingSyncJob } from "./litellm-sync";
 export type { LiteLlmSyncResult } from "./litellm-sync";
 

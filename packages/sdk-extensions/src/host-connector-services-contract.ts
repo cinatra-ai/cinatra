@@ -1034,9 +1034,25 @@ export type HostGoogleOAuthService = {
   }>;
   apiFetch<T = unknown>(
     input: { url: string; method?: string; body?: unknown },
-    options?: Record<string, unknown>,
+    /** `signal`, when given, rides on the Google request: a caller that limits
+     * its own work in time can cancel it. An already aborted signal starts
+     * neither the token refresh nor the request (cinatra#5169). */
+    options?: Record<string, unknown> & { signal?: AbortSignal },
   ): Promise<T>;
   refreshAccessTokenIfNeeded(opts?: unknown): Promise<unknown>;
+  /**
+   * Whether the application's Google OAuth client is configured (SDK ABI
+   * 2.8.0). It takes no argument, so a caller cannot name another
+   * configuration. The answer is always a new object with the one key
+   * `state`, never a client id, a secret or a stored value: `present` (a
+   * client is configured), `absent` (it is known that none is configured) or
+   * `unknown` (the sources could not be read, or answered in any other
+   * form). It is read the way the host's connection preflight reads it. A
+   * connector registers it as its own
+   * `connection-configuration-presence` reader (cinatra#5319). Optional:
+   * a host older than 2.8.0 does not publish it, so feature-detect it.
+   */
+  readConfigurationPresence?(): Promise<{ state: "present" | "absent" | "unknown" }>;
 };
 
 /** AES-256-GCM secret codec over the host instance key (storage stays in the
@@ -1176,6 +1192,14 @@ export type HostEmailRoutingService = {
     receipt: unknown;
     routing: {
       connectorId: string;
+      /**
+       * The package the provider that sent registered under (ABI 2.16.0,
+       * cinatra#5121). Two providers may share a connector id; this names the
+       * one that sent, so that a later reply lookup can ask it. The host keeps
+       * the value on the sent-email record and does not interpret it. Absent
+       * when the sender is not known by a package.
+       */
+      providerPackageName?: string;
       senderIdentityId?: string;
       userId?: string;
       orgId?: string;
@@ -1208,9 +1232,13 @@ export type HostEmailRoutingService = {
   }): Promise<void>;
 };
 
-/** Host-side blog facade impls (image materializer + project store). */
+/**
+ * Host-side blog facade impls. The host publishes only `projectStore`;
+ * `materializeBlogImage` is optional because the host publishes none
+ * (cinatra#4529) and nothing reads it.
+ */
 export type HostBlogRoutingService = {
-  materializeBlogImage: (...args: never[]) => unknown;
+  materializeBlogImage?: (...args: never[]) => unknown;
   projectStore: unknown;
 };
 
@@ -1273,13 +1301,19 @@ export const SOCIAL_POST_CAPABILITY = "social-post";
 export const CRM_PROVIDER_CAPABILITY = "crm-provider";
 
 /** The pm-provider capability id concrete PM (project-management) providers
- *  register under (plane-connector today). The host PM bridge
+ *  register under (a PM provider extension). The host PM bridge
  *  (src/lib/register-pm-providers.ts) feeds the SDK PM provider registry's
  *  external resolver from this capability — same shape as crm-provider. */
 export const PM_PROVIDER_CAPABILITY = "pm-provider";
 
+/** The blog-provider capability id concrete blog site connectors register
+ *  under. The host binds the SDK blog provider slot to this capability
+ *  (src/lib/register-blog-providers.ts), and the blog facade reads its site
+ *  connectors from it — same shape as crm-provider and pm-provider. */
+export const BLOG_PROVIDER_CAPABILITY = "blog-provider";
+
 /** The pm-work-store capability id concrete PM work-item STORE providers register
- *  under (the "PmConnector v2" typed CRUD surface; plane-connector today). A
+ *  under (the "PmConnector v2" typed CRUD surface). A
  *  SEPARATE id from `pm-provider` so the trigger-mirror seam (`PmConnector`) and
  *  the work-item CRUD seam (`PmWorkStore`) evolve independently and a CRUD-only
  *  provider need not implement the mirror. The host store bridge
@@ -1323,15 +1357,6 @@ export type HostObjectsIntegrationService = {
 export const OBJECT_TYPE_REGISTRAR_CAPABILITY = "object-type-registrar";
 export type ObjectTypeRegistrarProvider = {
   registerObjectTypes(): void;
-};
-
-/**
- * Idempotent object-sync registration (CRM sync adapters today) the host's
- * background repair cycles invoke before processing the projection outbox.
- */
-export const CRM_SYNC_BOOTSTRAP_CAPABILITY = "crm-sync-bootstrap";
-export type CrmSyncBootstrapProvider = {
-  ensureSyncRegistrations(): void;
 };
 
 /** Payload of a durable CRM pointer write (the twenty-pointer-repair job). */
@@ -1418,9 +1443,11 @@ export type WordPressContentConverterOutputShape = {
 
 /**
  * The blog facade surface the blog-connector registers for HOST consumers
- * (src/lib/blog/*): draft-payload build, image materialization, and the
- * legacy WP content-converter lookup. Absence degrades the host's blog
- * features per call.
+ * (src/lib/blog/*): draft-payload build, plus two members the host no longer
+ * calls — image materialization (cinatra#4529) and the legacy WP
+ * content-converter lookup (cinatra#4862). Those two are optional, and the host
+ * accepts a provider that has only `buildDraftPayload`. Absence degrades the
+ * host's blog features per call.
  */
 export const BLOG_SYSTEM_CAPABILITY = "blog-system";
 export type BlogSystemProvider = {
@@ -1428,10 +1455,10 @@ export type BlogSystemProvider = {
     input: BlogDraftBuildInput,
     opts?: { connectorId?: string; instanceBlogConnectorId?: string },
   ): Promise<BlogDraftPayload>;
-  materializeBlogImage(
+  materializeBlogImage?(
     input: BlogImageMaterializeInputShape,
   ): Promise<BlogImageMaterializeResultShape>;
-  getWordPressContentConverter(
+  getWordPressContentConverter?(
     wordpressInstanceId: string,
   ):
     | ((input: WordPressContentConverterInputShape) => Promise<WordPressContentConverterOutputShape>)
@@ -1584,6 +1611,17 @@ export type LlmProviderSurface = {
     /** Optional bound so a hung provider cannot stall the setup saga. */
     timeoutMs?: number;
   }): Promise<LlmNativeSkillsProbeResult>;
+  /**
+   * PRICES (ABI 2.13.0, cinatra#5329 S6). OPTIONAL: the provider's price per
+   * model, in US dollars, as of `asOf`. A model without a price shows an
+   * unknown cost. The host reads it when it records a call: after a price a
+   * person entered, before the price list. An entry prices text only with both
+   * `inputPerMillion` and `outputPerMillion`; `batchMultiplier` may stand alone.
+   */
+  readPricing?(): Array<{
+    model: string; inputPerMillion?: number; outputPerMillion?: number;
+    cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
+  }>;
 };
 
 /**
@@ -1740,3 +1778,28 @@ export type EmailSystemProvider = {
     },
   ): Promise<EmailSendReceipt>;
 };
+
+/**
+ * The capability id a connection provider registers its setup step under
+ * (cinatra#5329 S2, cinatra#5500). The provider shape,
+ * `ConnectionServiceSetupProvider`, is declared in
+ * connection-service-setup-contract.ts; the id is defined here, beside the
+ * other host capability ids, so the host's `./internal` subpath reaches no
+ * module of its own for it.
+ */
+export const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
+
+/**
+ * The capability id an OAuth connector registers its sign-in client under
+ * (cinatra#5329 S3). The provider shape, `SignInClientProvider`, is declared
+ * in sign-in-client-contract.ts; the id is defined here, beside the other
+ * host capability ids.
+ */
+export const SIGN_IN_CLIENT_CAPABILITY = "sign-in-client";
+
+/**
+ * A price list of models in US dollars per million tokens (ABI 2.15.0,
+ * cinatra#5066). The host asks the chosen provider, checks every row and
+ * stores the prices; the shape is in model-price-list-contract.ts.
+ */
+export const MODEL_PRICE_LIST_CAPABILITY = "model-price-list";

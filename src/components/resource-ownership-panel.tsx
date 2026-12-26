@@ -22,10 +22,11 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Lock, Trash2, Users } from "lucide-react";
+import { Loader2, Lock, Trash2 } from "lucide-react";
 
 import { toast } from "@/lib/cinatra-toast";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@/lib/user-avatar";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -35,11 +36,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   AlertDialog,
@@ -108,15 +106,6 @@ export type ResourceOwnershipPanelProps = {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 0 || !parts[0]) return "";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  const first = parts[0][0] ?? "";
-  const last = parts[parts.length - 1][0] ?? "";
-  return (first + last).toUpperCase();
-}
 
 function defaultRedirectFor(resourceType: "run" | "project"): string {
   return resourceType === "project" ? "/projects" : "/agents";
@@ -355,7 +344,7 @@ export function ResourceOwnershipPanel({
             differently at other cmdk sites, so cmdk-affected sites need to be
             handled holistically.
           */}
-          <PopoverContent
+          <BoundedPopoverContent
             align="start"
             sideOffset={4}
             onOpenAutoFocus={(e) => e.preventDefault()}
@@ -396,12 +385,12 @@ export function ResourceOwnershipPanel({
                 )}
               </CommandList>
             </Command>
-          </PopoverContent>
+          </BoundedPopoverContent>
         </Popover>
       )}
 
       {allOwners.length > 0 ? (
-        <ScrollArea
+        <ScrollArea type="scroll"
           className={allOwners.length > 6 ? "max-h-[280px]" : undefined}
         >
           <ul className="flex flex-col">
@@ -415,10 +404,10 @@ export function ResourceOwnershipPanel({
                   key={c.userId}
                   className="flex items-center gap-3 py-2 border-b border-line last:border-b-0"
                 >
-                  <Avatar className="h-8 w-8 rounded-full">
+                  <Avatar className="h-8 w-8">
                     <AvatarImage src={c.image ?? undefined} alt={c.name} />
-                    <AvatarFallback>
-                      {getInitials(c.name) || <Users className="size-4" />}
+                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: c.userId }))}>
+                      {userInitials(c)}
                     </AvatarFallback>
                   </Avatar>
                   <div className="flex flex-col flex-1 min-w-0 leading-tight">
@@ -497,6 +486,7 @@ export function ResourceOwnershipPanel({
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 const target = selfRemovalTarget;
                 if (!target) return;

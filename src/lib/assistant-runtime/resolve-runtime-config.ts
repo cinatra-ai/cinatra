@@ -23,7 +23,7 @@ import {
   isBuiltInCinatraAssistantUserId,
 } from "@/lib/assistant-users";
 import { buildAssistantRuntimeConfig, type AssistantRuntimeConfig } from "./ports";
-import { buildCinatraAssistantRuntimeConfig } from "./cinatra-assistant-config";
+import { getCinatraAssistantRuntimeConfig } from "./cinatra-assistant-config";
 
 export type ResolveRuntimeConfigResult =
   | { ok: true; runtimeConfig: AssistantRuntimeConfig }
@@ -91,7 +91,7 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
     return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
   }
   if (isBuiltInCinatra) {
-    return { ok: true, runtimeConfig: buildCinatraAssistantRuntimeConfig() };
+    return { ok: true, runtimeConfig: await getCinatraAssistantRuntimeConfig() };
   }
   return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
 }

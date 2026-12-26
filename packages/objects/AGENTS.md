@@ -128,6 +128,38 @@ result. Shape:
 }
 ```
 
+### Retired host types (`registerRetired`, cinatra#4366)
+
+When a type's definer moves it (for example a pack that renames its type into
+its own namespace), the host keeps the former id registered with
+`objectTypeRegistry.registerRetired(def)` so stored rows of it still resolve and
+fail closed on writes. The definition must declare projection `none` (the rows
+are never projected) or `artifact-safe` (the rows stay in the artifact library
+and open read-only, as before the move); anything else throws.
+`objectTypeRegistry.isRetired(type)` marks the id:
+
+- `objects_save` refuses it with `OBJECTS_TYPE_NOT_REGISTERED`, as it refuses a
+  tombstoned id;
+- `objects_update` of a stored row of it (content or project move) is refused,
+  after the authorization gate and the not-found check, with:
+
+```typescript
+{
+  code: "OBJECTS_TYPE_RETIRED",
+  message: 'object type "<type>" is retired; its stored rows are read-only',
+  retryable: false,
+  details: { type: string },
+}
+```
+
+- the classifier catalog and `objects_types_list` leave it out.
+
+`objects_get`, `objects_list` and `objects_delete` are unchanged. The only
+retired host type is `@cinatra-ai/drupal:node`, the former id of the Drupal
+pack's pointer type. It keeps projection `artifact-safe`, so a stored row of it
+stays listed in the artifact library and its artifact page opens as before;
+only edits are refused.
+
 ## Dynamic object type registry — REMOVED (engine teardown, epic #1785 entry 95, #1793)
 
 The dynamic-types **engine is gone**. `auto-registrar.ts` (the module that
@@ -409,6 +441,28 @@ the same one every other project-scoped surface produces.
 `ownerLevel` / `ownerId` / `visibility` / `projectId` and passes them through
 unchanged. The in-process client is **not** a privileged path: it invokes the same
 handler and therefore the same gates.
+
+## Save only if absent, read by identity (cinatra#6285)
+
+`objects_save` takes an optional `ifAbsent: true`. The save then writes a record
+only when no record of the type with the same identity exists in the caller's
+organisation. When one exists, nothing is written and the answer is the stored
+record (`objectId`, `type`, `version`, `data`) with `isNew: false`. The answer is
+read as `objects_get` reads it and authorized as `object.read`, never as an
+update. The write itself is the ordinary one with the `collisionGuard` armed for
+"no row", so of two concurrent saves of one identity exactly one inserts: the
+other is blocked by the guard, re-reads the row and answers it. A tombstoned
+record is refused as before (`OBJECTS_COLLISION_ROW_DELETED`).
+
+| Code | Raised when |
+|---|---|
+| `OBJECTS_IF_ABSENT_NO_IDENTITY` | `ifAbsent: true` on data the type gives no identity, so there is no record it could be absent by |
+
+`objectIdForIdentity(type, data, orgId)` (from `@cinatra-ai/objects/mcp-handlers`)
+gives the id the save mints for an identity in an organisation. The flow-step read
+`objects_read` with `{ type, identity }` uses it and then reads the row through
+`objects_get` under the run's actor (`src/lib/extension-objects-port.ts`). The id
+grants nothing; every read goes through the same access checks.
 
 ## Memory sync — the ingest gates and the preflight (cinatra#1378, epic #1373)
 

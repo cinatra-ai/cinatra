@@ -193,22 +193,18 @@ describe("layer 2: shared dispatch guard", () => {
     expect(block).toContain("releaseAuthority");
   });
 
-  it("unwinds the DURABLE trigger gate, not just its row, when a trigger arm is refused", () => {
-    // `deleteRunTriggerByRunId` clears only `released_at`. `isTriggerReleased`
-    // reads REDIS first, and that flag outlives the row for up to its 7-day TTL
-    // — so a later re-trigger on the same run would skip its wait and fire
-    // immediately instead of on schedule.
+  it("a refused start now closes the gate it opened, and has written no row", () => {
+    // `isTriggerReleased` reads REDIS first, and that flag lives for up to its 7-day TTL,
+    // so a later schedule on the same run would skip its wait and fire immediately. Since
+    // cinatra#6981 the row is written only after the start was accepted, so the flag is
+    // the one thing a refused start has to take back.
     const gate = read("packages/agents/src/trigger-gate.ts");
     expect(gate).toContain("export async function clearTriggerReleased(");
     const svc = read("packages/agents/src/trigger-service.ts");
-    // cinatra#2523 factored the unwind into ONE helper the immediate dispatch
-    // calls from every refusal arm (the scope denial and the refused enqueue),
-    // so the scan follows it there — the row AND the Redis flag must still be
-    // cleared together, which is the actual invariant.
-    const at0 = at(svc, "const unwindTrigger = async () => {");
-    const unwind = svc.slice(at0, at0 + 1200);
-    expect(unwind).toContain("deleteRunTriggerByRunId(runId)");
-    expect(unwind).toContain("clearTriggerReleased");
+    const at0 = at(svc, "async function dispatchImmediateNow(");
+    const dispatch = svc.slice(at0, at(svc, "async function refusalByRun("));
+    expect(dispatch.indexOf("clearTriggerReleased(runId)")).toBeGreaterThan(dispatch.indexOf("enqueueAgentRun("));
+    expect(dispatch).not.toMatch(/createOrUpdateRunTrigger|writeRow|deleteRunTriggerByRunId/);
   });
 
   it("is NOT relaxed by softPreflight — that flag softens configuration, never authorization", () => {
@@ -265,22 +261,16 @@ describe("layer 2: shared dispatch guard", () => {
     expect(body).toMatch(/return \{ ok: false, error: "Forbidden" \}/);
   });
 
-  it("maps a scope denial to the typed result AND compensates the durable trigger state", () => {
-    // `setRunTriggerForActor` has ALREADY persisted the trigger row and opened
-    // its schedule gate by the time the `→queued` guard runs, so a denial that
-    // merely threw would leave a refused run holding an armed immediate trigger
-    // that no dispatch will ever consume.
+  it("maps a scope denial to the typed result, before anything of the schedule is written", () => {
+    // Since cinatra#6981 the `→queued` guard runs before the trigger row is written, so a
+    // denied start has nothing durable to compensate; it only must not escape as a throw.
     const src = read("packages/agents/src/trigger-service.ts");
     const at0 = at(src, "actingUserId: actor.userId");
     const block = src.slice(at0, at0 + 1600);
-    expect(block).toContain("isScopeDenial(err)");
-    // Compensation BEFORE the return, mirroring the schedule-failure path.
-    // cinatra#2523 named it `unwindTrigger` — the helper asserted above to clear
-    // BOTH the row and the Redis flag.
-    expect(block).toContain("await unwindTrigger()");
-    expect(block.indexOf("await unwindTrigger()")).toBeLessThan(
-      block.indexOf('return { ok: false, error: "forbidden" }'),
-    );
+    expect(block).toContain('if (isScopeDenial(err)) return { error: "forbidden" }');
+    const startNow = src.slice(at(src, "async function startNow("), at(src, "async function recordStartNow("));
+    expect(startNow.indexOf("await dispatchImmediateNow(")).toBeLessThan(startNow.lastIndexOf("await recordStartNow("));
+    expect(startNow).toContain('if (answer !== "started") return { ok: false, error: answer.error }');
   });
 
   it("threads the DISPATCHING admin into the guard on the immediate-trigger arm", () => {
@@ -388,8 +378,10 @@ describe("layer 2: shared dispatch guard", () => {
     const guardAt = src.indexOf("assertAgentRunDispatchAuthorized");
     expect(guardAt).toBeGreaterThan(-1);
     expect(windowAround(src, guardAt, 900)).toContain("actingUserId: actor.userId");
-    // Before writeHitlPrompt / sendTask — the first irreversible resume steps.
-    expect(guardAt).toBeLessThan(src.indexOf("client.sendTask("));
+    // Before the claim, the prompt write and sendTask (run-resume-under-claim.ts,
+    // cinatra#4245) — the first irreversible resume steps.
+    expect(src.indexOf("resumeWayflowUnderPauseClaim({")).toBeGreaterThan(-1);
+    expect(guardAt).toBeLessThan(src.indexOf("resumeWayflowUnderPauseClaim({"));
     // The refusal must not distinguish itself from the run-access denial.
     expect(src.slice(guardAt, guardAt + 1200)).toContain('"Run access denied."');
     // Recognized by CODE, not `instanceof` — a refusal must survive a bundle /
@@ -506,6 +498,8 @@ const GUARDED_SEAMS = [
   "createAgentRunPendingInput",
   "enqueueAgentRun",
   "transitionRunStatus",
+  // cinatra#4245: agent_run_stop's transitionRunStatus, moved for the size ratchet.
+  "stopRunRespectingPauseClaim",
 ];
 
 describe.each([

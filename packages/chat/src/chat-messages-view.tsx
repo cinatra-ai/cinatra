@@ -20,6 +20,7 @@
 // components that emit byte-identical DOM.
 
 import { isRunStartToolName } from "./run-start-tool-names";
+import { drawOrderWithRunStartLinesFirst } from "./run-start-line-order";
 import { Component, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -35,6 +36,7 @@ import {
   PENDING_CONFIRMATION_RESULT_PREFIX,
 } from "./pending-tool-confirmation-card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@cinatra-ai/sdk-ui/lib/user-avatar";
 // Direct per-icon imports — avoid Turbopack processing the full simple-icons barrel (see apis-page.tsx note)
 import SiAnthropic from "@icons-pack/react-simple-icons/icons/SiAnthropic.mjs";
 import SiGooglegemini from "@icons-pack/react-simple-icons/icons/SiGooglegemini.mjs";
@@ -74,6 +76,13 @@ import {
   AgentHitlScreenCard,
   type AgentHitlScreenCarry,
 } from "@cinatra-ai/agents/agent-hitl-screen-card";
+// The ONE renderer of `publish_decision` (cinatra#4150), by its own subpath for the same reason.
+import {
+  PublishDecisionCard,
+  publishGateIsOpen,
+  usePublishDecisionCardRead,
+  usePublishDecisionDecide,
+} from "@cinatra-ai/agents/publish-decision-card-view";
 // The turn's own register for the settled schedule card (cinatra#3174), reached
 // by the same subpath the host declaration is.
 import { SettledScheduleRegisterProvider } from "@cinatra-ai/agents/lifecycle-card-runtime";
@@ -85,6 +94,9 @@ import {
   runMomentCardIsOpen,
   ScheduleReadingReport,
   useRunMomentCard,
+  useLifecycleCardHost,
+  useLifecycleCardAuth,
+  runMomentCardDrawsAReview,
   type RunMomentCardReader,
   type ScheduleCardReading,
 } from "@cinatra-ai/agents/lifecycle-card-runtime";
@@ -161,10 +173,7 @@ function IconCheck() {
 
 function IconAgent() {
   return (
-    <svg viewBox={CINATRA_LOGO.fullViewBox} fill="none" aria-hidden="true" style={{ height: "0.75rem", width: "auto", flexShrink: 0 }}>
-      <path d={CINATRA_LOGO.brim} fill="currentColor" />
-      <path d={CINATRA_LOGO.crown} fill="currentColor" />
-    </svg>
+    <CinatraMark decorative className="size-3 shrink-0" />
   );
 }
 
@@ -251,10 +260,14 @@ function ThoughtGroupSection({ group, isLive }: { group: UiThoughtGroup; isLive:
 //    skill inside it can be selected."
 //
 // So while the row is open the turn carries the assistant's text and the chip
-// row and nothing else; the decision is what brings the run card in, with the
-// settled chips above it. Both readings live in ONE container — the `agent_run`
-// part's own slot — so the card that arrives lands exactly where the panel
-// always was, not at the end of the turn.
+// row and nothing else. The plan's second sentence is superseded in this turn by
+// the bound design's §V ("No reading is ever redrawn as a row above another
+// card"): once the skills are decided the settled row stays, and the run card is
+// NOT drawn beneath it — the panel stays mounted but stood down, and a review it
+// draws is shown in place (see the stand-down in `AgentRunTurnSlot`). Both
+// readings live in ONE container — the `agent_run` part's own slot — so a review
+// the panel draws lands exactly where the panel always was, not at the end of
+// the turn.
 //
 // ONE RESOLVE ANSWERS BOTH QUESTIONS. The hold's authoritative state is read by
 // the card (the ONE renderer of `recommendation_hold`) and published here; this
@@ -366,15 +379,35 @@ function AgentRunTurnSlot({
   // "Awaiting input" on this page. That makes the moment reach the OPEN page
   // live, and the card mount here with no reload.
   const credential = useConversationCredential();
+  // THE SAME ANSWER'S START STAMP (cinatra#3062, fix leg 6). The route already
+  // sends the row's `startedAt` beside its status; it is kept here, off the SAME
+  // read, for the one card that needs it — the §V row, whose replay in a
+  // re-created turn may not guess whether the run has started. `undefined`
+  // until this container's own read has answered; `null` for a row with no
+  // stamp. No second reader and no new poll.
+  const [runStartedAt, setRunStartedAt] = useState<string | null | undefined>(undefined);
   const momentReader = useMemo<RunMomentCardReader | null>(() => {
     const request = runSeedRequest(credential, runId);
     // A host that cannot say who is asking reads NOTHING, and the turn keeps
     // exactly the reading it drew before this rule existed.
     if (!request) return null;
     return async (signal) => {
-      const response = await fetch(request.url, { ...request.init, signal });
+      // cinatra#4217: the frame renews its credential while it stays open, so the
+      // headers are built again for every look, never kept from the first one.
+      const current = runSeedRequest(credential, runId) ?? request;
+      const response = await fetch(current.url, { ...current.init, signal });
+      // A refusal is no answer. A look refused while the frame's renewal was on
+      // its way, or after it replaced the credential, is not a miss either: the
+      // watch itself reads the host's renewal and waits for it (cinatra#4217
+      // fold 3, `useRunMomentCard`).
       if (!response.ok) return null;
-      return parseRunMomentCard(await response.json());
+      const body: unknown = await response.json();
+      const card = parseRunMomentCard(body);
+      if (card) {
+        const stamp = (body as { startedAt?: unknown }).startedAt;
+        setRunStartedAt(typeof stamp === "string" && stamp.length > 0 ? stamp : null);
+      }
+      return card;
     };
   }, [credential, runId]);
   const {
@@ -603,6 +636,35 @@ function AgentRunTurnSlot({
   const runCardStandsDown =
     momentIsOpen || (turnCarriesMomentCard && stillLooking);
 
+  // AND A REVIEW IS NEVER STOOD DOWN (cinatra#3080).
+  //
+  // The settled-schedule rule below takes the run's panel out of the picture,
+  // and what it was written to take away is named exactly: "its heading, its
+  // status pill and its 'No messages yet.' line are three of the things the
+  // section's turn does not draw, and this panel is where all three come from".
+  // A pending review is none of the three. It is the one thing in a turn a
+  // reader OWES an answer to, it is drawn in the panel's own slot
+  // (`data-run-review-slot`), and inside a conversation that slot is the only
+  // mount of the run's review at all — the injected `artifact_review_gate` part
+  // is suppressed for a turn that draws the run card. So a turn that hid the
+  // panel here hid the decision: the fifth proof round of cinatra#3080 read the
+  // card in the thread at state pending, with Comment, Regenerate and Continue
+  // on it, measuring 0 by 0 inside this wrapper.
+  //
+  // IT IS THE ROW'S OWN ANSWER, not a second reading: the same run row this
+  // container already reads for the moment card carries the review slot, and
+  // the question asked of it is the panel's own (`inPlaceReviewRef`).
+  //
+  // ASKED WITH THE HOST it is drawn under; every host answers the same, the
+  // site widget included, whose run card draws the review in its own slot
+  // (cinatra#3051).
+  const ambientLifecycleHost = useLifecycleCardHost();
+  const ambientLifecycleAuth = useLifecycleCardAuth();
+  const runCardDrawsAReview = runMomentCardDrawsAReview(
+    momentCard,
+    ambientLifecycleHost,
+  );
+
   // THE SENTENCE ABOVE THE CARD MAY NOT CONTRADICT IT (cinatra#3044).
   //
   // The line that introduces this card was written when the run was dispatched
@@ -743,7 +805,38 @@ function AgentRunTurnSlot({
   // never read by anything else, and it dies with the turn - see
   // `AgentHitlScreenCarry` for why that is deliberately not a cache.
   const screenCarrier = useRef<AgentHitlScreenCarry | null>(null);
-  const hitlScreen = (
+  // THE PUBLISH CARD (cinatra#4150), mounted beside the screen above, in the same placement, but carried by its read:
+  // keyed by the run alone, it self-gates, so a run with no open publish decision draws nothing here. A publish gate
+  // has no gate context, so the gate signal above stays quiet for it; the panel's publish-read signal (the run's
+  // status, the gate it waits at and, at a pause with no gate context, each reading of the run) is this card's change
+  // signal instead, so a decision opened after the first read draws without a reload or focus, also when the run
+  // reaches it from another gate under the same status.
+  // The panel's run status rides beside it: the shared read keeps re-reading while the run has not finished.
+  const [runChange, setRunChange] = useState<{ signal: string; status: string | null } | null>(null);
+  const onRunChangeSignal = useCallback(
+    (changedRunId: string, signal: string, status?: string) => {
+      if (changedRunId === runId) setRunChange({ signal, status: status ?? null });
+    },
+    [runId],
+  );
+  // ONE READ for the turn: the card draws it and the run panel decides its approval banner from it, so the two can
+  // never disagree (see the panel's failure rule).
+  const publishRead = usePublishDecisionCardRead({
+    runId: ambientLifecycleHost === null ? "" : runId,
+    auth: ambientLifecycleAuth,
+    wireRef: runChange?.signal ?? null,
+    runStatus: runChange?.status ?? null,
+  });
+  // THE DECIDE DOOR (cinatra#4758) for the host's transport: the session action on /chat, the broker answer with the
+  // widget's own credential on the site widget.
+  const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
+  const publishCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  // ONE HELD-RUN CARD PER TURN (cinatra#4150), by the run panels' own rule (`publishGateIsOpen`): a run parked at its
+  // publish gate is parked there and nowhere else, so while the shared read POSITIVELY answers `pending` the hitl
+  // screen for this run is a stale reading (its own read landed first, or a failed re-read kept its last answer) and
+  // the publish card is the turn's only card. Any other publish reading (not landed, failed, `none`, settled) leaves
+  // the screen exactly as it was. The screen is withheld, not blanked: its own stale-on-failed-refresh rule stands.
+  const hitlScreen = publishGateIsOpen(publishRead) ? null : (
     <AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} />
   );
 
@@ -753,9 +846,33 @@ function AgentRunTurnSlot({
       runId={runId}
       onActiveGateChange={onGateChange}
       onReviewReadingChange={onPanelReviewReadingChange}
+      onRunChangeSignal={onRunChangeSignal}
+      publishRead={publishRead}
       recommendationDecided={decided}
     />
   );
+
+  // A TURN THAT OWES THE READER A REVIEW — the one reading the stand-down below
+  // is written on and taken off, and it has TWO sources that answer the same
+  // question over different windows.
+  //
+  // `panelDrawsReview` is the LIVE reading the panel itself publishes
+  // (cinatra#3484): the slot it selected from the run's own gate and slot rows,
+  // which is the authority for whatever the panel is drawing right now.
+  // `runCardDrawsAReview` is this container's own answer, read off the run's
+  // moment card and the ambient host (cinatra#3080).
+  //
+  // BOTH ARE ASKED because the row covers the settle window the report cannot:
+  // the run has finished, its gate row has not arrived yet and the panel is
+  // still drawing its working placeholder, so it reports no review while a
+  // decision is already owed — the case cinatra#3080's own suite pins with a
+  // review gate read as `ref: null, awaiting: true`.
+  // AND AN OPEN PUBLISH DECISION OWES NO REVIEW (cinatra#4150): while the shared read POSITIVELY answers `pending` the
+  // publish card is the turn's one held-run card, so a review reading (the panel's report or the run row's) does not
+  // reveal the stood-down panel beside it. Any other publish reading leaves this exactly as it was.
+  const publishDecisionIsOpen = publishGateIsOpen(publishRead);
+  const turnOwesTheReaderAReview =
+    !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
 
   const turn = (
     // THE REGISTER THIS CONTAINER LISTENS ON (cinatra#3174), around the whole
@@ -821,7 +938,16 @@ function AgentRunTurnSlot({
           makes it survive a transcript reload and what lets it settle IN PLACE
           into its confirmed/skipped summary after a decision instead of
           disappearing. */}
-      <RecommendationHoldCard runId={runId} wireRef={null} onStateChange={setHold} />
+      <RecommendationHoldCard
+        runId={runId}
+        wireRef={null}
+        onStateChange={setHold}
+        runStatus={momentCard.status}
+        // THE SAME READING'S START STAMP (cinatra#3062, fix leg 6): the fact a
+        // re-created turn's replayed row may not guess, from the row this
+        // container already reads — no second reader, no new poll.
+        runStartedAt={runStartedAt}
+      />
       {/* THE SETTLED MOMENT'S OWN READING (cinatra#3044). Drawn here, in the
           producing part's own container, ABOVE the reading the run has now:
           the schedule was settled before the run moved on, and a conversation
@@ -873,6 +999,7 @@ function AgentRunTurnSlot({
           construction above for why the person's half-typed answer travels
           with it rather than living inside the instance that moves. */}
       {turnCarriesSettledSchedule ? null : hitlScreen}
+      {turnCarriesSettledSchedule ? null : publishCard}
       {/* THE RUN-PROGRESS PANEL IS NOT DRAWN FOR A SETTLED SCHEDULE CARD - AND
           IS NOT UNMOUNTED EITHER (cinatra#3174, criterion 1, as converged).
 
@@ -934,12 +1061,29 @@ function AgentRunTurnSlot({
           wrapper element across both readings and the stand-down is written on
           it and taken off it: same element, same position, same panel, and the
           three marks are exactly the ones it always carried while it stands
-          down. */}
-      {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule ? (
+          down.
+
+          AND THE SAME STAND-DOWN ONCE THE SKILLS ARE DECIDED (cinatra#3062,
+          §V). "Once the run has started the same pills are drawn with the state
+          their boxes were left in, read-only, and with no Continue … No reading
+          is ever redrawn as a row above another card." The settled row is the
+          run's reading in this turn, so the progress panel is not drawn beneath
+          it - and, for the reason above, it is not unmounted either: it stays
+          this turn's one publisher of the run's later gates, and a review it
+          draws is shown, by the same rule. A run that was never held (`none`)
+          or whose hold cannot be read is not decided, and keeps its panel.
+          The bound design draws no decided-run turn of its own; what it draws
+          for a run in the thread is §II's placeholder, which "names no status,
+          reports no result" and is "replaced, in place, by the review", and a
+          run's steps and what each did are read on the run page (Agent run &
+          review §I). */}
+      {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule || decided ? (
         <div
-          hidden={!panelDrawsReview}
-          aria-hidden={panelDrawsReview ? undefined : true}
-          data-inline-run-panel-stood-down={panelDrawsReview ? undefined : runId}
+          hidden={!turnOwesTheReaderAReview}
+          aria-hidden={turnOwesTheReaderAReview ? undefined : true}
+          data-inline-run-panel-stood-down={
+            turnOwesTheReaderAReview ? undefined : runId
+          }
         >
           {runPanel}
         </div>
@@ -982,7 +1126,7 @@ function AgentRunTurnSlot({
   if (!turnCarriesSettledSchedule) return turn;
   if (turnLevelSettledSchedule && scheduleTurn?.screenContainer) {
     return <>{turn}{createPortal(
-      <div data-agent-run-screen-slot={runId}>{hitlScreen}</div>,
+      <div data-agent-run-screen-slot={runId}>{hitlScreen}{publishCard}</div>,
       scheduleTurn.screenContainer,
       runId,
     )}</>;
@@ -990,7 +1134,7 @@ function AgentRunTurnSlot({
   return (
     <>
       {turn}
-      <div data-agent-run-screen-slot={runId}>{hitlScreen}</div>
+      <div data-agent-run-screen-slot={runId}>{hitlScreen}{publishCard}</div>
     </>
   );
 }
@@ -1098,7 +1242,7 @@ function StandingScheduleLine({
       // Passive: it names WHICH reading drew the line, for a test and for
       // a rendered reading of the screen. The words are what is drawn.
       data-schedule-standing-line={reading}
-      className="-mb-1 max-w-none text-[15px] leading-relaxed text-foreground"
+      className="-mb-1 max-w-none text-message leading-relaxed text-foreground"
     >
       {line}
     </p>
@@ -1417,9 +1561,14 @@ function OrderedPartsSection({
     (part) => part.kind === "text" && correctPlatformScheduleText(part.content).includes(runStandingLine),
   );
   if (parts.length === 0) return null;
+  // THE LINE FIRST, THEN THE ROW (cinatra#3062, §V): the platform's start
+  // sentence for a run is drawn above that run's slot; every part keeps its
+  // own index. See `drawOrderWithRunStartLinesFirst`.
+  const drawOrder = drawOrderWithRunStartLinesFirst(parts);
   return (
     <div className="flex flex-col gap-2" onClick={onMarkdownClick}>
-      {parts.map((part, idx) => {
+      {drawOrder.map((idx) => {
+        const part = parts[idx]!;
         // Filter in place: keeping the original index and component key retains
         // the last answered lifecycle state across a terminal stream error.
         if (lifecycleOnly && !isLifecycleSlotPart(part)) return null;
@@ -1448,7 +1597,7 @@ function OrderedPartsSection({
               key={`text-${idx}`}
               data-embed-content
               data-transcript-slot={idx}
-              className="max-w-none text-[15px] leading-relaxed text-foreground [&_table]:my-0"
+              className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
               dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
             />
           );
@@ -1693,7 +1842,7 @@ function ChatWidget({
                   const ok = await ownRef.current?.submit();
                   setStatus(ok ? "saved" : "idle");
                 }}
-                className="h-auto rounded-lg px-3 py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
+                className="h-auto rounded-lg px-[0.75rem] py-1 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted hover:text-muted-foreground"
               >
                 Save
               </Button>
@@ -1714,7 +1863,7 @@ function MentionBadge({ m }: { m: Mentionable }) {
     <span
       className="mention-chip inline-flex items-center gap-1 align-middle bg-surface-muted border border-line rounded-full pl-0.5 pr-1.5 py-0.5 text-xs leading-none select-none mx-1"
     >
-      <span className="size-[1.1rem] rounded-full overflow-hidden inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground text-[8px] font-semibold">
+      <span className="size-[1.1rem] rounded-full overflow-hidden inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground text-badge-xs font-semibold">
         {m.image ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={m.image} alt="" className="size-full object-cover" />
@@ -1797,7 +1946,7 @@ function UserMessageBubble({
 
   if (editing) {
     return (
-      <div className="mb-4 w-full rounded-control bg-surface-muted/60 px-4 py-3 shadow-sm">
+      <div data-chat-message-editor="" className="mb-4 w-full rounded-control bg-surface-muted/60 px-4 py-3 shadow-sm">
         <Textarea
           ref={textareaRef}
           value={draft}
@@ -1820,7 +1969,7 @@ function UserMessageBubble({
             }
           }}
           style={{ boxShadow: "none" }}
-          className="min-h-0 w-full resize-none border-0 bg-transparent px-3 py-2 text-sm text-foreground shadow-none outline-none focus-visible:ring-0"
+          className="min-h-0 w-full resize-none! border-0 bg-transparent px-3 py-2 text-sm text-foreground shadow-none outline-none focus-visible:ring-0"
           rows={1}
         />
         <div className="mt-3 flex justify-end gap-2">
@@ -1828,7 +1977,7 @@ function UserMessageBubble({
             type="button"
             variant="ghost"
             onClick={() => { setEditing(false); setDraft(message.content); }}
-            className="h-auto rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted"
+            className="h-auto rounded-lg px-[0.75rem] py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-muted"
           >
             Cancel
           </Button>
@@ -1840,7 +1989,7 @@ function UserMessageBubble({
                 onEdit(message.id, draft);
               }
             }}
-            className="h-auto rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/80"
+            className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
           >
             Send
           </Button>
@@ -1907,15 +2056,25 @@ function OpenAIChatIcon({ size = 12 }: { size?: number }) {
 }
 
 function CinatraAvatarIcon() {
-  // The Cinatra mark is wide (fullViewBox 512×320, ~1.6:1). Forcing it into a
-  // square (h-3 w-3) made preserveAspectRatio shrink it to ~7.5px tall, so it
-  // looked shrunken next to the square 12px provider glyphs (#502). Keep the
-  // 12px height and let width follow the aspect ratio (matching the same logo's
-  // other render at the response-header), so it reads at the sibling icons' size.
+  // The Cinatra mark is square, so it sits at the 12px size of the sibling
+  // provider glyphs (#502).
+  return <CinatraMark ariaLabel="Cinatra" className="size-3" />;
+}
+
+// The square mark, drawn here from the shared logo data rather than through
+// src/app/cinatra-logo.tsx: importing that component adds one core module to
+// the /chat route graph, which the route-graph ratchet refuses. Same markup.
+function CinatraMark({ className, ariaLabel, decorative = false }: { className?: string; ariaLabel?: string; decorative?: boolean }) {
   return (
-    <svg viewBox={CINATRA_LOGO.fullViewBox} xmlns="http://www.w3.org/2000/svg" fill="none" aria-label="Cinatra" className="h-3 w-auto">
-      <path d={CINATRA_LOGO.brim} fill="currentColor" />
-      <path d={CINATRA_LOGO.crown} fill="currentColor" />
+    <svg
+      viewBox={CINATRA_LOGO.viewBox}
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      fillRule={CINATRA_LOGO.fillRule}
+      {...(decorative ? { "aria-hidden": true } : { "aria-label": ariaLabel })}
+      className={className}
+    >
+      <path d={CINATRA_LOGO.mark} />
     </svg>
   );
 }
@@ -2421,7 +2580,7 @@ function FlatAssistantContent({
   return (
     <div
       data-embed-content
-      className="max-w-none text-[15px] leading-relaxed text-foreground [&_table]:my-0"
+      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
       dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
@@ -2510,7 +2669,7 @@ export type ChatMessagesViewProps = {
   theme: ThemeName;
   /** Signed-in user's id + display fields (from authClient.useSession()). */
   userId?: string;
-  sessionUser?: { name?: string | null; image?: string | null } | null;
+  sessionUser?: { name?: string | null; image?: string | null; email?: string | null; accentColor?: string | null } | null;
   activeThreadId: string | null;
   activeAssistantHandle?: string;
   /** assistantUserId → @handle map scanned from user-message mentions. */
@@ -2627,7 +2786,7 @@ export function ChatMessagesView({
         const shikiPre = temp.querySelector("pre");
         if (shikiPre) {
           // Preserve our layout classes on the <pre> element.
-          shikiPre.classList.add("overflow-x-auto", "whitespace-pre", "p-4", "text-[0.8rem]", "leading-relaxed", "font-mono");
+          shikiPre.classList.add("overflow-x-auto", "whitespace-pre", "p-4", "text-reading", "leading-relaxed", "font-mono");
           pre.replaceWith(shikiPre);
         }
         el.removeAttribute("data-shiki-code");
@@ -2668,6 +2827,15 @@ export function ChatMessagesView({
     }
   }, []);
 
+  // The signed-in person's avatar ground (cinatra#4292): their persisted
+  // accent, else one derived from their stable id. Assistants keep their own.
+  const sessionUserAccent = userAvatarAccent({
+    id: userId,
+    accentColor: sessionUser?.accentColor,
+    name: sessionUser?.name,
+    email: sessionUser?.email,
+  });
+
   return (
     /* cinatra#2565 — the surface DECLARES itself as a lifecycle-card host. The
        declaration is opt-in with no default: a surface that has not been
@@ -2685,16 +2853,14 @@ export function ChatMessagesView({
       {messages.map((message) => {
         const isUser = message.role === "user";
         if (isSlackMode) {
-          const userInitials = sessionUser?.name
-            ? sessionUser.name.split(" ").map((n: string) => n[0]).filter(Boolean).join("").toUpperCase().slice(0, 2)
-            : "Me";
+          const sessionUserInitials = userInitials(sessionUser ?? {}, "Me");
           // Resolve per-message handle: authorUserId → handle map, fallback to "cinatra"
           const messageHandle = !isUser
             ? (message.authorUserId
                 ? (assistantHandleMap.get(message.authorUserId) ?? activeAssistantHandle ?? "cinatra")
                 : "cinatra")
             : null;
-          const initials = isUser ? userInitials : getParticipantInitials(messageHandle ?? undefined);
+          const initials = isUser ? sessionUserInitials : getParticipantInitials(messageHandle ?? undefined);
           const displayName = isUser
             ? (sessionUser?.name ?? "You")
             : resolveAssistantDisplayName(messageHandle);
@@ -2718,7 +2884,7 @@ export function ChatMessagesView({
                   const avatarEl = (
                     <Avatar size="sm">
                       {isUser && sessionUser?.image && <AvatarImage src={sessionUser.image} />}
-                      <AvatarFallback>{assistantIcon ?? initials}</AvatarFallback>
+                      <AvatarFallback {...avatarAccentProps(isUser ? sessionUserAccent : undefined)}>{assistantIcon ?? initials}</AvatarFallback>
                     </Avatar>
                   );
                   return (
@@ -2958,9 +3124,7 @@ export function ChatMessagesView({
         }
         // ChatGPT branch — preserve byte-identical render behavior.
         const showParticipantHeaders = true;
-        const nmUserInitials = sessionUser?.name
-          ? sessionUser.name.split(" ").map((n: string) => n[0]).filter(Boolean).join("").toUpperCase().slice(0, 2)
-          : "Me";
+        const nmUserInitials = userInitials(sessionUser ?? {}, "Me");
         const nmUserName = sessionUser?.name ?? "You";
         const nmThreadHasMention = taggedAssistantUserIds.length >= 1
           || messages.some((m) => m.role === "user" && /@[a-z0-9_-]+/i.test(m.content));
@@ -2981,7 +3145,7 @@ export function ChatMessagesView({
                   <span className="text-xs font-medium text-muted-foreground">{nmUserName}</span>
                   <Avatar size="sm">
                     {sessionUser?.image && <AvatarImage src={sessionUser.image} />}
-                    <AvatarFallback>{nmUserInitials}</AvatarFallback>
+                    <AvatarFallback {...avatarAccentProps(sessionUserAccent)}>{nmUserInitials}</AvatarFallback>
                   </Avatar>
                 </div>
               ) : (
@@ -3133,7 +3297,7 @@ export function ChatMessagesView({
                             type="button"
                             onClick={() => onActivateResource(resourceType, resourceId)}
                             disabled={hasActiveStream}
-                            className="h-auto rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/80 disabled:opacity-50"
+                            className="h-auto rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/[0.8] disabled:opacity-50"
                           >
                             {manifest.wizard.confirmation.buttonLabel}
                           </Button>

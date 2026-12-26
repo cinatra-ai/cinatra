@@ -165,7 +165,7 @@ export function ModalUpdatePlanFlow({
           <span className="text-foreground">Failed</span> · category-mapped, compensated
         </div>
         <div className="flex flex-col gap-2.25 rounded-[8px] border border-line bg-surface-strong px-4 py-3.5">
-          <span className="self-start rounded-full bg-destructive px-2 py-0.75 font-mono text-badge-2xs font-bold uppercase text-white">
+          <span className="self-start rounded-full bg-destructive px-2 py-0.75 font-mono text-badge-2xs font-bold uppercase text-destructive-foreground">
             Failed
           </span>
           <p className="text-xs leading-relaxed text-foreground">{failureCopy}</p>

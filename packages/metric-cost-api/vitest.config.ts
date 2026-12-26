@@ -14,10 +14,22 @@ const uiTableStub = path.join(__dirname, "tests/__stubs__/ui-table.tsx");
 // assertion can check a sentence. Rendering pulls the host card wrappers.
 const uiCardStub = path.join(__dirname, "tests/__stubs__/ui-card.tsx");
 
+// cinatra#5066: the pricing module asks the provider's connector for its stated
+// prices through the host's capability resolver. This sandbox cannot resolve the
+// host tree; the stand-in answers "no connector", and a test that needs one
+// mocks the module.
+const llmProviderSurfacesStub = path.join(__dirname, "tests/__stubs__/llm-provider-surfaces.ts");
+
+// The record that a price list was stored is a value of the host database
+// (cinatra#5066). This sandbox has no host tree; the stand-in keeps none.
+const databaseStub = path.join(__dirname, "tests/__stubs__/database.ts");
+
 export default defineConfig({
   resolve: {
     alias: {
       "server-only": serverOnlyStub,
+      "@/lib/database": databaseStub,
+      "@/lib/llm-provider-surfaces": llmProviderSurfacesStub,
       "@/components/ui/table": uiTableStub,
       "@/components/ui/paginated-table": uiTableStub,
       "@/components/ui/card": uiCardStub,

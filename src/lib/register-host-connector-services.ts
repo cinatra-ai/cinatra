@@ -1,4 +1,6 @@
 import "server-only";
+// cinatra#5317: the readings of the ownership decision of every road that changes a connection.
+import "@/lib/register-connection-ownership-readers";
 
 // Host-side publication of the PER-CONCERN connector services.
 //
@@ -42,6 +44,7 @@ import {
   listExternalMcpServers,
   resolveExternalMcpServerBearer,
   devAttachTwentyBearerFromMintedKey,
+  getDevInstallConnectionOwner,
   EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
 } from "@/lib/external-mcp-registry";
 // Connector setup-page server actions for @cinatra-ai/mcp-server-connector
@@ -75,7 +78,6 @@ import {
 } from "@/lib/auth-session";
 import { getNangoStatus } from "@/lib/nango-system";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
-import { buildAppMcpSelfClientHeaders } from "@/lib/mcp-self-client";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import { createNotification } from "@/lib/notifications";
@@ -95,13 +97,6 @@ import {
   resolveTrustedSessionBinding,
 } from "@/lib/instance-connection-actor";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
-// TYPE-ONLY (erased at compile; NOT a route-graph edge) — the concrete seam is
-// built at boot by register-cms-review-host-seam-runtime and read off globalThis
-// below, so this route-reachable binder pulls no cms-review module onto a route.
-import type { CmsReviewHostSeam } from "@/lib/cms-review-host-seam";
-// The review fence is a PURE env leaf (no import cost; already reachable from
-// every route) — read directly so `isReviewActive` needs no runtime slot.
-import { isLifecycleReviewOrchestrationActive } from "@/lib/lifecycle/lifecycle-activation";
 import {
   type NangoConnectionMaterializer,
   type NangoConnectionMaterializerInput,
@@ -111,6 +106,7 @@ import {
   type HostWordPressMcpService,
   type HostInstanceWriteAuthorityService,
   type HostConnectorInstanceInvokerService,
+  type SiteToolCallInput,
   type HostExternalMcpRegistryService,
   type HostYouTubeConnectionService,
   type HostInstanceConnectionGateService,
@@ -137,6 +133,7 @@ import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-o
 import {
   getGoogleOAuthStatus,
   googleApiFetch,
+  readGoogleOAuthConfigurationPresenceForPreflight,
   refreshGoogleOAuthAccessTokenIfNeeded,
 } from "@cinatra-ai/google-oauth-connection";
 import {
@@ -176,8 +173,10 @@ import {
   listConnectorInstanceTools,
   type ConnectorInstanceInvokerDeps,
   type InvokerTrustedActor,
+  type InvokeConnectorInstanceToolInput,
   type ResolvedInstanceEndpoint,
   acquireSnapshots as acquireConnectorInstanceCatalogSnapshots,
+  isPlainAnnotationsRecord,
 } from "@/lib/connector-instance-invoker";
 import {
   callConnectorInstanceMcpTool,
@@ -273,6 +272,7 @@ import { isKnownDestructiveToolName } from "@cinatra-ai/mcp-server/known-destruc
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { logAuditEvent } from "@/lib/authz/audit";
 import { Buffer } from "node:buffer";
+import { types as nodeUtilTypes } from "node:util";
 // The vendor connection/instance CLIENTS are GONE from core (cinatra#975
 // Wave 3 CORE EVICTION, epic #978): each owning connector registers its
 // relocated client under the SAME capability id from its `register(ctx)`.
@@ -291,6 +291,7 @@ import {
   resolveDrupalInstanceAdmin,
   resolveWordPressInstanceAdmin,
   resolveYouTubeConnectionClient,
+  type DrupalInstanceRow,
 } from "@/lib/connector-client-providers";
 // External-MCP toolbox surfaces — instance settings, the cached reachability
 // probes, endpoint resolution, and the private-URL policy stay host-side and
@@ -363,6 +364,117 @@ function assertDevSetupHostOnly(member: string): void {
     throw new Error(`${member} is a dev-only devSetup provisioning member; refused outside development.`);
   }
 }
+
+/** The connectors whose dev hook saves an instance through a bound dev writer
+ * (cinatra#4387 Drupal, cinatra#4720 WordPress). */
+type DevInstanceSaveConnector = "drupal-mcp" | "wordpress-mcp";
+
+/**
+ * cinatra#4387: the install→org binding (cinatra#274) a dev-hook instance save
+ * carries. The HOST binds it — the hook never sees a user id (the
+ * `reownRefusedFixtureConnection` rule of the devSetup contract). The pair is
+ * the owner of the install-made connections the dev-boot shell pushed on this
+ * boot (`getDevInstallConnectionOwner`: the fixture account, or the first
+ * administrator and that administrator's organisation, cinatra#4112), as the
+ * Twenty dev attach reads it. Only on a development or a preview boot, and only
+ * with BOTH ids; otherwise nothing (the row keeps its existing binding).
+ */
+function devInstallOwnerBinding(): { orgId: string; runBy: string } | undefined {
+  if (!isAppDevelopmentMode() && !isPreviewInstanceEnv(process.env)) return undefined;
+  const owner = getDevInstallConnectionOwner();
+  const orgId = owner?.organizationId?.trim() ?? "";
+  const runBy = owner?.userId?.trim() ?? "";
+  return orgId && runBy ? { orgId, runBy } : undefined;
+}
+
+/**
+ * The dev-hook input with the host-bound binding, as a NEW plain object. The
+ * input is a plain object of data fields (the connector's dev hook passes
+ * object literals). The copy NEVER runs caller code: a Proxy input is refused
+ * before any key is read, and each field is read from its own property
+ * descriptor, so no getter is called. A field is data only when its descriptor
+ * has an OWN `value`, and every descriptor the copy defines has no prototype,
+ * so a `value`, `get` or `set` defined on Object.prototype is never read
+ * there. Its OWN ENUMERABLE DATA fields are
+ * copied one by one, except `orgId` and `runBy`, which are never read (on
+ * these dev members only the host names the owner). An own enumerable
+ * ACCESSOR field (a getter or a setter) is refused: the member throws and
+ * nothing reaches the connector. A field the input only inherits (for example
+ * a getter on a class prototype) is NOT copied, and the caller's object is
+ * never changed. Each field is DEFINED as an own data property (never
+ * assigned), so an own `__proto__` key (for example from `JSON.parse`) is
+ * copied as an ordinary field and cannot change the copy's prototype.
+ * `orgId` and `runBy` are then ALWAYS defined as own data properties of the
+ * copy: the host's pair on a bound boot, else `undefined`. So no setter or
+ * getter the copy would inherit (for example one defined on
+ * `Object.prototype`) can drop the host's pair or put another pair in its
+ * place. The result type holds for a plain-object input.
+ *
+ * cinatra#4720: the `wordpress-mcp` dev writers take the same binding. The
+ * refusal messages name the connector whose instance is being saved.
+ */
+function withDevInstallOwnerBinding<T extends object>(
+  connector: DevInstanceSaveConnector,
+  input: T,
+): Omit<T, "orgId" | "runBy"> & {
+  orgId?: string;
+  runBy?: string;
+} {
+  if (nodeUtilTypes.isProxy(input)) {
+    throw new Error(`A ${connector} dev instance save takes a plain object of data fields; a Proxy is refused.`);
+  }
+  const out: Record<PropertyKey, unknown> = {};
+  for (const key of Reflect.ownKeys(input)) {
+    if (key === "orgId" || key === "runBy") continue;
+    const field = Reflect.getOwnPropertyDescriptor(input, key);
+    if (!field || !field.enumerable) continue;
+    // An OWN `value` only: `in` would also find a `value` defined on Object.prototype.
+    if (!Object.hasOwn(field, "value")) {
+      throw new Error(
+        `A ${connector} dev instance save takes data fields only; the accessor field ${String(key)} is refused.`,
+      );
+    }
+    Object.defineProperty(out, key, ownDataField(field.value));
+  }
+  const binding = devInstallOwnerBinding();
+  for (const [key, value] of [
+    ["orgId", binding?.orgId],
+    ["runBy", binding?.runBy],
+  ] as const) {
+    Object.defineProperty(out, key, ownDataField(value));
+  }
+  return out as Omit<T, "orgId" | "runBy"> & { orgId?: string; runBy?: string };
+}
+
+/**
+ * An enumerable, writable, configurable data-property descriptor with NO
+ * prototype. `Object.defineProperty` reads `get`, `set` and `value` of the
+ * descriptor through its prototype chain, so a plain object literal would pick
+ * up (and run the getter of) a `get` or `set` defined on Object.prototype.
+ */
+function ownDataField(value: unknown): PropertyDescriptor {
+  const field: PropertyDescriptor = Object.create(null);
+  field.value = value;
+  field.enumerable = true;
+  field.writable = true;
+  field.configurable = true;
+  return field;
+}
+
+// Host-LOCAL extension of the SDK `HostDrupalMcpService` (cinatra#4387; the
+// `HostExternalMcpRegistrySetupSurface` precedent below). Kept host-side, NOT in
+// the SDK contract: only the Drupal connector's dev hook resolves it, and the
+// hook declares the member structurally in its own deps type and probes it with
+// `typeof … === "function"`. WRITER (dev/preview): the validated `saveInstance`
+// with the install→org binding bound host-side (`withDevInstallOwnerBinding`).
+type HostDrupalMcpDevSaveSurface = HostDrupalMcpService & {
+  devSaveInstance(input: {
+    id?: string;
+    name: string;
+    siteUrl: string;
+    mcpApiKey?: string;
+  }): Promise<DrupalInstanceRow>;
+};
 
 // Host-LOCAL extension of the SDK `HostExternalMcpRegistryService` for the
 // "MCP Servers" connector setup-page surface (cinatra#612). Kept host-side
@@ -852,6 +964,46 @@ async function resolveConnectorInstanceInvokerContext(input?: {
 // resume-time invoker deps are the same object graph by construction.
 export { buildConnectorInstanceInvokerDeps };
 
+/** The `connector_config` row that holds the instance's own MCP client (`selfClient`: id and secret). */
+const MCP_SERVER_SETTINGS_KEY = "mcp_server";
+
+/**
+ * The store builds its key from the id with a template string, so an array or an
+ * object would reach a row that the comparison below does not recognise. Only a
+ * string id goes on to the store; the error names no value.
+ */
+function assertConnectorConfigId(connectorId: unknown): asserts connectorId is string {
+  if (typeof connectorId !== "string") {
+    throw new Error("The connector-config service takes a string as the connector id.");
+  }
+}
+
+/**
+ * The connector-config members handed to connectors. The key/value table is shared
+ * with the host, so the row of the MCP server settings is answered without the
+ * instance's own MCP client (cinatra#6784); every other row is answered as stored.
+ */
+function readConnectorConfigForConnector<T>(connectorId: string, fallback: T): T {
+  assertConnectorConfigId(connectorId);
+  const value = readConnectorConfigFromDatabase(connectorId, fallback);
+  if (connectorId !== MCP_SERVER_SETTINGS_KEY || value === null || typeof value !== "object") {
+    return value;
+  }
+  const answer: T & { selfClient?: unknown } = { ...value };
+  delete answer.selfClient;
+  return answer;
+}
+
+function writeConnectorConfigForConnector(connectorId: string, value: unknown): void {
+  assertConnectorConfigId(connectorId);
+  writeConnectorConfigToDatabase(connectorId, value);
+}
+
+function deleteConnectorConfigForConnector(connectorId: string): void {
+  assertConnectorConfigId(connectorId);
+  deleteConnectorConfig(connectorId);
+}
+
 /**
  * Publish the per-concern host connector services into the capability
  * registry. A serverEntry transport's `register(ctx)` resolves exactly the
@@ -870,12 +1022,12 @@ export function registerHostConnectorServices(): void {
     registerCapabilityProvider(capability, { packageName: HOST_PROVIDER_PACKAGE, impl });
 
   register(svc.connectorConfig, {
-    read: readConnectorConfigFromDatabase,
-    write: writeConnectorConfigToDatabase,
+    read: readConnectorConfigForConnector,
+    write: writeConnectorConfigForConnector,
     // PHYSICAL row delete — the nango legacy-key purge (security-reviewed:
     // the dead, untrusted key must be REMOVED, never blanked) binds this
     // member through its injected config store.
-    delete: deleteConnectorConfig,
+    delete: deleteConnectorConfigForConnector,
     // ADDITIVE member (cinatra#982, Option A) — the frozen SDK
     // `HostConnectorConfigService` contract (read/write/delete) is unchanged;
     // consumers that need env-override precedence resolve it structurally (the
@@ -985,6 +1137,22 @@ export function registerHostConnectorServices(): void {
     getStatus: getGoogleOAuthStatus,
     apiFetch: googleApiFetch,
     refreshAccessTokenIfNeeded: refreshGoogleOAuthAccessTokenIfNeeded,
+    // The same reader the connection preflight uses today, read the way the
+    // preflight reads it, so a connector that registers it as its own
+    // `connection-configuration-presence` reader cannot answer differently
+    // (cinatra#5319). The answer is a new object with the one key `state`; any
+    // other field, value, shape or a throw becomes `unknown`. Looked up when
+    // called, never when this module loads: the use-gate module and its
+    // authz/store graph load lazily here, as the seam imports above do.
+    readConfigurationPresence: async () => {
+      let project: typeof import("@/lib/connection-use-gate").projectConfigurationPresence;
+      try {
+        ({ projectConfigurationPresence: project } = await import("@/lib/connection-use-gate"));
+      } catch {
+        return { state: "unknown" as const };
+      }
+      return project(() => readGoogleOAuthConfigurationPresenceForPreflight());
+    },
   });
 
   register(svc.secretsCodec, { encryptSecret, decryptSecret });
@@ -1047,7 +1215,11 @@ export function registerHostConnectorServices(): void {
     },
   } satisfies HostExternalMcpRegistrySetupSurface);
 
-  register(svc.mcpSelfClient, { buildHeaders: buildAppMcpSelfClientHeaders });
+  // Answers NO headers (cinatra#6784): the instance's own MCP client id and secret
+  // never reach a connector. The id stays registered only because a pinned
+  // connector may still call it on every request and fails without it; it goes
+  // once no pinned connector resolves it.
+  register(svc.mcpSelfClient, { buildHeaders: () => ({}) });
 
   register(svc.instanceIdentity, { read: readInstanceIdentity });
 
@@ -1140,14 +1312,24 @@ export function registerHostConnectorServices(): void {
     // strictly dev-gated `dev-auto-setup` shell. The dev-MODE guard is
     // host-side defense-in-depth; the relocated persist helper keeps its
     // intrinsic loopback-only hard-gate (and its own runtime-mode refusal).
+    // cinatra#4387: both dev writers bind the dev owner's org + user host-side
+    // (withDevInstallOwnerBinding), so the write-authority gate's per-instance
+    // org check can admit the dev administrator; with no owner, both are
+    // undefined (own fields of the copy, so nothing inherited is read).
     devPersistLocalInstanceUnvalidated: async (input) => {
       assertDevSetupHostOnly("drupal-mcp.devPersistLocalInstanceUnvalidated");
-      const persisted = await requireDrupalInstanceAdmin().devPersistLocalInstanceUnvalidated(input);
+      const persisted = await requireDrupalInstanceAdmin().devPersistLocalInstanceUnvalidated(
+        withDevInstallOwnerBinding("drupal-mcp", input),
+      );
       return { id: persisted.id };
+    },
+    devSaveInstance: async (input) => {
+      assertDevSetupHostOnly("drupal-mcp.devSaveInstance");
+      return requireDrupalInstanceAdmin().saveInstance(withDevInstallOwnerBinding("drupal-mcp", input));
     },
     devProbeWithBearer: probeDrupalMcpWithBearer,
     devInvalidateProbeCache: invalidateDrupalMcpProbeCache,
-  } satisfies HostDrupalMcpService);
+  } satisfies HostDrupalMcpDevSaveSurface);
 
   // The drupal widget auth-config store INVERTED to the drupal-mcp-connector
   // (cinatra#975 Wave 2): it now registers `@cinatra-ai/host:drupal-widget-auth`
@@ -1215,15 +1397,23 @@ export function registerHostConnectorServices(): void {
     // strictly dev-gated `dev-auto-setup` shell. The dev-MODE guard is
     // host-side defense-in-depth; the relocated unvalidated persist keeps its
     // intrinsic loopback-only hard-gate.
+    // cinatra#4720: both dev writers bind the dev owner's org + user host-side
+    // exactly as the drupal-mcp ones do (cinatra#4387), so the agent-run
+    // instance binding (cinatra#4220) can admit a run by the dev owner on the
+    // hook-wired instance; the caller's own orgId/runBy are never read.
     devSaveInstance: async (input) => {
       assertDevSetupHostOnly("wordpress-mcp.devSaveInstance");
-      const saved = await requireWordPressInstanceAdmin().saveWordPressInstance(input);
+      const saved = await requireWordPressInstanceAdmin().saveWordPressInstance(
+        withDevInstallOwnerBinding("wordpress-mcp", input),
+      );
       return { id: saved.id, connectionId: saved.connectionId };
     },
     devPersistLocalInstanceUnvalidated: async (input) => {
       assertDevSetupHostOnly("wordpress-mcp.devPersistLocalInstanceUnvalidated");
       const persisted =
-        await requireWordPressInstanceAdmin().persistLocalDevWordPressInstanceUnvalidated(input);
+        await requireWordPressInstanceAdmin().persistLocalDevWordPressInstanceUnvalidated(
+          withDevInstallOwnerBinding("wordpress-mcp", input),
+        );
       return { id: persisted.id, connectionId: persisted.connectionId };
     },
     // Credential-rotate eviction (cinatra#2018 S3 §6 event 4): the dev
@@ -1433,28 +1623,77 @@ export function registerHostConnectorServices(): void {
   // (`dispatch`) and `wordpress_site_tools_list` (`discovery`) carry core
   // declarations in `capability-plan.ts` (cinatra#2817), and the
   // decision is `evaluateDelegatedChatAdmission`, not a name allowlist.
+  // cinatra#3745 — one call road for both invoke methods. `guards` carries
+  // only fields the invoker enforces; each can only add a refusal.
+  const invokeSiteToolWith = async (
+    input: Pick<SiteToolCallInput, "toolName" | "args" | "instanceId" | "serverId">,
+    guards: Pick<InvokeConnectorInstanceToolInput, "expectedRawAnnotations" | "expectedClass" | "expectedServerId">,
+  ) => {
+    const { actor, boundConnectorKey, surface, frameRunId } = await resolveConnectorInstanceInvokerContext(
+      { explicitInstanceId: input.instanceId },
+    );
+    return invokeConnectorInstanceTool(
+      {
+        connectorKey: boundConnectorKey,
+        toolName: input.toolName,
+        args: input.args,
+        ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+        ...(input.serverId ? { serverId: input.serverId } : {}),
+        ...guards,
+        actor,
+        primitiveName: `${boundConnectorKey}_site_tool_call`,
+        // cinatra#2020 D6 — host-derived surface as `sourceType` (also makes
+        // the existing widget platform-admin suppression at the USE gate
+        // apply to widget-surface invoker calls) + frame runId as advisory
+        // causation for the audit/park correlation trail.
+        sourceType: surface,
+        ...(frameRunId ? { causation: frameRunId } : {}),
+      },
+      buildConnectorInstanceInvokerDeps(boundConnectorKey),
+    );
+  };
   register(svc.connectorInstanceInvoker, {
+    // cinatra#3745 — the unguarded call never honours and never drops a guard
+    // field: a call that carries one is refused, so a connector written for
+    // the guarded call cannot fall back to this one unnoticed on this host.
     invokeSiteTool: async (input) => {
-      const { actor, boundConnectorKey, surface, frameRunId } = await resolveConnectorInstanceInvokerContext(
-        { explicitInstanceId: input.instanceId },
-      );
-      return invokeConnectorInstanceTool(
+      const carried = input as { expectedRawAnnotations?: unknown; expectedClass?: unknown };
+      if (carried.expectedRawAnnotations !== undefined || carried.expectedClass !== undefined) {
+        throw new InvokerError(
+          "guarded_call_required",
+          "a site tool call that carries expectedRawAnnotations or expectedClass must use invokeSiteToolGuarded",
+        );
+      }
+      return invokeSiteToolWith(input, {});
+    },
+    // cinatra#3745 — the GUARDED call; its presence tells a connector that this
+    // host enforces the guards (an older host has no such method, so a
+    // connector relying on a guard refuses there instead of calling unguarded).
+    invokeSiteToolGuarded: async (input) => {
+      // Both checks run before anything resolves: the guarded call is bound to
+      // the server of the row it listed, and its annotations must be a plain
+      // object (the invoker's own predicate).
+      const serverId: unknown = input.serverId;
+      if (typeof serverId !== "string" || serverId.length === 0) {
+        throw new InvokerError(
+          "guarded_server_id_required",
+          "a guarded site tool call must name the serverId of the row it listed",
+        );
+      }
+      const annotations: unknown = input.expectedRawAnnotations;
+      if (!isPlainAnnotationsRecord(annotations)) {
+        throw new InvokerError(
+          "catalog_entry_changed",
+          "a guarded site tool call must carry the annotations of the row it listed; list the tools again",
+        );
+      }
+      return invokeSiteToolWith(
+        { toolName: input.toolName, args: input.args, instanceId: input.instanceId, serverId },
         {
-          connectorKey: boundConnectorKey,
-          toolName: input.toolName,
-          args: input.args,
-          ...(input.instanceId ? { instanceId: input.instanceId } : {}),
-          ...(input.serverId ? { serverId: input.serverId } : {}),
-          actor,
-          primitiveName: `${boundConnectorKey}_site_tool_call`,
-          // cinatra#2020 D6 — host-derived surface as `sourceType` (also makes
-          // the existing widget platform-admin suppression at the USE gate
-          // apply to widget-surface invoker calls) + frame runId as advisory
-          // causation for the audit/park correlation trail.
-          sourceType: surface,
-          ...(frameRunId ? { causation: frameRunId } : {}),
+          expectedRawAnnotations: annotations,
+          expectedServerId: serverId,
+          ...(input.expectedClass !== undefined ? { expectedClass: input.expectedClass } : {}),
         },
-        buildConnectorInstanceInvokerDeps(boundConnectorKey),
       );
     },
     listSiteTools: async (input) => {
@@ -1476,48 +1715,6 @@ export function registerHostConnectorServices(): void {
       );
     },
   } satisfies HostConnectorInstanceInvokerService);
-
-  // cinatra#2043 S5 — the CMS review-before-publish capability. A NEW host-local
-  // capability id (the anthropic-skill-config precedent — an arbitrary string,
-  // NOT a HOST_CONNECTOR_SERVICE_CAPABILITIES / sdk-extensions ABI entry). The
-  // wordpress-mcp-connector's staged-write trigger resolves it OPTIONALLY +
-  // lazily and is INERT until it is published here; the four bound seams
-  // (`isReviewActive` / `captureStagedWrite` / `resolveDisposition` /
-  // `recordApplyVerification`) delegate to the core capture + read-back +
-  // effect-disposition, deriving org/run/actor from the trusted MCP request
-  // frame — never connector input. Publication is UNCONDITIONAL at module load
-  // (the connector no-ops on the fence-off path); the capability reports the
-  // review fence truthfully. This is a thin DEFERRED wrapper that does NO
-  // host-service resolution and NO I/O here: `isReviewActive` is the pure fence,
-  // and the three write-driving members delegate to the REAL seam built at boot
-  // by register-cms-review-host-seam-runtime and installed into the globalThis
-  // slot by the system-loops `bind-cms-review-host-seam` phase. The heavy store
-  // bindings are deliberately kept OUT of this route-reachable binder — a literal
-  // dynamic-import specifier here would still grow every locked route's reachable
-  // graph (route-graph ratchet), so the runtime rides only the boot graph, never
-  // a route (the background-jobs-registry runner-slot precedent). If the boot
-  // phase never bound the slot (a swallowed boot-phase failure), a write-driving
-  // member fails CLOSED with a loud error rather than silently dropping a
-  // capture — but it is only reached when `isReviewActive()` is true, which on a
-  // healthy boot implies the slot is bound. A host-LOCAL capability id defined
-  // INLINE (the anthropic-skill-config precedent above) so this binder imports no
-  // value from the seam module — a value import would pull it onto a route.
-  const CMS_REVIEW_CAPABILITY = "@cinatra-ai/host:cms-review";
-  const requireBoundCmsReviewSeam = (): CmsReviewHostSeam => {
-    const seam = globalThis.__cinatraCmsReviewHostSeam;
-    if (!seam) {
-      throw new Error(
-        "[cms-review] the host seam was not bound at boot (system-loops `bind-cms-review-host-seam` phase) — refusing to capture/verify a staged CMS write fail-closed.",
-      );
-    }
-    return seam;
-  };
-  register(CMS_REVIEW_CAPABILITY, {
-    isReviewActive: () => isLifecycleReviewOrchestrationActive(),
-    captureStagedWrite: (input) => requireBoundCmsReviewSeam().captureStagedWrite(input),
-    resolveDisposition: (input) => requireBoundCmsReviewSeam().resolveDisposition(input),
-    recordApplyVerification: (input) => requireBoundCmsReviewSeam().recordApplyVerification(input),
-  } satisfies CmsReviewHostSeam);
 
   // The wordpress widget auth-config store INVERTED to the
   // wordpress-mcp-connector (cinatra#975 Wave 2): it now registers

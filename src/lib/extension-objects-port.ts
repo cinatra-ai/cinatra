@@ -37,6 +37,8 @@ import {
   ExtensionToolRefusal,
   type ExtensionToolObjectsPort,
 } from "@/lib/extension-tool-dispatch";
+import { withAttribution, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
+import { AuthzError } from "@/lib/authz/errors";
 
 /** The longest walk up the parent-run link a read follows. */
 const MAX_ANCESTOR_HOPS = 16;
@@ -72,6 +74,13 @@ export type ExtensionObjectsPortType = {
   identityKey?: (data: Record<string, unknown>) => string | null;
 };
 
+type GetHandler = (request: {
+  primitiveName: string;
+  input: { objectId: string };
+  actor: PrimitiveActorContext;
+  mode: "agentic";
+}) => unknown;
+
 type SaveHandler = (request: {
   primitiveName: string;
   input: { typeHint: string; rawData: Record<string, unknown> };
@@ -91,6 +100,12 @@ export type ExtensionObjectsPortDeps = {
   readRun?: (id: string) => Promise<ExtensionObjectsPortRun | null>;
   collectHandlers?: () => Promise<Record<string, unknown>>;
   audit?: (event: Record<string, unknown>) => Promise<void>;
+  /** The id `objects_save` mints for a record of this identity in this organisation. */
+  objectIdForIdentity?: (
+    type: string,
+    data: Record<string, unknown>,
+    orgId: string,
+  ) => string | null | Promise<string | null>;
 };
 
 export type ExtensionObjectsPortInput = {
@@ -102,6 +117,14 @@ export type ExtensionObjectsPortInput = {
   run: { id: string; orgId: string; runBy: string | null };
   /** The run's own actor context, as the passthrough built it. */
   actor?: ActorContext | undefined;
+  /** Whose code holds this port, on the `extension_tool` road (cinatra#4154). */
+  attribution?: ExtensionToolAttribution;
+  /**
+   * The run's primitive actor exactly as the passthrough built it for
+   * `objects_save` (cinatra#5668): when given, the save writes under it, with
+   * the bound run, instead of an actor derived from `actor`.
+   */
+  saveActor?: PrimitiveActorContext;
 };
 
 async function defaultReadObject(
@@ -123,9 +146,33 @@ async function defaultCollectHandlers(): Promise<Record<string, unknown>> {
   return collectAllPrimitiveHandlers();
 }
 
+async function defaultObjectIdForIdentity(
+  type: string,
+  data: Record<string, unknown>,
+  orgId: string,
+): Promise<string | null> {
+  const { objectIdForIdentity } = await import("@cinatra-ai/objects/mcp-handlers");
+  return objectIdForIdentity(type, data, orgId);
+}
+
 async function defaultAudit(event: Record<string, unknown>): Promise<void> {
   const { logAuditEvent } = await import("@/lib/authz/audit");
   await logAuditEvent(event as Parameters<typeof logAuditEvent>[0]);
+}
+
+/**
+ * The reason a denied audit row records: one fixed word, never text from the
+ * thrown value (cinatra#4471). A failing read inside a call can carry a file
+ * path or an install id in its message, and the audit sanitizer drops keys,
+ * not values. "refused" for a stated refusal of this port, "failed" for any
+ * other throw, and for a value whose class check throws.
+ */
+function deniedReason(e: unknown): "refused" | "failed" {
+  try {
+    return e instanceof ExtensionToolRefusal ? "refused" : "failed";
+  } catch {
+    return "failed";
+  }
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -228,19 +275,56 @@ function refuseDataKey(key: string): void {
   }
 }
 
-/**
- * Create the objects port for one call of a declared module, bound to the run.
- * Creating it reads nothing; each call reads what it needs.
- */
-export function createExtensionObjectsPort(
-  input: ExtensionObjectsPortInput,
-  deps: ExtensionObjectsPortDeps = {},
-): ExtensionToolObjectsPort {
+/** A key of a read's `identity` that the host sets, or the run marker: refused at any depth. */
+function refuseIdentityKey(key: string): void {
+  if (HOST_SET_DATA_KEYS.includes(key) || key === BOUND_RUN_MARKER_KEY) {
+    throw new ExtensionToolRefusal(
+      `extension_tool: objects.read: \`${key}\` is set by the host and may not stand anywhere in \`identity\``,
+    );
+  }
+}
+
+function refuseNestedIdentityKeys(value: unknown, seen: Set<object>): void {
+  if (typeof value !== "object" || value === null || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) refuseNestedIdentityKeys(item, seen);
+    return;
+  }
+  for (const [key, inner] of Object.entries(value)) {
+    refuseIdentityKey(key);
+    refuseNestedIdentityKeys(inner, seen);
+  }
+}
+
+/** The host's access refusal (404-hidden or 403); a class check that throws is no refusal. */
+function isAuthzRefusal(e: unknown): boolean {
+  try {
+    return e instanceof AuthzError;
+  } catch {
+    return false;
+  }
+}
+
+/** One record that passed the single save's checks, as its write takes it. */
+type PreparedSave = {
+  type: string;
+  actor: ActorContext;
+  admission: ArtifactDependencyAdmission | undefined;
+  rawData: Record<string, unknown>;
+};
+
+/** What the single save answers for one record. */
+export type SavedObject = { objectId: unknown; type: unknown; isNew: unknown };
+
+/** The port's calls, bound to the run; the module is handed `read` and `save`. */
+function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: ExtensionObjectsPortDeps) {
   const resolveType = deps.resolveType ?? ((typeId: string) => objectTypeRegistry.resolve(typeId));
   const readObject = deps.readObject ?? defaultReadObject;
   const readRun = deps.readRun ?? defaultReadRun;
   const collectHandlers = deps.collectHandlers ?? defaultCollectHandlers;
-  const audit = deps.audit ?? defaultAudit;
+  const objectIdForIdentity = deps.objectIdForIdentity ?? defaultObjectIdForIdentity;
+  const audit = withAttribution(deps.audit ?? defaultAudit, input.attribution);
   const run = input.run;
 
   function auditRow(
@@ -326,7 +410,7 @@ export function createExtensionObjectsPort(
       }
     } catch (e) {
       await auditRow("objects_read", "denied", objectId || undefined, {
-        reason: e instanceof Error ? e.message : String(e),
+        reason: deniedReason(e),
       });
       throw e;
     }
@@ -353,7 +437,130 @@ export function createExtensionObjectsPort(
     return { objectId: row.id, type: row.type, data: row.data };
   }
 
-  async function save(request: Record<string, unknown>): Promise<unknown> {
+  /**
+   * ONE RECORD BY ITS IDENTITY, from any run of the organisation (cinatra#6285).
+   *
+   * The caller names a type and the record's identity fields. The type must be
+   * one the caller's own pinned declaration admits (the save's admission) and
+   * one this process holds with an identity key. The id is the one
+   * `objects_save` mints for that identity in the run's organisation, so a
+   * record of another organisation is never named. The row is then read by the
+   * host's own `objects_get`, under the actor the passthrough built for the run
+   * (its org role and the run's scope ceiling included): nothing is answered
+   * that `objects_get` would not answer that actor. A missing record and one the
+   * actor may not read are refused in one sentence.
+   */
+  async function readByIdentity(request: Record<string, unknown>): Promise<unknown> {
+    let type = "";
+    let identity: Record<string, unknown>;
+    let admission: ArtifactDependencyAdmission | undefined;
+    let actor: ActorContext;
+    try {
+      admission = resolveArtifactDependencyAdmission({
+        packageName: input.packageName,
+        packageVersion: input.packageVersion,
+        cinatra: input.cinatra,
+        orgId: run.orgId,
+        ...(deps.readClaims ? { readClaims: deps.readClaims } : {}),
+      });
+      actor = admittedActor("objects.read");
+      if (!input.saveActor) {
+        throw new ExtensionToolRefusal(
+          "extension_tool: objects.read: the run carries no actor context to read under",
+        );
+      }
+      const plain = toPlainData(request, "objects.read");
+      if (!isPlainObject(plain)) {
+        throw new ExtensionToolRefusal("extension_tool: objects.read: the request must be a plain object");
+      }
+      type = typeof plain.type === "string" ? plain.type : "";
+      if (type.trim() === "") {
+        throw new ExtensionToolRefusal("extension_tool: objects.read: `type` must be a non-empty string");
+      }
+      if (!isPlainObject(plain.identity)) {
+        throw new ExtensionToolRefusal("extension_tool: objects.read: `identity` must be a plain object");
+      }
+      identity = plain.identity;
+      // The identity is the type's own fields: a host-set key or a run marker
+      // could name a record by a key the flow never saved it under.
+      for (const [key, value] of Object.entries(identity)) {
+        refuseIdentityKey(key);
+        refuseNestedIdentityKeys(value, new Set<object>([identity]));
+      }
+      if (!admitsArtifactType(admission, type)) {
+        throw new ExtensionToolRefusal(
+          `extension_tool: objects.read: ${input.packageName} declares no artifact dependency that ` +
+            `owns "${type}"`,
+        );
+      }
+      const definition = resolveType(type);
+      if (!definition) {
+        throw new ExtensionToolRefusal(
+          `extension_tool: objects.read: "${type}" is not a type this process holds`,
+        );
+      }
+      if (typeof definition.identityKey !== "function") {
+        throw new ExtensionToolRefusal(
+          `extension_tool: objects.read: "${type}" declares no identity key, so no record can be read by its identity`,
+        );
+      }
+    } catch (e) {
+      await auditRow("objects_read", "denied", type || undefined, { reason: deniedReason(e) }, admission);
+      throw e;
+    }
+    const objectId = await objectIdForIdentity(type, identity, run.orgId);
+    if (typeof objectId !== "string" || objectId === "") {
+      await auditRow("objects_read", "denied", type, { reason: "refused" }, admission);
+      throw new ExtensionToolRefusal(
+        `extension_tool: objects.read: the identity key of "${type}" gives these fields no identity`,
+      );
+    }
+    const notFound = async () => {
+      await auditRow("objects_read", "denied", objectId, { reason: "not-found", objectType: type }, admission);
+      return new ExtensionToolRefusal(
+        `extension_tool: objects.read: no object of the type "${type}" with this identity can be read in this organisation`,
+      );
+    };
+
+    const handlers = await collectHandlers();
+    const handler = handlers["objects_get"];
+    if (typeof handler !== "function") {
+      throw new Error("extension_tool: objects.read: the host's objects read is not registered");
+    }
+    // The actor the passthrough built for the run, with the bound run: the same
+    // one a save of this run writes under, its org role and scope ceiling included.
+    const getActor: PrimitiveActorContext & { runId: string } = { ...input.saveActor!, runId: run.id };
+    let answer: unknown;
+    try {
+      answer = await withActorContext(actor, () =>
+        (handler as GetHandler)({
+          primitiveName: "objects_get",
+          input: { objectId },
+          actor: getActor,
+          mode: "agentic",
+        }),
+      );
+    } catch (e) {
+      // A row the actor may not read is answered as a missing one (404-hidden).
+      if (isAuthzRefusal(e)) throw await notFound();
+      throw e;
+    }
+    const object = isPlainObject(answer) && isPlainObject(answer.object) ? answer.object : null;
+    if (!object || object.id !== objectId || object.type !== type) throw await notFound();
+    const bytes = Buffer.byteLength(JSON.stringify(object.data) ?? "", "utf8");
+    if (bytes > EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) {
+      await auditRow("objects_read", "denied", objectId, { reason: "over-cap", bytes }, admission);
+      throw new ExtensionToolRefusal(
+        `extension_tool: objects.read: ${objectId} is larger than the ` +
+          `${EXTENSION_ARTIFACT_CONTENT_MAX_BYTES}-byte cap`,
+      );
+    }
+    await auditRow("objects_read", "allowed", objectId, { objectType: type, byIdentity: true }, admission);
+    return { objectId, type, data: object.data };
+  }
+
+  /** The single save's checks of one record: (a) to (e) below. Throws the refusal, audited, or returns what (f) writes. */
+  async function prepareSave(request: Record<string, unknown>): Promise<PreparedSave> {
     let type = "";
     let actor: ActorContext;
     let admission: ArtifactDependencyAdmission | undefined;
@@ -435,12 +642,17 @@ export function createExtensionObjectsPort(
         "objects_save",
         "denied",
         type || undefined,
-        { reason: e instanceof Error ? e.message : String(e) },
+        { reason: deniedReason(e) },
         admission,
       );
       throw e;
     }
+    return { type, actor, admission, rawData };
+  }
 
+  /** The single save's write of one checked record: (f) below. */
+  async function commitSave(prepared: PreparedSave): Promise<SavedObject> {
+    const { type, actor, admission, rawData } = prepared;
     // (f) THE SAVE — the generic branch's own handler, under the run's actor
     // with the bound run; whatever it throws reaches the module unchanged.
     const handlers = await collectHandlers();
@@ -448,14 +660,18 @@ export function createExtensionObjectsPort(
     if (typeof handler !== "function") {
       throw new Error("extension_tool: objects.save: the host's objects save is not registered");
     }
-    const handlerActor: PrimitiveActorContext & { runId: string } = {
-      actorType: actor.principalType === "HumanUser" ? "human" : "system",
-      userId: actor.principalType === "HumanUser" ? actor.principalId : undefined,
-      source: "a2a",
-      orgId: actor.organizationId,
-      platformRole: actor.platformRole,
-      runId: run.id,
-    };
+    // With `saveActor`, the handler gets the actor the passthrough built for
+    // `objects_save` (its org role and OBO ceiling included), with the bound run.
+    const handlerActor: PrimitiveActorContext & { runId: string } = input.saveActor
+      ? { ...input.saveActor, runId: run.id }
+      : {
+          actorType: actor.principalType === "HumanUser" ? "human" : "system",
+          userId: actor.principalType === "HumanUser" ? actor.principalId : undefined,
+          source: "a2a",
+          orgId: actor.organizationId,
+          platformRole: actor.platformRole,
+          runId: run.id,
+        };
     await auditRow("objects_save", "allowed", type, {}, admission);
     const result = await withActorContext(actor, () =>
       (handler as SaveHandler)({
@@ -469,5 +685,100 @@ export function createExtensionObjectsPort(
     return { objectId: saved.objectId, type: saved.type, isNew: saved.isNew };
   }
 
+  async function save(request: Record<string, unknown>): Promise<unknown> {
+    return commitSave(await prepareSave(request));
+  }
+
+  return { read, readByIdentity, save, prepareSave, commitSave };
+}
+
+/**
+ * Create the objects port for one call of a declared module, bound to the run.
+ * Creating it reads nothing; each call reads what it needs.
+ */
+export function createExtensionObjectsPort(
+  input: ExtensionObjectsPortInput,
+  deps: ExtensionObjectsPortDeps = {},
+): ExtensionToolObjectsPort {
+  const { read, save } = buildExtensionObjectsPort(input, deps);
   return { read, save };
+}
+
+/**
+ * The read of one record by its identity for a flow step (cinatra#6285),
+ * bound to the run as `createExtensionObjectsPort` binds the port. It needs
+ * `saveActor`, the actor the passthrough built for the run; without it the read
+ * is refused, never made under a wider actor.
+ */
+export function readExtensionObjectByIdentity(
+  input: ExtensionObjectsPortInput,
+  request: Record<string, unknown>,
+  deps: ExtensionObjectsPortDeps = {},
+): Promise<unknown> {
+  return buildExtensionObjectsPort(input, deps).readByIdentity(request);
+}
+
+/** The most records one `objects_save_many` call takes. */
+export const EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS = 100;
+
+/** A write of `objects_save_many` failed after every record passed the checks. */
+export class ExtensionObjectsSaveManyWriteFailure extends Error {
+  constructor(
+    /** The record whose write failed. */
+    readonly index: number,
+    /** The records written before it, in order: they stay written. */
+    readonly saved: readonly SavedObject[],
+    /** What the single save's write threw. */
+    readonly failure: unknown,
+  ) {
+    super(`objects_save_many: the write of item ${index} failed`);
+    this.name = "ExtensionObjectsSaveManyWriteFailure";
+  }
+}
+
+/**
+ * MANY RECORDS OF ONE TYPE FOR A FLOW STEP (cinatra#5668): the single save,
+ * once per record, with nothing of its own. Every record first passes the
+ * single save's checks (`prepareSave`), in order; the first refusal refuses
+ * the call, naming the item, and nothing is written. Then each record is
+ * written by the single save's write (`commitSave`), in order, under
+ * `saveActor`, the actor the passthrough built for `objects_save`.
+ *
+ * There is no transaction across records: each write is the host save's own.
+ * A write that fails leaves the records before it written, and the failure
+ * names them. A later record with the identity of an earlier one updates it,
+ * exactly as two single saves would.
+ */
+export function createExtensionObjectsSaveMany(
+  input: ExtensionObjectsPortInput & { saveActor: PrimitiveActorContext },
+  deps: ExtensionObjectsPortDeps = {},
+): (request: { type: unknown; items: unknown }) => Promise<{ type: string; saved: SavedObject[] }> {
+  const port = buildExtensionObjectsPort(input, deps);
+  return async ({ type, items }) => {
+    if (!Array.isArray(items) || items.length < 1 || items.length > EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS) {
+      throw new ExtensionToolRefusal(
+        `objects_save_many: \`items\` must be a list of 1 to ${EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS} records`,
+      );
+    }
+    const prepared: PreparedSave[] = [];
+    for (let i = 0; i < items.length; i++) {
+      try {
+        prepared.push(await port.prepareSave({ type, data: items[i] }));
+      } catch (e) {
+        if (e instanceof ExtensionToolRefusal) {
+          throw new ExtensionToolRefusal(`objects_save_many: item ${i}: ${e.message}`);
+        }
+        throw e;
+      }
+    }
+    const saved: SavedObject[] = [];
+    for (let i = 0; i < prepared.length; i++) {
+      try {
+        saved.push(await port.commitSave(prepared[i]!));
+      } catch (e) {
+        throw new ExtensionObjectsSaveManyWriteFailure(i, [...saved], e);
+      }
+    }
+    return { type: prepared[0]!.type, saved };
+  };
 }

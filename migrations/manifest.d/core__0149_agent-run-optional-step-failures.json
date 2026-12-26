@@ -1,0 +1,9 @@
+{
+  "seq": "0149",
+  "file": "core/core__0149_agent-run-optional-step-failures.mjs",
+  "summary": "The tolerated failures of the steps a run's agents declared optional (cinatra#6415). ONE new table, agent_run_optional_step_failures: one row per tolerated failure (id primary key, run_id foreign key to agent_runs ON DELETE CASCADE) with org_id, execution_attempt_id, step_id (the step as its agent's flow names it), node_id (the failing call's node), kind, error_code, sentence and created_at, plus an index on run_id, an index on org_id and a unique index on (run_id, execution_attempt_id, node_id), so a replayed record adds no row. Written by the flow runtime through /api/agents/optional-step-failure before the run goes on. Adding a table only: older code neither reads nor writes it, and no existing row or column changes. up runs outside a transaction with lock_timeout 5 s (set first, reset last). Idempotent CREATE ... IF NOT EXISTS twin of the fresh-install bootstrap DDL (src/lib/agent-run-created-at-schema.ts), shipped in the SAME change. down() drops the table. SEQ 0149: 0146 is the highest sequence on main (2026-12-22) and 0148 is taken by a change that merges first.",
+  "destructive": false,
+  "tables": [
+    "agent_run_optional_step_failures"
+  ]
+}

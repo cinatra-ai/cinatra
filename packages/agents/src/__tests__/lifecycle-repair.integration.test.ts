@@ -37,9 +37,11 @@ import {
 import {
   autoReviewTaskId,
   batchPartitionReviewTaskId,
+  isAutoReviewTaskId,
   isBatchAutoReviewTaskId,
   repairSuccessorReviewTaskId,
 } from "@/lib/lifecycle/lifecycle-orchestration";
+import { declaredReviewFamilyState } from "@/lib/artifacts/artifact-review-target";
 import { partitionBatchTargets, type BatchTarget } from "@/lib/lifecycle/lifecycle-batch";
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
 import type { ChangesRequestedRequest } from "@/lib/lifecycle/lifecycle-repair";
@@ -57,6 +59,7 @@ let orch: typeof import("../lifecycle-review-orchestration-store");
 let repairStore: typeof import("../lifecycle-repair-store");
 let recoveryStore: typeof import("../lifecycle-repair-recovery-store");
 let crStore: typeof import("../lifecycle-review-changes-requested-store");
+let holdStore: typeof import("../run-produced-review-hold");
 let dbMod: typeof import("../db");
 
 async function pool(text: string, values: unknown[] = []) {
@@ -178,19 +181,20 @@ beforeAll(async () => {
   repairStore = await import("../lifecycle-repair-store");
   recoveryStore = await import("../lifecycle-repair-recovery-store");
   crStore = await import("../lifecycle-review-changes-requested-store");
+  holdStore = await import("../run-produced-review-hold");
   dbMod = await import("../db");
 }, 90_000);
 
 /** Seed a repair-capable producing run + template so the surface composer resolves
  * `repairCapable: true` from `agent_templates.lifecycle_config` (the route → a live
  * producer repair). Minimal NOT-NULL columns only. */
-async function seedRepairCapableProducer(runId: string): Promise<void> {
+async function seedRepairCapableProducer(runId: string, repairCapable = true): Promise<void> {
   const templateId = `tmpl-${randomUUID()}`;
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
        (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, lifecycle_config)
      VALUES ($1,$2,'organization',$2,'seed','seed','[]','{}','{}',$3,$4) ON CONFLICT (id) DO NOTHING`,
-    [templateId, ORG, `@cinatra-ai/seed-${templateId}`, JSON.stringify({ repairCapable: true })],
+    [templateId, ORG, `@cinatra-ai/seed-${templateId}`, JSON.stringify({ repairCapable })],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, input_params)
@@ -384,34 +388,62 @@ describe.skipIf(!HAS_DB)("cinatra#2040 — repair loop (real store)", () => {
   });
 
   it("CYCLE: the cycle guard trips at the bound and ESCALATES (no unbounded reopen)", async () => {
-    // A shared lineage; each changes_requested on a fresh gate carries the SAME
-    // lineage id so the cycle guard counts the whole chain.
-    const lineageId = `lineage-${randomUUID()}`;
+    // A repair chain: each changes_requested lands on the SUCCESSOR gate of the
+    // previous repair, so the store derives the SAME lineage from that gate
+    // (cinatra#4312: the lineage is never caller-set) and the cycle guard counts
+    // the whole chain.
     const maxCycles = 3;
+    const ev = await produce("document", { destinationClass: "external_publish" });
+    await orch.sweepReviewOrchestration();
+    const runId = ev.producerRunId!;
+    let taskId = autoReviewTaskId(ev.eventId);
+    let base = { artifactId: ev.artifactId, representationRevisionId: ev.representationRevisionId };
     let lastStatus = "";
     let lastRoute = "";
+    let lineage: string | null = null;
     for (let i = 1; i <= maxCycles + 1; i++) {
-      const ev = await produce("document", { destinationClass: "external_publish" });
-      await orch.sweepReviewOrchestration();
-      const taskId = autoReviewTaskId(ev.eventId);
-      const gate = await gateStore.readReviewGate(ev.producerRunId!, taskId);
+      const gate = await gateStore.readReviewGate(runId, taskId);
       const cr = await repairStore.recordChangesRequested({
-        runId: ev.producerRunId!,
+        runId,
         reviewTaskId: taskId,
         orgId: ORG,
-        request: mkChangesRequested(ev, gate!.id),
+        request: mkChangesRequested(ev, gate!.id, { baseTarget: base, expectedBaseRevisionId: base.representationRevisionId }),
         repairCapable: true,
-        currentBaseRevisionId: ev.representationRevisionId,
-        lineageId,
+        producerRunId: runId,
+        currentBaseRevisionId: base.representationRevisionId,
         maxCycles,
       });
       expect(cr.ok).toBe(true);
       if (!cr.ok) return;
       lastStatus = cr.status;
       lastRoute = cr.route.kind;
+      const repair = await repairStore.readRepair(cr.repairId);
+      lineage ??= repair!.lineageId;
+      expect(repair!.lineageId).toBe(lineage);
       if (i <= maxCycles) {
         expect(cr.status).toBe("requested");
         expect(cr.attempt).toBe(i);
+        const next = { artifactId: ev.artifactId, representationRevisionId: `rev-c${i}-${randomUUID()}` };
+        const rr = await repairStore.submitRepairResponse({
+          repairId: cr.repairId,
+          currentBaseRevisionId: base.representationRevisionId,
+          reauthorized: true,
+          response: {
+            gateId: gate!.id,
+            baseTarget: base,
+            successorTarget: next,
+            findingOutcomes: [
+              { findingId: "f1", applied: true },
+              { findingId: "f2", applied: true },
+            ],
+            changeSummary: `cycle ${i}`,
+            producerProvenance: { runId, agentId: null },
+          },
+        });
+        expect(rr.ok).toBe(true);
+        if (!rr.ok) return;
+        taskId = rr.successorTaskId;
+        base = next;
       }
     }
     // The (maxCycles+1)-th attempt escalates — never dispatches another repair.
@@ -745,29 +777,98 @@ describe.skipIf(!HAS_DB)("cinatra#2040 — repair loop (real store)", () => {
     expect(gate!.status).toBe("pending");
   });
 
-  it("SURFACE: a NON-lifecycle (flow-authored wayflow-) gate is rejected — the composer only closes lifecycle gates", async () => {
-    const runId = `run-wf-${randomUUID()}`;
-    const artifactId = `art-${randomUUID()}`;
-    const rev = `rev-${randomUUID()}`;
-    await insertObject(artifactId, "document");
-    const wf = await gateStore.emitArtifactReviewGate({
-      runId,
-      orgId: ORG,
-      reviewTaskId: `wayflow-${randomUUID()}`,
-      targets: [{ artifactId, representationRevisionId: rev }],
-      expiresAt: null,
+  // cinatra#4245 (D2) replaces "SURFACE: a NON-lifecycle (flow-authored wayflow-) gate is
+  // rejected": the step's own `wayflow-` gate now takes a change request when it is
+  // eligible (declared-gate-change-request-4245.integration.test.ts); each case the
+  // issue names as not eligible keeps the plain note (the action maps the refusal
+  // back to the annotation) and writes nothing.
+  describe("SURFACE: a declared (flow-authored wayflow-) gate that is not eligible stays a note (cinatra#4245 Done-when 4)", () => {
+    type Declared = { runId: string; step: string; gateId: string; target: { artifactId: string; representationRevisionId: string } };
+
+    /** A declared step gate of a repair-capable producing run, pinning `targets` (the first is the reviewed one). */
+    async function declaredGate(opts: { targets?: number; repairCapable?: boolean } = {}): Promise<Declared> {
+      const runId = `run-wf-${randomUUID()}`;
+      await seedRepairCapableProducer(runId, opts.repairCapable ?? true);
+      const targets = Array.from({ length: opts.targets ?? 1 }, () => ({
+        artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}`,
+      }));
+      for (const t of targets) await insertObject(t.artifactId, "document");
+      // Inserted as minted (the public mint refuses a combined target set, #3944).
+      const step = `wayflow-${randomUUID()}`;
+      const gateId = randomUUID();
+      await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."artifact_review_gates" (id, run_id, org_id, review_task_id, status, pinned_targets)
+        VALUES ($1,$2,$3,$4,'pending',$5::jsonb)`, [gateId, runId, ORG, step, JSON.stringify(targets)]);
+      return { runId, step, gateId, target: targets[0] };
+    }
+
+    /** The reviewed revision's produced event, naming `address`; marked processed so no sweep of this file takes it. */
+    async function producedNaming(d: Declared, address: string | null, over: Partial<ArtifactProducedEvent> = {}) {
+      const ev = mkEvent({ ...d.target, producerRunId: d.runId, continuationAddress: address, ...over });
+      await outboxStore.emitArtifactProduced(ev, dbMod.db);
+      await pool(`UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox" SET status='processed' WHERE event_id=$1`, [ev.eventId]);
+    }
+
+    async function commentOn(d: Declared, feedback = "please revise") {
+      return crStore.recordReviewSurfaceChangesRequested({
+        runId: d.runId,
+        reviewTaskId: d.step,
+        baseTarget: d.target,
+        currentBaseRevisionId: d.target.representationRevisionId,
+        feedback,
+      });
+    }
+
+    async function stillANote(d: Declared, cr: Awaited<ReturnType<typeof commentOn>>) {
+      expect(cr).toMatchObject({ ok: false, code: "declared-gate-not-eligible" });
+      expect(await gateStore.readReviewGate(d.runId, d.step)).toMatchObject({ status: "pending", disposition: null });
+      const repairs = await pool(`SELECT id FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" WHERE gate_id=$1`, [d.gateId]);
+      expect(repairs.rows).toEqual([]);
+    }
+
+    it("G2a an empty comment", async () => {
+      const d = await declaredGate();
+      await producedNaming(d, d.gateId);
+      await stillANote(d, await commentOn(d, "   "));
     });
-    expect(wf.gateId).toBeTruthy();
-    const cr = await crStore.recordReviewSurfaceChangesRequested({
-      runId,
-      reviewTaskId: (await gatesForRun(runId))[0].reviewTaskId,
-      baseTarget: { artifactId, representationRevisionId: rev },
-      currentBaseRevisionId: rev,
-      feedback: "please revise",
+
+    it("G2b a gate that pins two targets", async () => {
+      const d = await declaredGate({ targets: 2 });
+      await producedNaming(d, d.gateId);
+      await stillANote(d, await commentOn(d));
     });
-    expect(cr.ok).toBe(false);
-    if (cr.ok) return;
-    expect(cr.code).toBe("not-a-lifecycle-gate");
+
+    it("G2c another gate of the same review step of the run still pending", async () => {
+      const d = await declaredGate();
+      await producedNaming(d, d.gateId);
+      const sibling = { artifactId: `art-${randomUUID()}`, representationRevisionId: `rev-${randomUUID()}` };
+      await insertObject(sibling.artifactId, "image");
+      await gateStore.emitArtifactReviewGate({ runId: d.runId, orgId: ORG, reviewTaskId: `${d.step}#2`, targets: [sibling], expiresAt: null });
+      await stillANote(d, await commentOn(d));
+    });
+
+    it("G2d no produced event, or one that names no gate or another gate", async () => {
+      const none = await declaredGate();
+      await stillANote(none, await commentOn(none));
+      for (const address of [null, `gate-other-${randomUUID()}`]) {
+        const d = await declaredGate();
+        await producedNaming(d, address);
+        await stillANote(d, await commentOn(d));
+      }
+    });
+
+    it("G2e a produced event of another producing run or org, or on the checkpointed continuation", async () => {
+      for (const over of [{ producerRunId: `run-other-${randomUUID()}` }, { orgId: "org-2040-other" }, { continuationMode: "checkpointed" as const }]) {
+        const d = await declaredGate();
+        await producedNaming(d, d.gateId, over);
+        await stillANote(d, await commentOn(d));
+      }
+    });
+
+    it("G2f a producer that cannot repair", async () => {
+      const d = await declaredGate({ repairCapable: false });
+      await producedNaming(d, d.gateId);
+      await stillANote(d, await commentOn(d));
+    });
   });
 
   it("SURFACE: MULTI-CYCLE — a 2-round repair chain does NOT strand the held effect; approve of the final successor releases it (cinatra#2063 codex fix)", async () => {
@@ -1155,5 +1256,189 @@ describe.skipIf(!HAS_DB)("cinatra#2040 — repair loop (real store)", () => {
     const closed = await gateStore.readReviewGate(ev.producerRunId!, baseTaskId);
     expect(closed!.status).toBe("resolved");
     expect(closed!.resolvedBy).toBeNull();
+  });
+});
+
+// cinatra#4312 — Regenerate on the featured image's leg of a per-artifact DECLARED
+// review (cinatra#3035 W11). The family comes from the real emitDeclaredReviewGateFamily
+// (the witness on every pin), the note goes through the real store entry point, and
+// the producer's repair mints the successor. The resume readings are the delivery
+// worker's own inputs (artifact-review-resume-delivery.ts): the family state it
+// branches on for a `wayflow-` intent, and releaseHeldRun for an automatic gate's
+// intent. No WayFlow resume is sent here.
+describe.skipIf(!HAS_DB)("cinatra#4312 — Regenerate on a declared review leg (real store)", () => {
+  type Pin = { artifactId: string; representationRevisionId: string };
+  type Family = { runId: string; step: string; leg2: string; post: Pin; picture: Pin };
+
+  async function declaredFamily(repairCapable = true): Promise<Family> {
+    const runId = `run-blog-${randomUUID()}`;
+    await seedRepairCapableProducer(runId, repairCapable);
+    // The blog pipeline's run, paused at its marked review step.
+    await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status='pending_approval' WHERE id=$1`, [runId]);
+    const post = { artifactId: `art-post-${randomUUID()}`, representationRevisionId: `rev-post-${randomUUID()}` };
+    const picture = { artifactId: `art-img-${randomUUID()}`, representationRevisionId: `rev-img-${randomUUID()}` };
+    await insertObject(post.artifactId, "document");
+    await insertObject(picture.artifactId, "image");
+    const step = `wayflow-task-${randomUUID()}`;
+    await gateStore.emitDeclaredReviewGateFamily({ runId, orgId: ORG, reviewTaskId: step, targets: [post, picture] });
+    return { runId, step, leg2: `${step}#2`, post, picture };
+  }
+
+  async function regenerate(f: Family) {
+    const cr = await crStore.recordReviewSurfaceChangesRequested({
+      runId: f.runId,
+      reviewTaskId: f.leg2,
+      baseTarget: f.picture,
+      currentBaseRevisionId: f.picture.representationRevisionId,
+      feedback: "Make the sky darker",
+    });
+    expect(cr).toMatchObject({ ok: true, status: "requested", idempotent: false });
+    if (!cr.ok) throw new Error(`changes_requested refused: ${cr.code}`);
+    expect(cr.route.kind).toBe("producer_repair");
+    const leg = await gateStore.readReviewGate(f.runId, f.leg2);
+    expect(leg).toMatchObject({ status: "resolved", disposition: "changes_requested" });
+    // A leg settled as changes requested writes no resume intent.
+    expect(await gateStore.readResumeIntent(leg!.id)).toBeNull();
+
+    const regenerated = { artifactId: f.picture.artifactId, representationRevisionId: `rev-img-r1-${randomUUID()}` };
+    const rr = await repairStore.submitRepairResponse({
+      repairId: cr.repairId,
+      currentBaseRevisionId: f.picture.representationRevisionId,
+      reauthorized: true,
+      response: {
+        gateId: leg!.id,
+        baseTarget: f.picture,
+        successorTarget: regenerated,
+        findingOutcomes: [{ findingId: "prompt-window", applied: true }],
+        changeSummary: "darker sky",
+        producerProvenance: { runId: f.runId, agentId: null },
+      },
+    });
+    expect(rr.ok).toBe(true);
+    if (!rr.ok) throw new Error(`repair refused: ${rr.code}`);
+    return { successorTaskId: rr.successorTaskId, successorGateId: rr.successorGateId, regenerated };
+  }
+
+  async function pendingGates(runId: string) {
+    const r = await pool(
+      `SELECT review_task_id, pinned_targets FROM "${q(TEST_SCHEMA)}"."artifact_review_gates"
+       WHERE run_id=$1 AND status='pending' ORDER BY created_at, review_task_id`,
+      [runId],
+    );
+    return (r.rows as Array<{ review_task_id: string; pinned_targets: Pin[] }>).map((x) => ({
+      reviewTaskId: x.review_task_id,
+      pinned: x.pinned_targets.map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId })),
+    }));
+  }
+
+  /** What the resume worker branches on for a decided `wayflow-` leg. */
+  async function familyState(f: Family, reviewTaskId: string) {
+    return declaredReviewFamilyState({
+      runId: f.runId, orgId: ORG, reviewTaskId, gates: await gateStore.listReviewGatesForRun(f.runId),
+    });
+  }
+
+  async function runStatus(runId: string) {
+    const r = await pool(`SELECT status FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`, [runId]);
+    return (r.rows[0] as { status: string }).status;
+  }
+
+  it("PICTURE FIRST: #2 settles changes_requested, one successor pins the regenerated picture, the post stays pending", async () => {
+    const f = await declaredFamily();
+    const s = await regenerate(f);
+
+    const pending = await pendingGates(f.runId);
+    expect(pending.map((g) => g.reviewTaskId).sort()).toEqual([f.step, s.successorTaskId].sort());
+    const successors = pending.filter((g) => g.reviewTaskId !== f.step);
+    expect(successors).toHaveLength(1);
+    expect(successors[0].pinned).toEqual([s.regenerated]);
+    expect(await gateStore.readReviewGate(f.runId, f.step)).toMatchObject({ status: "pending", disposition: null });
+    expect(isAutoReviewTaskId(s.successorTaskId)).toBe(true);
+    expect(await familyState(f, f.leg2)).toBe("pending");
+
+    // The successor is no leg of the family, so once the post is decided the family
+    // reads complete. The resume worker still keeps the run parked: it also reads
+    // the open repair lineage of the settled leg (cinatra#4312,
+    // lifecycle-c-w11-picture-regenerate-parks-run-3035.integration.test.ts).
+    const postGate = await gateStore.readReviewGate(f.runId, f.step);
+    await resolveGateApprove(postGate!.id);
+    expect(await familyState(f, f.step)).toBe("complete");
+    expect((await pendingGates(f.runId)).map((g) => g.reviewTaskId)).toEqual([s.successorTaskId]);
+  });
+
+  it("POST FIRST: the post's approval keeps the run parked; #2 then settles changes_requested with one successor, whose approval takes the automatic-gate release", async () => {
+    const f = await declaredFamily();
+    const postGate = await gateStore.readReviewGate(f.runId, f.step);
+    await resolveGateApprove(postGate!.id);
+    expect(await familyState(f, f.step)).toBe("pending");
+
+    const s = await regenerate(f);
+    expect(await gateStore.readReviewGate(f.runId, f.step)).toMatchObject({ status: "resolved", disposition: "approve" });
+    const pending = await pendingGates(f.runId);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toEqual({ reviewTaskId: s.successorTaskId, pinned: [s.regenerated] });
+    // The family reads complete for the post's leg only now, but the post's intent
+    // was already acknowledged while #2 was open, and #2 itself wrote none.
+    expect(await familyState(f, f.leg2)).toBe("complete");
+
+    // The successor's approval takes the automatic-gate release, which leaves a
+    // declared review's pause alone. The resume worker resumes that pause through
+    // the settled leg's WayFlow road instead (cinatra#4312,
+    // lifecycle-c-w11-picture-regenerate-parks-run-3035.integration.test.ts).
+    expect(isAutoReviewTaskId(s.successorTaskId)).toBe(true);
+    await resolveGateApprove(s.successorGateId);
+    // The refusal returns before any write, so a bare org scope stands in for the
+    // worker's dispatch mint (whose importers the org-write boundary gate restricts).
+    const scope = { orgId: ORG } as unknown as Parameters<typeof holdStore.releaseHeldRun>[1];
+    const release = await holdStore.releaseHeldRun(f.runId, scope);
+    expect(release).toEqual({ released: false, reason: "not-produced-review-park" });
+    expect(await runStatus(f.runId)).toBe("pending_approval");
+  });
+
+  it("a flow-authored leg whose witness names another run keeps its gate pending (no repair)", async () => {
+    const f = await declaredFamily();
+    await pool(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
+       SET pinned_targets = jsonb_set(pinned_targets, '{0,declaredReviewPlan,runId}', '"run-other"')
+       WHERE run_id=$1 AND review_task_id=$2`,
+      [f.runId, f.leg2],
+    );
+    const cr = await crStore.recordReviewSurfaceChangesRequested({
+      runId: f.runId,
+      reviewTaskId: f.leg2,
+      baseTarget: f.picture,
+      currentBaseRevisionId: f.picture.representationRevisionId,
+      feedback: "Make the sky darker",
+    });
+    expect(cr).toMatchObject({ ok: false, code: "not-a-lifecycle-gate" });
+    expect(await gateStore.readReviewGate(f.runId, f.leg2)).toMatchObject({ status: "pending" });
+  });
+
+  // cinatra#4245 (D2): the post's own leg takes the
+  // change request only when it is eligible; while the picture's leg is pending it
+  // is the issue's "another gate of the same review step is pending" case, and the
+  // note stays a note. With a producer that is not repair-capable the store would
+  // otherwise settle the post's gate as escalated; it must stay pending instead.
+  it("a note on the post's own leg while the picture's leg is pending leaves the post gate pending and records no repair, repair-capable or not", async () => {
+    for (const repairCapable of [true, false]) {
+      const f = await declaredFamily(repairCapable);
+      const cr = await crStore.recordReviewSurfaceChangesRequested({
+        runId: f.runId,
+        reviewTaskId: f.step,
+        baseTarget: f.post,
+        currentBaseRevisionId: f.post.representationRevisionId,
+        feedback: "Tighten the intro",
+      });
+      expect(cr).toMatchObject({ ok: false, code: "declared-gate-not-eligible" });
+      const postGate = await gateStore.readReviewGate(f.runId, f.step);
+      expect(postGate).toMatchObject({ status: "pending", disposition: null });
+      expect(await gateStore.readReviewGate(f.runId, f.leg2)).toMatchObject({ status: "pending", disposition: null });
+      const repairs = await pool(
+        `SELECT id FROM "${q(TEST_SCHEMA)}"."lifecycle_repair" WHERE gate_id = ANY($1::text[])`,
+        [[postGate!.id, (await gateStore.readReviewGate(f.runId, f.leg2))!.id]],
+      );
+      expect(repairs.rows).toEqual([]);
+      expect((await pendingGates(f.runId)).map((g) => g.reviewTaskId).sort()).toEqual([f.step, f.leg2].sort());
+    }
   });
 });

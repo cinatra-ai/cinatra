@@ -1,0 +1,8 @@
+{
+  "note": "Extension tools that src/lib/authz/mcp-boundary.ts holds by name in OUTWARD_EFFECT_TOOL_NAMES, because the pinned version of their package does not declare an outward effect on the tool. Read by send-tools-carry-recorded-decision.test.ts beside this file. The list only shrinks against the base branch: an entry leaves when the boundary set no longer names the tool (cinatra#4515), and a new outward tool of an extension declares `outward` on its own registration instead of standing here.",
+  "entries": [
+    { "name": "email_send", "issue": "cinatra#4515" },
+    { "name": "gmail_email_send", "issue": "cinatra#4515" },
+    { "name": "linkedin_post_publish", "issue": "cinatra#4515" }
+  ]
+}

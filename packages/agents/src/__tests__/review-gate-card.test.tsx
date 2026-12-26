@@ -47,6 +47,7 @@ afterEach(() => {
   // cinatra#2713 — a test that installs fake timers to cross the island's
   // bounded timeout must not leak them into the next test.
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const VIEW = {
@@ -129,8 +130,8 @@ describe("§IV the review states", () => {
     // §II — exactly one floor, however many targets the island draws.
     expect(container.querySelectorAll('[data-conformance-id="review-decision-bar"]')).toHaveLength(1);
     // The three affordances, live.
-    expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false);
-    expect(isDisabled(screen.getByRole("button", { name: /reject/i }))).toBe(false);
+    expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false);
+    expect(isDisabled(screen.getByRole("button", { name: /regenerate/i }))).toBe(false);
     expect(isDisabled(screen.getByRole("button", { name: /comment/i }))).toBe(false);
   });
 
@@ -148,8 +149,8 @@ describe("§IV the review states", () => {
     // §IV: a restricted card is a card. It shows the target and the disabled
     // floor — it is NEVER silently dropped (that is `absent`).
     expect(container.querySelector("iframe")).not.toBeNull();
-    expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(true);
-    expect(isDisabled(screen.getByRole("button", { name: /reject/i }))).toBe(true);
+    expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(true);
+    expect(isDisabled(screen.getByRole("button", { name: /regenerate/i }))).toBe(true);
     // A reader who may respond keeps a live Comment.
     expect(isDisabled(screen.getByRole("button", { name: /comment/i }))).toBe(false);
     expect(
@@ -215,14 +216,14 @@ describe("the two absences are distinct", () => {
     const fetchMock = mockResolve({ state: "pending", canDecide: true, canComment: true });
     renderOn("site_widget");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const widgetFloor = await screen.findByRole("button", { name: /approve/i });
+    const widgetFloor = await screen.findByRole("button", { name: /continue/i });
     expect(isDisabled(widgetFloor)).toBe(false);
     cleanup();
 
     // …and it is the SAME drawing the chat thread produces for the same state.
     mockResolve({ state: "pending", canDecide: true, canComment: true });
     renderOn("chat_thread");
-    const chatFloor = await screen.findByRole("button", { name: /approve/i });
+    const chatFloor = await screen.findByRole("button", { name: /continue/i });
     expect(widgetFloor.textContent).toBe(chatFloor.textContent);
   });
 
@@ -259,8 +260,8 @@ describe("one renderer, four first-party hosts", () => {
   const HOSTS = ["chat_thread", "run_card", "page_gate_region", "site_widget"] as const;
 
   it("draws the SAME card on every first-party host, differing only in the frame; asserts §I / §V.1 / §VI Note hierarchy before normalization", async () => {
-    const subordinateNoteClass = "flex field-sizing-content w-full py-2 transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 min-h-[44px] rounded-none border-0 border-b border-dashed border-line bg-transparent px-0 text-xs text-muted-foreground shadow-none focus-visible:ring-0 disabled:bg-transparent md:text-xs dark:bg-transparent dark:disabled:bg-transparent";
-    const primaryNoteClass = "flex field-sizing-content w-full text-base transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:bg-input-fill/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:disabled:bg-input-fill/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 min-h-[44px] rounded-[7px] border border-line bg-surface px-[11px] py-[9px] text-reading shadow-none md:text-reading dark:bg-surface";
+    const subordinateNoteClass = "flex field-sizing-content w-full resize-none py-2 transition-[color,box-shadow] duration-200 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 min-h-[44px] rounded-none border-0 border-b border-dashed border-line bg-transparent px-0 text-xs text-muted-foreground shadow-none focus-visible:ring-0 disabled:bg-transparent md:text-xs dark:bg-transparent dark:disabled:bg-transparent";
+    const primaryNoteClass = "flex field-sizing-content w-full resize-none transition-[color,box-shadow] duration-200 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 min-h-[44px] rounded-[7px] border border-line bg-surface px-[11px] py-[9px] text-reading shadow-none md:text-reading dark:bg-surface";
     const drawn: Record<string, string> = {};
     for (const host of HOSTS) {
       mockResolve({ state: "pending", canDecide: true, canComment: true });
@@ -284,18 +285,18 @@ describe("one renderer, four first-party hosts", () => {
       expect(note.className).toBe(subordinate ? subordinateNoteClass : primaryNoteClass);
       expect(note.id).toBe("review-rationale");
       expect(note.getAttribute("data-slot")).toBe("textarea");
-      expect(note.getAttribute("placeholder")).toBe("Add a note for the run and the audit trail…");
+      expect(note.getAttribute("placeholder")).toBe("Add a note, or say what to change before Regenerate…");
       expect(note.value).toBe("");
       expect(note.disabled).toBe(false);
       const label = wrapper.querySelector<HTMLLabelElement>("label")!;
       expect(label.htmlFor).toBe(note.id);
-      expect(label.textContent).toBe("Decision rationale (optional on approve, expected on reject)");
+      expect(label.textContent).toBe("Note (optional on Continue · the words a Regenerate works from)");
       expect(Array.from(floor.querySelectorAll<HTMLButtonElement>("button")).map((button) => ({
         label: button.textContent?.trim(), action: button.getAttribute("data-action"), disabled: button.disabled,
       }))).toEqual([
         { label: "Comment", action: "comment-review -> annotated", disabled: false },
-        { label: "Reject", action: "reject-review -> resolved", disabled: false },
-        { label: "Approve", action: "approve-review -> resolved", disabled: false },
+        { label: "Regenerate", action: "regenerate-review -> successor-gate-opened", disabled: false },
+        { label: "Continue", action: "continue-review -> resolved", disabled: false },
       ]);
       // Keep the original frame normalization, then normalize ONLY the two
       // exact Note attributes asserted above. Every other card byte, including
@@ -413,7 +414,12 @@ describe("§III the target island", () => {
     const { container } = renderOn("chat_thread");
     await waitFor(() => expect(container.querySelector("iframe")).not.toBeNull());
     const frame = container.querySelector("iframe")!;
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin");
+    // EXACTLY these three tokens. `allow-downloads` is the one permission the
+    // owner added (cinatra#3459): the download links the island draws are dead
+    // without it. Anything more would widen what a type renderer may do.
+    expect(frame.getAttribute("sandbox")).toBe(
+      "allow-scripts allow-same-origin allow-downloads",
+    );
     // The src is a RELATIVE first-party path — the island is never fetched from
     // another origin, and the ref is the only thing in the query.
     expect(frame.getAttribute("src")?.startsWith("/")).toBe(true);
@@ -496,7 +502,7 @@ describe("§III the target island", () => {
     ).not.toBeNull();
     // §II — a preview that failed to load is never drawn as a reason the
     // reviewer cannot decide; the floor below is untouched.
-    expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false);
+    expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false);
   });
 
   it("timed-out: Try again remounts the iframe and returns to loading", async () => {
@@ -535,6 +541,191 @@ describe("§III the target island", () => {
     expect(
       container.querySelector('[data-conformance-id="review-target-island-timeout"]'),
     ).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------
+  // cinatra#6757 — the initial-response bound of a LAZY frame runs from the
+  // moment the frame comes into view, because the browser may not have
+  // requested it before that.
+  // ---------------------------------------------------------------------
+
+  /** A controlled `IntersectionObserver`: nothing is in view until `report`. */
+  function controlIntersection() {
+    const live = new Map<IntersectionObserverCallback, Element>();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private readonly callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          live.set(this.callback, target);
+        }
+        disconnect() {
+          live.delete(this.callback);
+        }
+      },
+    );
+    return {
+      report(isIntersecting: boolean) {
+        act(() => {
+          for (const [callback, target] of [...live]) {
+            callback(
+              [{ isIntersecting, target } as unknown as IntersectionObserverEntry],
+              {} as IntersectionObserver,
+            );
+          }
+        });
+      },
+    };
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  async function renderLazyCard() {
+    vi.useFakeTimers();
+    mockResolve({ state: "pending", canDecide: true, canComment: true });
+    const { container } = renderOn("chat_thread");
+    await advance(0);
+    expect(container.querySelector("iframe")?.getAttribute("loading")).toBe("lazy");
+    return container;
+  }
+
+  const loadState = (container: HTMLElement) =>
+    island(container).getAttribute("data-island-load-state");
+
+  it("a lazy frame that never comes into view keeps loading, never the retry panel", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    // The observer's first answer for an off-screen frame.
+    view.report(false);
+    await advance(60_000);
+    expect(loadState(container)).toBe("loading");
+    expect(
+      container.querySelector('[data-conformance-id="review-target-island-timeout"]'),
+    ).toBeNull();
+  });
+
+  it("the bound of a lazy frame runs from its first time in view, once", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    await advance(30_000);
+    expect(loadState(container)).toBe("loading");
+
+    view.report(true);
+    await advance(6_000);
+    // Leaving the view and coming back does not start the clock again.
+    view.report(false);
+    view.report(true);
+    await advance(5_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("a lazy frame scrolled into view after twelve seconds loads and shows the content, no retry panel", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    const frame = container.querySelector("iframe")!;
+    await advance(20_000);
+    expect(loadState(container)).toBe("loading");
+    // The frame the browser will fetch is still the mounted one.
+    expect(container.querySelector("iframe")).toBe(frame);
+    view.report(true);
+    await advance(500);
+    fireEvent.load(frame);
+    expect(loadState(container)).toBe("loaded");
+    await advance(30_000);
+    expect(loadState(container)).toBe("loaded");
+    expect(
+      container.querySelector('[data-conformance-id="review-target-island-timeout"]'),
+    ).toBeNull();
+  });
+
+  it("a lazy frame that loads before it comes into view is loaded", async () => {
+    controlIntersection();
+    const container = await renderLazyCard();
+    fireEvent.load(container.querySelector("iframe")!);
+    expect(loadState(container)).toBe("loaded");
+    await advance(30_000);
+    expect(loadState(container)).toBe("loaded");
+  });
+
+  it("a lazy frame that reports ready before it comes into view gets the idle bound", async () => {
+    controlIntersection();
+    const container = await renderLazyCard();
+    await advance(20_000);
+    const frame = container.querySelector("iframe")!;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { channel: "cinatra-review-island-progress", type: "island-ready", attempt: 0 },
+          origin: window.location.origin,
+          source: frame.contentWindow,
+        }),
+      );
+    });
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("a retry of a lazy frame gets its full budget from its own time in view", async () => {
+    const view = controlIntersection();
+    const container = await renderLazyCard();
+    view.report(true);
+    await advance(12_000);
+    expect(loadState(container)).toBe("timed-out");
+
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await advance(5_000);
+    view.report(true);
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("an eager (credentialed) frame times out from its mount, with no time in view", async () => {
+    controlIntersection();
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ...(reviewEnvelope({ state: "pending", canDecide: true, canComment: true }) as object),
+            islandSrc: `${REVIEW_TARGET_ISLAND_PATH}?ref=${encodeURIComponent(VIEW.ref)}&ic=AAAA-sealed-BBBB`,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    ) as unknown as typeof fetch;
+    const { container } = render(
+      <LifecycleCardSurfaceProvider
+        host="site_widget"
+        auth={WIDGET_AUTH}
+        frame={{ assistant: "wordpress", instanceId: "inst-1" }}
+      >
+        <ReviewGateCard view={VIEW} />
+      </LifecycleCardSurfaceProvider>,
+    );
+    await advance(0);
+    expect(container.querySelector("iframe")?.getAttribute("loading")).toBe("eager");
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
+  });
+
+  it("without an IntersectionObserver a lazy frame times out from its mount", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const container = await renderLazyCard();
+    await advance(11_900);
+    expect(loadState(container)).toBe("loading");
+    await advance(100);
+    expect(loadState(container)).toBe("timed-out");
   });
 
   it("no layout shift: loading, loaded and timed-out all hold the SAME clamped height", async () => {
@@ -601,14 +792,14 @@ describe("the decision seam", () => {
     }) as unknown as typeof fetch;
 
     renderOn("chat_thread");
-    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
 
     await waitFor(() =>
       expect(calls.some((c) => c.url === LIFECYCLE_VIEW_DECIDE_PATH)).toBe(true),
     );
     const decide = calls.find((c) => c.url === LIFECYCLE_VIEW_DECIDE_PATH)!;
-    expect(decide.body).toMatchObject({ ref: VIEW.ref, disposition: "approve" });
+    expect(decide.body).toMatchObject({ ref: VIEW.ref, disposition: "continue" });
     // The card names its gate ONLY with the server-minted ref — never with a run
     // id or a gate id it assembled itself.
     expect(JSON.stringify(decide.body)).not.toMatch(/runId|reviewTaskId/);
@@ -656,8 +847,8 @@ describe("the decision seam", () => {
     }) as unknown as typeof fetch;
 
     const { container } = renderOn("chat_thread");
-    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() =>
       expect(container.querySelector('[data-conformance-id="review-gate-blocked"]')).not.toBeNull(),
     );
@@ -685,8 +876,8 @@ describe("the decision seam", () => {
         <ReviewGateCard view={VIEW} submitAction={hostAction} />
       </LifecycleCardSurfaceProvider>,
     );
-    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() =>
       expect(container.querySelector('[data-conformance-id="review-gate-blocked"]')).not.toBeNull(),
     );
@@ -709,8 +900,8 @@ describe("the decision seam", () => {
       );
     }) as unknown as typeof fetch;
     renderOn("chat_thread");
-    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() =>
       expect(document.querySelector('[data-review-outcome="error"]')).not.toBeNull(),
     );
@@ -727,8 +918,8 @@ describe("the decision seam", () => {
       );
     }) as unknown as typeof fetch;
     renderOn("chat_thread");
-    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() =>
       expect(document.querySelector('[data-review-outcome="not-permitted"]')).not.toBeNull(),
     );
@@ -757,8 +948,11 @@ describe("a marked review gate never feeds the field-assist LLM path", () => {
     // The panel exists to help fill a gate's FIELDS. A review gate has none, and
     // leaving it visible fed the gate's interrupt values — including the opaque
     // card ref — into a prompt the assist route serializes for the model.
+    // The branch is unchanged by cinatra#3487; it is read off the screen's own
+    // registration (`canManipulate`) now that the page's chrome draws the one
+    // window and the screen draws none.
     expect(PANEL).toMatch(
-      /visible=\{[\s\S]*?xRenderer !== ARTIFACT_REVIEW_REDIRECT_RENDERER_ID[\s\S]*?\}/,
+      /canManipulate:[\s\S]*?xRenderer !== ARTIFACT_REVIEW_REDIRECT_RENDERER_ID[\s\S]*?,/,
     );
   });
 
@@ -1008,7 +1202,7 @@ describe("§VIII the marking is a TWO-STATE toggle, accepted by default", () => 
 });
 
 describe("§VIII the marks ride the ONE decision submit", () => {
-  it("approve carries what is on screen: untouched means ACCEPTED", async () => {
+  it("Continue carries what is on screen: untouched means ACCEPTED", async () => {
     const fetchMock = mockResolveAndDecide({
       state: "pending",
       canDecide: true,
@@ -1019,7 +1213,7 @@ describe("§VIII the marks ride the ONE decision submit", () => {
     await waitFor(() =>
       expect(container.querySelector('[data-conformance-id="suggestion-chips"]')).not.toBeNull(),
     );
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() => expect(decideBodies(fetchMock)).toHaveLength(1));
     expect(decideBodies(fetchMock)[0].suggestionDecisions).toEqual({
       accepted: ["sug-1", "sug-2"],
@@ -1027,7 +1221,7 @@ describe("§VIII the marks ride the ONE decision submit", () => {
     });
   });
 
-  it("approve carries the partition the reviewer pressed into being", async () => {
+  it("Continue carries the partition the reviewer pressed into being", async () => {
     const fetchMock = mockResolveAndDecide({
       state: "pending",
       canDecide: true,
@@ -1040,59 +1234,11 @@ describe("§VIII the marks ride the ONE decision submit", () => {
     );
     pressChip(container, "items · 0 · bcc"); // dismissed
     await waitFor(() => expect(stateOf(container, "items · 0 · bcc")).toBe("dismissed"));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() => expect(decideBodies(fetchMock)).toHaveLength(1));
     const body = decideBodies(fetchMock)[0];
-    expect(body.disposition).toBe("approve");
+    expect(body.disposition).toBe("continue");
     expect(body.suggestionDecisions).toEqual({ accepted: ["sug-1"], dismissed: ["sug-2"] });
-  });
-
-  it("an IMMEDIATE Reject is not refused — it records every suggestion as NOT TAKEN", async () => {
-    // The reworked guard (cinatra#2852). With accepted-by-default, the shipped
-    // rule ("clear them first to reject") would refuse the very first press of
-    // Reject on a row the reviewer never touched. A reject tombstones the
-    // revisions, so nothing can be applied into them; the truthful record is a
-    // dismissal for every surfaced id.
-    const fetchMock = mockResolveAndDecide({
-      state: "pending",
-      canDecide: true,
-      canComment: true,
-      suggestions: CHIPS,
-    });
-    const { container } = renderOn("chat_thread");
-    await waitFor(() =>
-      expect(container.querySelector('[data-conformance-id="suggestion-chips"]')).not.toBeNull(),
-    );
-    // Nothing pressed: every suggestion is accepted on screen.
-    expect(stateOf(container, "subject")).toBe("accepted");
-    fireEvent.click(screen.getByRole("button", { name: /reject/i }));
-    await waitFor(() => expect(decideBodies(fetchMock)).toHaveLength(1));
-    const body = decideBodies(fetchMock)[0];
-    expect(body.disposition).toBe("reject");
-    expect(body.suggestionDecisions).toEqual({ accepted: [], dismissed: ["sug-1", "sug-2"] });
-    // …and the surface no longer warns about a combination that cannot happen.
-    expect(container.querySelector('[data-conformance-id="suggestion-chips-reject-note"]')).toBeNull();
-  });
-
-  it("a reject records them as not taken however the reviewer marked them", async () => {
-    const fetchMock = mockResolveAndDecide({
-      state: "pending",
-      canDecide: true,
-      canComment: true,
-      suggestions: CHIPS,
-    });
-    const { container } = renderOn("chat_thread");
-    await waitFor(() =>
-      expect(container.querySelector('[data-conformance-id="suggestion-chips"]')).not.toBeNull(),
-    );
-    pressChip(container, "subject"); // dismissed
-    await waitFor(() => expect(stateOf(container, "subject")).toBe("dismissed"));
-    fireEvent.click(screen.getByRole("button", { name: /reject/i }));
-    await waitFor(() => expect(decideBodies(fetchMock)).toHaveLength(1));
-    expect(decideBodies(fetchMock)[0].suggestionDecisions).toEqual({
-      accepted: [],
-      dismissed: ["sug-1", "sug-2"],
-    });
   });
 
   it("a gate with NO suggestions posts no partition key — the pre-#2571 fingerprint", async () => {
@@ -1102,8 +1248,8 @@ describe("§VIII the marks ride the ONE decision submit", () => {
       canComment: true,
     });
     renderOn("chat_thread");
-    await waitFor(() => expect(screen.getByRole("button", { name: /approve/i })).not.toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /continue/i })).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() => expect(decideBodies(fetchMock)).toHaveLength(1));
     expect("suggestionDecisions" in decideBodies(fetchMock)[0]).toBe(false);
   });
@@ -1125,11 +1271,11 @@ describe("§VIII the marks ride the ONE decision submit", () => {
     );
     pressChip(container, "subject");
     await waitFor(() => expect(stateOf(container, "subject")).toBe("dismissed"));
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() => expect(hostAction).toHaveBeenCalledTimes(1));
     expect(hostAction).toHaveBeenCalledWith(
       expect.objectContaining({
-        disposition: "approve",
+        disposition: "continue",
         suggestionDecisions: { accepted: ["sug-2"], dismissed: ["sug-1"] },
       }),
     );
@@ -1203,7 +1349,7 @@ describe("§VIII the marks ride the ONE decision submit", () => {
     ).not.toBeNull();
     expect(stateOf(container, "subject")).toBe("accepted");
     // …and the decision carries exactly what is now on screen.
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     await waitFor(() => expect(decideBodies(fetchMock)).toHaveLength(1));
     expect(decideBodies(fetchMock)[0].suggestionDecisions).toEqual({
       accepted: ["sug-1"],
@@ -1242,7 +1388,7 @@ describe("§VIII the marks ride the ONE decision submit", () => {
     );
     expect(container.querySelectorAll("[data-suggestion-state]")).toHaveLength(0);
     // The floor is still live — a failed decoration never costs the decision.
-    expect(isDisabled(screen.getByRole("button", { name: /approve/i }))).toBe(false);
+    expect(isDisabled(screen.getByRole("button", { name: /continue/i }))).toBe(false);
   });
 
   it("the notice SURVIVES a second surface change — a flap must not wipe the warning", async () => {
@@ -1600,13 +1746,15 @@ describe("#2566 composer focus", () => {
     await waitForComposerRegistration(store, VIEW.ref);
 
     const result = await store.getCommentAction(VIEW.ref)!("shorten the intro");
-    // The SAME gate-scoped entry, the SAME opaque ref, the `comment` disposition
-    // the floor's Comment button posts — not a second transport.
+    // The SAME gate-scoped entry and the SAME opaque ref — not a second
+    // transport — under the conversation's OWN submission kind: the floor's
+    // Comment button posts `comment` and only annotates; the
+    // conversation's comment keeps the change road.
     const decide = calls.find((c) => c.url === LIFECYCLE_VIEW_DECIDE_PATH);
     expect(decide).toBeDefined();
     expect(decide!.body).toMatchObject({
       ref: VIEW.ref,
-      disposition: "comment",
+      disposition: "conversation-comment",
       comment: "shorten the intro",
     });
     // A comment carries NO per-item partition — it does not resolve the gate, so
@@ -1676,7 +1824,7 @@ describe("#2566 composer focus", () => {
     expect(result.ok).toBe(true);
     expect(calls.find((c) => c.url === LIFECYCLE_VIEW_DECIDE_PATH)!.body).toMatchObject({
       ref: VIEW.ref,
-      disposition: "comment",
+      disposition: "conversation-comment",
       comment: "the intro is too long",
     });
   });

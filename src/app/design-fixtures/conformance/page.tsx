@@ -1,5 +1,7 @@
 import { AgentRunEligibilityFixtures } from "./agent-run-eligibility-fixtures";
 import type { Metadata } from "next";
+import { RunWindowOwnershipFixture } from "./run-window-ownership-fixtures";
+import { runWindowOwnershipHost } from "./run-window-ownership-fixture-data";
 
 import { Main } from "@/components/layout/main";
 import { PageHeader } from "@/components/page-header";
@@ -22,6 +24,7 @@ import {
 import { ConnectorSharingFixture } from "./connector-sharing-fixture";
 import { InstallConfigNeedsConformanceFixture } from "./install-config-needs-fixture";
 import { ApprovalsSchedulingConformanceFixtures } from "./approvals-scheduling-fixtures";
+import { SchedulingRecurrenceConformanceFixtures } from "./scheduling-recurrence-fixtures";
 import { SidebarAssistantsConformanceFixture } from "./sidebar-assistants-fixture";
 import { BreadcrumbEntityResolutionFixture } from "./breadcrumb-conformance-fixtures";
 import { NotificationsConformanceFixtures } from "./notifications-conformance-fixtures";
@@ -44,6 +47,7 @@ import { PrimitiveWaveLeg2ConformanceFixtures } from "./primitive-wave-leg2-fixt
 import { ScopeAssignmentSkillsConformanceFixture } from "./scope-assignment-skills-fixture";
 import { ComponentSurfaceConformanceFixtures } from "./component-surface-fixtures";
 import { AgentCardAccentHoverFixture } from "./agent-card-accent-hover-fixture";
+import { VendorApplicationTraderFixture } from "./vendor-application-trader-fixture";
 import {
   CONFORMANCE_BUTTON_VARIANTS,
   CONFORMANCE_STATUS_PILL_STATUSES,
@@ -108,7 +112,14 @@ export const metadata: Metadata = {
  * tests/e2e/design/conformance-pins.json) generated from the annotated
  * design specs at https://docs.cinatra.ai/references/design/.
  */
-export default function ConformanceHarnessPage() {
+export default async function ConformanceHarnessPage({ searchParams }: {
+  searchParams?: Promise<{ runWindowHost?: string | string[] }>;
+} = {}) {
+  const host = runWindowOwnershipHost((await searchParams)?.runWindowHost);
+  if (host !== null) return <Main className="min-h-screen">
+    <PageHeader label="Design system" title="Run window ownership" />
+    <PageContent><RunWindowOwnershipFixture host={host} /></PageContent>
+  </Main>;
   return (
     <Main className="min-h-screen">
       <PageHeader
@@ -245,6 +256,10 @@ export default function ConformanceHarnessPage() {
             scheduling-step-configured in place of the retired
             scheduling-trigger-tab. */}
         <ApprovalsSchedulingConformanceFixtures />
+
+        {/* The scheduling step's recurrence selectors (design#212): the shipped
+            RecurrenceFrequencySelectors in the drawing's four readings. */}
+        <SchedulingRecurrenceConformanceFixtures />
 
         {/* App-shell surfaces adopted with the cinatra#3057 pin reconciliation:
             sidebar-assistants-entry (conformance/app.json) and
@@ -484,6 +499,14 @@ export default function ConformanceHarnessPage() {
           </CardHeader>
           <CardContent>
             <AgentCardAccentHoverFixture />
+          </CardContent>
+        </Card>
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Vendor application trader question (surface: vendor-application-trader-question)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <VendorApplicationTraderFixture />
           </CardContent>
         </Card>
       </PageContent>

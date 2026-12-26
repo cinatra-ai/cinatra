@@ -75,11 +75,11 @@ jobs:
       # that lag by construction, since the successor tips were extracted from
       # fef2b294).
       skills_repos: |
-        cinatra-ai/chat-assistant-core-skill@ec584587d06dc33ca904dff91e6e369a4a847def
-        cinatra-ai/extension-authoring-skill@01c040e6453a08f8de128bc40b7b9047793fde1a
-        cinatra-ai/automation-authoring-skill@596afabf6a10b8f1f297521fcb7d1f78fb70213b
-        cinatra-ai/company-research-skill@639fdc073b7d600a8436900843bfd3ac42778743
-        cinatra-ai/blog-content-skill@163f73c05b441b61799a2db203f8ce873ec8aae7
-        cinatra-ai/hitl-prompt-drive-skill@81edce91254e677d7e68269503f3cf22fe7c9a2d
+        cinatra-ai/chat-assistant-core-skill@9f890dff963c475ffe05b5bb7049a41d8e515c8e
+        cinatra-ai/extension-authoring-skill@564e7285df5437bf0ad03ec8876c65c2643ffa1d
+        cinatra-ai/automation-authoring-skill@bd1e82a0deed8b68deacf77499ffe2fc65a0778d
+        cinatra-ai/company-research-skill@7763dedeefe52cd9bf61438c5935bcaff0ac518a
+        cinatra-ai/blog-content-skill@a998e4fc22343865b18dc2252ed0ce836864cdb9
+        cinatra-ai/hitl-prompt-drive-skill@81b5269c0ddede85a6570cb9783cc34a708d23f8
       mode: enforce
       ref: e643ec2ef8474bae81bd93fabb87de09a701c8ad # same SHA as the workflow @ref

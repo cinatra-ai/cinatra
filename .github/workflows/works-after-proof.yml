@@ -91,6 +91,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # detect — does this PR touch an upgrade-relevant path? On push/dispatch/
   # merge_group there is no PR diff, so `run` is forced true (always exercise).
@@ -312,6 +318,13 @@ jobs:
           node-version: '24'
           cache: pnpm
 
+      # The Nango arm takes its Node client from the connector's checkout, not
+      # from core's own dependencies (cinatra#5067), so extensions/ is cloned
+      # before the install.
+      - name: Clone companion extension repos
+        if: ${{ needs.detect.outputs.run == 'true' }}
+        uses: ./.github/actions/clone-extensions
+
       - name: Install dependencies
         if: ${{ needs.detect.outputs.run == 'true' }}
         run: pnpm install --frozen-lockfile
@@ -319,6 +332,18 @@ jobs:
       - name: Unit tests (works-after static invariants)
         if: ${{ needs.detect.outputs.run == 'true' }}
         run: pnpm run works-after:test
+
+      # Docker Hub refuses the registry login a GitHub-hosted runner brings
+      # along. This job runs pull request code, so it gets no login of ours:
+      # an empty Docker configuration makes every pull here anonymous. It
+      # stands before the ghcr login, which writes into the same folder.
+      - name: Pull public images anonymously
+        if: ${{ needs.detect.outputs.run == 'true' }}
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d "$RUNNER_TEMP/docker-anonymous.XXXXXX")"
+          echo '{}' > "$dir/config.json"
+          echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
 
       # The prev-release arm pulls the last-published PRIVATE image from ghcr;
       # an anonymous pull is `unauthorized` (this hard-failed the first gate

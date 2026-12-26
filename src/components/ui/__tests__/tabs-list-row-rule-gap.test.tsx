@@ -26,7 +26,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { Tabs, TabsContent, TabsListRow, TabsTrigger } from "@/components/ui/tabs";
+import { TabsListRow } from "@/components/tabs-list-row";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 
 afterEach(cleanup);
 
@@ -48,8 +49,10 @@ function renderRow() {
 // The row wrapper's class list, read out of each copy's source. The two files
 // are kept in lockstep, so the same regex reads both.
 const ROOT = join(__dirname, "..", "..", "..", "..");
-const HOST_SRC = join(ROOT, "src", "components", "ui", "tabs.tsx");
-const SDK_SRC = join(ROOT, "packages", "sdk-ui", "src", "ui", "tabs.tsx");
+// The tab row is a composition of the application: it lives in the host file,
+// and `ui/tabs` is the stock shadcn file (cinatra#5902).
+const HOST_SRC = join(ROOT, "src", "components", "tabs-list-row.tsx");
+const SDK_SRC = join(ROOT, "packages", "sdk-ui", "src", "tabs.tsx");
 
 function rowClassNameFromSource(file: string): string {
   const src = readFileSync(file, "utf8");

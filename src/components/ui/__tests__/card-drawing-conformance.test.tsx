@@ -40,10 +40,11 @@
 //
 // THE CORNER CLAUSE, AND WHY IT IS NOT THE SHARED `xl` STEP. The card cuts its
 // corner on `rounded-xl`, which is `calc(var(--radius) + 4px)`. `--radius` is
-// declared three times in this product: 0.625rem on the bare `:root`, 0.5rem on
-// the light palette the app boots in (`.cinatra`), and 0.625rem again on
-// `.dark`. The `xl` step therefore resolves to 12px in the light palette — the
-// top of the band, conforming — and to 14px in the dark palette, OUTSIDE it.
+// declared three times in this product: 0.625rem on the bare `:root`, and
+// 0.5rem on the light palette (`.cinatra`) and on `.dark`. When this leg was
+// graded, `.dark` declared 0.625rem. The `xl` step then resolved to 12px in
+// the light palette (the top of the band, conforming) and to 14px in the dark
+// palette, OUTSIDE it.
 // The first grading of this row measured the bare defaults and called the light
 // value a departure; the correction re-measured under the app's own palette and
 // restored the corner. Both readings were taken in ONE palette, and the dark one
@@ -51,8 +52,8 @@
 //
 // WHERE THE REPAIR IS SPELLED, AND WHY THERE. The recipe is
 // `calc(var(--radius) + 2px)` — two steps above the radius base, which lands
-// inside the band under all three declarations (12px, 10px, 12px) — and it is
-// declared as a scope on the card's DOM seam at the end of src/app/globals.css,
+// inside the band under every declaration (12px on `:root`, 10px in both
+// palettes). It is declared as a scope on the card's DOM seam at the end of src/app/globals.css,
 // not as a class on `card.tsx`.
 //
 // `card.tsx` is a design-registry primitive vendored verbatim, modulo import
@@ -123,10 +124,18 @@ function slot(container: HTMLElement, name: string): HTMLElement {
 // Resolved from the vitest root (the repository root), not from
 // import.meta.url: the file is transformed, so its module URL is not a file
 // URL and cannot be turned into a path.
-const GLOBALS = join(process.cwd(), "src/app/globals.css");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), the retro stylesheet (its HOST rules
+ *  hold the corner of the retro card, cinatra#5875), then the host's own rules. */
+const STYLESHEET_SOURCES = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "packages/design/src/retro.css",
+  "src/app/globals.css",
+];
 
 function globals(): string {
-  return readFileSync(GLOBALS, "utf8");
+  return STYLESHEET_SOURCES.map((rel) => readFileSync(join(process.cwd(), rel), "utf8")).join("\n");
 }
 
 /**
@@ -182,7 +191,7 @@ describe('clause: "10–12px radius"', () => {
   it("cuts the card two steps above the radius base, not on the shared xl step", () => {
     expect(globals()).toMatch(
       new RegExp(
-        `\\[data-slot="card"\\]\\s*\\{[^}]*border-radius:\\s*${escapeRegExp(CORNER)}\\s*;`,
+        `\\[data-theme="retro"\\] \\[data-slot="card"\\]\\s*\\{[^}]*border-radius:\\s*${escapeRegExp(CORNER)}\\s*;`,
       ),
     );
   });
@@ -194,8 +203,10 @@ describe('clause: "10–12px radius"', () => {
     // specificity with `rounded-xl` instead of outranking it — and it does not
     // reach for `!important`, which would take the corner away from a consumer
     // for good rather than merely stating the default.
-    expect(depthOfBlock('[data-slot="card"]')).toBe(0);
-    const rule = globals().slice(globals().indexOf('[data-slot="card"] {'));
+    // The recipe is the retro card (cinatra#5902): the default pack draws the
+    // stock corner of the component file.
+    expect(depthOfBlock('[data-theme="retro"] [data-slot="card"]')).toBe(0);
+    const rule = globals().slice(globals().indexOf('[data-theme="retro"] [data-slot="card"] {'));
     expect(rule.slice(0, rule.indexOf("}"))).not.toContain("!important");
   });
 
@@ -206,20 +217,20 @@ describe('clause: "10–12px radius"', () => {
     // does. All four sites move together or none of them do.
     const source = globals();
     for (const seam of [
-      '[data-slot="card"] [data-slot="card-header"]',
-      '[data-slot="card"] > img:first-child',
-      '[data-slot="card"] [data-slot="card-footer"]',
-      '[data-slot="card"] > img:last-child',
+      '[data-theme="retro"] [data-slot="card"] [data-slot="card-header"]',
+      '[data-theme="retro"] [data-slot="card"] > img:first-child',
+      '[data-theme="retro"] [data-slot="card"] [data-slot="card-footer"]',
+      '[data-theme="retro"] [data-slot="card"] > img:last-child',
     ]) {
       expect(source, `${seam} is left on the old step`).toContain(seam);
     }
     // …and the seams are cut with the same recipe as the card itself, on the
     // two corners each of them actually owns.
     expect(source).toMatch(
-      /\[data-slot="card"\] \[data-slot="card-header"\],\s*\[data-slot="card"\] > img:first-child \{\s*border-top-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-top-right-radius: calc\(var\(--radius\) \+ 2px\);/,
+      /\[data-theme="retro"\] \[data-slot="card"\] \[data-slot="card-header"\],\s*\[data-theme="retro"\] \[data-slot="card"\] > img:first-child \{\s*border-top-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-top-right-radius: calc\(var\(--radius\) \+ 2px\);/,
     );
     expect(source).toMatch(
-      /\[data-slot="card"\] \[data-slot="card-footer"\],\s*\[data-slot="card"\] > img:last-child \{\s*border-bottom-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-bottom-right-radius: calc\(var\(--radius\) \+ 2px\);/,
+      /\[data-theme="retro"\] \[data-slot="card"\] \[data-slot="card-footer"\],\s*\[data-theme="retro"\] \[data-slot="card"\] > img:last-child \{\s*border-bottom-left-radius: calc\(var\(--radius\) \+ 2px\);\s*border-bottom-right-radius: calc\(var\(--radius\) \+ 2px\);/,
     );
   });
 
@@ -233,7 +244,11 @@ describe('clause: "10–12px radius"', () => {
       join(process.cwd(), "src/components/ui/card.tsx"),
       "utf8",
     );
-    expect(source).not.toContain("--radius");
+    // The file is the registry file of the style (cinatra#5902), which
+    // `scripts/design/check-stock-components.mjs` holds. It states the stock
+    // corner and not the retro recipe.
+    expect(source).toContain("rounded-[min(var(--radius-4xl),24px)]");
+    expect(source).not.toContain(CORNER);
   });
 
   it("lands inside the band under every --radius this product declares", () => {
@@ -253,13 +268,15 @@ describe('clause: "10–12px radius"', () => {
     }
   });
 
-  it("shows the shared xl step is what left the band, so the fix is not cosmetic", () => {
-    // The reading that made this leg necessary, stated as arithmetic: the same
-    // utility the primitive spells resolves to 14px in the dark palette. Kept
-    // as a test rather than as prose so that a later change to the dark
-    // palette's base is not mistaken for this clause being repaired.
-    expect(radiusPxOf(".dark") + 4).toBeGreaterThan(BAND.max);
+  it("holds one radius base in both retro palettes, and the recipe still holds the bare defaults", () => {
+    // The reading that made this leg necessary: the dark palette declared
+    // 0.625rem, so the shared xl step read 14px there, outside the band. The
+    // design system's retro pack states one base, 0.5rem, in both modes, and
+    // the two palettes now take it. The bare `:root` base is still 0.625rem,
+    // where the xl step leaves the band, so the recipe is not cosmetic.
+    expect(radiusPxOf(".dark")).toBe(radiusPxOf(".cinatra"));
     expect(radiusPxOf(".cinatra") + 4).toBeLessThanOrEqual(BAND.max);
+    expect(radiusPxOf(":root") + 4).toBeGreaterThan(BAND.max);
   });
 });
 

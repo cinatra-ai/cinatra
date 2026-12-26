@@ -21,6 +21,8 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 
+import { retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+
 // jsdom ships no ResizeObserver and no DOMRect measurement; Radix's positioning
 // layer calls both. Stubbing them is a test-ENVIRONMENT shim, not a relaxed
 // assertion: every clause below is still read off the element Radix rendered.
@@ -88,8 +90,13 @@ describe('clause: "popovers at 13-14px"', () => {
 describe("the popover reads as a raised panel rather than as page content", () => {
   it("carries a hairline, a corner and a shadow", () => {
     const cls = renderPopover().className;
-    expect(cls).toContain("border-line");
-    expect(cls).toContain("rounded-lg");
-    expect(cls).toContain("shadow-md");
+    // The popover is the stock shadcn file (cinatra#5902). The retro
+    // stylesheet gives the stock classes the values of the drawing and adds
+    // the hairline, which the stock panel does not have.
+    expect(cls).toContain("rounded-3xl");
+    expect(cls).toContain("shadow-lg");
+    expect(retroAdditive("popover-content")).toBe("border: 1px solid var(--line);");
+    expect(retroRemap("popover-content", "rounded-3xl")).toBe("border-radius: var(--radius-lg);");
+    expect(retroRemap("popover-content", "shadow-lg")).toBe("--tw-shadow: var(--shadow-md);");
   });
 });

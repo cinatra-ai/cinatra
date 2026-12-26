@@ -46,7 +46,6 @@ import type {
   EMAIL_SEND_CAPABILITY,
   LLM_TOOLBOX_CAPABILITY,
   OBJECT_TYPE_REGISTRAR_CAPABILITY,
-  CRM_SYNC_BOOTSTRAP_CAPABILITY,
   CRM_POINTER_WRITER_CAPABILITY,
   CRM_PROVIDER_CAPABILITY,
   SOCIAL_POST_CAPABILITY,
@@ -57,6 +56,7 @@ import type {
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
+  MODEL_PRICE_LIST_CAPABILITY,
 } from "./host-connector-services-contract";
 import type { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
 import type { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";
@@ -68,7 +68,6 @@ import type {
   HostInstanceConnectionGateService,
   LlmToolboxProvider,
   ObjectTypeRegistrarProvider,
-  CrmSyncBootstrapProvider,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
   BlogSystemProvider,
@@ -86,6 +85,7 @@ import type { NangoSystemSurface } from "./nango-system-contract";
 import type { ChatUserContextContributor } from "./chat-user-context-contract";
 import type { EmailSenderIdentitiesProvider } from "./email-sender-identities-contract";
 import type { AppointmentSchedulesProvider } from "./appointment-schedules-contract";
+import type { ModelPriceListProvider } from "./model-price-list-contract";
 
 /**
  * The typed capability-id -> contract-surface map. Each property key is the
@@ -109,13 +109,13 @@ export type CapabilityContractMap = {
   [BLOG_SYSTEM_CAPABILITY]: BlogSystemProvider;
   [SOCIAL_MEDIA_SYSTEM_CAPABILITY]: SocialMediaSystemProvider;
   [SOCIAL_POST_CAPABILITY]: SocialMediaConnector;
-  [CRM_SYNC_BOOTSTRAP_CAPABILITY]: CrmSyncBootstrapProvider;
   [CRM_POINTER_WRITER_CAPABILITY]: CrmPointerWriterProvider;
   [CRM_PROVIDER_CAPABILITY]: CrmConnector;
   [CRM_LIST_READER_CAPABILITY_ID]: CrmListReader;
   [OBJECT_TYPE_REGISTRAR_CAPABILITY]: ObjectTypeRegistrarProvider;
   [DEV_TUNNEL_STATUS_CAPABILITY]: DevTunnelStatusProvider;
   [APPOINTMENT_SCHEDULES_CAPABILITY_ID]: AppointmentSchedulesProvider;
+  [MODEL_PRICE_LIST_CAPABILITY]: ModelPriceListProvider;
   [CHAT_USER_CONTEXT_CAPABILITY_ID]: ChatUserContextContributor;
   // Host-registered per-concern service ids are keyed the same way (via
   // `typeof` off the fenced constants object — no re-typed literal to drift).

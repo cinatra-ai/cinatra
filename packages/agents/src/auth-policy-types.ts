@@ -214,17 +214,13 @@ export const AgentApprovalAccessTargetSchema: z.ZodType<AgentApprovalAccessTarge
   });
 
 /**
- * The approval-time access decision. `scoped` carries the reviewer's chosen
- * target (the approvals-UI path). `instant_grant_default` is the documented
- * platform_admin chat-authoring instant grant (cinatra#382): a chat surface
- * cannot show the access-scope dialog, so it keeps the pre-existing default
- * access and persists NO explicit scope. Making this a required parameter of the
- * shared approve→publish pipeline means a publish can never be reached WITHOUT
- * the caller having decided access one way or the other.
+ * The approval-time access decision: the target chosen on the approval screen,
+ * or given with an administrator's proposal that is published at once
+ * (cinatra#6315). Making this a required parameter of the shared
+ * approve→publish pipeline means a publish can never be reached WITHOUT a
+ * stated access; there is no silent default.
  */
-export type AgentApprovalAccessDecision =
-  | { mode: "scoped"; target: AgentApprovalAccessTarget }
-  | { mode: "instant_grant_default" };
+export type AgentApprovalAccessDecision = { mode: "scoped"; target: AgentApprovalAccessTarget };
 
 /**
  * Map the reviewer's chosen access target to the agent_template access policy

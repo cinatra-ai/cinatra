@@ -68,7 +68,7 @@ describe("collectInstalledFieldRendererBindings", () => {
     ]);
   });
 
-  it("SKIP-WARNs invalid runtime declarations (hostile data cannot break the host)", () => {
+  it("SKIP-WARNs invalid runtime declarations and keeps an unknown kind with a warning (hostile data cannot break the host)", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     writePkg("s", "bad-agent", {
       name: "@s/bad-agent",
@@ -81,8 +81,15 @@ describe("collectInstalledFieldRendererBindings", () => {
       },
     });
     const entries = collectInstalledFieldRendererBindings();
-    expect(entries.map((e) => e.id)).toEqual(["@s/bad-agent:fine"]);
-    expect(warn).toHaveBeenCalled();
+    // The bad id is skipped; the unknown kind is kept for the plain form (cinatra#5849).
+    expect(entries.map((e) => e.id)).toEqual(["@s/bad-agent:fine", "@s/bad-agent:ok"]);
+    expect(entries.find((e) => e.id === "@s/bad-agent:ok")?.kind).toBe("no-such-kind");
+    // Each warning is its own assertion: the skipped invalid declaration…
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/skipped invalid declaration: .*cinatra\.fieldRenderers\[0\]: id must match/),
+    );
+    // …and the kept unknown kind.
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/unknown kind "no-such-kind".*kept/));
     warn.mockRestore();
   });
 
@@ -156,9 +163,14 @@ describe("getMergedFieldRendererBindings — generated precedence", () => {
 
 describe("resolveRendererIdForKind", () => {
   it("resolves a kind's gate id from the generated bindings", () => {
-    expect(resolveRendererIdForKind("blog-idea-selection")).toBe(
-      "@cinatra-ai/blog-pipeline-agent:idea-selection",
-    );
+    const generated = GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.kind === "context-selector")!;
+    expect(generated).toBeDefined();
+    expect(resolveRendererIdForKind("context-selector")).toBe(generated.id);
+  });
+
+  it("a kind whose only pack binding was retired resolves to nothing (the idea step is a declared choice)", () => {
+    // red-first-expect: expected '@cinatra-ai/blog-pipeline-agent:idea-…' to be undefined
+    expect(resolveRendererIdForKind("blog-idea-selection")).toBeUndefined();
   });
 
   it("returns undefined for a kind no present/installed package binds", () => {
@@ -174,25 +186,50 @@ describe("resolveRendererIdForKind", () => {
 });
 
 describe("buildA2UiMidRunTranslatorResolver", () => {
-  it("maps the four email :output gates to their translator kinds", () => {
+  it("core holds no translator of its own, so no binding in the build resolves to one (cinatra#5849)", () => {
+    expect(Object.keys(A2UI_MID_RUN_TRANSLATOR_KINDS)).toEqual([]);
     const resolve = buildA2UiMidRunTranslatorResolver();
-    expect(resolve("@cinatra-ai/email-recipient-selection-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["recipients-output"],
-    );
-    expect(resolve("@cinatra-ai/email-drafting-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["drafts-output"],
-    );
-    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["followups-output"],
-    );
-    expect(resolve("@cinatra-ai/email-delivery-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["send-output"],
-    );
+    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) expect(resolve(b.id), b.id).toBeUndefined();
   });
 
   it("returns undefined for ids without an a2uiTranslator binding", () => {
     const resolve = buildA2UiMidRunTranslatorResolver();
     expect(resolve("@cinatra-ai/agent-builder:grouped-setup-form")).toBeUndefined();
     expect(resolve("@cinatra-ai/blog-pipeline-agent:idea-selection")).toBeUndefined();
+    // cinatra#5444: the follow-up agent no longer declares its unused `:output` binding.
+    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBeUndefined();
+  });
+
+  it("a package installed at run time keeps its binding whatever translator it names, and the name draws nothing (cinatra#5849)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    writePkg("example-org", "follow-up-agent", {
+      name: "@example-org/follow-up-agent",
+      cinatra: {
+        fieldRenderers: [
+          {
+            id: "@example-org/follow-up-agent:output",
+            kind: "campaign-recipients-review",
+            priority: 80,
+            a2uiTranslator: "followups-output",
+          },
+          {
+            id: "@example-org/follow-up-agent:drafts",
+            kind: "campaign-recipients-review",
+            priority: 80,
+            a2uiTranslator: "constructor",
+          },
+        ],
+      },
+    });
+    const resolve = buildA2UiMidRunTranslatorResolver();
+    expect(collectInstalledFieldRendererBindings().map((b) => b.id).sort()).toEqual([
+      "@example-org/follow-up-agent:drafts",
+      "@example-org/follow-up-agent:output",
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+    // A name every object inherits is no translator either.
+    expect(resolve("@example-org/follow-up-agent:output")).toBeUndefined();
+    expect(resolve("@example-org/follow-up-agent:drafts")).toBeUndefined();
+    warn.mockRestore();
   });
 });

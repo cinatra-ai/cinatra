@@ -22,6 +22,7 @@ import {
   readRunOutputFile,
 } from "./run-folder";
 import { readAgentTemplateName } from "./run-artifact-titles";
+import { holdArtifactWriteGuard, type ArtifactWriteGuard } from "./artifact-write-guard";
 
 // ---------------------------------------------------------------------------
 // The DEFAULT ROAD's production wiring (cinatra#3029). The pure pickup lives in
@@ -88,12 +89,15 @@ export function declaredKindExtensionOf(
 export function defaultRoadPickupDeps(scope: {
   orgId: string;
   runId: string;
+  /** cinatra#5983: every artifact write and the pickup receipt land only while it holds (see runDefaultRoadPickup). */
+  writeGuard?: ArtifactWriteGuard;
 }): DefaultRoadPickupDeps {
   return {
     resolveTarget: resolveDefaultRoadTarget,
     write: (w) =>
       writeClaimedArtifact({
         ...w,
+        ...(scope.writeGuard ? { writeGuard: scope.writeGuard } : {}),
         // ONE ledger row per item, carrying the ladder's deciding rung.
         detection: {
           rung: w.detection.rung,
@@ -129,13 +133,19 @@ export function defaultRoadPickupDeps(scope: {
         };
       }
     },
-    markPickedUp: ({ files }) =>
-      markRunFolderPickedUp({
-        orgId: scope.orgId,
-        runId: scope.runId,
-        at: new Date(),
-        files,
-      }),
+    markPickedUp: ({ files }) => {
+      const mark = () =>
+        markRunFolderPickedUp({
+          orgId: scope.orgId,
+          runId: scope.runId,
+          at: new Date(),
+          files,
+        });
+      // cinatra#5983: the receipt starts the folder's short grace period, so it is a write of the reply like the
+      // artifacts are. A token that is gone never comes back, so a pickup with a refused write gets no receipt, and the
+      // folder keeps the retention of one that was not picked up. A file that failed on its own changes nothing here.
+      return scope.writeGuard ? holdArtifactWriteGuard(scope.writeGuard, mark) : mark();
+    },
   };
 }
 
@@ -216,12 +226,43 @@ export async function runDefaultRoadPickup(input: {
   createdBy: string | null;
   endNodeOutputs: Record<string, unknown> | null;
   boundOutputIds: readonly string[];
+  /** cinatra#5983: the guard of every artifact write and of the pickup receipt (a sender's reply: each lands only while
+   *  the run still holds that sender's token, else nothing of it is stored; see holdArtifactWriteGuard). */
+  writeGuard?: ArtifactWriteGuard;
 }): Promise<DefaultRoadPickupOutcome[]> {
   try {
     const ctx = await loadRunDerivationContext({
       templateId: input.templateId,
       packageVersion: input.packageVersion,
+      run: { runId: input.runId, orgId: input.orgId },
     });
+    if (ctx.declarationUnknown === true) {
+      // cinatra#5629 — the run binds nothing, and the registry definitively
+      // cannot say what the package declares. A write target chosen without that
+      // answer could differ on a redrive (the ledger identity includes the
+      // extension), so NOTHING is written: no end output, no emitted file, and
+      // the folder keeps no pickup receipt. A redrive with the registry answering
+      // writes once with the declared target. An uploaded package that was never
+      // published therefore gets no default-road artifacts until its own
+      // declaration is available locally (cinatra#5630); the run's end outputs
+      // stay stored with the run.
+      console.warn(
+        `[default-road] run=${input.runId} wrote nothing: the package's declaration is not available ` +
+          `(no registry identity, or the package is not in the registry; cinatra#5630)`,
+      );
+      return [
+        {
+          ok: false,
+          outputId: "(default-road)",
+          ledgerOutputId: "(default-road)",
+          rung: null,
+          mime: null,
+          extension: null,
+          skipped: "declaration_unknown",
+          bytes: 0,
+        },
+      ];
+    }
     // THE RUN FOLDER, listed where it lives (cinatra#3030, item 0.22). A
     // listing failure is a warning and never a run failure: the end-node half
     // of the road still runs, and a folder that could not be read is a fact on
@@ -244,7 +285,7 @@ export async function runDefaultRoadPickup(input: {
         runFiles,
         fileBindings: fileBindingsOf(ctx.bindings),
       },
-      defaultRoadPickupDeps({ orgId: input.orgId, runId: input.runId }),
+      defaultRoadPickupDeps({ orgId: input.orgId, runId: input.runId, writeGuard: input.writeGuard }),
     );
     // The retention tier's traffic-driven pass — AFTER this run's own pickup
     // wrote its receipt, so this run's folder is measured against its own

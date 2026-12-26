@@ -3,9 +3,9 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { format } from "date-fns";
 import { Card, CardContent } from "@/components/ui/card";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -62,12 +62,12 @@ export function RecentEventsLog({ events, currentProvider, providers }: RecentEv
           <SelectTrigger className="rounded-control border border-line bg-surface px-2 py-1 text-xs text-foreground">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <BoundedSelectContent>
             <SelectItem value={ALL_PROVIDERS_SENTINEL}>All providers</SelectItem>
             {providers.map((p) => (
               <SelectItem key={p} value={p}>{p}</SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
       <div className="mt-4 overflow-auto">

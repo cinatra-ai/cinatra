@@ -316,20 +316,20 @@ type SentEmailMessageLike = {
 };
 
 /**
- * Narrow a correlation envelope to its NON-EMPTY string fields, so a blank or
- * whitespace-only id never lands on the record (an empty `campaignId` would
- * otherwise pollute a campaign view with a phantom "" bucket). Returns only the
- * keys actually present — the caller spreads the result so absent correlation
- * adds nothing to `rawData`.
+ * Narrow an optional envelope (the correlation, the routing) to its NON-EMPTY
+ * string fields, so a blank or whitespace-only id never lands on the record (an
+ * empty `campaignId` would otherwise pollute a campaign view with a phantom ""
+ * bucket). Returns only the keys actually present — the caller spreads the
+ * result so an absent field adds nothing to `rawData`.
  */
-function correlationFields(
-  correlation: EmailTransportCorrelation | undefined,
-  keys: ReadonlyArray<keyof EmailTransportCorrelation>,
+function nonEmptyStringFields<T extends object>(
+  source: T | undefined,
+  keys: ReadonlyArray<keyof T & string>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  if (!correlation) return out;
+  if (!source) return out;
   for (const key of keys) {
-    const value = correlation[key];
+    const value = source[key];
     if (typeof value === "string" && value.trim() !== "") {
       out[key] = value.trim();
     }
@@ -364,9 +364,8 @@ const SENT_EMAIL_WRITE_DROP_CODE = "email-routing.sent_email_object_write_drop" 
  *     an authored record to `user`-owned / `private` BY THAT USER, and the kernel
  *     OWNER short-circuit grants `object.create` on the owner's own row — the SAME
  *     owner-scoped scope the send/ledger ran under, readable back by the run
- *     owner's org-scoped list (the reconcile vantage in
- *     test-delivery-send-port-impl.ts, which reads via `buildActorContextFromRun`
- *     — the same run-owner `HumanUser` principal).
+ *     owner's org-scoped list (`buildActorContextFromRun`, the same run-owner
+ *     `HumanUser` principal).
  *
  *   - Without a `userId` (a pure org-scoped send): a `System` principal → the
  *     record defaults to org-owned; `object.create` is granted by the `member`
@@ -396,8 +395,7 @@ function ownerWriteActorForOrg(opts: { userId?: string; orgId: string }): ActorC
  * Best-effort write of the sent-email object after a successful
  * provider.send(). The facade calls this and swallows errors — the email
  * has already been delivered by this point, so failure here only loses
- * the semantic object record (the email_send_events audit row is still
- * written by the orchestration layer in trigger-email-send-use-cases.ts).
+ * the semantic object record.
  *
  * Identity key on the sent-email object type is `idempotencyKey`,
  * synthesized as `email-send:<providerId>:<providerMessageId>` — a provider
@@ -416,6 +414,7 @@ async function saveSentEmailObject(input: {
   receipt: unknown;
   routing: {
     connectorId: string;
+    providerPackageName?: string;
     senderIdentityId?: string;
     userId?: string;
     orgId?: string;
@@ -461,6 +460,10 @@ async function saveSentEmailObject(input: {
         auditId: idempotencyKey, // synthetic — standalone email_send path has no real audit row
         idempotencyKey,
         connectorId: input.routing.connectorId,
+        // The package of the provider that sent (cinatra#5121), kept and
+        // never interpreted: a reply lookup hands it back to the email
+        // facade to reach the same provider. Absent when the send named none.
+        ...nonEmptyStringFields(input.routing, ["providerPackageName"]),
         fromEmail: msg.fromEmail,
         toEmail: msg.to[0] ?? "",
         subject: msg.subject,
@@ -471,7 +474,7 @@ async function saveSentEmailObject(input: {
         ...(sentThreadId ? { threadId: sentThreadId } : {}),
         // Soft-provenance correlation (cinatra#1456). Spread AFTER the transport
         // fields; each key is present only when a non-empty id was carried.
-        ...correlationFields(input.correlation, [
+        ...nonEmptyStringFields(input.correlation, [
           "campaignId",
           "contactId",
           "runId",
@@ -574,7 +577,7 @@ async function saveReceivedReplyObject(input: {
         // Relate-back correlation (campaign / contact) the caller already knows
         // from the sent thread. runId is a send-side frame with no meaning on a
         // reply, so it is deliberately excluded here.
-        ...correlationFields(input.correlation, ["campaignId", "contactId"]),
+        ...nonEmptyStringFields(input.correlation, ["campaignId", "contactId"]),
       },
     });
   } catch (err) {

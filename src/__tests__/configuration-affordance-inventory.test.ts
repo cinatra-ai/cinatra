@@ -136,6 +136,10 @@ const INVENTORY: Record<string, Entry> = {
     why: "Writes the author's decision notification; a NEW row carries the href only for an admin recipient.",
     disposition: "suppressed-downstream",
   },
+  "src/lib/extension-install-batch.ts": {
+    why: "Writes the installer's runtime-warning notification (cinatra#5586) with the extensions-list href as row data; the feed view-model drops it for a non-admin.",
+    disposition: "suppressed-downstream",
+  },
 
   // ── admin-only mount: the file renders only under an admin-gated route ────
   "packages/extensions/src/screens/extension-settings-view.tsx": {

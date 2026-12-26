@@ -1,21 +1,18 @@
-// Vendored package-name allowlist plus widened standard package-name regex.
-//
-// The widened isValidPackageName() must accept BOTH:
-//   - Standard form @<scope>/<slug>-<kind> with kind in
-//     (agent|skill|skills|connector|artifact) and any scope. Connector
-//     scopes are vendor-neutral; non-connector kinds are first-party-scoped at
-//     the package authoring boundary.
-//   - The vendored-exact-name allowlist (today: @anthropics/skills).
-// And it must reject:
-//   - Names missing the -<kind> suffix that aren't on the allowlist.
-//   - Bare names without a scope.
-//   - Names with uppercase or other shape violations.
+// isValidPackageName() checks the scoped npm shape @<scope>/<slug> only; the
+// kind is the one the manifest declares (cinatra#5466). It must accept any
+// scope and any ending, and reject bare names without a scope and names with
+// uppercase or other shape violations.
 
 import { describe, it, expect } from "vitest";
 
 import { isValidPackageName } from "../author-draft";
 
-describe("isValidPackageName — widened regex + vendored allowlist", () => {
+// red-first-pin: accepts standard @cinatra-ai/<slug>-<kind> across all kinds
+// red-first-pin: accepts non-cinatra-ai connector scopes under generic-vendor policy
+// red-first-pin: accepts the vendored exact-name allowlist
+// red-first-pin: rejects bare names without a scope
+// red-first-pin: rejects shape violations the existing regex already caught (uppercase, dot)
+describe("isValidPackageName — scoped shape, any ending", () => {
   it("accepts standard @cinatra-ai/<slug>-<kind> across all kinds", () => {
     expect(isValidPackageName("@cinatra-ai/example-agent")).toBe(true);
     expect(isValidPackageName("@cinatra-ai/example-connector")).toBe(true);
@@ -34,10 +31,10 @@ describe("isValidPackageName — widened regex + vendored allowlist", () => {
     expect(isValidPackageName("@anthropics/skills")).toBe(true);
   });
 
-  it("rejects @<scope>/<slug> without a -<kind> suffix (non-vendored)", () => {
-    expect(isValidPackageName("@cinatra-ai/example")).toBe(false);
-    expect(isValidPackageName("@cinatra-ai/no-suffix")).toBe(false);
-    expect(isValidPackageName("@otherscope/skills")).toBe(false);
+  it("accepts a made-up @<scope>/<slug> whose name has no known ending", () => {
+    expect(isValidPackageName("@example-org/vellith")).toBe(true);
+    expect(isValidPackageName("@cinatra-ai/no-suffix")).toBe(true);
+    expect(isValidPackageName("@otherscope/skills")).toBe(true);
   });
 
   it("rejects bare names without a scope", () => {

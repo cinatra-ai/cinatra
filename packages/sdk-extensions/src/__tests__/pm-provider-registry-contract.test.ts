@@ -1,5 +1,5 @@
 // The PM provider registry is SDK-hosted (globalThis-anchored Map) so PM
-// provider extensions (plane-connector) register into it and the host PM bridge
+// provider extensions (a PM provider extension) register into it and the host PM bridge
 // resolves from it WITHOUT importing each other by name. Mirrors the CRM
 // provider registry test.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,28 +23,28 @@ afterEach(() => {
 
 describe("pm-provider-registry-contract — SDK-hosted provider registry", () => {
   it("registers and looks up a provider by id", () => {
-    const plane = fakeProvider("plane");
-    registerPmProvider(plane);
-    expect(lookupPmProvider("plane")).toBe(plane);
+    const providerA = fakeProvider("provider-a");
+    registerPmProvider(providerA);
+    expect(lookupPmProvider("provider-a")).toBe(providerA);
   });
 
   it("returns null for an unregistered provider id", () => {
-    expect(lookupPmProvider("linear")).toBeNull();
+    expect(lookupPmProvider("provider-b")).toBeNull();
   });
 
   it("re-registering the same id replaces (idempotent boot)", () => {
-    const first = fakeProvider("plane");
-    const second = fakeProvider("plane");
+    const first = fakeProvider("provider-a");
+    const second = fakeProvider("provider-a");
     registerPmProvider(first);
     registerPmProvider(second);
-    expect(lookupPmProvider("plane")).toBe(second);
+    expect(lookupPmProvider("provider-a")).toBe(second);
     expect(listPmProviders()).toHaveLength(1);
   });
 
   it("listPmProviders returns all registered providers", () => {
-    registerPmProvider(fakeProvider("plane"));
-    registerPmProvider(fakeProvider("linear"));
-    expect(listPmProviders().map((p) => p.providerId).sort()).toEqual(["linear", "plane"]);
+    registerPmProvider(fakeProvider("provider-a"));
+    registerPmProvider(fakeProvider("provider-b"));
+    expect(listPmProviders().map((p) => p.providerId).sort()).toEqual(["provider-a", "provider-b"]);
   });
 
   describe("external resolver (capability-registry providers)", () => {
@@ -52,35 +52,35 @@ describe("pm-provider-registry-contract — SDK-hosted provider registry", () =>
       let calls = 0;
       setPmProviderExternalResolver(() => {
         calls++;
-        return [fakeProvider("plane")];
+        return [fakeProvider("provider-a")];
       });
-      expect(lookupPmProvider("plane")?.providerId).toBe("plane");
-      expect(listPmProviders().map((p) => p.providerId)).toEqual(["plane"]);
+      expect(lookupPmProvider("provider-a")?.providerId).toBe("provider-a");
+      expect(listPmProviders().map((p) => p.providerId)).toEqual(["provider-a"]);
       expect(calls).toBeGreaterThanOrEqual(2); // pulled lazily on each resolve
     });
 
     it("direct registrations win over external providers with the same id", () => {
-      const direct = fakeProvider("plane");
+      const direct = fakeProvider("provider-a");
       registerPmProvider(direct);
-      setPmProviderExternalResolver(() => [fakeProvider("plane")]);
-      expect(lookupPmProvider("plane")).toBe(direct);
+      setPmProviderExternalResolver(() => [fakeProvider("provider-a")]);
+      expect(lookupPmProvider("provider-a")).toBe(direct);
       expect(listPmProviders()).toHaveLength(1);
-      expect(lookupPmProvider("plane")).toBe(direct);
+      expect(lookupPmProvider("provider-a")).toBe(direct);
     });
 
     it("a throwing external resolver never takes down direct registrations", () => {
-      registerPmProvider(fakeProvider("linear"));
+      registerPmProvider(fakeProvider("provider-b"));
       setPmProviderExternalResolver(() => {
         throw new Error("broken external resolver");
       });
-      expect(lookupPmProvider("linear")?.providerId).toBe("linear");
-      expect(lookupPmProvider("plane")).toBeNull();
+      expect(lookupPmProvider("provider-b")?.providerId).toBe("provider-b");
+      expect(lookupPmProvider("provider-a")).toBeNull();
     });
 
     it("reset clears the external resolver", () => {
-      setPmProviderExternalResolver(() => [fakeProvider("plane")]);
+      setPmProviderExternalResolver(() => [fakeProvider("provider-a")]);
       _resetPmProviderRegistry();
-      expect(lookupPmProvider("plane")).toBeNull();
+      expect(lookupPmProvider("provider-a")).toBeNull();
     });
   });
 
@@ -89,12 +89,12 @@ describe("pm-provider-registry-contract — SDK-hosted provider registry", () =>
     // and the host bridge looks it up in ANOTHER bundle. Simulate distinct module
     // instances with vi.resetModules() + a fresh dynamic import — a module-LOCAL
     // Map would make the fresh instance's lookup miss.
-    registerPmProvider(fakeProvider("plane"));
+    registerPmProvider(fakeProvider("provider-a"));
     vi.resetModules();
     const fresh = await import("../pm-provider-registry-contract");
-    expect(fresh.lookupPmProvider("plane")?.providerId).toBe("plane");
-    fresh.registerPmProvider(fakeProvider("linear"));
-    expect(lookupPmProvider("linear")?.providerId).toBe("linear");
+    expect(fresh.lookupPmProvider("provider-a")?.providerId).toBe("provider-a");
+    fresh.registerPmProvider(fakeProvider("provider-b"));
+    expect(lookupPmProvider("provider-b")?.providerId).toBe("provider-b");
     fresh._resetPmProviderRegistry();
   });
 });

@@ -8,12 +8,19 @@
  * the detail Open both navigate to the dashboard's canonical surface.
  *
  * This is the conformance CHECKLIST: every §VIII conformance id maps to an
- * assertion below. The repo runs vitest in node without @testing-library/react,
+ * assertion below. Since version 0.13.0 (design@67ecd66d, cinatra#4388) the
+ * dashboard's artifact page draws the dashboard extension's own display, so the
+ * drawing no longer declares the two surfaces of the core pointer (the pointer
+ * detail and its scope chips), and nothing below asserts them. cinatra#4311
+ * deletes the core pointer: `src/app/artifacts/[id]/dashboard-pointer-detail.tsx`
+ * is gone, no production source under `src` names `DashboardPointerDetail`, and
+ * the routing test below holds that the page draws no pointer on any road.
+ * The repo runs vitest in node without @testing-library/react,
  * so server-component wiring is pinned via source assertions (the established
  * pattern — see `surface-conformance.test.ts`); the live bidirectional
  * Playwright walk on a production-equivalent build is the proof-at-close.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -25,7 +32,6 @@ const code = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 
 const ROW = read("src/components/artifacts/dashboard-library-row.tsx");
-const POINTER = read("src/app/artifacts/[id]/dashboard-pointer-detail.tsx");
 const LIB = read("src/components/artifacts/library-mode.tsx");
 const DETAIL = read("src/app/artifacts/[id]/page.tsx");
 const SURFACE = read("src/lib/dashboards/dashboard-artifact-surface.ts");
@@ -57,52 +63,11 @@ describe("§VIII conformance id: artifacts-dashboard-row (the library row)", () 
   });
 });
 
-// ── artifact-dashboard-pointer (conformance/app-artifacts.json) ─────────────
-// field name=identity.displayName · action open-dashboard -> dashboard-canonical
-// · states loading, error · (spec: NO inline render, NO grid, NO portlet).
-describe("§VIII conformance id: artifact-dashboard-pointer (the /artifacts/[id] detail)", () => {
-  it("carries the conformance id + the name field", () => {
-    expect(POINTER).toContain('data-conformance-id="artifact-dashboard-pointer"');
-    expect(POINTER).toContain('data-field="name=identity.displayName"');
-  });
-
-  it("the primary affordance opens the dashboard's canonical surface", () => {
-    expect(POINTER).toContain('data-action="open-dashboard -> dashboard-canonical"');
-    expect(POINTER).toMatch(/href=\{pointer\.canonicalHref\}/);
-    expect(POINTER).toMatch(/Open dashboard/);
-  });
-
-  it("covers the closed data-state set for the pointer surface (ready/loading/error)", () => {
-    expect(POINTER).toContain('data-state="ready"');
-    expect(POINTER).toContain('data-state="loading"');
-    expect(POINTER).toContain('data-state="error"');
-  });
-
-  it("is a POINTER, never a renderer: no inline dashboard render is wired in", () => {
-    // render→spec: no read-only grid, no embedded portlet, no renderer dispatch.
-    expect(POINTER).not.toMatch(/PortletHost/);
-    expect(POINTER).not.toMatch(/ExtensionRendererMount/);
-    expect(POINTER).not.toMatch(/pickArtifactRenderer/);
-    expect(POINTER).not.toMatch(/renderer-dispatch/);
-    expect(code(POINTER)).not.toMatch(/Download/i);
-  });
-});
-
-// ── artifact-dashboard-scope-chips (conformance/app-artifacts.json) ─────────
-// action open-scope -> scope-view.
-describe("§VIII conformance id: artifact-dashboard-scope-chips (D9 listings)", () => {
-  it("renders the scope-chips group whose chips open the scope's view", () => {
-    expect(POINTER).toContain('data-conformance-id="artifact-dashboard-scope-chips"');
-    expect(POINTER).toContain('data-action="open-scope -> scope-view"');
-  });
-});
-
 // ── artifacts-axes-state (the shared §IX axes id) ──────────────────────────
-// The closed data-state set carried on the §VIII surfaces.
+// The closed data-state set carried on the §VIII surfaces. Since version 0.13.0
+// the state table draws no pointer row, so only the library row is held here.
 describe("§IX shared axes id: artifacts-axes-state (state coverage on the new surfaces)", () => {
-  it("the pointer surface carries loading + error; the row carries kind:artifact", () => {
-    expect(POINTER).toContain('data-state="loading"');
-    expect(POINTER).toContain('data-state="error"');
+  it("the row carries kind:artifact", () => {
     expect(ROW).toContain('data-state="kind:artifact"');
   });
 });
@@ -124,17 +89,38 @@ describe("§VIII routing — library rows render as dashboard pointers, dual-aut
     expect(LIB).not.toMatch(/buildFacetOptions\(all\)/);
   });
 
-  it("the detail route opens a dashboard artifact as a POINTER, not the renderer", () => {
-    expect(DETAIL).toMatch(/isDashboardArtifactType\(artifact\.objectType\)/);
-    expect(DETAIL).toMatch(/resolveDashboardArtifactPointer/);
-    expect(DETAIL).toMatch(/<DashboardPointerDetail/);
-    // The dashboard branch returns BEFORE the renderer-dispatch body runs — so
-    // a dashboard artifact never reaches `pickArtifactRenderer(...)` (the CALL,
-    // not the import).
-    const branchIdx = DETAIL.indexOf("isDashboardArtifactType(artifact.objectType)");
-    const dispatchCallIdx = DETAIL.indexOf("resolveArtifactDisplayMount(");
-    expect(branchIdx).toBeGreaterThan(-1);
-    expect(dispatchCallIdx).toBeGreaterThan(branchIdx);
+  it("the detail route dispatches every admitted row and draws no pointer on any road", () => {
+    // cinatra#3092 acceptance 2: "the page's pre-dispatch interception of the
+    // dashboard row is gone". The page carries no branch on the type and no
+    // pointer resolver (the type's read gate holds both), so a dashboard row
+    // reaches `resolveArtifactDisplayMount(...)` (the CALL, not the import)
+    // like every other. cinatra#4311 deletes the pointer: where the dispatch
+    // answers a floor, a dashboard row draws the generic floor like every other.
+    const code = DETAIL.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    expect(code).not.toMatch(/isDashboardArtifactType/);
+    expect(code).not.toMatch(/resolveDashboardArtifactPointer/);
+    expect(code.indexOf("resolveArtifactDisplayMount(")).toBeGreaterThan(-1);
+    expect(code).not.toMatch(/dashboard-pointer-detail/);
+    expect(code).not.toMatch(/DashboardPointerDetail/);
+    expect(code).not.toMatch(/typeGate\.dashboardPointer/);
+    expect(code).not.toContain('"dashboard-pointer"');
+  });
+
+  it("the core pointer detail is deleted and no production source under src names it (cinatra#4311)", () => {
+    expect(existsSync(path.join(ROOT, "src/app/artifacts/[id]/dashboard-pointer-detail.tsx"))).toBe(false);
+    const naming: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__" && entry.name !== "node_modules") walk(full);
+        } else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name) && !/\.(test|spec)\.[a-z]+$/.test(entry.name)) {
+          if (readFileSync(full, "utf8").includes("DashboardPointerDetail")) naming.push(path.relative(ROOT, full));
+        }
+      }
+    };
+    walk(path.join(ROOT, "src"));
+    expect(naming).toEqual([]);
   });
 });
 
@@ -159,8 +145,11 @@ describe("§VIII single-gate — object.read is the sole list authorization", ()
   });
 
   it("the object-type constant is the single §VIII type id", () => {
+    // cinatra#4849: the one constant takes the type from the claimant of the
+    // `artifact-dashboard-twin` role; the surface spells no quoted type id.
     expect(SURFACE).toContain(
-      'DASHBOARD_ARTIFACT_OBJECT_TYPE =\n  "@cinatra-ai/dashboard-artifact:dashboard"',
+      'DASHBOARD_ARTIFACT_OBJECT_TYPE: string =\n  resolveExtensionRoleArtifactType("artifact-dashboard-twin")',
     );
+    expect(SURFACE).not.toMatch(/"@[a-z0-9-]+\/[a-z0-9-]+:[a-z0-9-]+"/);
   });
 });

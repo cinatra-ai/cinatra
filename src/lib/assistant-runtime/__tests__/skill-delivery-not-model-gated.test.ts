@@ -35,6 +35,17 @@ const state = vi.hoisted(() => ({
   deliverCalls: [] as Array<Record<string, unknown>>,
 }));
 
+// The provider connectors declare their skill delivery transport (cinatra#5112).
+// No connector is activated here, so the shell provider's declaration is stated:
+// without one a provider takes the inline transport.
+vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/llm-provider-surfaces")>()),
+  declaredSkillDeliveryTransport: (provider: string) =>
+    provider === "openai"
+      ? { kind: "declared", transport: "hosted_shell" }
+      : { kind: "none" },
+}));
+
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 vi.mock("@/app/api/chat/chat-user-context", () => ({
   buildChatUserContextSections: vi.fn(async () => []),

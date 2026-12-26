@@ -20,8 +20,9 @@
 // THE COLOUR THE DRAWING FIXES IS NOT THE PALETTE'S ACTION COLOUR. It marks the
 // choice, and it is the same indigo in both palettes, so it cannot be carried
 // by a token a palette re-declares. `--indigo-ink` carries it — declared in
-// `:root` only, like the type scale, so it inherits into `.cinatra` and `.dark`
-// unchanged — and is registered as `--color-indigo-ink` in the `@theme inline`
+// every pack block at the one literal (cinatra#5613: `:root` holds no colour),
+// so `.cinatra` and `.dark` paint the same indigo — and is registered as
+// `--color-indigo-ink` in the `@theme inline`
 // block, which is what makes `border-indigo-ink` / `bg-indigo-ink/5` real.
 //
 // WHY THIS READS THE STYLESHEET RATHER THAN A BROWSER. jsdom implements neither
@@ -67,10 +68,15 @@ afterEach(() => {
 // The stylesheet, parsed as structure rather than searched as text.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../../src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 type Rule = { selector: string; body: string };
 
@@ -131,7 +137,7 @@ function block(selector: string): Map<string, string> {
     seen += 1;
     for (const [k, v] of declarations(rule.body)) out.set(k, v);
   }
-  if (seen === 0) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (seen === 0) throw new Error(`no \`${selector}\` block in the stylesheet`);
   return out;
 }
 
@@ -402,17 +408,20 @@ describe("the light palette keeps the reading the proof round graded true", () =
 // 4. THE TOKEN ITSELF — why the row can ask for one colour in two palettes.
 // ---------------------------------------------------------------------------
 describe("the token the chosen row now asks for", () => {
-  it("is the drawing's indigo, declared once", () => {
-    expect(ROOT_TOKENS.get("--indigo-ink")?.toLowerCase()).toBe("#364e81");
+  it("is the drawing's indigo, declared in each pack block and never in :root (cinatra#5613)", () => {
+    expect(ROOT_TOKENS.has("--indigo-ink")).toBe(false);
+    expect(PALETTE.light.get("--indigo-ink")?.toLowerCase()).toBe("#364e81");
+    expect(PALETTE.dark.get("--indigo-ink")?.toLowerCase()).toBe("#364e81");
   });
 
-  it("is never re-declared per palette, so both palettes paint the same colour", () => {
-    // The defect exactly: `--accent` IS re-declared in `.dark`, and `--primary`
-    // aliases it, so a row keyed to the action token loses the drawn colour.
-    expect(PALETTE.dark.has("--indigo-ink")).toBe(false);
-    expect(PALETTE.light.has("--indigo-ink")).toBe(false);
+  it("carries the one literal in both palettes, so both paint the same colour", () => {
+    // The defect exactly: `--accent` IS re-declared in `.dark` with another
+    // value, and `--primary` aliases it, so a row keyed to the action token
+    // loses the drawn colour. The indigo is declared per palette too, but at
+    // the SAME literal in each, so the row keeps the drawn colour.
     expect(asRgb(resolve(PALETTE.dark, "--indigo-ink"))).toBe(INDIGO);
     expect(asRgb(resolve(PALETTE.light, "--indigo-ink"))).toBe(INDIGO);
+    expect(PALETTE.dark.get("--indigo-ink")).toBe(PALETTE.light.get("--indigo-ink"));
   });
 
   it("is registered as a colour utility, so the classes emit real rules", () => {

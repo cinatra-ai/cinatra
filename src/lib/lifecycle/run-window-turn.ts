@@ -64,12 +64,12 @@ import { encodeScheduleFormRef, encodeScheduleRunRef } from "./lifecycle-card-re
 // module graph of every screen that only wants to know whether to draw a box.
 // The runtime is imported at the one point that actually runs a turn.
 async function loadAssistantRuntime() {
-  const [{ runAssistantTurn }, { buildCinatraAssistantRuntimeConfig }] =
+  const [{ runAssistantTurn }, { getCinatraAssistantRuntimeConfig }] =
     await Promise.all([
       import("@/lib/assistant-runtime/runtime"),
       import("@/lib/assistant-runtime/cinatra-assistant-config"),
     ]);
-  return { runAssistantTurn, buildCinatraAssistantRuntimeConfig };
+  return { runAssistantTurn, getCinatraAssistantRuntimeConfig };
 }
 
 // THE RUN FRAME IS REACHED THE SAME WAY, and for the same reason (cinatra#3016).
@@ -288,9 +288,11 @@ type ResolvedWindowActor = {
 /**
  * Resolve the caller and enforce the RUN's access for `op`. Every entry point in
  * this module goes through it, so no window can be served on a looser rule than
- * another.
+ * another. Exported for the tool-manifest route, which resolves the window's
+ * actor with `op = "read"` (packages/agent-ui-protocol/CONTRACT.md section 5.2);
+ * it only reads.
  */
-async function requireRunWindowAccess(
+export async function requireRunWindowAccess(
   runId: string,
   op: "respondToHitl" | "read",
   /**
@@ -548,9 +550,9 @@ export async function runWindowTurn(
   let platformSentence: string | null = null;
   let runtimeError: string | null = null;
   try {
-    const { runAssistantTurn, buildCinatraAssistantRuntimeConfig } =
+    const { runAssistantTurn, getCinatraAssistantRuntimeConfig } =
       await loadAssistantRuntime();
-    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
+    await runAssistantTurn(await getCinatraAssistantRuntimeConfig(), {
       messages: [
         ...history.map((m) => ({ role: m.role, content: m.text })),
         { role: "user" as const, content: prompt },

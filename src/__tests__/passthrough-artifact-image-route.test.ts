@@ -39,6 +39,7 @@ const {
 }));
 
 vi.mock("@cinatra-ai/agents", () => ({
+  publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
   readAgentRunById: readAgentRunByIdMock,
 }));
 vi.mock("@/lib/primitive-handlers", () => ({
@@ -193,6 +194,17 @@ describe("POST /api/agents/passthrough — artifact_image_generate", () => {
       reason: "no_provider",
       error: expect.stringContaining("no image provider is configured"),
     });
+  });
+
+  it("answers 409 with its reason while a publishing call of the run is in flight (cinatra#4762)", async () => {
+    generateArtifactImageMock.mockResolvedValue({
+      ok: false,
+      reason: "publish_call_in_flight",
+      error: "a publishing call of this run is in flight; try again once it has ended",
+    });
+    const res = await POST(post(imageBody({ artifactId: "art-1", baseRepresentationRevisionId: "rep-1" })));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ reason: "publish_call_in_flight" });
   });
 
   it("surfaces the shaper's refusal as a 400 without ever reaching the tool", async () => {

@@ -5,7 +5,7 @@ concepts, guides, and reference material, see **[docs.cinatra.ai](https://docs.c
 
 ## What Cinatra is
 
-Cinatra is an open source AI workspace for teams — a shared, persistent,
+Cinatra is The Open Source Agentic Teams Workspace — a shared, persistent,
 browser-based environment where people, AI assistants, and autonomous agents
 work together. It turns isolated prompts into durable workflows with state,
 tooling, handoffs, approvals, and real operational outputs. Agents, connectors,
@@ -56,7 +56,7 @@ surface. Grouped overview:
 
 - **Agent core** — `agents` (template/version/run lifecycle, workflow
   compilation, triggers, orchestration), `workflows` (a versioned, scheduled
-  DAG engine over Postgres), `trigger` and `trigger-email-send` (run triggers),
+  DAG engine over Postgres), `trigger` (run triggers),
   `a2a` and `agent-ui-protocol` (Agent-to-Agent calling and UI event streaming).
 - **LLM** — `llm` (the unified orchestration layer: provider adapters, MCP tool
   injection, skill delivery, usage telemetry).

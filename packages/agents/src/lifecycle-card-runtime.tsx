@@ -60,6 +60,9 @@ import {
   TERMINAL_RUN_STATUSES,
   type AgentRunStatus,
 } from "./run-status";
+// The pause a review gate belongs to (its id before the leg suffix): a pure
+// leaf module with no imports of its own.
+import { baseReviewTaskId } from "@/lib/artifacts/artifact-review-target";
 
 /** The server route that re-authorizes a ref and answers with the card envelope. */
 export const LIFECYCLE_VIEW_RESOLVE_PATH = "/api/lifecycle-views/resolve";
@@ -90,6 +93,19 @@ export const LIFECYCLE_RECOMMENDATION_DECIDE_PATH =
  * and nothing else.
  */
 export const LIFECYCLE_HITL_SCREEN_PATH = "/api/lifecycle-views/hitl-screen";
+
+/**
+ * The BROKER READ of a run's publish card (cinatra#4150). Like the hitl screen, the publish decision is carried as a
+ * typed INTERRUPT with no view ref, so a credential-declaring host reads it by the run the transcript names. A GET: the
+ * read sends no decision. A cookie host never uses it.
+ */
+export const LIFECYCLE_PUBLISH_DECISION_PATH = "/api/lifecycle-views/publish-decision";
+
+/**
+ * The BROKER ANSWER to the publish card (cinatra#4758): Allow or Do not allow, from a credential-declaring host. A
+ * cookie host never uses it and keeps its server action; the server hands the answer to the same decision roads.
+ */
+export const LIFECYCLE_PUBLISH_DECISION_DECIDE_PATH = "/api/lifecycle-views/publish-decision/decide";
 
 /**
  * The BROKER ANSWER to that question (cinatra#2930, lifecycle-b W3).
@@ -166,6 +182,21 @@ export function useInsideConversation(): boolean {
 export type LifecycleCardAuth = {
   headers: () => Record<string, string>;
   credentials: RequestCredentials;
+  /** cinatra#4217: the host's credential RENEWAL, for a host that replaces its
+   *  pair while it stays open (the site widget's frame). The server commits a
+   *  renewed pair before its answer reaches the frame, so for that gap a
+   *  refusal of the pair the frame still holds is not final. Absent on every
+   *  other host, whose refusals stay final exactly as before. */
+  renewal?: LifecycleCardAuthRenewal;
+};
+
+export type LifecycleCardAuthRenewal = {
+  /** True while a renewal request is on its way. */
+  pending: () => boolean;
+  /** Settles when no renewal request is on its way. After a renewal that
+   *  succeeded, `headers()` already carries the renewed pair when this settles.
+   *  Bounded by the renewal request's own deadline. */
+  settled: () => Promise<void>;
 };
 
 /**
@@ -222,6 +253,232 @@ const LifecycleCardCookieSessionContext = createContext<boolean>(false);
 // must not recover the identity that an enclosing broker declaration refused.
 const LifecycleCardDeclarationRefusedContext = createContext<boolean>(false);
 
+// ---------------------------------------------------------------------------
+// THE ANSWERED QUESTION, TOLD BY THE CARD THAT TOOK THE ANSWER (cinatra#4375).
+//
+// Inside a conversation (`chat_thread`, `site_widget`) the run's question and
+// its Continue belong to the conversation's own HITL screen card, a SIBLING of
+// the run panel (`runCardOwnsLifecycleCopy`). The panel holds its working slot
+// from an accepted Continue until the server resumes by matching the question
+// on file against the one the person answered (cinatra#3739, fix leg 19), but it
+// learned that only from its OWN submit. A Continue pressed on the sibling card
+// never reached it, so on the widget the panel drew its "pending approval"
+// progress plate over a run that was working.
+//
+// So the sibling card says it here, and only this: "on this run, the question
+// with this review task, renderer and field was answered". It says it AT THE
+// PRESS, before its request, exactly as the panel's own Continue arms its key
+// before its own request (cinatra#4011: on the widget the request stayed
+// in flight until the run had reached its next gate, 32 s later, so a record
+// written on the answer held the working slot only for that one moment). So
+// the record exists FROM THE PRESS, before any outcome, and a later press on
+// the same run for another question replaces it.
+//
+// EACH PRESS IS ONE ATTEMPT. The record keeps the attempts still in flight for
+// its question and whether any of them was accepted (`outcome.ok === true`).
+// An attempt that is not accepted takes back only ITSELF: the record goes only
+// when no attempt for it is still in flight and none was accepted. So two
+// overlapping submits of the same question (a double press, a card that moved
+// and was pressed again) cannot erase each other's answer, in either order, and
+// an attempt whose record was replaced by a newer press changes nothing.
+// Which outcome is "not accepted" is the card's: on the broker door the server
+// already answers "already resolved" as accepted; on the cookie door "already
+// resolved" and "no longer pending" are not this submit's accepted answer.
+// The panel only ever compares what is on file against it, so a question with
+// any other review task, renderer or field still counts as open. It carries no
+// credential and no answer, and it authorizes nothing.
+//
+// ONE REGISTER PER CONVERSATION. The provider below declares one, and a nested
+// declaration (the run panel's own `run_card`) inherits the enclosing one, so
+// the card and the panel that share a conversation share its register.
+// ---------------------------------------------------------------------------
+
+/** What the sibling card tells the panel: the pressed question's identity. */
+export type AnsweredHitlQuestion = {
+  reviewTaskId: string;
+  xRenderer: string;
+  fieldName: string | null;
+};
+
+/** One press of one card: the token its outcome is settled with. */
+export type AnsweredHitlAttempt = {
+  readonly runId: string;
+  readonly key: string;
+  readonly id: number;
+};
+
+/** One answered question per run, compared BY VALUE as a string key. */
+export type AnsweredHitlQuestionRegister = {
+  subscribe: (listener: () => void) => () => void;
+  /** The key of the question on record for this run, or `null`. */
+  answeredOn: (runId: string) => string | null;
+  /**
+   * Record that this run's question was answered, from the press on. Returns
+   * the attempt to settle, or `null` when nothing was recorded.
+   */
+  announceAnswered: (runId: string, question: AnsweredHitlQuestion) => AnsweredHitlAttempt | null;
+  /** This attempt was accepted: the record stands until another question replaces it. */
+  acceptAnswered: (attempt: AnsweredHitlAttempt | null) => void;
+  /** This attempt was not accepted: take back only this attempt. */
+  withdrawAnswered: (attempt: AnsweredHitlAttempt | null) => void;
+};
+
+/** The key a question is matched on: its review task, renderer and field. */
+export function answeredHitlQuestionKey(question: {
+  reviewTaskId: string;
+  xRenderer: string;
+  fieldName?: string | null;
+}): string {
+  return JSON.stringify([question.reviewTaskId, question.xRenderer, question.fieldName ?? ""]);
+}
+
+type AnsweredRecord = { key: string; inFlight: Set<number>; accepted: boolean };
+
+export function createAnsweredHitlQuestionRegister(): AnsweredHitlQuestionRegister {
+  const answered = new Map<string, AnsweredRecord>();
+  const listeners = new Set<() => void>();
+  let lastAttempt = 0;
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  /** The record this attempt belongs to, or `null` if a newer press replaced it. */
+  const recordOf = (attempt: AnsweredHitlAttempt | null): AnsweredRecord | null => {
+    if (!attempt) return null;
+    const record = answered.get(attempt.runId);
+    return record && record.key === attempt.key && record.inFlight.has(attempt.id) ? record : null;
+  };
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    answeredOn(runId) {
+      return answered.get(runId)?.key ?? null;
+    },
+    announceAnswered(runId, question) {
+      // A run and a question with a review task and a renderer, or nothing.
+      if (typeof runId !== "string" || runId.length === 0) return null;
+      if (typeof question?.reviewTaskId !== "string" || question.reviewTaskId.length === 0) return null;
+      if (typeof question.xRenderer !== "string" || question.xRenderer.length === 0) return null;
+      const key = answeredHitlQuestionKey(question);
+      const id = (lastAttempt += 1);
+      const record = answered.get(runId);
+      if (record && record.key === key) {
+        // The same question pressed again: one more attempt on the same record.
+        record.inFlight.add(id);
+      } else {
+        // A first press, or a newer press for another question: it replaces.
+        answered.set(runId, { key, inFlight: new Set([id]), accepted: false });
+        notify();
+      }
+      return { runId, key, id };
+    },
+    acceptAnswered(attempt) {
+      const record = recordOf(attempt);
+      if (!record) return;
+      record.inFlight.delete(attempt!.id);
+      record.accepted = true;
+    },
+    withdrawAnswered(attempt) {
+      const record = recordOf(attempt);
+      if (!record) return;
+      record.inFlight.delete(attempt!.id);
+      // Only when no attempt for it is in flight and none was accepted.
+      if (record.inFlight.size > 0 || record.accepted) return;
+      answered.delete(attempt!.runId);
+      notify();
+    },
+  };
+}
+
+const AnsweredHitlQuestionContext = createContext<AnsweredHitlQuestionRegister | null>(null);
+
+/** The conversation's register, or `null` outside any host declaration. */
+export function useAnsweredHitlQuestionRegister(): AnsweredHitlQuestionRegister | null {
+  return useContext(AnsweredHitlQuestionContext);
+}
+
+const noAnsweredQuestion = (): string | null => null;
+
+/**
+ * The key of the question on record for this run through the conversation's
+ * card (pressed and in flight, or accepted), or `null`. Always `null` with no
+ * register.
+ */
+export function useAnsweredHitlQuestionKey(runId: string): string | null {
+  const register = useAnsweredHitlQuestionRegister();
+  const read = useCallback(
+    () => (register ? register.answeredOn(runId) : null),
+    [register, runId],
+  );
+  return useSyncExternalStore(register?.subscribe ?? noopSubscribe, read, noAnsweredQuestion);
+}
+
+// ---------------------------------------------------------------------------
+// THE RUN'S STEP SURFACES, TOLD BY THE PANEL THAT HOLDS THE STREAM (cinatra#6267).
+//
+// A paused step that declares a choice publishes its A2UI surface on the run's
+// stream (cinatra#5666), and only the run panel holds that stream. Inside a
+// conversation the step's question is drawn by the conversation's own HITL
+// screen card, a SIBLING of the panel (`runCardOwnsLifecycleCopy`), so the panel
+// hands the run's surfaces here and the card reads them. The card still asks
+// the server whether the run is asking and which step, and draws a surface only
+// for that step (`selectGateSurface`). It carries no credential and no answer,
+// and it authorizes nothing. One relay per conversation, inherited by a nested
+// declaration exactly as the answered-question register is.
+// ---------------------------------------------------------------------------
+
+/** The run's surfaces by surface id, as the run stream hook keeps them. */
+export type RunStepSurfaces = Readonly<Record<string, unknown>>;
+
+export type RunStepSurfacesRelay = {
+  subscribe: (listener: () => void) => () => void;
+  surfacesOf: (runId: string) => RunStepSurfaces | undefined;
+  /** The panel's current surfaces for its run; `undefined` takes them back. */
+  publish: (runId: string, surfaces: RunStepSurfaces | undefined) => void;
+};
+
+export function createRunStepSurfacesRelay(): RunStepSurfacesRelay {
+  const surfaces = new Map<string, RunStepSurfaces>();
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    surfacesOf(runId) {
+      return surfaces.get(runId);
+    },
+    publish(runId, next) {
+      if (typeof runId !== "string" || runId.length === 0) return;
+      if (surfaces.get(runId) === next) return;
+      if (next === undefined) surfaces.delete(runId);
+      else surfaces.set(runId, next);
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const RunStepSurfacesContext = createContext<RunStepSurfacesRelay | null>(null);
+
+/** The conversation's surfaces relay, or `null` outside any host declaration. */
+export function useRunStepSurfacesRelay(): RunStepSurfacesRelay | null {
+  return useContext(RunStepSurfacesContext);
+}
+
+const noRunStepSurfaces = (): RunStepSurfaces | undefined => undefined;
+
+/** The surfaces the conversation's panel holds for this run, or `undefined`. */
+export function useRunStepSurfaces(runId: string): RunStepSurfaces | undefined {
+  const relay = useRunStepSurfacesRelay();
+  const read = useCallback(() => relay?.surfacesOf(runId), [relay, runId]);
+  return useSyncExternalStore(relay?.subscribe ?? noopSubscribe, read, noRunStepSurfaces);
+}
+
 /**
  * The hosts whose identity travels by COOKIE. Every other host must declare a
  * credential, and the provider refuses to mount without one.
@@ -272,6 +529,15 @@ export function LifecycleCardSurfaceProvider({
   // is drawn in (cinatra#3481).
   const outerInsideConversation = useContext(InsideConversationContext);
   const outerDeclarationRefused = useContext(LifecycleCardDeclarationRefusedContext);
+  // The conversation's answered-question register (cinatra#4375): inherited
+  // when an enclosing declaration made one, so the card and the panel share it.
+  const outerAnsweredRegister = useContext(AnsweredHitlQuestionContext);
+  const [ownAnsweredRegister] = useState(createAnsweredHitlQuestionRegister);
+  const answeredRegister = outerAnsweredRegister ?? ownAnsweredRegister;
+  // The conversation's step surfaces relay (cinatra#6267), inherited the same way.
+  const outerSurfacesRelay = useContext(RunStepSurfacesContext);
+  const [ownSurfacesRelay] = useState(createRunStepSurfacesRelay);
+  const surfacesRelay = outerSurfacesRelay ?? ownSurfacesRelay;
   const cookieHost = COOKIE_SESSION_HOSTS.has(host);
   // A broker declaration is checked for its SHAPE here; whether it holds a
   // widget user token is asked at each request (`lifecycleRequestCredential`),
@@ -304,7 +570,11 @@ export function LifecycleCardSurfaceProvider({
               value={outerInsideConversation || (credentialOk && host === "chat_thread")}
             >
               <LifecycleCardDeclarationRefusedContext.Provider value={!credentialOk}>
-                {children}
+                <AnsweredHitlQuestionContext.Provider value={answeredRegister}>
+                  <RunStepSurfacesContext.Provider value={surfacesRelay}>
+                    {children}
+                  </RunStepSurfacesContext.Provider>
+                </AnsweredHitlQuestionContext.Provider>
               </LifecycleCardDeclarationRefusedContext.Provider>
             </InsideConversationContext.Provider>
           </LifecycleCardCookieSessionContext.Provider>
@@ -1020,6 +1290,140 @@ export function lifecycleRequestCredential(
     : null;
 }
 
+// ---------------------------------------------------------------------------
+// A REFUSAL ACROSS THE HOST'S RENEWAL (cinatra#4217 fold 3).
+//
+// The site widget's frame renews its credential pair while it stays open. The
+// server commits the renewed pair, and keeps the pair it replaced for its grace
+// window only, before the renewal's answer reaches the frame. When that answer
+// is late, a request the frame sends with the pair it still holds is refused,
+// and the refusal says nothing about the reader: the renewed pair is on its way.
+// It can also come back in the other order, after the renewed pair was
+// installed while the request was out.
+//
+// So no reader on this surface takes such a refusal as final, and none charges
+// it to a budget. A ONE-SHOT read (a card's resolve, the run card's first read,
+// a HITL screen read) sends once more with the renewed pair: `sendAcrossRenewal`.
+// A WATCH that looks on a cadence (the run-moment watch, the review slot) does
+// not count a look that got no answer while it was caught in a renewal, and it
+// waits for the renewal to settle before its next look: `lookCaughtInRenewal`
+// and `LifecycleCardAuthRenewal.settled`.
+//
+// THE BOUND IS THE RENEWAL'S OWN. `settled` resolves once no renewal request is
+// on its way, and the frame gives a request up at its deadline (the later of
+// the held pair's upper end of life and the request's start plus 90 s), so
+// nothing here holds a fixed window that a valid renewal could outlast. A host
+// that declares no renewal keeps every refusal final, exactly as before.
+// ---------------------------------------------------------------------------
+
+/** How many times ONE read is sent again because the host's credential
+ *  changed after it was refused. Each needs a changed credential, so a read
+ *  cannot loop. */
+const RENEWED_SENDS = 2;
+
+/** The two headers that ARE the broker credential pair: the transport token
+ *  and the widget user token. Lower case; header names are case-insensitive. */
+const CREDENTIAL_KEY_HEADERS = ["authorization", WIDGET_USER_TOKEN_HEADER] as const;
+
+/**
+ * The credential a request carries, as one comparable value: the two headers
+ * of the credential pair the declaration answers NOW, read by name in any
+ * case. Every other header (the assistant and origin selectors) is left out,
+ * so a selector that changes, or a header whose name changes case, is not a
+ * moved credential. It lives only for one comparison (did the credential change
+ * between sending a request and reading its refusal) and is never stored in
+ * state, logged or sent. A cookie host has no declaration and one constant key,
+ * so its refusals never read as a renewal.
+ */
+export function lifecycleCredentialKey(auth: LifecycleCardAuth | null | undefined): string {
+  if (!auth) return "";
+  const pair: Record<string, string> = {};
+  for (const [name, value] of Object.entries(auth.headers())) {
+    const lower = name.toLowerCase();
+    if ((CREDENTIAL_KEY_HEADERS as readonly string[]).includes(lower)) pair[lower] = value;
+  }
+  return JSON.stringify(CREDENTIAL_KEY_HEADERS.map((name) => pair[name] ?? null));
+}
+
+/**
+ * Was a look that got NO ANSWER (a refusal, a timeout, a transport failure)
+ * caught in the host's renewal? `sentKey` is `lifecycleCredentialKey(auth)` read
+ * when the look was sent. True when a renewal request is on its way now, or the
+ * credential the host holds now is not the one the look carried. Always false
+ * on a cookie host, and on a broker host whose credential did not move.
+ */
+export function lookCaughtInRenewal(
+  auth: LifecycleCardAuth | null | undefined,
+  sentKey: string,
+): boolean {
+  if (!auth) return false;
+  if (auth.renewal?.pending() === true) return true;
+  return lifecycleCredentialKey(auth) !== sentKey;
+}
+
+/** Wait until no renewal is on its way, or until `signal` aborts. A rejected
+ *  wait counts as settled: the caller then compares credentials as usual. */
+async function renewalSettledOrAborted(
+  renewal: LifecycleCardAuthRenewal,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (!signal) {
+    await renewal.settled().catch(() => undefined);
+    return;
+  }
+  if (signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    signal.addEventListener("abort", done, { once: true });
+    renewal.settled().then(done, done);
+  });
+}
+
+/**
+ * SEND ONE READ ACROSS THE HOST'S RENEWAL. `send` sends the request with the
+ * credential the host holds when it is called, or answers `null` to send
+ * nothing. A 401 or 403 is the answer as it stands unless the host's credential
+ * was renewed: on a host that declares a renewal this first waits until no
+ * renewal is on its way (so a refusal that came back BEFORE the renewed pair was
+ * installed is not compared too early), then, when the credential held now is
+ * not the one the refused request carried and it still holds a widget user
+ * token, it sends once more with it, at most `RENEWED_SENDS` times.
+ *
+ * Fail-closed: any other answer, a cookie host, an unchanged credential, a
+ * credential that holds no token any more (the renewal ended the chain) and an
+ * abort while waiting all return the refusal as it came, and nothing is sent
+ * without a token.
+ */
+export async function sendAcrossRenewal(
+  auth: LifecycleCardAuth | null | undefined,
+  send: () => Promise<Response> | null,
+  signal?: AbortSignal,
+): Promise<Response | null> {
+  let sentKey = lifecycleCredentialKey(auth);
+  const first = send();
+  if (first === null) return null;
+  let response = await first;
+  for (let resent = 0; resent < RENEWED_SENDS; resent += 1) {
+    if (response.status !== 401 && response.status !== 403) return response;
+    if (!auth) return response;
+    if (auth.renewal) {
+      await renewalSettledOrAborted(auth.renewal, signal);
+      if (signal?.aborted) return response;
+    }
+    const nowKey = lifecycleCredentialKey(auth);
+    if (nowKey === sentKey) return response;
+    if (lifecycleRequestCredential(auth) === null) return response;
+    sentKey = nowKey;
+    const again = send();
+    if (again === null) return response;
+    response = await again;
+  }
+  return response;
+}
+
 /**
  * The host's embedding context, or `null` on a first-party host. Read by the
  * review card when it addresses the §III island, so the server can re-derive
@@ -1051,29 +1455,37 @@ export function useLifecycleCardFrame(): LifecycleCardFrame | null {
 /** The two palettes the app paints in. `light` is the app's `cinatra` palette. */
 export type LifecycleColorScheme = "light" | "dark";
 
-/** The class each palette is painted with — the `.cinatra` / `.dark` token
- *  blocks in `src/app/globals.css`, which is also the attribute the app's theme
- *  provider writes on the document root. */
+/** The root attribute that carries the resolved mode (cinatra#4727): the
+ *  app's theme provider writes `data-mode="light|dark"` on the document root. */
+const MODE_ATTRIBUTE = "data-mode";
+
+/** The legacy class each palette is painted with — the `.cinatra` / `.dark`
+ *  token blocks in the design package. Kept on the root in step with the mode
+ *  until #4728 migrates those blocks; read here as the fallback for a root
+ *  that declares a class and no mode. */
 const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
   light: "cinatra",
   dark: "dark",
 };
 
 /**
- * The palette a document root is painting, read off its class list.
+ * The palette a document root is painting: its `data-mode` first, its legacy
+ * class list when no mode is declared.
  *
- * Pure, and the ONLY rule this mechanism has. The class on the root IS the
- * palette, whoever wrote it — the app's theme provider on every shipped surface,
- * or a host that sets it directly.
+ * Pure, and the ONLY rule this mechanism has. The declaration on the root IS
+ * the palette, whoever wrote it — the app's theme provider on every shipped
+ * surface, or a host that sets it directly.
  *
  * `null` is not "light": it is "this document declares no palette". A card that
  * reads null names nothing downstream, which leaves every consumer exactly where
  * it stood before this mechanism existed.
  */
 export function colorSchemeOfRoot(
-  root: { classList: DOMTokenList } | null | undefined,
+  root: { classList: DOMTokenList; getAttribute(name: string): string | null } | null | undefined,
 ): LifecycleColorScheme | null {
   if (!root) return null;
+  const mode = root.getAttribute(MODE_ATTRIBUTE);
+  if (mode === "dark" || mode === "light") return mode;
   if (root.classList.contains(PALETTE_CLASS.dark)) return "dark";
   if (root.classList.contains(PALETTE_CLASS.light)) return "light";
   return null;
@@ -1086,7 +1498,7 @@ function subscribeToHostPalette(onChange: () => void): () => void {
   const observer = new MutationObserver(onChange);
   observer.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["class"],
+    attributeFilter: [MODE_ATTRIBUTE, "class"],
   });
   return () => observer.disconnect();
 }
@@ -1200,16 +1612,31 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
       // under the new one during the window before the effect cleanup aborts it.
       const requestIdentity = identity;
       try {
-        // A broker declaration with no widget user token now sends nothing.
-        const credential = lifecycleRequestCredential(auth);
-        if (credential === null) return;
-        const response = await fetch(LIFECYCLE_VIEW_RESOLVE_PATH, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...credential.headers },
-          body: JSON.stringify({ viewType, ref }),
-          credentials: credential.credentials,
+        // cinatra#4217 fold 3 (pre-3 MUST-FIX 2): a resolve refused while the
+        // host's renewal was on its way, or after it replaced the credential,
+        // is sent once more with the renewed credential instead of leaving the
+        // card unresolved until a focus or a reload. See `sendAcrossRenewal`.
+        const response = await sendAcrossRenewal(
+          auth,
+          () => {
+            // A resolve that a newer one superseded while it waited for the
+            // renewal sends nothing more: its answer would be dropped below.
+            if (signal.aborted || requestId !== latestRequestRef.current) return null;
+            // A broker declaration with no widget user token now sends nothing.
+            const credential = lifecycleRequestCredential(auth);
+            if (credential === null) return null;
+            return fetch(LIFECYCLE_VIEW_RESOLVE_PATH, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...credential.headers },
+              body: JSON.stringify({ viewType, ref }),
+              credentials: credential.credentials,
+              signal,
+            });
+          },
           signal,
-        });
+        );
+        if (response === null) return;
+        if (signal.aborted || requestId !== latestRequestRef.current) return;
         if (!response.ok) return;
         const payload: unknown = await response.json();
         // Parsed against the kind THIS request asked for. Anything else — an
@@ -1386,6 +1813,34 @@ export type RunMomentCard = {
   kind: string | null;
   /** The server-minted reference that card is addressed by. */
   ref: string | null;
+  /**
+   * THE RUN'S REVIEW SLOT, off the SAME row (cinatra#3080).
+   *
+   * The row already carries it — `reviewGate.ref` is what the run panel's own
+   * seed is handed and what `parseRunReviewSlot` reads — and a container that
+   * decides whether to take the run's panel out of the picture has to know
+   * whether that panel is drawing a review. Read here rather than asked for
+   * again: this is the same response, parsed once more, so no surface pays a
+   * second request for an answer it already has.
+   */
+  reviewRef?: string | null;
+  /**
+   * AND WHETHER ONE IS STILL ON ITS WAY (convergence finding, cinatra#3080).
+   *
+   * The same field of the same row: the route mints the ref only once the gate
+   * row exists, and `awaiting` is what "holds the placeholder up between
+   * `completed` and the gate row existing". A container's watch ENDS at the
+   * terminal status (`RUN_MOMENT_WATCH_ENDS`), so the ref may never be read at
+   * all on the async road — the run finishes, the sweeper opens the review a
+   * moment later, and nothing asks this row again. Reading the run's OWN
+   * "a review is still owed here" off the same answer is what keeps that road
+   * from falling back into the defect.
+   *
+   * Both review fields are optional: a reading built without them (a card
+   * from before cinatra#3080, a test's fixed reading) draws no review, read
+   * fail-closed by `runMomentCardDrawsAReview`.
+   */
+  reviewAwaiting?: boolean;
 };
 
 export const RUN_MOMENT_UNREAD: RunMomentCard = Object.freeze({
@@ -1393,6 +1848,8 @@ export const RUN_MOMENT_UNREAD: RunMomentCard = Object.freeze({
   moment: null,
   kind: null,
   ref: null,
+  reviewRef: null,
+  reviewAwaiting: false,
 });
 
 /**
@@ -1413,6 +1870,7 @@ export function parseRunMomentCard(data: unknown): RunMomentCard | null {
     status?: unknown;
     lifecycleMoment?: unknown;
     lifecycleCard?: { kind?: unknown; ref?: unknown } | null;
+    reviewGate?: { ref?: unknown; awaiting?: unknown } | null;
   };
   const text = (value: unknown): string | null =>
     typeof value === "string" && value.length > 0 ? value : null;
@@ -1427,6 +1885,11 @@ export function parseRunMomentCard(data: unknown): RunMomentCard | null {
     moment: text(row.lifecycleMoment),
     kind: text(row.lifecycleCard?.kind),
     ref: text(row.lifecycleCard?.ref),
+    reviewRef: text(row.reviewGate?.ref),
+    // Read as the panel's slot reader reads it (`parseRunReviewSlot`): one row,
+    // one answer, or a container stands down a panel that still holds its
+    // placeholder for the review.
+    reviewAwaiting: Boolean(row.reviewGate?.awaiting),
   };
 }
 
@@ -1475,6 +1938,51 @@ export function runMomentCardIsOpen(card: RunMomentCard): boolean {
 }
 
 /**
+ * IS THIS RUN'S PANEL DRAWING A REVIEW? (cinatra#3080.)
+ *
+ * The run panel swaps its progress reading for the review screen in the one
+ * slot on exactly this reading: the run has FINISHED and its row names a review
+ * gate (`agentic-run-panel.tsx`'s `inPlaceReviewRef`, cinatra#2997). This is
+ * that same rule, asked of the row a conversation has already read, so the
+ * container and the panel cannot come to two answers about one run.
+ *
+ * WHY A CONTAINER ASKS IT. Inside a conversation the run's panel is the ONLY
+ * mount of that run's review — the injected `artifact_review_gate` part is
+ * suppressed for a turn that draws the run card
+ * (`one-review-card-per-run-per-turn`) — so a container that takes the panel
+ * out of the picture takes the decision with it. Fails closed: an unread run
+ * answers `false` and the container behaves exactly as it did before.
+ *
+ * TWO READINGS MORE, BOTH THE PANEL'S OWN (convergence findings, cinatra#3080).
+ *
+ * THE HOST ANSWERS THE SAME ON EVERY HOST (cinatra#3051): the site widget's
+ * run card draws the completed run's review in its own slot under the widget's
+ * broker declaration, exactly as a cookie host's does, so the widget is no
+ * exception any more. A container that answered `false` there would take a
+ * settled turn's panel out of the wrapper while that panel holds the one review
+ * the reader owes an answer to. The host stays in the signature because the
+ * container asks with the host it is drawn under; it changes nothing here.
+ *
+ * AND THE STILL-OWED REVIEW, because on the async road the run FINISHES before
+ * its gate row exists and this container stops looking at the terminal status
+ * (`RUN_MOMENT_WATCH_ENDS`): the ref is null in the last answer this container
+ * ever reads, while the panel's own slot reader goes on until it finds it and
+ * then draws the review inside a wrapper nothing will ever open again.
+ * `awaiting` is the route's own name for that window - "what holds the
+ * placeholder up between `completed` and the gate row existing" - off the same
+ * response, so this stays one reading rather than two.
+ */
+export function runMomentCardDrawsAReview(
+  card: RunMomentCard,
+  ambientHost: LifecycleCardHost | null,
+): boolean {
+  void ambientHost;
+  return (
+    card.status === "completed" && ((card.reviewRef ?? null) !== null || card.reviewAwaiting === true)
+  );
+}
+
+/**
  * Statuses that end the watch: the run has settled and cannot open, close or
  * move a moment again.
  *
@@ -1516,6 +2024,29 @@ function runMomentAwaitsAPerson(card: RunMomentCard): boolean {
 }
 
 /**
+ * Is this run DISPATCHED AND ABOUT TO START? (cinatra#3062, fix leg 5.)
+ *
+ * `queued` is the dispatch waiting for its worker, and the `queued->running`
+ * CAS that ends it is the run's start — the one change the skills card beside
+ * this watch turns read-only on (§V: "Once the run is running, the selection is
+ * fixed and the row is read-only"). A watch that has backed off to its long
+ * interval by then left that card editable, with a live Continue, for up to a
+ * whole interval after the start. So a queued run is read at the brisk cadence
+ * too: the status is transient, and the run panel polls the same route every
+ * two seconds for a queued run anyway.
+ *
+ * AND SO IS A RUN STILL AT ITS SKILLS STEP (`pending_input`, convergence
+ * finding). One Continue there can release the run and start it between two
+ * looks of a backed-off watch, so `queued` is never read and the card kept its
+ * boxes and its Continue for up to a whole long interval after the start. The
+ * Skills step is a control a person is about to press — the same reason an open
+ * moment is read briskly above.
+ */
+function runIsAboutToStart(card: RunMomentCard): boolean {
+  return card.status === "queued" || card.status === "pending_input";
+}
+
+/**
  * HOW FAR APART THE LOOKS ARE, AND WHAT ENDS THEM.
  *
  * THE CADENCE BACKS OFF but does NOT expire, and that is the whole point of
@@ -1540,6 +2071,25 @@ function runMomentAwaitsAPerson(card: RunMomentCard): boolean {
 const MOMENT_UNANSWERED_LIMIT = 20;
 const MOMENT_MISS_LIMIT = 10;
 const MOMENT_READ_TIMEOUT_MS = 8000;
+/**
+ * A LOOK CAUGHT IN THE HOST'S RENEWAL IS NOT A MISS (cinatra#4217 fold 3). A
+ * look that got no answer (a refusal, its read deadline, a transport failure)
+ * while the host's renewal was on its way, or after the renewal replaced the
+ * credential it carried, says nothing about the run: the watch does not count
+ * it, and its next look waits until no renewal is on its way. So the watch's
+ * wait is bounded by the renewal request's own deadline and by nothing shorter
+ * that a valid renewal could outlast (pre-3 MUST-FIX 1 replaced a fixed 180 s
+ * window).
+ *
+ * At most this many such looks IN A ROW are forgiven. A valid renewal costs
+ * one: the look after it carries the renewed pair. The belt is for a host whose
+ * `settled()` resolves while its `pending()` keeps reading true; past it, such
+ * looks count as misses again, so the watch still ends. It does NOT cover a
+ * `settled()` that never resolves: the next look waits for it, so such a host
+ * holds the watch for as long as it stays unresolved. The embed's resolves at
+ * the latest at the renewal request's own deadline.
+ */
+const MOMENT_RENEWAL_WAIT_LIMIT = 3;
 
 /**
  * AND IT IS BRISK WHILE THE RUN IS STANDING AT THE MOMENT. That is the one
@@ -1577,7 +2127,14 @@ export function useRunMomentCard({
     answered: boolean;
     reads: number;
     misses: number;
-  }>({ answered: false, reads: 0, misses: 0 });
+    /** Looks IN A ROW that were caught in the host's renewal (cinatra#4217
+     *  fold 3). They count toward neither belt; see MOMENT_RENEWAL_WAIT_LIMIT. */
+    renewalWaits: number;
+  }>({ answered: false, reads: 0, misses: 0, renewalWaits: 0 });
+  // The host's credential declaration, read only to ask whether a look that got
+  // no answer was caught in its renewal (cinatra#4217 fold 3). The reader
+  // carries the same declaration: both come from this subtree's surface.
+  const auth = useContext(LifecycleCardAuthContext);
   // A DIFFERENT READER IS A DIFFERENT SUBJECT — another run, or the same run
   // asked for with another credential — and the previous answer says nothing
   // about it. Adjusted during render (React's documented "adjust state when a
@@ -1593,7 +2150,7 @@ export function useRunMomentCard({
   if (seenRead.read !== read) {
     setSeenRead({ read });
     setCard(RUN_MOMENT_UNREAD);
-    setProbe({ answered: false, reads: 0, misses: 0 });
+    setProbe({ answered: false, reads: 0, misses: 0, renewalWaits: 0 });
   }
 
   const watchEnded =
@@ -1627,6 +2184,9 @@ export function useRunMomentCard({
           () => abort.abort(),
           MOMENT_READ_TIMEOUT_MS,
         );
+        // The credential this look leaves with, for one comparison only
+        // (cinatra#4217 fold 3); never stored.
+        const sentKey = lifecycleCredentialKey(auth);
         let landed = false;
         try {
           const next = await read(abort.signal);
@@ -1643,21 +2203,30 @@ export function useRunMomentCard({
           window.clearTimeout(deadline);
           inFlight = false;
           if (!cancelled) {
-            setProbe((prev) => ({
-              answered: prev.answered || landed,
-              reads: prev.reads + 1,
-              // CONSECUTIVE misses, reset by any answer: what this ends is a
-              // transport that has stopped answering, not one that hiccupped.
-              misses: landed ? 0 : prev.misses + 1,
-            }));
+            // A LOOK CAUGHT IN THE HOST'S RENEWAL (cinatra#4217 fold 3) is
+            // neither an answer nor a miss, up to MOMENT_RENEWAL_WAIT_LIMIT in
+            // a row; the next look waits for the renewal (below).
+            const caught = !landed && lookCaughtInRenewal(auth, sentKey);
+            setProbe((prev) => {
+              if (caught && prev.renewalWaits < MOMENT_RENEWAL_WAIT_LIMIT) {
+                return { ...prev, renewalWaits: prev.renewalWaits + 1 };
+              }
+              return {
+                answered: prev.answered || landed,
+                reads: prev.reads + 1,
+                // CONSECUTIVE misses, reset by any answer: what this ends is a
+                // transport that has stopped answering, not one that hiccupped.
+                misses: landed ? 0 : prev.misses + 1,
+                // Past the belt (LIMIT + 1) a caught look is charged and the
+                // next look does not wait; a look that was not caught ends the
+                // row.
+                renewalWaits: caught ? MOMENT_RENEWAL_WAIT_LIMIT + 1 : 0,
+              };
+            });
           }
         }
       })();
     };
-    const timer = window.setTimeout(
-      look,
-      probe.reads === 0 ? 0 : momentReadDelay(probe.reads, runMomentAwaitsAPerson(card)),
-    );
     // THE PERSON COMING BACK TO THE TAB is the cheap stand-in for "something
     // may have happened while nobody was looking" — the same signal the card
     // resolve beside this uses — and it costs one read rather than a faster
@@ -1665,14 +2234,43 @@ export function useRunMomentCard({
     const onFocus = () => {
       if (!cancelled) look();
     };
-    window.addEventListener("focus", onFocus);
+    let timer: number | undefined;
+    let listening = false;
+    const start = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(
+        look,
+        // Only the very first look is immediate: the look after a renewal wait
+        // takes the ordinary cadence too, so a renewal reading that settles at
+        // once can never make the watch spin.
+        probe.reads === 0 && probe.renewalWaits === 0
+          ? 0
+          : momentReadDelay(probe.reads, runMomentAwaitsAPerson(card) || runIsAboutToStart(card)),
+      );
+      window.addEventListener("focus", onFocus);
+      listening = true;
+    };
+    // AFTER A LOOK CAUGHT IN THE RENEWAL, NOTHING LOOKS UNTIL IT SETTLES — not
+    // the cadence and not a focus: a look sent now would carry the pair the
+    // server has already renewed away from. `settled` is bounded by the renewal
+    // request's own deadline. Past the belt nothing waits.
+    const renewal = auth?.renewal;
+    if (
+      renewal &&
+      probe.renewalWaits > 0 &&
+      probe.renewalWaits <= MOMENT_RENEWAL_WAIT_LIMIT
+    ) {
+      void renewal.settled().then(start, start);
+    } else {
+      start();
+    }
     return () => {
       cancelled = true;
       abort.abort();
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", onFocus);
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (listening) window.removeEventListener("focus", onFocus);
     };
-  }, [read, probe.answered, probe.reads, probe.misses, watchEnded, card]);
+  }, [read, auth, probe.answered, probe.reads, probe.misses, probe.renewalWaits, watchEnded, card]);
 
   return {
     card,
@@ -1681,9 +2279,18 @@ export function useRunMomentCard({
     // who is asking, or a transport that never answered. A caller that is
     // WITHHOLDING something until this read lands has to be able to stop
     // withholding it, or a dead endpoint would empty a turn for ever.
+    //
+    // AND IT IS EVERY WAY THE WATCH STOPS UNANSWERED (cinatra#4217 fold 3,
+    // pre-3 MUST-FIX 4). The effect stops at MOMENT_MISS_LIMIT whether or not
+    // it was ever answered, and every look of a watch that was never answered
+    // is a miss, so that belt is the one such a watch reaches first. Without it
+    // here a first-ever watch stopped with `gaveUp` false, and a caller that
+    // withheld the run's own reading behind it withheld it for ever.
     gaveUp:
       !probe.answered &&
-      (read === null || probe.reads >= MOMENT_UNANSWERED_LIMIT),
+      (read === null ||
+        probe.reads >= MOMENT_UNANSWERED_LIMIT ||
+        probe.misses >= MOMENT_MISS_LIMIT),
   };
 }
 
@@ -1772,6 +2379,10 @@ const PARKED_RUN_STATUS = "pending_approval";
 const SLOT_READ_LIMIT = 30;
 const SLOT_HOLD_LIMIT = 5;
 const SLOT_READ_TIMEOUT_MS = 8000;
+/** How many looks in a row caught in the host's renewal are not charged
+ *  (cinatra#4217 fold 3); see `renewalWaits` on the probe. A valid renewal
+ *  costs one: the look after it carries the renewed pair. */
+const SLOT_RENEWAL_WAIT_LIMIT = 3;
 
 /**
  * THE PARK'S OWN BUDGETS (cinatra#3007). A park is not the completed settle
@@ -1896,6 +2507,99 @@ function slotReadDelay(reads: number, failures = 0): number {
  */
 const SLOT_LIVE_LOOK_SPACING_MS = 2000;
 
+/**
+ * The position of a review gate in its pause: 1 for the base id, `n` for a
+ * `<task>#n` leg (n of 2 or more, written in plain digits), and `null` for any
+ * other shape, whose position this surface cannot read.
+ */
+export function reviewGateLegNumber(reviewTaskId: string): number | null {
+  const cut = reviewTaskId.indexOf("#");
+  if (cut === -1) return reviewTaskId.length > 0 ? 1 : null;
+  const suffix = reviewTaskId.slice(cut + 1);
+  if (!/^[1-9][0-9]*$/.test(suffix)) return null;
+  const leg = Number(suffix);
+  return Number.isSafeInteger(leg) && leg >= 2 ? leg : null;
+}
+
+/**
+ * THE CARD A MARKED REVIEW GATE DRAWS (cinatra#3035). One pause of a marked
+ * review step opens one gate per artifact (`<task>`, `<task>#2`, ...) but
+ * announces ONE interrupt, naming the first leg that is not yet resolved when it
+ * is sent. Deciding that gate does not resume the run while a later one is open,
+ * so no new interrupt arrives and the one on file names a decided gate. The
+ * run's review slot is the server's election of the gate the run waits on (the
+ * first pending gate in raise order), but it is a second read on its own
+ * schedule, so it can also be the older of the two answers: the slot can still
+ * hold a gate that was decided since, while a replayed or retried interrupt
+ * already names the next leg.
+ *
+ * ONE RULE: of the gates of one pause, the card shows a gate that is NOT KNOWN
+ * TO BE RESOLVED. Between the interrupt's gate and the slot's gate (only when
+ * the slot names ANOTHER gate of the SAME pause; any other slot answer leaves
+ * the interrupt's gate), a gate is known to be resolved from two readings this
+ * surface already holds, and from nothing else:
+ *   - `resolvedReviewTaskIds`: the gates the surface's own server-built run rail
+ *     marks resolved (a resolved gate never opens again, so this reading cannot
+ *     be wrong by being old);
+ *   - the other answer's own election: both the interrupt (`nextUnresolvedLeg`
+ *     over the planned legs) and the slot (the first pending gate in raise
+ *     order) name the FIRST leg that is open at the moment they are made, so an
+ *     answer naming leg n says every earlier leg of the pause was already
+ *     closed. Of two answers naming different legs, the one naming the earlier
+ *     leg is therefore known to be resolved, whichever of them arrived last.
+ * Then:
+ *   - only the interrupt's gate is known resolved: the slot's gate;
+ *   - only the slot's gate is known resolved: the interrupt's gate;
+ *   - neither: the interrupt's gate. It is the gate the run itself announced
+ *     and the one its gate context (prompt window, composer binding) was issued
+ *     for, while the slot answer may be of any age; and both leg readings above
+ *     always mark one of two comparable legs, so this arm is reached only by ids
+ *     whose position cannot be read, where the interrupt's gate is the reading
+ *     from before this rule;
+ *   - both: the slot's gate, as before this rule (nothing open is lost: the
+ *     pause is about to resume).
+ * Both run panels take a marked gate's card here.
+ */
+export function markedReviewGateCard(input: {
+  interruptRef: string | null;
+  interruptReviewTaskId: unknown;
+  slot: Pick<RunReviewSlot, "ref" | "reviewTaskId">;
+  /** Gate ids this surface already reads as resolved (the run rail's). Only a
+   *  positive reading counts; an absent id says nothing about its gate. */
+  resolvedReviewTaskIds?: ReadonlySet<string> | null;
+}): { ref: string | null; reviewTaskId: string | null } {
+  const { interruptRef, interruptReviewTaskId, slot, resolvedReviewTaskIds } = input;
+  const own = {
+    ref: interruptRef,
+    reviewTaskId: typeof interruptReviewTaskId === "string" ? interruptReviewTaskId : null,
+  };
+  if (
+    slot.ref === null ||
+    slot.ref.length === 0 ||
+    typeof slot.reviewTaskId !== "string" ||
+    slot.reviewTaskId.length === 0 ||
+    own.reviewTaskId === null ||
+    own.reviewTaskId.length === 0 ||
+    slot.reviewTaskId === own.reviewTaskId ||
+    baseReviewTaskId(slot.reviewTaskId) !== baseReviewTaskId(own.reviewTaskId)
+  ) {
+    return own;
+  }
+  const slotGate = { ref: slot.ref, reviewTaskId: slot.reviewTaskId };
+  const ownLeg = reviewGateLegNumber(own.reviewTaskId);
+  const slotLeg = reviewGateLegNumber(slot.reviewTaskId);
+  const ownResolved =
+    resolvedReviewTaskIds?.has(own.reviewTaskId) === true ||
+    (ownLeg !== null && slotLeg !== null && slotLeg > ownLeg);
+  const slotResolved =
+    resolvedReviewTaskIds?.has(slot.reviewTaskId) === true ||
+    (ownLeg !== null && slotLeg !== null && ownLeg > slotLeg);
+  if (ownResolved && !slotResolved) return slotGate;
+  if (slotResolved && !ownResolved) return own;
+  if (!ownResolved && !slotResolved) return own;
+  return slotGate;
+}
+
 /** Parse the seed route's answer into a slot. Shared by every reader so a
  *  surface cannot invent a shape the route does not send. */
 export function parseRunReviewSlot(data: unknown): RunReviewSlot | null {
@@ -1953,6 +2657,7 @@ async function reviewTicketStillPending(
     // credential: the answer a 401 gives below, without sending the request.
     const credential = lifecycleRequestCredential(auth);
     if (credential === null) return "withdrawn";
+    const sentKey = lifecycleCredentialKey(auth);
     const response = await fetch(LIFECYCLE_VIEW_RESOLVE_PATH, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...credential.headers },
@@ -1962,7 +2667,18 @@ async function reviewTicketStillPending(
     });
     // Credential invalidation is authoritative even without a protocol body:
     // the resolve route answers 401 { error: "Unauthorized" } for that case.
-    if (response.status === 401 || response.status === 403) return "withdrawn";
+    // EXCEPT ACROSS THE HOST'S RENEWAL (cinatra#4217 fold 3): a refusal while a
+    // renewal is on its way, or after it replaced the credential, says nothing
+    // about the gate, so it is indeterminate and the authorized ticket stays on
+    // file. The next look asks again with the renewed credential.
+    // BUT NOT WHEN THE CHAIN ENDED WHILE THIS PROBE WAS OUT: the declaration
+    // then holds no widget user token, its key moved only because the pair was
+    // dropped, and no renewed credential will ever ask again. That refusal is
+    // read exactly as a probe with no token is read before sending: withdrawn.
+    if (response.status === 401 || response.status === 403) {
+      if (lifecycleRequestCredential(auth) === null) return "withdrawn";
+      return lookCaughtInRenewal(auth, sentKey) ? "indeterminate" : "withdrawn";
+    }
     const envelope = parseLifecycleResolveEnvelope(
       "artifact_review_gate",
       await response.json(),
@@ -1980,7 +2696,9 @@ async function reviewTicketStillPending(
  *
  * `initial` is the answer the MOUNT was handed (the run screen reads it
  * server-side; the chat card gets it on its seed), so a run that already has a
- * review draws it on the first paint with no tick of placeholder in front.
+ * review draws it on the first paint with no tick of placeholder in front. A
+ * later `initial` that names ANOTHER gate (the next gate of the same pause) is
+ * adopted in the render it arrives; one that names the same gate changes nothing.
  *
  * FRESHNESS IS KEYED TO THE RUN'S STATUS, AND IT IS ADJUSTED DURING RENDER. An
  * answer read while the run was `running` says nothing about the run once it is
@@ -2114,11 +2832,25 @@ export function useRunReviewSlot({
      * bounded, and a surface that is demonstrably alive keeps its reader.
      */
     parkLooks: number;
+    /**
+     * LOOKS IN A ROW CAUGHT IN THE HOST'S RENEWAL (cinatra#4217 fold 3, pre-3
+     * MUST-FIX 3). A look that got no answer while the host's renewal was on
+     * its way, or after the renewal replaced the credential it carried, says
+     * nothing about the slot, so it spends none of the three budgets above, and
+     * the next look waits until no renewal is on its way. At most
+     * SLOT_RENEWAL_WAIT_LIMIT in a row; past it (LIMIT + 1) such looks are
+     * charged again, so a host whose `settled()` resolves while its
+     * `pending()` keeps reading true still meets every belt. A `settled()`
+     * that never resolves holds the next look for as long as it stays
+     * unresolved (the embed's resolves at the renewal request's deadline).
+     */
+    renewalWaits: number;
   }>({
     answered: initial != null,
     reads: 0,
     failures: 0,
     parkLooks: 0,
+    renewalWaits: 0,
   });
   const [seenLiveSignal, setSeenLiveSignal] = useState(liveSignal);
   // THE LAST ANSWER THIS READER DELIVERED, held in a ref rather than read off
@@ -2142,6 +2874,16 @@ export function useRunReviewSlot({
   // budget (fix leg 8).
   const lastLookAtRef = useRef<number>(0);
   const lastLookSignalRef = useRef<number | undefined>(liveSignal);
+  // THE ONE WAIT FOR THE HOST'S RENEWAL (cinatra#4217). The schedule below is
+  // rebuilt whenever the caller's liveness signal moves, and a rebuilt schedule
+  // that waits for the renewal asks the SAME renewal reading for the same
+  // settlement. So the reading is asked once per renewal and the wait shared.
+  // A stopped schedule still waits on that one shared promise until it
+  // settles, and then returns without looking.
+  const renewalWaitRef = useRef<{
+    renewal: LifecycleCardAuthRenewal;
+    settled: Promise<void>;
+  } | null>(null);
   // AND WHICH LOOK OWNS THE ANSWER (cinatra#3007, fix leg 8, convergence).
   //
   // Leg 8 put the caller's liveness signal into the scheduling effect's
@@ -2169,6 +2911,23 @@ export function useRunReviewSlot({
   // because it must never itself re-key the schedule. Cleared by an answer that
   // keeps the flag, and by every re-key below.
   const parkFlagDropsRef = useRef(0);
+  // WHICH ADOPTION OF THE SERVER'S GATE A LOOK BEGAN UNDER (cinatra#3035). It
+  // moves each time the render below takes a later `initial` as the slot. A
+  // look records it when it starts; an answer that comes back under another
+  // value was asked before the server named the gate now on the screen, so it
+  // is dropped and never overwrites that gate or what the card holds for it.
+  const adoptionRef = useRef(0);
+  // AND WHETHER THE READER OWES AN IMMEDIATE REREAD (cinatra#3035). A dropped
+  // answer is never the end of a read: the server's newest state is read again
+  // at once, ahead of the cadence, in both orders of a render and a look. The
+  // ask is a count, moved by one when this render takes the server's gate as the
+  // slot and by one when a look's answer is dropped for having begun under an
+  // older adoption. It is state, because it has to rebuild the schedule below
+  // in the frame it moves. `rereadServedRef` is the ask a look began under, so
+  // the two differ exactly while a reread is owed, and any number of asks that
+  // pile up behind one look are served by the one look that follows.
+  const [rereadAsk, setRereadAsk] = useState(0);
+  const rereadServedRef = useRef(0);
   // A LOOK THAT NEVER SETTLES MUST NOT BE ABLE TO STOP THE READER either, which
   // is the failure mode of every guard like the one above. The deadline aborts
   // a read at SLOT_READ_TIMEOUT_MS; past that plus a margin the guard lets go
@@ -2181,19 +2940,89 @@ export function useRunReviewSlot({
     },
     [],
   );
-  if (seenStatus !== status || seenRunId !== runId || seenAuth !== auth) {
+  const rekeyed = seenStatus !== status || seenRunId !== runId || seenAuth !== auth;
+  if (rekeyed) {
     setSeenStatus(status);
     setSeenRunId(runId);
     setSeenAuth(auth);
     lastAnswerRef.current = EMPTY_RUN_REVIEW_SLOT;
     setSlot(EMPTY_RUN_REVIEW_SLOT);
-    setProbe({ answered: false, reads: 0, failures: 0, parkLooks: 0 });
+    setProbe({ answered: false, reads: 0, failures: 0, parkLooks: 0, renewalWaits: 0 });
     parkFlagDropsRef.current = 0;
     // The look in flight was asking about the status this reader has just left,
     // so its answer is not about this wait. Releasing the guard here is what
     // keeps the re-key's own immediate look immediate.
     lookEpochRef.current += 1;
     inFlightRef.current = false;
+  }
+  // THE SERVER'S ANSWER WINS WHEN ITS GATE CHANGES (cinatra#3035). `initial` is
+  // read once, at mount, and a pause can raise more than one review gate: the
+  // person decides the first, the run stays in the SAME status, and the server
+  // render that follows hands this surface the next gate as a new `initial`.
+  // Nothing above sees that edge - the status, the run and the credential did
+  // not move - so the slot kept the gate that was just decided and drew its
+  // settled card, with no decision bar and no prompt window, until a look of
+  // this reader (two to ten seconds on) found the next one. The run rail takes
+  // the same server answer by the same shape: it adopts it when it CHANGES.
+  //
+  // Adjusted during render against the last gate this hook was handed, for the
+  // reason the status reset above is: the corrected card has to paint in the
+  // frame the answer arrives. It is the GATE that is compared, never the
+  // object and never its ticket: every server render mints a fresh ticket for
+  // the gate it already drew, and a card handed a new ticket for the same gate
+  // would lose what it holds for that gate, a decision in flight included.
+  //
+  // WHAT IS ADOPTED, AND WHAT IS NOT. Only a gate that has a ticket and a task
+  // identity, over a slot that does not already hold that gate: when this
+  // reader's own look has delivered the same gate its ticket stands. Never in
+  // the render that re-keys the reader, which empties the slot and looks again
+  // on its own, and never as a withdrawal: an `initial` that names no gate
+  // takes nothing off the screen.
+  //
+  // THE LOOK IN FLIGHT IS LEFT TO FINISH, BUT ITS ANSWER IS NOT TAKEN. A look
+  // that began before the adoption asked about the gate the server has just
+  // moved past: were it taken, it would put the decided gate back over the
+  // adopted one, and the card would lose the decision it has in flight on the
+  // adopted gate for another two to ten seconds, the very window this block
+  // exists to close. So each adoption moves `adoptionRef`, every look records
+  // it when it starts, and an answer that comes back under another value is
+  // dropped (see the look below). The look still counts as a read, so the
+  // reader's cadence moves on and its next look finds the row as it stands.
+  //
+  // AND NO ORDER OF A RENDER AND A LOOK IS ASSUMED (cinatra#3035). The counter
+  // alone takes an adopted render to be newer than every look begun before it
+  // arrived, and a delayed render is not: the server can raise a third gate
+  // after it computed the render and before a look began, and then the look
+  // holds the newest answer and the render the older one. So each adoption also
+  // asks for one immediate reread of the row, and so does each dropped answer
+  // (see `rereadAsk` above): a fresh look, begun under the counter as it stands,
+  // ahead of the cadence. Whichever of the two arrived last, the surface shows
+  // what the server holds one round trip on.
+  const initialGateId =
+    initial != null &&
+    initial.ref !== null &&
+    typeof initial.reviewTaskId === "string" &&
+    initial.reviewTaskId.trim().length > 0
+      ? initial.reviewTaskId
+      : null;
+  const [seenInitialGateId, setSeenInitialGateId] = useState(initialGateId);
+  if (seenInitialGateId !== initialGateId) {
+    setSeenInitialGateId(initialGateId);
+    if (
+      initial != null &&
+      initialGateId !== null &&
+      !rekeyed &&
+      slot.reviewTaskId !== initialGateId
+    ) {
+      lastAnswerRef.current = initial;
+      setSlot(initial);
+      setProbe((prev) =>
+        prev.answered && prev.parkLooks === 0 ? prev : { ...prev, answered: true, parkLooks: 0 },
+      );
+      parkFlagDropsRef.current = 0;
+      adoptionRef.current += 1;
+      setRereadAsk((n) => n + 1);
+    }
   }
   // AND THE OTHER EDGE, WHICH THE STATUS COLUMN CANNOT SHOW (fix leg 8). See
   // `stepOnFile` above: the measured run shape parks onto a row that is already
@@ -2222,7 +3051,7 @@ export function useRunReviewSlot({
     ) {
       lastAnswerRef.current = EMPTY_RUN_REVIEW_SLOT;
       setSlot(EMPTY_RUN_REVIEW_SLOT);
-      setProbe({ answered: false, reads: 0, failures: 0, parkLooks: 0 });
+      setProbe({ answered: false, reads: 0, failures: 0, parkLooks: 0, renewalWaits: 0 });
       parkFlagDropsRef.current = 0;
       lookEpochRef.current += 1;
       inFlightRef.current = false;
@@ -2320,6 +3149,12 @@ export function useRunReviewSlot({
     // the run is still working there is nothing to find and the placeholder is
     // already the right drawing.
     if (status !== "completed" && !parkedStatus) return;
+    // AN IMMEDIATE REREAD IS OWED while the ask is ahead of the ask the last
+    // look began under (cinatra#3035; see `rereadAsk`). It is owed ONCE per ask,
+    // never again for the look that serves it, so it cannot spin the reader: the
+    // look that serves it records the ask when it starts, and only a later
+    // adoption, or a look dropped for having begun before one, asks again.
+    const rereadOwed = rereadAsk !== rereadServedRef.current;
     // Answered under this status, with nothing further owed. A run parked on its
     // PRODUCED OUTPUT'S review always owes another look (cinatra#3046): its gate
     // can be minted or repaired while the run's status does not move at all, and
@@ -2354,7 +3189,12 @@ export function useRunReviewSlot({
     // looking on its own backing-off cadence. It is not a second poller: the
     // cadence widens to ten seconds, and the surface that mounts this reader is
     // already reading the same run every two to five seconds for its status.
-    if (answered && !slot.awaiting && !isProducedReviewPark && !parkedStatus) return;
+    //
+    // A REREAD THAT IS OWED IS NOT THE ANSWER'S TO CANCEL (cinatra#3035). A
+    // dropped answer can leave a settled slot behind it, and a settled slot is
+    // exactly the one this line would stop for good; the one look that is owed
+    // goes out first, and this line stops the reader after it as before.
+    if (!rereadOwed && answered && !slot.awaiting && !isProducedReviewPark && !parkedStatus) return;
     // THE BELT IS THE COMPLETED SETTLE WINDOW'S, and only its (cinatra#3007). It
     // exists so a dead transport cannot hold a spinner in front of a FINISHED run
     // for minutes — a window worth about 210 s of looking. A park is not that
@@ -2364,7 +3204,9 @@ export function useRunReviewSlot({
     // of two of them. What ends the looking here is the run LEAVING the status,
     // which is the event every surface is waiting for anyway; the per-look
     // deadline beside it still stops any one look from pinning the loop.
-    if (!parkedStatus && probe.reads >= SLOT_READ_LIMIT) return;
+    // The one look that is owed goes out past the belt too (cinatra#3035): it is
+    // a single look, and the belt stops the reader after it as before.
+    if (!rereadOwed && !parkedStatus && probe.reads >= SLOT_READ_LIMIT) return;
     // AND THE PARK HAS BELTS OF ITS OWN, because "not the completed window's
     // belt" is not the same as "no belt" (cinatra#3007). The ceiling ends a row
     // that keeps saying parked while no gate ever arrives - a held condition the
@@ -2451,17 +3293,64 @@ export function useRunReviewSlot({
             SLOT_LIVE_LOOK_SPACING_MS,
           )
         : slotReadDelay(probe.reads, probe.failures));
+    let stopped = false;
+    const renewal = auth?.renewal;
+    const waitForRenewal =
+      renewal &&
+      probe.renewalWaits > 0 &&
+      probe.renewalWaits <= SLOT_RENEWAL_WAIT_LIMIT
+        ? renewal
+        : null;
     const timer = window.setTimeout(
       () => {
         void (async () => {
+          // AFTER A LOOK CAUGHT IN THE RENEWAL, THE NEXT ONE WAITS FOR IT TO
+          // SETTLE (cinatra#4217 fold 3): a look sent before would carry the
+          // pair the server has already renewed away from. The cadence above
+          // runs first, so a renewal reading that settles at once cannot make
+          // this reader spin. `settled` is bounded by the renewal request's own
+          // deadline; past the belt nothing waits. Only the newest schedule
+          // goes on after the wait: a rebuilt effect stops this one. The
+          // reading is asked once per renewal; a rebuilt schedule joins the
+          // wait already asked for (see renewalWaitRef).
+          if (waitForRenewal) {
+            let shared = renewalWaitRef.current;
+            if (shared === null || shared.renewal !== waitForRenewal) {
+              const entry = {
+                renewal: waitForRenewal,
+                settled: waitForRenewal.settled().then(
+                  () => undefined,
+                  () => undefined,
+                ),
+              };
+              renewalWaitRef.current = entry;
+              void entry.settled.then(() => {
+                if (renewalWaitRef.current === entry) renewalWaitRef.current = null;
+              });
+              shared = entry;
+            }
+            await shared.settled;
+            if (stopped) return;
+          }
           // The budget above is spent HERE, when the look actually starts, and
           // the signal it was taken against travels with it: a bump that has
           // already been answered by a look must not shorten the next one.
           const epoch = lookEpochRef.current;
+          // The adoption of the server's gate this look begins under
+          // (cinatra#3035); an answer under another one is dropped below.
+          const adoption = adoptionRef.current;
+          // The ask this look serves: every reread asked up to the render this
+          // schedule was built in is answered by THIS look, however many piled
+          // up. An ask that comes after it is owed again, and is served by the
+          // look that follows (cinatra#3035).
+          rereadServedRef.current = rereadAsk;
           inFlightRef.current = true;
           inFlightEpochRef.current = epoch;
           lastLookAtRef.current = Date.now();
           lastLookSignalRef.current = liveSignal;
+          // The credential this look leaves with, for one comparison only
+          // (cinatra#4217 fold 3); never stored.
+          const sentKey = lifecycleCredentialKey(auth);
           const abort = new AbortController();
           const deadline = window.setTimeout(() => abort.abort(), SLOT_READ_TIMEOUT_MS);
           let landed = false;
@@ -2471,6 +3360,27 @@ export function useRunReviewSlot({
             // STALE ONLY IF THIS READER WAS RE-KEYED. A rebuild of the effect
             // is not a re-key and no longer discards this answer.
             if (lookEpochRef.current !== epoch) return;
+            // A LOOK ASKED BEFORE THE SERVER NAMED THE GATE ON THE SCREEN
+            // SAYS NOTHING ABOUT IT (cinatra#3035). The render that adopted
+            // `initial` moved `adoptionRef` after this look began, so its
+            // answer may be the gate that was just decided. It is dropped,
+            // whole: it neither replaces the adopted gate nor moves the last
+            // answer or the park flag count. The transport did answer, so the
+            // look counts as a read (and spends one of the ceiling's looks, as
+            // an answer that said nothing new does) and the schedule goes on;
+            // the next look is asked under the adopted gate.
+            //
+            // AND A DROPPED ANSWER IS NEVER THE END OF A READ (cinatra#3035).
+            // The counter takes the adopted render to be newer than the look,
+            // and a delayed render is not: this answer can be the server's
+            // newest gate, raised after the render was computed. So the drop
+            // asks for one immediate reread, a fresh look under the counter as
+            // it stands, instead of leaving the screen to the cadence.
+            if (adoptionRef.current !== adoption) {
+              landed = next != null;
+              setRereadAsk((n) => n + 1);
+              return;
+            }
             if (next) {
               // DID THIS LOOK SAY ANYTHING NEW? Read against the slot this
               // effect was scheduled with, which is the last answer the surface
@@ -2624,6 +3534,14 @@ export function useRunReviewSlot({
                   (await reviewTicketStillPending(last.ref as string, auth, abort.signal)) !==
                     "withdrawn";
                 if (lookEpochRef.current !== epoch) return;
+                // The ticket reading above is a second wait: the server's gate
+                // can be adopted while it is open (cinatra#3035). The drop asks
+                // for the same one immediate reread as the drop above.
+                if (adoptionRef.current !== adoption) {
+                  landed = true;
+                  setRereadAsk((n) => n + 1);
+                  return;
+                }
                 if (!keepTheTicketOnFile) {
                   changed =
                     merged.ref !== last.ref ||
@@ -2644,27 +3562,42 @@ export function useRunReviewSlot({
             window.clearTimeout(deadline);
             if (lookEpochRef.current === epoch) {
               inFlightRef.current = false;
-              setProbe((prev) => ({
-                answered: prev.answered || landed,
-                reads: prev.reads + 1,
-                // CONSECUTIVE, not cumulative: one answer clears the count, so
-                // only a transport that has actually stopped answering reaches
-                // the park's failure belt.
-                failures: landed ? 0 : prev.failures + 1,
-                // AND CONSECUTIVE FOR THE CEILING TOO (fix leg 7): a look that
-                // said something new re-arms it, a look that repeated the last
-                // answer spends one. See the field's own note above.
-                parkLooks: changed ? 0 : prev.parkLooks + 1,
-              }));
+              // A LOOK CAUGHT IN THE HOST'S RENEWAL (cinatra#4217 fold 3, pre-3
+              // MUST-FIX 3) spends no budget, up to SLOT_RENEWAL_WAIT_LIMIT in a
+              // row; the next look waits for the renewal (below).
+              const caught = !landed && lookCaughtInRenewal(auth, sentKey);
+              setProbe((prev) => {
+                if (caught && prev.renewalWaits < SLOT_RENEWAL_WAIT_LIMIT) {
+                  return { ...prev, renewalWaits: prev.renewalWaits + 1 };
+                }
+                return {
+                  answered: prev.answered || landed,
+                  reads: prev.reads + 1,
+                  // CONSECUTIVE, not cumulative: one answer clears the count, so
+                  // only a transport that has actually stopped answering reaches
+                  // the park's failure belt.
+                  failures: landed ? 0 : prev.failures + 1,
+                  // AND CONSECUTIVE FOR THE CEILING TOO (fix leg 7): a look that
+                  // said something new re-arms it, a look that repeated the last
+                  // answer spends one. See the field's own note above.
+                  parkLooks: changed ? 0 : prev.parkLooks + 1,
+                  renewalWaits: caught ? SLOT_RENEWAL_WAIT_LIMIT + 1 : 0,
+                };
+              });
             }
           }
         })();
       },
       // The first look under a new status is immediate — the gate is usually
-      // already open by the time the run reports done.
-      probe.reads === 0 ? 0 : Math.max(0, dueAt - now),
+      // already open by the time the run reports done. The look after a
+      // renewal wait keeps the cadence (cinatra#4217 fold 3), so a renewal
+      // reading that settles at once cannot make this reader spin.
+      // A reread that is owed is immediate too (cinatra#3035), and keeps the
+      // renewal wait above: it is asked once the renewal has settled.
+      rereadOwed || (probe.reads === 0 && probe.renewalWaits === 0) ? 0 : Math.max(0, dueAt - now),
     );
     return () => {
+      stopped = true;
       window.clearTimeout(timer);
     };
   }, [
@@ -2674,9 +3607,13 @@ export function useRunReviewSlot({
     answered,
     probe.reads,
     probe.failures,
+    probe.renewalWaits,
     read,
     auth,
     isProducedReviewPark,
+    // The ask for an immediate reread (cinatra#3035): moving it rebuilds the
+    // schedule so the owed look is scheduled in the frame it is asked.
+    rereadAsk,
     // SAFE ONLY BECAUSE THE DELAY IS AN ELAPSED-TIME BUDGET (fix leg 8). The
     // caller bumps this every two to five seconds, so on the previous schedule
     // — a fresh countdown per re-run — adding it here would have guaranteed the

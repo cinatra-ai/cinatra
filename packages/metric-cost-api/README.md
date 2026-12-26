@@ -9,8 +9,8 @@ queries used by the admin analytics screens and MCP primitives.
 ## Public API
 
 - `createMetricsCostModule` — host module: registers capabilities, starts the subscriber.
-- `startUsageEventSubscriber` — subscribes to usage events and persists priced rows.
-- `computeLlmCostUsd` / `computeApolloCostUsd` — derive USD cost from usage.
+- `startUsageEventSubscriber` — subscribes to usage events and persists priced rows. A `service` event carries its own cost, which is stored as given.
+- `computeLlmCostUsd` — derive the USD cost of an LLM call from its usage. With `provider`, the price the provider's own connector states (`readPricing`) is read before the stored price list.
 - `insertUsageEvent` — write a priced usage event.
 - `readCostSummary`, `readCostByProvider`, `readCostByAgent`, `readCostBySkill` — cost rollups.
 - `readCostTimeSeries`, `readRecentEvents` — cost over time and recent activity.
@@ -19,7 +19,7 @@ queries used by the admin analytics screens and MCP primitives.
 - `readBudgetConfig` / `writeBudgetConfig` — budget alert configuration.
 - `readLegacyCosts`, `insertLegacyCostEntry`, `updateLegacyCostEntry`, `deleteLegacyCostEntry` — one-time fixed-cost entries.
 - `readModelPricing`, `upsertModelPricingRows`, `readModelPricingByModel`, `updateModelPricingRow` — model price table access.
-- `runLiteLlmSync`, `runLiteLlmPricingSyncJob` — sync model pricing from LiteLLM.
+- `runLiteLlmSync`, `runLiteLlmPricingSyncJob` — refresh the stored price list from the installed provider of the `model-price-list` capability; while none is installed, from LiteLLM.
 - `readRecentTraces`, `readTracesByRunId` — OpenTelemetry span queries.
 - `PostgresSpanExporter`, `traces`, `db` — OTel span exporter, table symbol, and database handle.
 - `MetricsCostOverviewScreen`, `MetricsCostPricingScreen`, `MetricsTracesScreen` — analytics screens.

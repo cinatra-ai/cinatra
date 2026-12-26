@@ -64,22 +64,14 @@ export type {
   LlmBatchV2Surface,
 } from "./types";
 
-// Attachment capability registry (pure).
-export {
-  CAPABILITY_RULES,
-  resolveAttachmentCapability,
-  extensionForIngestibleMime,
-  filenameExtensionMatchesMime,
-} from "./attachments/capability-registry";
-export type {
-  LlmProviderId,
-  AttachmentNativeKind,
-  CapabilityRule,
-  CapabilityDecision,
-} from "./attachments/capability-registry";
+// Attachment resolution (pure): the decision reads the rules a provider's
+// adapter states; the file-name extension helpers infer an extension from a
+// file's media type.
 export {
   resolveAttachments,
   manifestToModelText,
+  extensionForIngestibleMime,
+  filenameExtensionMatchesMime,
 } from "./attachments/resolve-attachments";
 export type {
   ResolvedAttachmentPart,
@@ -161,7 +153,7 @@ export {
 // Connection config type. The adapter + its `getConfiguredOpenAIConnection`
 // resolver relocated into the openai connector (cinatra#1715); this host-local
 // structural type is the shared shape the host runtime API still threads
-// (`ResolvedLlmRuntime`, `DeterministicLlmExecutionInput.connection`). It is
+// (`DeterministicLlmExecutionInput.connection`). It is
 // kept dependency-free and mirrors the connector's `OpenAILlmConnection`.
 export type OpenAIConnectionConfig = {
   apiKey?: string;
@@ -179,12 +171,6 @@ export type OpenAIConnectionConfig = {
 // Dependency-free leaf (NOT ./providers/openai — test mocks of the provider
 // modules must not have to stub it).
 export { SKILL_FILE_READ_TOOL_NAME } from "./tools/skill-read-tool";
-// Per-model capability facts (hosted-shell support) — the single set shared by
-// every shell-skill-delivery surface (chat runner gate, llm-bridge route).
-export {
-  OPENAI_SHELL_INCOMPATIBLE_MODEL_IDS,
-  openAiModelSupportsShell,
-} from "./providers/openai-model-capabilities";
 
 // Skill tools. `createShellTool` (the connector-Docker executor) is RETIRED
 // (exec-plane S2, cinatra#1707): skill execution runs on the execution plane.
@@ -206,8 +192,7 @@ export {
 // SkillDeliveryAdapter centralizes provider-specific skill delivery.
 export {
   selectSkillDeliveryAdapter,
-  OpenAiShellSkillDelivery,
-  GeminiInlineSkillDelivery,
+  HostedShellSkillDelivery,
   AnthropicContainerSkillDelivery,
   type SkillDeliveryAdapter,
   type SkillDeliveryResult,
@@ -353,7 +338,7 @@ export {
 // runtime — which assembles its own request rather than going through the
 // deterministic entry points — can short-circuit an inline-mechanism provider
 // through the SAME core expansion the entry points use.
-export { deliverInjectedSkillsInline } from "./tools/skills";
+export { deliverInjectedSkillsInline, readPinnedSkillBody } from "./tools/skills";
 export type { InlineSkillDeliveryResult } from "./tools/skills";
 // The typed skill-injection contract (cinatra#2091, epic #2086 S4). Re-exported
 // so an orchestration caller has ONE import site; the canonical home stays
@@ -459,7 +444,7 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveMcpToolsForDeclaredIds,
 } from "./registry";
-import { deliverInjectedSkillsInline } from "./tools/skills";
+import { deliverInjectedSkillsInline, inlineSkillReaderShells, withPinnedSkillRevisions } from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
 import type { SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
@@ -468,12 +453,15 @@ import {
   assertAttributedInjectedSkillSet,
   describeInjectedSelection,
   injectedCatalogSkillIds,
+  injectedCatalogSkillRevisions,
   injectedIntentLabel,
   injectedPersonalDelta,
   injectedSkillDrops,
   injectedSkillMembers,
   isEmptyInjectedSkillSet,
   isInlineSkillMechanism,
+  resolveInlineSkillBudgetBytes,
+  resolveSkillDeliveryMechanism,
 } from "@cinatra-ai/skills/injection";
 import type {
   InjectedSkillDrop,
@@ -504,6 +492,7 @@ export {
 } from "./usage-metering";
 export type { UsageAttribution } from "./usage-metering";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { declaredSkillDeliveryTransport } from "@/lib/llm-provider-surfaces";
 import { withActorContext, getActorContext } from "./actor-context";
 import {
   assertScriptedProviderNotProduction,
@@ -580,10 +569,13 @@ function requireActorFrame<T>(
  * migration for in-repo constructors of the union — not an adapter-ABI change:
  * no connector implements or consumes this type.
  */
+//
+// cinatra#5110 — no variant carries a connection any more. The openai variant
+// used to carry the connector's connection snapshot, but no executor read it
+// (each resolves its adapter again via `getAdapter`), so core no longer loads
+// a connector module by name to produce it.
 export type ResolvedLlmRuntime =
-  | { provider: "openai"; connection: OpenAIConnectionConfig; model: string }
-  | { provider: "anthropic"; model: string }
-  | { provider: "gemini"; model: string }
+  | { provider: LlmProvider; model: string }
   // cinatra#2910 — the DETERMINISTIC TEST runtime. It is not a provider and
   // carries no connection: it is the value `resolveConfiguredLlmRuntime`
   // returns when the scripted test provider is enabled and nothing real
@@ -595,7 +587,7 @@ export type ResolvedLlmRuntime =
   // `.provider` must handle it; the `isScriptedLlmRuntime` guard narrows it.
   | ScriptedLlmRuntime;
 
-export type DeterministicLlmExecutionInput = {
+export type DeterministicLlmExecutionInput = StepToolPolicyInput & {
   provider: LlmProvider;
   system: string;
   user: string;
@@ -1059,6 +1051,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     provider: input.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Byte-identical when no cue (passthrough): preserve resolved.system exactly.
   const system = exec.systemCue
@@ -1068,7 +1061,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     system,
     prompt: input.user,
     model: input.model,
-    tools: exec.tools,
+    tools: restrictStepToolOffers(exec.tools, resolveStepToolPolicy(input.stepToolPolicy)),
     maxSteps: exec.maxSteps,
     maxTokens: input.maxOutputTokens,
     // cinatra#2339: per-provider constraint sanitization at the core→adapter
@@ -1114,7 +1107,6 @@ export async function runResolvedDeterministicLlmTask(input: ResolvedDeterminist
   return runDeterministicLlmTask({
     ...input,
     provider: runtime.provider,
-    connection: runtime.provider === "openai" ? runtime.connection : undefined,
   });
 }
 
@@ -1154,17 +1146,43 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   const deltaMember = injectedPersonalDelta(input.injectedSkills);
   let personalContext = "";
 
+  // cinatra#6456: skills always reach the step; its tool list governs actions. On the container way
+  // the provider's container brings code execution, an action: a step whose list does not offer
+  // `container_skills` receives its skills as instruction text instead, and a skill reader shell
+  // (which that provider refuses) is always turned into instruction text.
+  const containerWay = deliversSkillsByContainer(input.provider);
+  const containerOffered = stepOffersBuiltinTool(resolveStepToolPolicy(input.stepToolPolicy), "container_skills");
+  let extraTools: LlmTool[] = [...(input.extraTools ?? [])];
+  let readerContext = "";
+  // ONE per-request inline budget, shared by the injected set and every reader turned into text.
+  let inlineBudgetLeft = resolveInlineSkillBudgetBytes(process.env);
+  const spendInlineBudget = (text: string) => {
+    if (text) inlineBudgetLeft = Math.max(0, inlineBudgetLeft - Buffer.byteLength(text, "utf8") - 2);
+  };
+  const inlineReaders = async (tools: readonly LlmTool[]): Promise<LlmTool[]> => {
+    const readers = await inlineSkillReaderShells({ tools, budgetBytes: inlineBudgetLeft });
+    spendInlineBudget(readers.systemContext);
+    readerContext = [readerContext, readers.systemContext].filter(Boolean).join("\n\n");
+    skillExposure.push(...readers.exposure);
+    injectionDrops.push(...readers.dropped);
+    return readers.tools;
+  };
+
   if (!isEmptyInjectedSkillSet(input.injectedSkills)) {
-    // Core-owned provider -> mechanism map. An INLINE provider SHORT-CIRCUITS
+    // The transport the provider's connector declares, else inline (or the
+    // container entry core still keeps, cinatra#5117) (cinatra#5112). An INLINE provider SHORT-CIRCUITS
     // here: core performs the budgeted one-hop reference expansion itself and
     // never consults a delivery adapter or a connector surface, so a router
     // skill's reference files are reachable on an inline provider exactly as
     // they are through tool-mount / container delivery.
-    if (isInlineSkillMechanism(input.provider)) {
+    const transportDeclaration = declaredSkillDeliveryTransport(input.provider);
+    if (isInlineSkillMechanism(input.provider, transportDeclaration) || (containerWay && !containerOffered)) {
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
+        budgetBytes: inlineBudgetLeft,
       });
       skillContext = inline.systemContext;
+      spendInlineBudget(skillContext);
       skillExposure.push(...inline.exposure);
       injectionDrops.push(...inline.dropped);
     } else {
@@ -1176,13 +1194,18 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       // Resolve the adapter only when there IS something catalog-backed to
       // deliver — a delta-only set never touches the provider seam.
       if (catalogSkillIds.length > 0) {
-        const delivery = selectSkillDeliveryAdapter(input.provider);
-        const result = await delivery.deliver({
-          skillIds: catalogSkillIds,
-          selectionMode: input.skillSelectionMode,
-          // Attributable per-skill invocations (OpenAI shell reads) accrue here.
-          onSkillRead: (id) => invokedSkillIds.add(id),
-        });
+        const delivery = selectSkillDeliveryAdapter(input.provider, transportDeclaration);
+        // The adapter is asked for skill ids; the pinned revision of each chosen
+        // skill rides in scope, so the hosted reader mounts and the provider
+        // container references that revision (cinatra#6534).
+        const result = await withPinnedSkillRevisions(injectedCatalogSkillRevisions(input.injectedSkills), () =>
+          delivery.deliver({
+            skillIds: catalogSkillIds,
+            selectionMode: input.skillSelectionMode,
+            // Attributable per-skill invocations (OpenAI shell reads) accrue here.
+            onSkillRead: (id) => invokedSkillIds.add(id),
+          }),
+        );
         skillTools = result.tools;
         skillContext = result.systemContext;
         skillExposure.push(...result.exposure);
@@ -1198,6 +1221,58 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       }
     }
   }
+
+  // The container way refuses a skill reader: the agent's own mounted skill arrives as text.
+  if (containerWay) extraTools = await inlineReaders(extraTools);
+
+  // Merge extraTools (e.g. createWebSearchTool()) into the tools array.
+  const baseTools: LlmTool[] = [...skillTools, ...extraTools];
+  // Single MCP injection site. The helper handles Gemini passthrough, MCP
+  // dedup, and skipExternalMcpRegistry forwarding internally.
+  const allTools = (await injectMcpTools({
+    provider: input.provider,
+    tools: baseTools,
+    declaredToolboxIds: input.declaredToolboxIds,
+    skipExternalMcpRegistry: input.skipExternalMcpRegistry,
+    cinatraMcpToolOverride: input.cinatraMcpToolOverride,
+    // Agent-plane entry point: default the build context HERE (not inside
+    // the exported injectMcpTools) — see runDeterministicLlmTaskImpl.
+    toolboxBuildContext: input.toolboxBuildContext ?? { surface: "agent_run" },
+  })) ?? baseTools;
+
+  // Resolve attachments AFTER MCP/skill injection, BEFORE the adapter call.
+  // The not-readable manifest is prepended at the TOP of the composed system
+  // prompt (highest-priority system note). No-op + byte-identical when no
+  // attachments / no ports.
+  const resolved = await resolveEntryAttachments({
+    attachments: input.attachments,
+    ports: input.attachmentResolverPorts,
+    provider: input.provider,
+    model: input.model ?? adapter.defaultModel,
+    system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
+  });
+  // Execution-capability injection — exactly once, alongside (independent of)
+  // MCP + skill injection. S1 is byte-identical at the provider boundary (the
+  // injection is validated + logged but delivers nothing until S2 translates
+  // the tool); `exec.tools` === `allTools`, `exec.systemCue` === "".
+  const exec = applyExecutionInjection({
+    entryPoint: "runSkillAwareDeterministicLlmTask",
+    tools: allTools,
+    session: input.executionSession,
+    availability: input.executionAvailability,
+    executor: input.executionExecutor,
+    environment: input.executionEnvironment,
+    streaming: false,
+    requestedMaxSteps: input.maxSteps,
+    outputSchema: input.outputSchema,
+  });
+  const offeredTools = exec.tools ?? allTools;
+  const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
+  // cinatra#6456: a skill reader the filter left out yielded its name to an action the step declares; its skills
+  // still reach the step, as text.
+  const yieldedReaders = offeredTools.filter((t) => t.type === "shell" && !execTools.includes(t));
+  if (yieldedReaders.length > 0) await inlineReaders(yieldedReaders);
 
   if (injectionDrops.length > 0) {
     // The contract's own cap drops come first (they were resolved before this
@@ -1232,58 +1307,21 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     );
   }
 
-  // Merge extraTools (e.g. createWebSearchTool()) into the tools array.
-  const baseTools: LlmTool[] = [...skillTools, ...(input.extraTools ?? [])];
-  // Single MCP injection site. The helper handles Gemini passthrough, MCP
-  // dedup, and skipExternalMcpRegistry forwarding internally.
-  const allTools = (await injectMcpTools({
-    provider: input.provider,
-    tools: baseTools,
-    declaredToolboxIds: input.declaredToolboxIds,
-    skipExternalMcpRegistry: input.skipExternalMcpRegistry,
-    cinatraMcpToolOverride: input.cinatraMcpToolOverride,
-    // Agent-plane entry point: default the build context HERE (not inside
-    // the exported injectMcpTools) — see runDeterministicLlmTaskImpl.
-    toolboxBuildContext: input.toolboxBuildContext ?? { surface: "agent_run" },
-  })) ?? baseTools;
-
-  // Resolve attachments AFTER MCP/skill injection, BEFORE the adapter call.
-  // The not-readable manifest is prepended at the TOP of the composed system
-  // prompt (highest-priority system note). No-op + byte-identical when no
-  // attachments / no ports.
-  const resolved = await resolveEntryAttachments({
-    attachments: input.attachments,
-    ports: input.attachmentResolverPorts,
-    provider: input.provider,
-    model: input.model ?? adapter.defaultModel,
-    system: input.system,
-  });
-  // Execution-capability injection — exactly once, alongside (independent of)
-  // MCP + skill injection. S1 is byte-identical at the provider boundary (the
-  // injection is validated + logged but delivers nothing until S2 translates
-  // the tool); `exec.tools` === `allTools`, `exec.systemCue` === "".
-  const exec = applyExecutionInjection({
-    entryPoint: "runSkillAwareDeterministicLlmTask",
-    tools: allTools,
-    session: input.executionSession,
-    availability: input.executionAvailability,
-    executor: input.executionExecutor,
-    environment: input.executionEnvironment,
-    streaming: false,
-    requestedMaxSteps: input.maxSteps,
-    outputSchema: input.outputSchema,
-  });
-  const execTools = exec.tools ?? allTools;
-  const system = [resolved.system, personalContext, skillContext, exec.systemCue]
+  const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue]
     .filter(Boolean)
     .join("\n\n");
 
   // The metering proxy emits the usage row; this frame publishes the pieces of
   // attribution it cannot see (the delivered skill, and the requested/effective
   // provider the dispatcher resolved). cinatra#2578.
+  // The spending names the first member that was DELIVERED: one dropped by the
+  // inline budget never reached the model (cinatra#6800).
+  const deliveredSkillIds = new Set(skillExposure.map((e) => e.skillId));
   const response = await withUsageAttribution(
     {
-      skillLabel: injectedSkillMembers(input.injectedSkills)[0]?.skillId ?? null,
+      skillLabel:
+        injectedSkillMembers(input.injectedSkills).find((m) => deliveredSkillIds.has(m.skillId))
+          ?.skillId ?? null,
       requestedProvider: input.telemetryRequestedProvider ?? null,
       effectiveProvider: input.telemetryEffectiveProvider ?? null,
     },
@@ -1393,7 +1431,6 @@ export async function runResolvedSkillAwareDeterministicLlmTask(
   return runSkillAwareDeterministicLlmTask({
     ...input,
     provider: runtime.provider,
-    connection: runtime.provider === "openai" ? runtime.connection : undefined,
   });
 }
 
@@ -1406,13 +1443,13 @@ export async function runResolvedSkillAwareDeterministicLlmTask(
  * When input.provider is omitted, resolves the configured default internally.
  * Emits usage events automatically.
  */
-export async function generate(input: OrchestrateGenerateInput): Promise<LlmResponse> {
+export async function generate(input: OrchestrateGenerateInput & StepToolPolicyInput): Promise<LlmResponse> {
   return requireActorFrame("generate", input.actorContext, () =>
     orchestrateGenerateImpl(input),
   );
 }
 
-async function orchestrateGenerateImpl(input: OrchestrateGenerateInput): Promise<LlmResponse> {
+async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToolPolicyInput): Promise<LlmResponse> {
   let adapter: LlmProviderAdapter;
   if (input.provider) {
     adapter = await getAdapter(input.provider);
@@ -1427,6 +1464,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput): Promise
   // smuggle one via `as any`/JS — the resolver-bypass invariant must hold at
   // runtime, not just at the type).
   const {
+    stepToolPolicy: _stepToolPolicy,
     provider: _provider,
     attachments: _attachments,
     attachmentResolverPorts: _ports,
@@ -1439,7 +1477,8 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput): Promise
     executionExecutor: _executionExecutor,
     executionEnvironment: _executionEnvironment,
     ...adapterInput
-  } = input as OrchestrateGenerateInput & { resolvedAttachments?: unknown };
+  } = input as OrchestrateGenerateInput & StepToolPolicyInput & { resolvedAttachments?: unknown };
+  void _stepToolPolicy;
   // Explicit MCP injection.
   const tools = await injectMcpTools({
     provider: adapter.provider,
@@ -1472,6 +1511,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput): Promise
     provider: adapter.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   // Usage is emitted by the metering proxy (cinatra#2578); the frame carries the
   // skill attribution the transport seam cannot see.
@@ -1483,7 +1523,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput): Promise
       system: exec.systemCue
         ? [resolvedAtt.system, exec.systemCue].filter(Boolean).join("\n\n")
         : resolvedAtt.system,
-      tools: exec.tools,
+      tools: restrictStepToolOffers(exec.tools, resolveStepToolPolicy(input.stepToolPolicy)),
       maxSteps: exec.maxSteps,
       // cinatra#2339 — see runDeterministicLlmTaskImpl. This entry point may
       // resolve the adapter from the implicit-global default, so `input.provider`
@@ -1504,13 +1544,13 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput): Promise
  * When input.provider is omitted, resolves the configured default internally.
  * Injects usage emission into onUsageData automatically.
  */
-export async function stream(input: OrchestrateStreamInput): Promise<void> {
+export async function stream(input: OrchestrateStreamInput & StepToolPolicyInput): Promise<void> {
   return requireActorFrame("stream", input.actorContext, () =>
     orchestrateStreamImpl(input),
   );
 }
 
-async function orchestrateStreamImpl(input: OrchestrateStreamInput): Promise<void> {
+async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPolicyInput): Promise<void> {
   // Test-only deterministic provider for the WordPress/Drupal Playwright UATs.
   // No-op unless CINATRA_TEST_LLM_PROVIDER=scripted; fail-loud under production
   // runtime so it can never serve a real user.
@@ -1569,8 +1609,11 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput): Promise<voi
     executionAvailability: _executionAvailability,
     executionExecutor: _executionExecutor,
     executionEnvironment: _executionEnvironment,
+    // cinatra#3745: the step's ceiling is read below and never reaches the adapter.
+    stepToolPolicy: _stepToolPolicy,
     ...rest
-  } = input as OrchestrateStreamInput & { resolvedAttachments?: unknown };
+  } = input as OrchestrateStreamInput & StepToolPolicyInput & { resolvedAttachments?: unknown };
+  void _stepToolPolicy;
   // Per-message resolution. Resolve EACH user message's attachments via the
   // per-message helper, which also SANITIZES every message (drops any
   // caller-smuggled `resolvedAttachments`, keeping only role + content +
@@ -1606,6 +1649,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput): Promise<voi
     provider: adapter.provider,
     model: input.model ?? adapter.defaultModel,
     system: input.system,
+    declaredAttachmentInput: adapter.attachmentInput,
   });
   const { messages: _smuggledMessages, ...restNoMessages } = rest as typeof rest & {
     messages?: unknown;
@@ -1622,7 +1666,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput): Promise<voi
         ? [streamResolve.system, exec.systemCue].filter(Boolean).join("\n\n")
         : streamResolve.system,
       messages: streamResolve.messages,
-      tools: exec.tools,
+      tools: restrictStepToolOffers(exec.tools, resolveStepToolPolicy(input.stepToolPolicy)),
       ...(onUsageData ? { onUsageData } : {}),
     }),
   );
@@ -1671,7 +1715,7 @@ export async function deleteFile(fileRef: LlmFileReference): Promise<void> {
  * Throws a descriptive error if the resolved provider lacks generateWithFileInput support.
  */
 export async function generateWithFileInput(
-  input: OrchestrateFileInputGenerateInput,
+  input: OrchestrateFileInputGenerateInput & StepToolPolicyInput,
 ): Promise<LlmResponse> {
   let adapter: LlmProviderAdapter;
   if (input.provider) {
@@ -1687,7 +1731,9 @@ export async function generateWithFileInput(
       "Switch to OpenAI or Anthropic in LLM settings."
     );
   }
-  const { provider: _provider, ...adapterInput } = input;
+  if (resolveStepToolPolicy(input.stepToolPolicy)?.kind === "declared") throw new Error("step_tool_file_input_abi_unavailable");
+  const { provider: _provider, stepToolPolicy: _stepToolPolicy, ...adapterInput } = input;
+  void _stepToolPolicy;
   // Usage is emitted by the metering proxy (cinatra#2578).
   return withUsageAttribution({ skillLabel: input.skillLabel ?? null }, () =>
     adapter.generateWithFileInput!({
@@ -1723,7 +1769,7 @@ import type {
 } from "./types";
 import { BatchNotSupportedError } from "./errors";
 
-export type OrchestrateSubmitBatchInput = LlmBatchSubmitInput & {
+export type OrchestrateSubmitBatchInput = LlmBatchSubmitInput & StepToolPolicyInput & {
   provider: LlmProvider;
 };
 
@@ -1749,7 +1795,9 @@ export async function orchestrateSubmitBatch(
   if (!adapter.submitBatch) {
     throw new BatchNotSupportedError(input.provider);
   }
-  const { provider: _provider, ...adapterInput } = input;
+  if (resolveStepToolPolicy(input.stepToolPolicy)?.kind === "declared") throw new Error("step_tool_batch_abi_unavailable");
+  const { provider: _provider, stepToolPolicy: _stepToolPolicy, ...adapterInput } = input;
+  void _stepToolPolicy;
   return adapter.submitBatch(adapterInput);
 }
 
@@ -1888,7 +1936,7 @@ async function requireBatchSurface(
   };
 }
 
-export type OrchestrateSubmitBatchV2Input = {
+export type OrchestrateSubmitBatchV2Input = StepToolPolicyInput & {
   provider: LlmProvider;
   requests: LlmBatchV2Request[];
   /** Best-effort tags; providers without a native slot drop them. */
@@ -1911,6 +1959,7 @@ export type OrchestrateBatchV2ByIdInput = {
 export async function orchestrateSubmitBatchV2(
   input: OrchestrateSubmitBatchV2Input,
 ): Promise<LlmBatchV2SubmitResult> {
+  if (resolveStepToolPolicy(input.stepToolPolicy)?.kind === "declared") throw new Error("step_tool_batch_abi_unavailable");
   assertValidBatchV2Requests(input.requests);
   const { adapter, v2 } = await requireBatchSurface(input.provider);
   const requests = sanitizeBatchV2Requests(input.provider, input.requests);
@@ -2070,7 +2119,6 @@ export { countOutcomes as countBatchV2Outcomes };
 
 export async function resolveConfiguredLlmRuntime(input?: {
   preferredProviders?: LlmProvider[];
-  openaiConnection?: OpenAIConnectionConfig | null;
 }): Promise<ResolvedLlmRuntime | null> {
   let providers: LlmProvider[];
   if (input?.preferredProviders) {
@@ -2100,28 +2148,12 @@ export async function resolveConfiguredLlmRuntime(input?: {
 
   for (const provider of providers) {
     const adapter = await resolveProviderAdapter(provider);
+    // A resolved adapter IS the readiness answer for every provider: each
+    // connector's `createAdapter()` returns null exactly when it is not
+    // configured (cinatra#5110 — the former openai-only second connection read
+    // re-ran the same resolution and could not disagree).
     if (adapter) {
-      if (provider === "openai") {
-        // The openai adapter (and its `getConfiguredOpenAIConnection` resolver)
-        // relocated into the openai connector (cinatra#1715). Read the openai
-        // connection snapshot through the REGISTERED connector's server module —
-        // the same host pattern connector-readiness / the LLM APIs page use —
-        // rather than an in-tree provider import (there is none). `adapter` above
-        // already confirmed the connector is registered + configured.
-        const { loadConnectorModule } = await import("@/lib/connector-modules.server");
-        const mod = await loadConnectorModule<{
-          getConfiguredOpenAIConnection: (
-            connection?: OpenAIConnectionConfig | null,
-          ) => Promise<OpenAIConnectionConfig | null>;
-        }>("openai-connector");
-        const connection =
-          (await mod?.getConfiguredOpenAIConnection(input?.openaiConnection)) ?? null;
-        if (connection) {
-          return { provider: "openai", connection, model: adapter.defaultModel };
-        }
-      } else {
-        return { provider, model: adapter.defaultModel } as ResolvedLlmRuntime;
-      }
+      return { provider, model: adapter.defaultModel };
     }
   }
 
@@ -2144,4 +2176,173 @@ export async function resolveConfiguredLlmRuntime(input?: {
   // set outside an explicit development runtime it THROWS here rather than
   // returning a runtime anything could execute.
   return resolveScriptedLlmRuntime();
+}
+
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { SKILL_FILE_READ_TOOL_NAME as SKILL_READ_FACING_NAME } from "./tools/skill-read-tool";
+import { SANDBOX_EXECUTE_TOOL_NAME as SANDBOX_FACING_NAME } from "./execution-plane";
+
+/** Provider built-in tool kinds; never a function tool or an MCP server. */
+export type StepBuiltinToolType = "shell" | "container_skills" | "web_search" | "sandbox_execution";
+const STEP_BUILTIN_TOOL_TYPES: readonly string[] = Object.freeze(["shell", "container_skills", "web_search", "sandbox_execution"]);
+/** Provider-neutral offer ceiling. A missing policy is never an empty allowlist. `tools` matches
+ * by name; `builtinTools` admits a built-in tool by its kind only, so a function tool or an MCP
+ * tool never passes it by a colliding name. */
+export type StepToolOfferPolicy =
+  | { readonly kind: "undeclared" }
+  | { readonly kind: "declared"; readonly tools: readonly string[];
+      readonly builtinTools?: readonly StepBuiltinToolType[] };
+export function intersectStepToolNames(
+  offered: readonly string[], policy: StepToolOfferPolicy,
+): string[] {
+  if (policy.kind === "undeclared") return [...new Set(offered)];
+  if (policy.kind !== "declared" || !Array.isArray(policy.tools) ||
+      policy.tools.some((t) => typeof t !== "string" || t.length === 0) ||
+      (policy.builtinTools !== undefined && (!Array.isArray(policy.builtinTools) ||
+        policy.builtinTools.some((t) => !STEP_BUILTIN_TOOL_TYPES.includes(t))))) {
+    throw new Error("step_tool_offer_policy_invalid");
+  }
+  return [...new Set(offered)].filter((t) => policy.tools.includes(t));
+}
+/** All ABIs get a nonempty intersection or no server, never unrestricted []. */
+export function restrictMcpServerOffer<T extends { allowedTools?: string[] | null }>(
+  server: T, offeredNames: readonly string[] | null, policy: StepToolOfferPolicy,
+): T | null {
+  if (policy.kind === "undeclared") return server;
+  if (!offeredNames) return null; // Unknown catalog/ABI cannot preserve a ceiling.
+  const initial = server.allowedTools == null ? offeredNames :
+    offeredNames.filter((n) => server.allowedTools!.includes(n));
+  const names = intersectStepToolNames(initial, policy);
+  return names.length === 0 ? null : { ...server, allowedTools: names };
+}
+
+export type StepToolPolicyInput = { stepToolPolicy?: StepToolOfferPolicy };
+/** The ceiling a call inside a run's request frame gets when its caller brings none: no tool. */
+const RUN_FRAME_WITHOUT_POLICY: StepToolOfferPolicy = Object.freeze({ kind: "declared" as const, tools: Object.freeze([] as string[]) });
+/** cinatra#6456: does the step's policy offer this built-in kind? No policy or an undeclared one offers every kind. */
+export function stepOffersBuiltinTool(policy: StepToolOfferPolicy | undefined, kind: StepBuiltinToolType): boolean {
+  if (!policy || policy.kind === "undeclared") return true;
+  return policy.tools.includes(kind) || policy.builtinTools?.includes(kind) === true;
+}
+/** cinatra#6456: does this provider take skills through its container (the transport its connector declares)? */
+function deliversSkillsByContainer(provider: LlmProvider): boolean {
+  try {
+    return resolveSkillDeliveryMechanism(provider, declaredSkillDeliveryTransport(provider)) === "container";
+  } catch {
+    return false; // a refused declaration fails where the delivery is chosen, as before
+  }
+}
+/** cinatra#3745: the ceiling a model call applies. A caller's policy is used as given. A call that
+ * brings none inside a run's request frame (a tool handler's own model call, for example) gets the
+ * empty ceiling: it is offered no tool and the file-input and batch roads refuse it. Only a call
+ * with no run frame keeps the unrestricted offer. */
+export function resolveStepToolPolicy(policy: StepToolOfferPolicy | undefined): StepToolOfferPolicy | undefined {
+  if (policy != null) return policy;
+  return mcpRequestContextStorage.getStore()?.runId ? RUN_FRAME_WITHOUT_POLICY : undefined;
+}
+/** cinatra#3745: every name a provider adapter offers a built-in tool to the model under. The adapters
+ * live in the provider connectors and translate each kind themselves; they cannot be imported here,
+ * and the offer filter does not know the target provider. So this one table holds the UNION of the
+ * names the connectors' translateTools give each kind (connector pins of
+ * cinatra-required-extensions.lock.json and cinatra-dev-extensions.lock.json), and the filter counts a
+ * built-in under every one of them (fail closed):
+ * - shell: the restricted function "skill_file_read" (OpenAI, without the sandbox or without the
+ *   native shell), the function "bash" (the connector with container skills), the function "shell"
+ *   (Gemini).
+ * - container_skills: the code-execution entry "code_execution", whose server tools the model calls
+ *   "bash_code_execution" and "text_editor_code_execution"; OpenAI and Gemini skip the kind.
+ * - web_search: the native "web_search"; Gemini skips the kind.
+ * - sandbox_execution: the function "sandbox_execute" (every connector; OpenAI without the native
+ *   shell) and OpenAI's native "shell".
+ * The neutral kind is always counted too. A connector that gives a kind a new name must add it here. */
+export const BUILTIN_TOOL_MODEL_FACING_NAMES: Readonly<Record<StepBuiltinToolType, readonly string[]>> = Object.freeze({
+  shell: Object.freeze(["shell", SKILL_READ_FACING_NAME, "bash"]),
+  container_skills: Object.freeze(["container_skills", "code_execution", "bash_code_execution", "text_editor_code_execution"]),
+  web_search: Object.freeze(["web_search"]),
+  sandbox_execution: Object.freeze(["sandbox_execution", SANDBOX_FACING_NAME, "shell"]),
+});
+/** The names a non-MCP tool is offered to the model under: a function tool's own name; for a
+ * built-in, every name of BUILTIN_TOOL_MODEL_FACING_NAMES (and the sandbox's own toolName). */
+function modelFacingToolNames(tool: LlmTool): string[] {
+  const kind = tool.type;
+  if (kind !== undefined && STEP_BUILTIN_TOOL_TYPES.includes(kind)) {
+    const names = new Set(BUILTIN_TOOL_MODEL_FACING_NAMES[kind as StepBuiltinToolType]);
+    if (kind === "sandbox_execution" && typeof tool.toolName === "string") names.add(tool.toolName);
+    return [...names];
+  }
+  const name = "name" in tool && typeof tool.name === "string" ? tool.name : kind;
+  return name ? [name] : [];
+}
+/** Last filter AFTER every toolbox, skill and execution injection, for every adapter. */
+export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
+  policy: StepToolOfferPolicy | undefined): LlmTool[] | undefined {
+  if (!policy || policy.kind === "undeclared") return tools === undefined ? undefined : [...tools];
+  // Validate even a zero-tool input; malformed policy must not be ignored.
+  intersectStepToolNames([], policy);
+  const offered = new Map<string, LlmTool>(); const ambiguous = new Set<string>();
+  // Which retained tools carry each model-facing name: function and MCP tools, and built-ins by kind.
+  const carriers = new Map<string, { other: number; builtinKinds: Map<string, number> }>();
+  const carry = (name: string, builtinKind?: string) => {
+    const c = carriers.get(name) ?? { other: 0, builtinKinds: new Map<string, number>() };
+    if (builtinKind === undefined) c.other += 1;
+    // cinatra#6456: several skill reader shells are one surface (the adapters serve them as one reader).
+    else c.builtinKinds.set(builtinKind, builtinKind === "shell" ? 1 : (c.builtinKinds.get(builtinKind) ?? 0) + 1);
+    carriers.set(name, c);
+  };
+  // A name selects one handler when one retained tool carries it. Built-ins of DIFFERENT kinds may
+  // share a name of the table: each adapter translates them under distinct names (OpenAI merges the
+  // skill shell into the sandbox's native shell), so only the union above makes them meet.
+  // cinatra#6456: a skill reader yields a name that an action (a function or MCP tool) carries: the action keeps it,
+  // and the reader is left out; the skill-aware orchestration then delivers that reader's skills as instruction text.
+  const selectsOne = (name: string, reader = false) => {
+    const c = carriers.get(name);
+    if (!c) return false;
+    if (reader) return c.other === 0 && [...c.builtinKinds].every(([kind, n]) => kind === "shell" || n === 1);
+    const builtins = [...c.builtinKinds].filter(([kind]) => kind !== "shell").map(([, n]) => n);
+    const total = c.other + builtins.reduce((a, b) => a + b, 0);
+    return total === 1 || (c.other === 0 && builtins.every((n) => n === 1));
+  };
+  const facingNames = new Map<LlmTool, string[]>();
+  let readerCount = 0;
+  for (const tool of tools ?? []) {
+    let retained: LlmTool | null = null; let key: string;
+    if (tool.type === "mcp") {
+      // No trustworthy catalog ceiling => suppress the server, never unrestricted [].
+      retained = restrictMcpServerOffer(tool, tool.allowedTools ?? null, policy);
+      key = `mcp:${tool.serverUrl}:${tool.serverLabel}`;
+      if (retained?.type === "mcp") for (const name of retained.allowedTools ?? []) carry(name);
+    } else {
+      const name = "name" in tool && typeof tool.name === "string" ? tool.name : tool.type;
+      const isBuiltin = tool.type !== undefined && STEP_BUILTIN_TOOL_TYPES.includes(tool.type);
+      // cinatra#6456: skills always reach the step; the list governs actions. The skill reader shell
+      // (read-only: it reads skill files, it runs no command) passes whatever the list says.
+      const skillReader = tool.type === "shell";
+      const builtin = isBuiltin && (skillReader || policy.builtinTools?.includes(tool.type as StepBuiltinToolType) === true);
+      if (!name || !(builtin || intersectStepToolNames([name], policy).length)) continue;
+      // Count the tool under EVERY name a provider adapter offers it to the MODEL under (OpenAI sends
+      // the skill shell as "skill_file_read", another as "bash", the sandbox is "sandbox_execute"),
+      // so a function or an MCP tool of any such name collides with it.
+      const facing = modelFacingToolNames(tool);
+      facingNames.set(tool, facing);
+      for (const n of facing) carry(n, isBuiltin ? tool.type : undefined);
+      retained = tool; key = skillReader ? `builtin:shell#${readerCount++}` : isBuiltin ? `builtin:${tool.type}` : `tool:${name}`;
+    }
+    if (!retained || ambiguous.has(key)) continue;
+    if (offered.has(key)) {
+      // Never pick an arbitrary same-name function/server/credential on collision.
+      offered.delete(key); ambiguous.add(key);
+    } else offered.set(key, retained);
+  }
+  // cinatra#3745: a declared name selects one handler. A name that more than one retained tool
+  // carries (a function and an MCP server, two MCP servers, a built-in and a function or an MCP tool
+  // of one of its model-facing names, or two tools of one kind) is ambiguous: no tool keeps it, and a
+  // server left with no name is not offered. Never pick one of them.
+  const result: LlmTool[] = [];
+  for (const tool of offered.values()) {
+    if (tool.type === "mcp") {
+      const names = (tool.allowedTools ?? []).filter((n) => selectsOne(n));
+      if (names.length) result.push({ ...tool, allowedTools: names });
+    } else if ((facingNames.get(tool) ?? []).every((n) => selectsOne(n, tool.type === "shell"))) result.push(tool);
+  }
+  return result.length ? result : undefined;
 }

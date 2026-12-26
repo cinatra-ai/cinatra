@@ -53,7 +53,7 @@ export const objectsSaveSchema = z.object({
   // The legacy `payload` alias (of rawData) and top-level `type` alias
   // (of typeHint) are removed. Use `rawData` + `typeHint` only; no
   // compatibility wrapper is provided.
-  typeHint: z.string().optional().describe("Namespaced type identifier, e.g. '@cinatra-ai/campaigns:recipients'. Must be a type ID, not a description of the data."),
+  typeHint: z.string().optional().describe("Namespaced type identifier of the form '@<scope>/<package>:<type>'. Must be a type ID, not a description of the data."),
   parentId: z.string().optional(),
   // Optional explicit ownership inputs. The server re-derives defaults
   // from actor and rejects any client-supplied values that the actor cannot
@@ -86,6 +86,14 @@ export const objectsSaveSchema = z.object({
   // `orgId` remains actor-derived and is deliberately NOT accepted from the
   // caller on this or any other objects primitive.
   projectId: projectIdField().nullish(),
+  // CREATE ONLY IF ABSENT (cinatra#6285). With `ifAbsent: true` the save writes
+  // a record only when no record of the type with the same identity exists in
+  // the caller's organisation. When one exists, nothing is written and the
+  // answer is that record, unchanged, with `isNew: false`. Of two concurrent
+  // saves of one identity exactly one inserts; the other answers the record
+  // the first wrote. A type with no identity key has nothing to be absent by,
+  // so such a save is refused. Omitted or false: the ordinary upsert.
+  ifAbsent: z.boolean().optional(),
 }).strict();
 
 export const objectsListSchema = z.object({
@@ -181,6 +189,14 @@ export const objectsUpdateSchema = z.object({
   // Optional `reason` annotation recorded on the resource_project_moves
   // audit row.
   reason: z.string().min(1).max(500).optional(),
+  // Optional optimistic-concurrency precondition (cinatra#6392). When given,
+  // the update writes only if the stored row is still at exactly this
+  // version (the `version` that `objects_get` returns); otherwise it is
+  // refused with the `OBJECTS_VERSION_CONFLICT` code and nothing is written.
+  // The check and the write are one conditional statement, so of two callers
+  // that read the same version, exactly one update lands. Omitted: the
+  // update behaves as before (last write wins).
+  expectedVersion: z.number().int().min(1).optional(),
 }).strict();
 
 export const objectsDeleteSchema = z.object({

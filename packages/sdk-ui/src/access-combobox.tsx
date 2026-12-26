@@ -45,6 +45,7 @@ import {
   CommandSeparator,
 } from "./ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { overlayCollisionPadding } from "./lib/overlay-collision";
 import {
   Tooltip,
   TooltipContent,
@@ -322,8 +323,8 @@ export function resolveAccessLabel(
 // written in the app's OWN token utilities, never a raw value: `font-mono` IS
 // var(--font-mono); `text-badge-xs` IS the scale's 10px (the design theme's own
 // note: "The drawing's 10px tags need no token of their own: text-badge-xs IS
-// 10px"); `text-muted-foreground` IS var(--muted) (--muted-foreground:
-// var(--muted)); `shrink-0` IS the rule's `flex: none`. The `uppercase` is the
+// 10px"); `text-muted-foreground` IS the drawing's var(--muted) (the application
+// names the muted ink --muted-foreground); `shrink-0` IS the rule's `flex: none`. The `uppercase` is the
 // drawing's TEXT-TRANSFORM — the prefix STRING stays the label module's own
 // ("Workspace:", never "WORKSPACE:"), so "trigger ≡ row, verbatim" (c-3.1)
 // still holds on the DOM text, which is what the trigger-equals-row suite reads.
@@ -842,6 +843,7 @@ function AccessComboboxSingleSelect({
         </PopoverTrigger>
         <PopoverContent
           align="start"
+          collisionPadding={overlayCollisionPadding()}
           className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] p-0"
         >
           <Command shouldFilter={false}>
@@ -979,7 +981,7 @@ function AccessComboboxMultiSelect({
   // highlight via the !-flagged variant.
   const rowClassName = cn(
     "rounded-none px-3 py-2 bg-surface-strong hover:bg-surface-muted data-[selected=true]:bg-surface-muted",
-    "data-selected:bg-surface-strong data-[selected=true]:!bg-surface-muted",
+    "data-[selected]:bg-surface-strong data-[selected=true]:!bg-surface-muted",
   );
 
   // Row content: leading Checkbox + type/name (+ implied note). The trailing
@@ -1043,10 +1045,10 @@ function AccessComboboxMultiSelect({
               "rounded-none px-3 py-2 bg-surface-strong",
               // Same white-dropdown fix as the enabled rows (cinatra#1261):
               // override cmdk's present-[data-selected] bg-primary/8% tint.
-              "data-selected:bg-surface-strong",
+              "data-[selected]:bg-surface-strong",
               // Implied-checked rows keep the selected-row tint; pure locks mute.
               state.checked
-                ? "data-selected:bg-surface-muted text-foreground opacity-80"
+                ? "data-[selected]:bg-surface-muted text-foreground opacity-80"
                 : "text-muted-foreground opacity-60",
             )}
           >
@@ -1069,7 +1071,7 @@ function AccessComboboxMultiSelect({
           rowClassName,
           // Checked rows keep the selected-row tint; use the data-selected group
           // so it beats the idle white restored above (cinatra#1261).
-          state.checked && "data-selected:bg-surface-muted",
+          state.checked && "data-[selected]:bg-surface-muted",
         )}
       >
         {body}
@@ -1155,6 +1157,7 @@ function AccessComboboxMultiSelect({
       )}
       <PopoverContent
         align="start"
+        collisionPadding={overlayCollisionPadding()}
         className="w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(28rem,calc(100vw-2rem))] p-0 bg-surface-strong"
       >
         <Command shouldFilter={false} className="bg-surface-strong">

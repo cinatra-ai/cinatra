@@ -18,7 +18,7 @@
  *    owner level / visibility, MIME, and updated time."
  *
  * and §XI's own-page readings, whose meta line is drawn without the pinned
- * marker because the artifact's own page pins nothing:
+ * marker where no review stands (a revision a gate pinned carries it, cinatra#3092):
  *
  *   "@cinatra-ai/email-artifacts:body · revision rev_4c21… · Team · Private ·
  *    text/markdown"
@@ -164,7 +164,7 @@ describe("the header model the artifact's own page draws", () => {
     expect(model.kindLabel).toBe("Default artifact");
   });
 
-  it("carries NO pinned marker: the artifact's own page pins nothing", () => {
+  it("carries NO pinned marker where no review stands on the revision shown", () => {
     const model = buildArtifactDetailHeader({
       artifact: row(),
       mime: "image/png",
@@ -172,6 +172,35 @@ describe("the header model the artifact's own page draws", () => {
       now: NOW,
     });
     expect(model.metaCells).not.toContain("pinned");
+    expect(model.pinnedCellIndex).toBeNull();
+  });
+
+  it("names a pinned revision with its pinned marker, right after the revision (cinatra#3092, §XI)", () => {
+    const model = buildArtifactDetailHeader({
+      artifact: row(),
+      mime: "image/png",
+      revisionId: "rev_11b8c4d2",
+      pinned: true,
+      now: NOW,
+    });
+    expect(model.metaCells.slice(0, 3)).toEqual([
+      "@cinatra-ai/image-artifact:image",
+      "revision rev_11b8…",
+      "pinned",
+    ]);
+    expect(model.pinnedCellIndex).toBe(2);
+  });
+
+  it("draws no pinned marker on a line with no revision to name", () => {
+    const model = buildArtifactDetailHeader({
+      artifact: row(),
+      mime: "image/png",
+      revisionId: null,
+      pinned: true,
+      now: NOW,
+    });
+    expect(model.metaCells).not.toContain("pinned");
+    expect(model.pinnedCellIndex).toBeNull();
   });
 
   it("titles the page with the artifact's own title", () => {
@@ -226,12 +255,40 @@ describe("the page draws the model, and nothing of the old header survives", () 
     expect(source).toContain("meta={");
   });
 
-  // Convergence finding (codex, this leg): the dashboard pointer returns before
-  // the drawn header is built, and it used to title itself with a kind word.
-  // The Breadcrumb rule is over EVERY frame, so that surface's leaf crumb is
-  // the artifact's display name too — read through the one exported rule.
-  it("titles the dashboard pointer surface with the artifact's name, not a kind word", () => {
-    expect(source).toContain("title={artifactDisplayTitle(artifact)}");
+  // cinatra#3092 (acceptance 2, "the page's pre-dispatch interception of the
+  // dashboard row is gone"): no surface of this page returns before the display
+  // dispatch any more. The page draws one header, the drawn model's: the
+  // dashboard pointer's own header went with the pointer (cinatra#4311). The
+  // Breadcrumb rule is over EVERY frame, so the header is titled with the
+  // artifact's display name, never a kind word: its title is the model's, the
+  // model is built before the header, and the model titles a row of any type
+  // with the artifact's display name.
+  it("titles every row, whatever its type, with the artifact's name on its one header", () => {
+    expect(source.match(/<PageHeader\b/g) ?? []).toHaveLength(1);
+    expect(source).toMatch(/const title = header\.title;/);
+    expect(source).toMatch(/<PageHeader\s+title=\{title\}/);
+    expect(source).not.toMatch(/<PageHeader\s+title=\{artifactDisplayTitle\(artifact\)\}/);
+    const modelAt = source.indexOf("const header = buildArtifactDetailHeader(");
+    expect(modelAt).toBeGreaterThan(-1);
+    expect(modelAt).toBeLessThan(source.indexOf("<PageHeader"));
+    expect(source.indexOf("<PageHeader")).toBeGreaterThan(source.indexOf("resolveArtifactDisplayMount("));
     expect(source).not.toContain('title="Dashboard"');
+    for (const objectType of [
+      "@cinatra-ai/image-artifact:image",
+      "@cinatra-ai/dashboard-artifact:dashboard",
+      "@fixture/notes:note",
+    ]) {
+      const extension = objectType.slice(0, objectType.indexOf(":"));
+      for (const title of ["Quarterly revenue", null]) {
+        const artifact = row({
+          objectType,
+          title,
+          presentationIdentity: { kind: "extension", extension } as ArtifactSummary["presentationIdentity"],
+        });
+        const model = buildArtifactDetailHeader({ artifact, mime: "", revisionId: null, now: NOW });
+        expect(model.title, objectType).toBe(artifactDisplayTitle(artifact));
+        expect(model.title, objectType).toBe(title ?? "9c0dfce6…");
+      }
+    }
   });
 });

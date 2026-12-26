@@ -56,7 +56,7 @@ export {
   lockfileShapeSchema,
 } from "./lockfile/lockfile";
 
-export { comparePluginVersions, satisfiesVersionRange, isExactVersion, isValidVersionRange } from "./version-compare";
+export { comparePluginVersions, satisfiesVersionRange, isExactVersion, isValidVersionRange, maxSatisfyingVersion } from "./version-compare";
 export type { VersionComparisonResult } from "./version-compare";
 
 // NOTE: the cached "update read model" (#1041) is DELIBERATELY NOT re-exported
@@ -105,7 +105,14 @@ export { resolveMaxSatisfyingVersion } from "./verdaccio/client";
 
 // Kind-agnostic packument summary for lifecycle dispatch.
 export { getPublishedExtensionSummary } from "./verdaccio/client";
+// cinatra#6332 — the host's admission of the versions a listing shows and a resolution takes.
+export { setRegistryVersionAdmission } from "./verdaccio/client";
+export type { RegistryVersionAdmission } from "./verdaccio/client";
 export type { PublishedExtensionSummary } from "./verdaccio/client";
+
+// cinatra#6400 — the one comparison of a recorded integrity with a registry's
+// listed integrity, shared by the listing rule and the install pipeline.
+export { pickSha512Sri, sha512SriMatchesRecord } from "./verdaccio/registry-auth";
 
 // Kind-agnostic + multi-scope catalog lister so vendored bundles
 // surface via extensions_search.
@@ -142,6 +149,7 @@ export {
   // Async loader + typed errors.
   loadVerdaccioConfigAsync,
   InstanceNamespaceNotConfiguredError,
+  RegistrySettingsUnusableError,
   VerdaccioUnexpectedResponseError,
 } from "./verdaccio/config";
 

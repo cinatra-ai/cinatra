@@ -48,21 +48,21 @@ import {
   resolveAgentInstanceMetadata,
 } from "@/lib/agent-instance-tab-title";
 
-import {
-  loadPinnedCapturePair,
-  loadReviewGateSurface,
-} from "@/app/artifacts/[id]/review-gate-ports";
+import { loadReviewGateSurface } from "@/app/artifacts/[id]/review-gate-ports";
 import { firstPartyReviewSurfaceRoads } from "@/app/artifacts/[id]/review-surface-roads";
-import type {
-  ReviewDisposition,
-  SuggestionDecisionPartition,
-} from "@/lib/artifacts/artifact-review-decision";
-import type { ReviewSubmitOutcome } from "@/lib/artifacts/review-surface-model";
+import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
+import type { ReviewFloorSubmission, ReviewSubmitOutcome } from "@/lib/artifacts/review-surface-model";
 
 import { LIFECYCLE_VIEW_SCHEMA_VERSION } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { LifecycleCardSurfaceProvider } from "@cinatra-ai/agents/lifecycle-card-runtime";
 import { ReviewGateCard } from "@cinatra-ai/agents/review-gate-card";
+// THE RUN PAGE'S CHROME (cinatra#3487): the review route mounts no prompt
+// window of its own — the chrome owns the one window and draws it below the
+// screen, and the review screen registers what it is and what it lends.
+import { RunPageChrome } from "@cinatra-ai/agents/run-page-chrome";
 import { AgentHitlScreenCard } from "@cinatra-ai/agents/agent-hitl-screen-card";
+import { PublishDecisionCard } from "@cinatra-ai/agents/publish-decision-card-view";
+import { decidePublishDecisionCardAction } from "@cinatra-ai/agents/publish-decision-card-actions";
 import { readRunTriggerByRunId } from "@cinatra-ai/agents/trigger-store";
 import { readRecommendationParkForRun } from "@cinatra-ai/agents/recommendation-hold";
 import { recommendationDecidedForRun } from "@cinatra-ai/agents/run-recommendation-core";
@@ -77,6 +77,11 @@ import {
 
 import { resolveReviewActorContext } from "./review-actor";
 import { submitReviewDecisionAction } from "./actions";
+import {
+  REVIEW_FLOOR_SUBMISSION_INVALID,
+  partitionFromFloorSubmissionInput,
+  reviewFloorSubmissionInputSchema,
+} from "./floor-submission-input";
 import { ReviewGateBlocked } from "./review-gate-states";
 import { ReviewRunSteps, type ReviewRunStep } from "./review-run-steps";
 import { RunNotAuthorizedPanel } from "@cinatra-ai/agents/run-not-authorized-panel";
@@ -270,29 +275,13 @@ export default async function AgentRunReviewPage({
         </ReviewShell>
       );
     }
-    // The RECORD is still read here, but only for the page-only adjunct below:
-    // the pinned visual pair needs the reviewed target and the record's own
-    // out-of-scope paths, and both are server-side store reads. §VII's READING
-    // is no longer projected here at all — the card resolves it from its ref
-    // against the live reader (cinatra#2789, epic #2784 S9e), which is also
-    // where the ADVISORY COMMENTS now travel, so this branch no longer reads
-    // them either.
+    // The RECORD is read here only for whether the gate has a reading at all:
+    // without one the page draws the blocked panel. Section VII's READING is
+    // not projected here: the card resolves it from its ref against the live
+    // reader (cinatra#2789, epic #2784 S9e), which is also where the ADVISORY
+    // COMMENTS travel. No picture pair is read either: a pinned capture pair is
+    // not drawn anywhere (lifecycle cards, section III; cinatra#3862 leg 8).
     const record = await readVerificationRecordForGate(gate.id);
-    // S6 (#2044 L-D): the field diff's VISUAL counterpart — the reviewed proposal
-    // beside the page as it actually landed, with the read-back's own
-    // out-of-scope paths outlined on the applied side. A pure store read of the
-    // captures pinned against the record's REVIEWED target; nothing is fetched
-    // from the site here either. Absent for a non-CMS target (renders nothing).
-    const visualPair = record
-      ? loadPinnedCapturePair(
-          actorCtx.orgId,
-          record.reviewedTarget,
-          "verification",
-          record.fieldDiff
-            .filter((f) => !record.scopeManifest.paths.includes(f.field))
-            .map((f) => f.field),
-        )
-      : null;
     // The audit card's ref — the SAME gate-scoped ticket the run card and a chat
     // transcript address the card with (both kinds hang off the gate, so both
     // share one codec). Minted per request here because the page reaches the
@@ -301,7 +290,7 @@ export default async function AgentRunReviewPage({
     return (
       <ReviewShell crumbs={scopeCrumbs} runCrumb={runCrumb}>
         {record ? (
-          <VerificationView cardRef={verificationCardRef} visualPair={visualPair} />
+          <VerificationView cardRef={verificationCardRef} />
         ) : (
           <ReviewGateBlocked reason="no-longer-pending" />
         )}
@@ -359,12 +348,14 @@ export default async function AgentRunReviewPage({
 
   // The whole-gate decision action, bound to THIS gate's route params (never a
   // client-supplied gate id). Passed to the client decision bar AND the prompt
-  // window (both route through the same server helper; the prompt window is the
-  // Comment path — the changes-request channel — not a fourth decision).
+  // window (both route through the same server helper; the conversation's
+  // comment is its own submission — the changes-request channel — not a fourth
+  // floor action).
   async function submitAction(input: {
-    disposition: ReviewDisposition;
+    disposition: ReviewFloorSubmission;
     comment: string | null;
     suggestionDecisions?: SuggestionDecisionPartition | null;
+    regeneratePrompt?: string | null;
   }): Promise<ReviewSubmitOutcome> {
     "use server";
     // The per-item SUGGESTION partition (cinatra#2572, epic #2564 S6c) rides the
@@ -377,13 +368,24 @@ export default async function AgentRunReviewPage({
     // before any store is touched. Passing it through here rather than minting a
     // page-local per-item action is what keeps the page and the card on ONE
     // decision path (#2047 row 8).
+    //
+    // THE SAME BOUNDS AS THE DECIDE ROUTE (cinatra#3080). This action is a second
+    // client-reachable entry to the one decision helper, so its input is parsed
+    // by the ONE validator the route spreads into its body - never trusted for
+    // its declared type, and never bounded by a number of its own. A refused
+    // input gets the outcome the card shows for a refused decide request.
+    const checked = reviewFloorSubmissionInputSchema.safeParse(input);
+    if (!checked.success) {
+      return { kind: "not-permitted", message: REVIEW_FLOOR_SUBMISSION_INVALID };
+    }
     return submitReviewDecisionAction(
       runId,
       reviewTaskId,
-      input.disposition,
-      input.comment,
+      checked.data.disposition,
+      checked.data.comment ?? null,
       undefined,
-      input.suggestionDecisions ?? null,
+      partitionFromFloorSubmissionInput(checked.data),
+      checked.data.regeneratePrompt ?? null,
     );
   }
 
@@ -467,7 +469,7 @@ export default async function AgentRunReviewPage({
 
   return (
     <ReviewShell crumbs={scopeCrumbs} runCrumb={runCrumb}>
-      <div className="flex items-start gap-6" data-run-detail-contract="">
+      <div className="flex items-start gap-6 max-[620px]:flex-col max-[620px]:items-stretch" data-run-detail-contract="">
         {(() => {
           // The agent run STEPS on the left, as run context (cinatra#2063).
           const railNode = (
@@ -487,7 +489,12 @@ export default async function AgentRunReviewPage({
           back to nothing rather than to a second composition — there is only one
           drawing of a review, and an instance that cannot mint refs is a
           configuration fault to fix, not a reason to fork the surface. */
+          // THE PAGE'S CHROME WRAPS THE DETAIL COLUMN'S CONTENT, never the whole
+          // two-column frame (cinatra#3487): its window is drawn after its children,
+          // so it lands under the decision bar, in the same column, on every branch
+          // -- including a run with no gate step, which draws no rail frame of its own.
           const detailNode = (
+            <RunPageChrome>
             <LifecycleCardSurfaceProvider host="page_gate_region">
               {/* THE GATE REGION CARRIES THE REVIEW CARD AND THE RUN'S OWN
                   PARKED QUESTION — AND NOT THE SKILLS ROW (cinatra#3047, the
@@ -514,6 +521,12 @@ export default async function AgentRunReviewPage({
                   buys is that a reviewer who arrives while the run IS waiting
                   sees the question rather than a page that looks stalled. */}
               <AgentHitlScreenCard runId={runId} />
+              {/* THE PUBLISH CARD (cinatra#4150), COMPOSED on the same host by the same rule: keyed by the run alone,
+                  and a run with no open publish decision renders NOTHING here. No reader reaches a card on this
+                  host: a run the store can read was sent to the run detail above, where the run panel draws the
+                  card on `run_card`, and for a run it cannot read the card's own read answers `none`. The capture
+                  contract records this cell as composition-only. Its decide door is the session action (cinatra#4758). */}
+              <PublishDecisionCard runId={runId} decide={decidePublishDecisionCardAction} />
               {gateCardRef ? (
                 <ReviewGateCard
                   view={{
@@ -529,6 +542,7 @@ export default async function AgentRunReviewPage({
                 />
               ) : null}
             </LifecycleCardSurfaceProvider>
+            </RunPageChrome>
           );
           // THE TWO COLUMNS, AND THE GATE STEPS THAT HEAD THEM. Which steps
           // this run has, which numeral each carries and which of them can be

@@ -36,8 +36,53 @@ import type { ExtensionHostContext } from "./host-context";
  *   how it means to be used on the delegated chat surface
  *   (`read`/`discovery`/`dispatch`/`none`). NARROW-ONLY: it is never
  *   authorization, and the host's deny rules stay authoritative
- *   (cinatra#2771). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.5.0" as const;
+ *   (cinatra#2771).
+ * 2.6.0: added optional `capabilities.resolveChosenProvider` — the provider
+ *   id the host chooses for a capability (the configured one, else the only
+ *   registered one), or `none` / `ambiguous` (cinatra#5120).
+ * 2.7.0: added transport-named `SkillDeliveryMode` members — `hosted_shell`,
+ *   `system_prompt_inline`, `provider_container`. The vendor-named members
+ *   stay as deprecated legacy names until the next major (cinatra#5111,
+ *   cinatra#5128).
+ * 2.8.0: added optional `readConfigurationPresence` on the host Google OAuth
+ *   service — whether the application's Google OAuth client is configured,
+ *   as presence only (cinatra#5319).
+ * 2.8.1: `HostGoogleOAuthService.apiFetch` options name `signal` (typing
+ *   clarification only; the host already passed it on, cinatra#5169).
+ * 2.9.0: the optional `outward` of BOTH MCP registration shapes takes the
+ *   value `"none"`: the tool states that it does not act outward. An absent
+ *   field stays "nothing stated" (cinatra#4515).
+ * 2.10.0: added optional `skillDeliveryTransport` on the `cinatra.llmProvider`
+ *   block — the transport a provider connector's skills reach the model
+ *   through; core reads it before its own provider map (cinatra#5112).
+ * 2.11.0: added optional `attachmentInput` on the LLM provider adapter
+ *   (with its check `validateLlmAttachmentInput`) — the files a provider
+ *   takes as attachments, per model; core reads it before its own rules.
+ *   This version also first carries the optional `mediaInput` member of the
+ *   adapter (cinatra#5113).
+ * 2.12.0: added the optional connector manifest field `cinatra.connectionKeys`
+ *   — the keys under which the host stores the connector's connections; checked
+ *   at install, not read yet (cinatra#5317).
+ * 2.13.0: added four provider types — `ConnectorReadinessProvider`,
+ *   `ConnectionServiceSetupProvider`, `SignInClientProvider`,
+ *   `SourceRepositoryProvider` — and the optional `readPricing` on
+ *   `LlmProviderSurface`; types only, not read yet (cinatra#5329 S1, S2, S3,
+ *   S5, S6).
+ * 2.14.0: added optional `annotations` on `HostMcpToolRegistration` (the
+ *   `mcp.registerTool` argument), the type `ExtensionMcpToolConfig` already
+ *   carries: the five tool markings of the MCP standard, passed to
+ *   `tools/list` unchanged (cinatra#6423).
+ * 2.15.0: added the types of the `model-price-list` capability —
+ *   `ModelPriceListProvider` and `ModelPriceListRow`: an extension supplies a
+ *   price list of models, and the host reads it (cinatra#5066).
+ * 2.16.0: added optional `providerPackageName` on the `routing` argument of
+ *   `HostEmailRoutingService.saveSentEmailObject` — the package of the
+ *   provider that sent; the host keeps it on the sent-email record
+ *   (cinatra#5121).
+ * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
+ *   `source: "service"`: an extension reports a billed call together with its
+ *   cost, and the host stores that cost as given (cinatra#5066). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

@@ -47,11 +47,11 @@ describe("lifecycle badges", () => {
     expect(badges.find((b) => b.key === "locked")?.variant).toBe("warning");
   });
 
-  it("github source shows GitHub badge + ref version", () => {
+  it("git source shows its host as the badge + ref version", () => {
     const badges = lifecycleBadgesFor(
-      ext({ source: { type: "github", repo: "o/r", ref: "v2", resolvedSha: "abc" } }),
+      ext({ source: { type: "git", host: "git.example.test", repo: "o/r", ref: "v2", resolvedSha: "abc" } }),
     );
-    expect(badges.find((b) => b.key === "source")?.label).toBe("GitHub");
+    expect(badges.find((b) => b.key === "source")?.label).toBe("git.example.test");
     expect(badges.find((b) => b.key === "version")?.label).toBe("v2");
   });
 });
@@ -113,7 +113,7 @@ describe("filter/search", () => {
     expect(matchesLifecycleFilter(a, { kind: "skill" })).toBe(false);
     expect(matchesLifecycleFilter(a, { status: "archived" })).toBe(false);
     expect(matchesLifecycleFilter(a, { sourceType: "verdaccio" })).toBe(true);
-    expect(matchesLifecycleFilter(a, { sourceType: "github" })).toBe(false);
+    expect(matchesLifecycleFilter(a, { sourceType: "git" })).toBe(false);
   });
 
   it("filters by locked + required flags", () => {
@@ -124,9 +124,9 @@ describe("filter/search", () => {
   });
 
   it("free-text search matches package name + provenance", () => {
-    const gh = ext({ source: { type: "github", repo: "cinatra-ai/foo", ref: "v1", resolvedSha: "abc" } });
-    expect(matchesLifecycleFilter(gh, { search: "github" })).toBe(true);
-    expect(matchesLifecycleFilter(gh, { search: "cinatra-ai/foo" })).toBe(true);
+    const gh = ext({ source: { type: "git", host: "code.example.test", repo: "acme/foo", ref: "v1", resolvedSha: "abc" } });
+    expect(matchesLifecycleFilter(gh, { search: "code.example.test" })).toBe(true);
+    expect(matchesLifecycleFilter(gh, { search: "acme/foo" })).toBe(true);
     expect(matchesLifecycleFilter(gh, { search: "nonsense" })).toBe(false);
   });
 });

@@ -1,8 +1,20 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+
+// cinatra#4150: every resume road reads the run's newest publish decision before it
+// sends. This suite is about another question, so no publish decision holds its run.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestDecisionForRun: async () => null,
+}));
 const ports = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[], events: [] as string[],
   query: vi.fn(), send: vi.fn(), get: vi.fn(), handle: vi.fn(),
   status: "pending_approval", gate: null as Record<string, unknown> | null,
+}));
+// cinatra#4245: the resume road's pause claim always wins here.
+vi.mock("../run-pause-claim", async (orig) => ({
+  ...(await orig<typeof import("../run-pause-claim")>()),
+  ...(await import("./pause-claim-test-fake")).pauseClaimFake,
 }));
 vi.mock("../db", () => ({
   db: { insert: () => ({ values: async (row: Record<string, unknown>) => {
@@ -16,6 +28,8 @@ vi.mock("../store", async () => ({
   readAgentRunByTaskId: async () => ({...run, status:ports.status}),
   readAgentTemplateById: async () => ({packageName:"@cinatra-ai/blog-draft-writer", sourceType:"internal"}),
   readRunCoOwners: async () => [],
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: async () => null,
   writeHitlPrompt: async (input: never) => (await import("../agent-run-hitl-prompts")).writeHitlPrompt(input),
   transitionRunStatus: async (_id: string, _from: string, to: string) => {ports.status=to;},
 }));
@@ -29,7 +43,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient:async()=>({sendTask:ports.send,getTask:ports.get}),
   rememberAnsweredGateSubmission:async()=>{},rememberLatestWayflowGateTask:async()=>{},resolveRunIdByWayflowTaskId:async()=>null,
 }));
-vi.mock("../execution", () => ({handleWayflowTaskState:(...args:unknown[])=>ports.handle(...args)}));
+vi.mock("../execution", () => ({handleWayflowTaskState:(...args:unknown[])=>ports.handle(...args),handleResumedLegTaskState:(...args:unknown[])=>ports.handle(...args)}));
 import { approveReviewTaskInternal } from "../review-task-actions";
 const answer = {slotId:"draftContext",resolutionMode:"accumulate",selectedRefs:[]};
 const task = (state:string,id="next-task",contextId="context") => ({id,contextId,kind:"task",status:{state}});

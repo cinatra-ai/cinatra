@@ -51,6 +51,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
+import type { ReloadResult } from "@cinatra-ai/agents";
 import type {
   GatekeptInstallResolution,
   GatekeptGrantRefresh,
@@ -95,6 +96,13 @@ export type BatchInstallResult = {
   /** Closure members that were already present at the pin and were skipped. */
   alreadyInstalled: string[];
   batchId: string | null; // null = root-only fast path (no ledger row)
+  /**
+   * cinatra#5586 — one sentence per agent this call installed that the flow
+   * runtime has not loaded, with the runtime's reason (or once, when the
+   * reload itself was not delivered). The install stands; absent when every
+   * agent is loaded or no agent was installed.
+   */
+  warnings?: string[];
 };
 
 export class BatchMemberInstallError extends Error {
@@ -110,8 +118,179 @@ export class BatchMemberInstallError extends Error {
   }
 }
 
+/**
+ * cinatra#4920: ONE shape for "the rollback of these packages did not finish;
+ * they need manual recovery" — a `rollbackIncomplete` list of package names on the
+ * error a failed install throws. The batch records it on EVERY error it throws
+ * after a member failure: the wrapping `BatchMemberInstallError`, the two
+ * errors it rethrows raw (`REQUIRES_REBUILD`, `AGENT_PACKAGE_CONTRACT_VIOLATION`)
+ * and the error of a lone root on the root-only fast path, which keep their own
+ * code and type. Callers that turn an error into a result
+ * read it structurally (no import needed): an array of strings named
+ * `rollbackIncomplete` on the error or on its `cause` chain.
+ */
+const ROLLBACK_INCOMPLETE_KEY = "rollbackIncomplete";
+
+/**
+ * The dispatcher's own words for a clean-up it could not finish
+ * (packages/extensions/src/index.ts): "manual recovery required" (an update
+ * whose durable rollback is incomplete, a failed compensation after finalize)
+ * and "RECOVERY REQUIRED" (a placeholder row that could not be removed, a
+ * committed row that could not be archived).
+ */
+const DISPATCHER_ROLLBACK_INCOMPLETE = /recovery required/i;
+
+function errorChain(err: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let node: unknown = err;
+  for (let depth = 0; depth < 5 && node !== null && typeof node === "object"; depth++) {
+    chain.push(node);
+    node = (node as { cause?: unknown }).cause;
+  }
+  return chain;
+}
+
+/** The `rollbackIncomplete` list an error (or an error it wraps) already carries. */
+function readRollbackIncomplete(err: unknown): string[] {
+  for (const node of errorChain(err)) {
+    const list = (node as Record<string, unknown>)[ROLLBACK_INCOMPLETE_KEY];
+    if (Array.isArray(list)) return list.filter((p): p is string => typeof p === "string");
+  }
+  return [];
+}
+
+/**
+ * The full list for a failed batch: the members whose compensation failed here,
+ * any list the failure already carries, and the failed member itself when the
+ * dispatcher reported that its own rollback did not finish.
+ */
+function mergeRollbackIncomplete(
+  failedMember: string,
+  cause: unknown,
+  compensationFailures: readonly string[],
+): string[] {
+  const merged = new Set<string>(compensationFailures);
+  for (const p of readRollbackIncomplete(cause)) merged.add(p);
+  const dispatcherSaysIncomplete = errorChain(cause).some(
+    (node) => node instanceof Error && DISPATCHER_ROLLBACK_INCOMPLETE.test(node.message),
+  );
+  if (dispatcherSaysIncomplete) merged.add(failedMember);
+  return [...merged];
+}
+
+/** Record the list on the error (only when it is not empty); the error keeps its code and type. */
+function recordRollbackIncomplete<T>(err: T, packages: readonly string[]): T {
+  if (packages.length === 0 || err === null || typeof err !== "object") return err;
+  try {
+    Object.defineProperty(err, ROLLBACK_INCOMPLETE_KEY, {
+      value: [...packages],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // A frozen error cannot carry the list; its message is unchanged.
+  }
+  return err;
+}
+
 /** Refresh when the grant expires within this margin (P2-5 short-TTL grants). */
 const GRANT_REFRESH_MARGIN_MS = 60_000;
+/** cinatra#5586 — the longest an install waits for its runtime-warning
+ *  notification before it goes on without it. */
+const RUNTIME_WARNING_NOTIFY_TIMEOUT_MS = 5_000;
+
+type ExtensionPackageKind = NonNullable<MemberSummary["kind"]>;
+
+/**
+ * cinatra#4920: the root's kind is what its manifest declares, for every caller.
+ * The planner reads it there and refuses a root that declares none, so the
+ * planned `typeId` is the manifest's kind. Nothing is installed or recorded yet
+ * when this runs.
+ */
+async function assertRootKind(
+  plan: DependencyInstallPlan,
+  packageName: string,
+  authorizedKind: ExtensionPackageKind | null,
+  allowedKinds: readonly ExtensionPackageKind[] | undefined,
+): Promise<void> {
+  const kind = plan.ordered.find((m) => m.packageName === packageName)?.typeId;
+  const mismatch = authorizedKind !== null && kind !== authorizedKind;
+  const notAllowed = allowedKinds !== undefined && !allowedKinds.some((k) => k === kind);
+  if (!mismatch && !notAllowed) return;
+  const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
+  if (mismatch) {
+    throw new DependencyPlanError(
+      "ROOT_KIND_MISMATCH",
+      `${packageName} cannot be installed: the marketplace lists it with the kind ` +
+        `"${authorizedKind}", but the package itself declares the kind "${kind}". ` +
+        `Nothing was installed. Its publisher must correct the listing or the package.`,
+    );
+  }
+  throw new DependencyPlanError(
+    "ROOT_KIND_NOT_ALLOWED",
+    `${packageName} cannot be installed here: its kind is "${kind}", and only these kinds ` +
+      `are accepted: ${allowedKinds!.join(", ")}. Nothing was installed.`,
+  );
+}
+
+/**
+ * cinatra#4920: refuse a root that is private to another vendor, for every
+ * caller. Nothing is installed or recorded yet when this runs.
+ */
+async function assertRootVisible(packageName: string, summary: MemberSummary): Promise<void> {
+  const { assertPackageVisible, readManifestOrigin } = await import(
+    "@cinatra-ai/extensions/package-visibility"
+  );
+  await assertPackageVisible(readManifestOrigin(summary.manifest), packageName);
+}
+
+/**
+ * cinatra#4920: refuse a plan in which this batch would create a row for a
+ * package of a kind that needs an access target (`accessTargets: "require"`).
+ * `createsRow` answers for a member the batch will act on (not already
+ * installed); an update member creates a row only when the dispatcher would
+ * install it fresh.
+ */
+async function assertNoMemberNeedsAccessTarget(
+  plan: DependencyInstallPlan,
+  packageName: string,
+  createsRow: (m: DependencyInstallPlan["ordered"][number]) => Promise<boolean>,
+): Promise<void> {
+  const { isInstallAccessTargetKind } = await import(
+    "@cinatra-ai/extensions/install-access-target"
+  );
+  const needTarget: string[] = [];
+  for (const m of plan.ordered) {
+    if (m.alreadyInstalled || !isInstallAccessTargetKind(m.typeId)) continue;
+    if (await createsRow(m)) needTarget.push(`${m.packageName} (${m.typeId})`);
+  }
+  if (needTarget.length === 0) return;
+  const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
+  throw new DependencyPlanError(
+    "ACCESS_TARGET_REQUIRED",
+    `${packageName} cannot be installed here: this install takes no access target, and these ` +
+      `packages need one: ${needTarget.join(", ")}. Nothing was installed.`,
+  );
+}
+
+/**
+ * cinatra#6407: refuse a plan in which this batch would install or update an
+ * agent other than the root (`agentDependencies: "refuse"`).
+ */
+async function assertNoOtherAgentInstalled(plan: DependencyInstallPlan, packageName: string): Promise<void> {
+  const others = plan.ordered.filter(
+    (m) => m.packageName !== packageName && m.typeId === "agent" && !m.alreadyInstalled,
+  );
+  if (others.length === 0) return;
+  const { DependencyPlanError } = await import("@/lib/extension-dependency-plan");
+  throw new DependencyPlanError(
+    "AGENT_DEPENDENCY_NOT_INSTALLED",
+    `${packageName} cannot be installed: it needs ${others.length === 1 ? "the agent" : "the agents"} ` +
+      `${others.map((m) => `${m.packageName}@${m.version}`).join(", ")}, and this install installs or ` +
+      "updates no other agent. An administrator has to install that version first. Nothing was installed.",
+  );
+}
 
 export type InstallBatchSagaDeps = {
   /** Gatekept master switch (per call, like the resolver seam). */
@@ -158,6 +337,8 @@ export type InstallBatchSagaDeps = {
     /** #1039 Option B (update-time): the root is a committed in-place update
      *  (dev/non-gatekept path) rather than a fresh install. */
     rootAction?: "install" | "update";
+    /** cinatra#4920: refuses the root from its registry summary (visibility). */
+    checkRoot?: (summary: MemberSummary) => Promise<void>;
   }) => Promise<DependencyInstallPlan>;
   /**
    * Run `fn` with the SAGA-OWNED-FAN-OUT context active (#157). The agent
@@ -332,9 +513,39 @@ export type InstallBatchSagaDeps = {
    * fatal (the durable DB + disk writes already succeeded). Defaults to the
    * real `triggerWayflowReload` from @cinatra-ai/agents.
    */
-  triggerAgentRuntimeReload: () => Promise<{ ok: boolean; reason?: string; detail?: string }>;
+  triggerAgentRuntimeReload: () => Promise<ReloadResult>;
+  /**
+   * cinatra#5586 — read the reload's report for ONE installed agent: null when
+   * the runtime serves it, otherwise the log reason and the person's warning.
+   * Defaults to the shared reading `agentRuntimeNotLoaded` from
+   * @cinatra-ai/agents/agent-runtime-mount, the one the Upload Extension road uses.
+   */
+  agentRuntimeNotLoaded: (
+    reload: ReloadResult,
+    packageName: string,
+  ) => Promise<{ reason: string; warning: string } | null>;
+  /**
+   * cinatra#5586 — tell the person who installed that the flow runtime has not
+   * loaded an agent this install brought in: one warning notification per
+   * warning, to that person only (the bell and the notifications page). The
+   * install screens redirect on success, so this is how the warning reaches
+   * them. Optional: a deps object without it sends nothing.
+   */
+  notifyRuntimeWarnings?: (input: {
+    userId: string;
+    rootPackage: string;
+    warnings: readonly string[];
+  }) => Promise<void>;
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
+  /**
+   * cinatra#4920: does `extensionRegistry.update` find an existing row for this
+   * actor? It asks the same question the dispatcher asks
+   * (`resolveLifecycleScope`). No row means the dispatcher installs the package
+   * fresh at the actor's scope. Used only by `accessTargets: "require"`; when
+   * absent, every update counts as a fresh install.
+   */
+  updateFindsRow?: (packageName: string, actor: Actor) => Promise<boolean>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
   ledger: {
@@ -690,8 +901,10 @@ export async function fetchRegistryExtensionSummary(
         config,
       );
       if (!resolved) {
-        throw new Error(
-          `[extension-install-batch] no published version of ${packageName} satisfies "${versionOrRange}"`,
+        // cinatra#6400: the code the planner reads (NO_SATISFYING_VERSION_CODE).
+        throw Object.assign(
+          new Error(`[extension-install-batch] no published version of ${packageName} satisfies "${versionOrRange}"`),
+          { code: "NO_SATISFYING_VERSION" },
         );
       }
       exact = resolved;
@@ -785,6 +998,30 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
     triggerAgentRuntimeReload: async () => {
       const { triggerWayflowReload } = await import("@cinatra-ai/agents");
       return triggerWayflowReload();
+    },
+    agentRuntimeNotLoaded: async (reload, packageName) => {
+      const { agentRuntimeNotLoaded } = await import("@cinatra-ai/agents/agent-runtime-mount");
+      return agentRuntimeNotLoaded(reload, packageName);
+    },
+    notifyRuntimeWarnings: async ({ userId, rootPackage, warnings }) => {
+      // Register the notification host adapters before the first
+      // `@cinatra-ai/notifications/server` use on this path, as the
+      // configuration-needs notifications do.
+      await import("@/lib/notifications-host");
+      const { createNotificationForRecipient } = await import(
+        "@cinatra-ai/notifications/server"
+      );
+      for (const warning of warnings) {
+        await createNotificationForRecipient(
+          { kind: "user", userId },
+          {
+            title: `${rootPackage} is installed, but an agent is not loaded`,
+            body: warning,
+            kind: "warning",
+            href: "/configuration/extensions",
+          },
+        );
+      }
     },
     plan: (input) => planDependencyInstall(input, planDeps),
     installMember: async (member, actor) => {
@@ -896,6 +1133,23 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
       return readInstallOpForVersion(pkg, oid, version);
     },
+    updateFindsRow: async (packageName, actor) => {
+      // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
+      // is updated in place; no row (or a failed read, where the dispatcher
+      // falls back to the actor's scope) means a fresh install.
+      try {
+        const { readInstalledExtensionsByPackageName } = await import(
+          "@cinatra-ai/extensions/canonical-store"
+        );
+        const { resolveLifecycleScope } = await import(
+          "@cinatra-ai/extensions/lifecycle-target-resolver"
+        );
+        const rows = await readInstalledExtensionsByPackageName(packageName);
+        return resolveLifecycleScope(rows, actor).ok;
+      } catch {
+        return false;
+      }
+    },
     readLiveRowVersion: async (packageName, orgId) => {
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
@@ -970,6 +1224,30 @@ export async function installExtensionWithDependencies(
      * route is unreachable from compensation by construction.
      */
     rowScopedCompensation?: boolean;
+    /**
+     * cinatra#4920: the kinds the caller accepts for the ROOT, compared with the
+     * kind its manifest declares. A dependency may be of any kind. Absent =
+     * every kind.
+     */
+    allowedRootKinds?: readonly ExtensionPackageKind[];
+    /**
+     * cinatra#4920: the batch takes no access target per member, so a package
+     * of a kind that needs one (connector, artifact, workflow) that this batch
+     * creates a row for is read with the workspace-wide fallback policy unless
+     * its caller writes one afterwards. `"fallback"` (default): today's
+     * behaviour. `"require"`: such a plan is refused before any work, for the
+     * root and for dependencies. An update counts when the dispatcher finds no
+     * row for the actor (`updateFindsRow`), because it then installs it fresh.
+     */
+    accessTargets?: "fallback" | "require";
+    /**
+     * cinatra#6407: whether this batch may install or update an AGENT other
+     * than the root. `"install"` (default): today's behaviour. `"refuse"`: a
+     * plan that would install or update another agent is refused before any
+     * work, naming it; an agent already installed at its pin is used as it is.
+     * Dependencies of other kinds are not affected.
+     */
+    agentDependencies?: "install" | "refuse";
   },
   depsOverride?: InstallBatchSagaDeps,
 ): Promise<BatchInstallResult> {
@@ -1005,37 +1283,89 @@ export async function installExtensionWithDependencies(
     // installs root-only under the saga and never reloads on its own).
     const maybeReloadAgentRuntime = async (
       installed: { typeId: string; packageName: string }[],
-    ): Promise<void> => {
-      if (!installed.some((m) => m.typeId === "agent")) return;
+    ): Promise<string[]> => {
+      const agents = installed.filter((m) => m.typeId === "agent");
+      if (agents.length === 0) return [];
       // STRICTLY best-effort: the durable DB + disk writes already landed and
       // the batch is finalized. A reload that returns ok:false OR THROWS (a
       // rejected dynamic import, a network error) must NOT fail the completed
-      // install — both are logged identically and swallowed.
+      // install. It is logged and becomes a warning, as on the Upload Extension
+      // road.
+      let reload: ReloadResult;
       try {
-        const reload = await deps.triggerAgentRuntimeReload();
-        if (!reload.ok) {
-          // Dynamic values (package name, broker-derived reason/detail) are
-          // passed as console SUBSTITUTION ARGUMENTS, never spliced into the
-          // format-string position — a format string built from
-          // externally-influenced input is a CodeQL js/tainted-format-string
-          // hazard, and these values are not trusted to be %-clean.
-          console.warn(
-            "[extension-install-batch] agent runtime reload returned ok:false " +
-              "reason=%s detail=%s (root %s is installed but the runtime may need " +
-              "a restart or another reload trigger)",
-            reload.reason ?? "—",
-            reload.detail ?? "—",
-            input.packageName,
-          );
+        reload = await deps.triggerAgentRuntimeReload();
+      } catch (err) {
+        reload = {
+          ok: false,
+          reason: "network",
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+      // cinatra#5586 — read the runtime's report for EACH agent installed here,
+      // with the shared reading. One warning per distinct sentence: a reload
+      // that was not delivered gives the same sentence for every agent. A read
+      // that throws is a warning too, never a failed install.
+      const warnings = new Set<string>();
+      for (const agent of agents) {
+        let notLoaded: { reason: string; warning: string } | null;
+        try {
+          notLoaded = await deps.agentRuntimeNotLoaded(reload, agent.packageName);
+        } catch (err) {
+          notLoaded = {
+            reason: `the runtime's report could not be read: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+            warning:
+              "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+          };
         }
+        if (!notLoaded) continue;
+        // Dynamic values (package name, runtime-derived reason) are passed as
+        // console SUBSTITUTION ARGUMENTS, never spliced into the format-string
+        // position — a format string built from externally-influenced input is
+        // a CodeQL js/tainted-format-string hazard.
+        console.warn(
+          "[extension-install-batch] %s is installed (root %s), but the flow " +
+            "runtime has not loaded it: %s",
+          agent.packageName,
+          input.packageName,
+          notLoaded.reason,
+        );
+        warnings.add(notLoaded.warning);
+      }
+      return [...warnings];
+    };
+
+    // cinatra#5586 — the warnings go to the person who installed (a human
+    // actor's own id, carried in by the caller; no session read here). Only a
+    // completed install gets here, so an aborted batch warns nothing. A
+    // notification that cannot be written is logged and never fails the
+    // install, and it is bounded so it cannot hold the install up.
+    const tellInstaller = async (warnings: readonly string[]): Promise<void> => {
+      const userId =
+        input.actor.actorType === "human" && typeof input.actor.userId === "string"
+          ? input.actor.userId
+          : null;
+      if (warnings.length === 0 || !userId || !deps.notifyRuntimeWarnings) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          deps.notifyRuntimeWarnings({ userId, rootPackage: input.packageName, warnings }),
+          new Promise<void>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("timed out")),
+              RUNTIME_WARNING_NOTIFY_TIMEOUT_MS,
+            );
+          }),
+        ]);
       } catch (err) {
         console.warn(
-          "[extension-install-batch] agent runtime reload threw (best-effort, " +
-            "swallowed): root %s is installed but the runtime may need a restart " +
-            "or another reload trigger:",
+          "[extension-install-batch] the runtime warning for %s could not be sent to the installer:",
           input.packageName,
-          err instanceof Error ? err.message : err,
+          err instanceof Error ? err.message : String(err),
         );
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     };
 
@@ -1091,7 +1421,32 @@ export async function installExtensionWithDependencies(
         // dev/non-gatekept path (the only path an update is routed here); on the
         // gatekept path the planner defensively ignores this (closure != null).
         rootAction: input.rootAction ?? "install",
+        // cinatra#4920: visibility of the requested package. On the gatekept
+        // path the marketplace decided it when it authorized the root.
+        ...(resolution
+          ? {}
+          : { checkRoot: (summary: MemberSummary) => assertRootVisible(input.packageName, summary) }),
       });
+
+      await assertRootKind(
+        plan,
+        input.packageName,
+        resolution ? resolution.authorize.kind : null,
+        input.allowedRootKinds,
+      );
+      if (input.accessTargets === "require") {
+        await assertNoMemberNeedsAccessTarget(plan, input.packageName, async (m) =>
+          m.action === "update"
+            ? // The dispatcher's own question for this actor; an injected deps
+              // set without it fails closed.
+              !(deps.updateFindsRow && (await deps.updateFindsRow(m.packageName, input.actor)))
+            : true,
+        );
+      }
+
+      if (input.agentDependencies === "refuse") {
+        await assertNoOtherAgentInstalled(plan, input.packageName);
+      }
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
       const alreadyInstalled = plan.ordered
@@ -1189,14 +1544,21 @@ export async function installExtensionWithDependencies(
       // durable update pipeline, not a fresh install. A fresh depless install
       // stays exactly as before (installMember).
       const rootIsUpdate = root.action === "update";
-      await deps.withSagaOwnedFanout(input.packageName, () =>
-        rootIsUpdate
-          ? // #1042 slice-1: the depless root is always `input.packageName`, so
-            // forward the CAS precondition (undefined for manual callers).
-            deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
-          : deps.installMember(root, input.actor),
-      );
-      await maybeReloadAgentRuntime([root]);
+      try {
+        await deps.withSagaOwnedFanout(input.packageName, () =>
+          rootIsUpdate
+            ? // #1042 slice-1: the depless root is always `input.packageName`, so
+              // forward the CAS precondition (undefined for manual callers).
+              deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
+            : deps.installMember(root, input.actor),
+        );
+      } catch (err) {
+        // cinatra#4920: no batch rollback ran, but the dispatcher may report that
+        // its own did not finish; the error leaves with the same list shape.
+        throw recordRollbackIncomplete(err, mergeRollbackIncomplete(root.packageName, err, []));
+      }
+      const runtimeWarnings = await maybeReloadAgentRuntime([root]);
+      await tellInstaller(runtimeWarnings);
       const rootEntry = { packageName: root.packageName, version: root.version };
       return {
         rootPackage: input.packageName,
@@ -1211,6 +1573,7 @@ export async function installExtensionWithDependencies(
         installedSideBySide: [],
         alreadyInstalled,
         batchId: null,
+        ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
       };
     }
 
@@ -1516,7 +1879,8 @@ export async function installExtensionWithDependencies(
     // canonical single-shot reload. Fires ONCE for the whole batch iff an agent
     // member was installed this run; best-effort (durable writes already
     // landed). After `finalized` so a reload failure never un-finalizes a batch.
-    await maybeReloadAgentRuntime(installedThisBatch);
+    const runtimeWarnings = await maybeReloadAgentRuntime(installedThisBatch);
+    await tellInstaller(runtimeWarnings);
     return {
       rootPackage: input.packageName,
       // The PLANNED root version — concrete on both paths (gatekept authorize
@@ -1540,6 +1904,7 @@ export async function installExtensionWithDependencies(
         }),
       alreadyInstalled,
       batchId: batch.batchId,
+      ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
     };
 
     // -- 4. abort + inverse-order compensation -----------------------------
@@ -1665,11 +2030,14 @@ export async function installExtensionWithDependencies(
       await deps.ledger
         .setPhase(batch!.batchId, failures.length === 0 ? "compensated" : "failed")
         .catch(() => undefined);
+      // cinatra#4920: the packages whose rollback failed reach the caller on
+      // EVERY exit below, the two raw rethrows included.
+      const rollbackIncomplete = mergeRollbackIncomplete(failedMember, cause, failures);
       // REQUIRES_REBUILD: the refusing kind needs a host rebuild before this
       // install can proceed — compensation has run; rethrow the RAW error so
       // the structured { requiresRebuild } surface contract is preserved.
       if ((cause as { code?: unknown } | null)?.code === "REQUIRES_REBUILD") {
-        throw cause;
+        throw recordRollbackIncomplete(cause, rollbackIncomplete);
       }
       // AGENT_PACKAGE_CONTRACT_VIOLATION: a closure MEMBER failed the
       // fail-closed agent metadata contract. Compensation has run; rethrow the
@@ -1682,22 +2050,25 @@ export async function installExtensionWithDependencies(
         (cause as { code?: unknown } | null)?.code ===
         "AGENT_PACKAGE_CONTRACT_VIOLATION"
       ) {
-        throw cause;
+        throw recordRollbackIncomplete(cause, rollbackIncomplete);
       }
-      throw new BatchMemberInstallError(
-        `Installing ${input.packageName}@${rootVersion} failed at dependency ${failedMember}: ` +
-          `${cause instanceof Error ? cause.message : String(cause)}. ` +
-          (compensated.length > 0
-            ? `Rolled back the dependencies this install had added (${compensated.join(", ")}); `
-            : `No dependencies needed rollback; `) +
-          (failures.length > 0
-            ? `ROLLBACK INCOMPLETE for ${failures.join(", ")} — these may need manual removal. `
-            : ``) +
-          `Previously-installed extensions were not touched.`,
-        failedMember,
-        compensated,
-        failures,
-        cause,
+      throw recordRollbackIncomplete(
+        new BatchMemberInstallError(
+          `Installing ${input.packageName}@${rootVersion} failed at dependency ${failedMember}: ` +
+            `${cause instanceof Error ? cause.message : String(cause)}. ` +
+            (compensated.length > 0
+              ? `Rolled back the dependencies this install had added (${compensated.join(", ")}); `
+              : `No dependencies needed rollback; `) +
+            (rollbackIncomplete.length > 0
+              ? `ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")} — these need manual recovery. `
+              : ``) +
+            `Previously-installed extensions were not touched.`,
+          failedMember,
+          compensated,
+          rollbackIncomplete,
+          cause,
+        ),
+        rollbackIncomplete,
       );
     }
   };

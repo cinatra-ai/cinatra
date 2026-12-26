@@ -734,6 +734,12 @@ type CanonicalInstallEnsure = {
    *  pipeline failure deletes the row only when this call OWNS it (created it OR
    *  retried a non-finalized one); it never deletes a healthy finalized row. */
   ownsRollback: boolean;
+  /** Set when a supplied install took over an ARCHIVED row: puts the row back as
+   *  it was, archived and with its own source. Runs instead of the deletion. */
+  takeBack?: () => Promise<void>;
+  /** The live row, as it stood, whose version an uploaded package replaces
+   *  (cinatra#5567): a failure puts this version back, never removes the row. */
+  replaced?: InstalledExtension;
 };
 
 // ---------------------------------------------------------------------------
@@ -805,9 +811,10 @@ function resolveRefSourceRoad(ref: PackageRef): RefSourceRoad {
 function suppliedRowSource(ref: PackageRef): InstalledExtension["source"] | null {
   const declared = ref.provenance;
   if (!declared || !isSuppliedPackageProvenance(declared)) return null;
-  if (declared.type === "github") {
+  if (declared.type === "git") {
     return {
-      type: "github",
+      type: "git",
+      host: declared.host,
       repo: declared.repo,
       ref: declared.ref,
       resolvedSha: declared.resolvedSha,
@@ -897,6 +904,7 @@ async function syncCanonicalManifestInstall(
   actor: Actor,
   rowAnchor: InstallRowOwnership,
   op: "install" | "update",
+  replaceInstalledRowId?: string,
 ): Promise<CanonicalInstallEnsure> {
   // The anchor's org is the scope EVERY row read/write below operates at — the
   // pipeline (`fireExtensionActivate`) resolves the same (package, org) row, so
@@ -911,7 +919,7 @@ async function syncCanonicalManifestInstall(
   //
   // cinatra#3204 D2: a ref that DECLARES supplied provenance with a content
   // digest does NOT ride this carve-out. It gets a real canonical row recording
-  // its honest local/github provenance, and the host's supplied pipeline entry
+  // its honest local/git provenance, and the host's supplied pipeline entry
   // drives it through the same gate set a registry install runs.
   const road = resolveRefSourceRoad(ref);
   if (road === "handler-owned") {
@@ -992,6 +1000,15 @@ async function syncCanonicalManifestInstall(
       if (orgId !== null) return true;
       return (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel;
     });
+    if (replaceInstalledRowId !== undefined) {
+      // cinatra#5567: the person confirmed the replacement of THIS installation.
+      // Another one, or none, is not what was confirmed.
+      const replaced = existing.find((r) => r.id === replaceInstalledRowId && r.status !== "archived");
+      if (!replaced || replaced.kind !== kind || road !== "supplied") {
+        throw new Error("the installation to be replaced is no longer there");
+      }
+      return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
+    }
     if (existing.length > 0) {
       // Re-activate any archived rows (locked rows are left as-is; transition
       // refuses them). Track the re-activated row: archive tore down the package's
@@ -1001,8 +1018,23 @@ async function syncCanonicalManifestInstall(
       // version's provenance (it re-runs the SRI-checked materialize against the
       // already-finalized digest + hot-activates).
       let reactivatedArchivedRow: { id: string; source: unknown } | null = null;
+      // A supplied install carries its own bytes, so an archived row it takes over
+      // names THEM from here on. With the old source left in place the pipeline
+      // installed the old upload again, and a corrected package could never be
+      // installed under the same name.
+      const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
+      let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
+          if (suppliedSource) {
+            const { sourceSwitchExtension } = await import("./lifecycle-primitive");
+            await sourceSwitchExtension(row.id, suppliedSource, {
+              actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
+              reason: "supplied install over an archived row",
+              version: ref.version || undefined,
+            });
+            takeBack = () => putArchivedRowBack(row, actor);
+          }
           try {
             await transitionExtensionLifecycle(row.id, "activate", {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1011,6 +1043,7 @@ async function syncCanonicalManifestInstall(
             reactivatedArchivedRow = { id: row.id, source: row.source };
           } catch {
             /* locked / race — ignore */
+            await takeBack?.();
           }
         }
       }
@@ -1036,6 +1069,9 @@ async function syncCanonicalManifestInstall(
       // is restorable). Only a hot-loadable-module kind (connector) actually
       // re-registers; for other kinds the dispatcher's KINDS_USING_ACTIVATE_HOOK
       // gate skips the hook, so this is a harmless needsPipeline:true that no-ops.
+      if (reactivatedArchivedRow && takeBack) {
+        return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: true, takeBack };
+      }
       if (reactivatedArchivedRow) {
         return { needsPipeline: true, rowId: reactivatedArchivedRow.id, ownsRollback: false };
       }
@@ -1092,12 +1128,12 @@ async function syncCanonicalManifestInstall(
         ownerId: rowAnchor.ownerId,
         organizationId: rowAnchor.organizationId,
         kind: kind as never,
-        // Supplied local/github provenance has no source.version. Carry the
+        // Supplied local/git provenance has no source.version. Carry the
         // resolved package version independently; versionless references keep
         // the canonical store's existing source-derived floor (cinatra#3693).
         version: ref.version || undefined,
         // HONEST PROVENANCE (cinatra#3204 D2). A supplied package records where
-        // it actually came from — `local` or `github`, carrying the content
+        // it actually came from — `local` or `git`, carrying the content
         // digest over the delivered tree — instead of the synthetic registry row
         // this seam used to write for EVERY install. That row claimed a registry
         // URL the package was never on and an `integrity:"dispatcher-install"`
@@ -1167,8 +1203,12 @@ async function syncCanonicalManifestInstall(
 // row stays non-anchorable; a later install detects the placeholder integrity and
 // re-runs the pipeline anyway). Re-reads the row first so a row another path
 // finalized concurrently is NEVER dropped.
-async function rollbackNonFinalizedCanonicalRow(rowId: string): Promise<void> {
+async function rollbackNonFinalizedCanonicalRow(
+  rowId: string,
+  takeBack?: () => Promise<void>,
+): Promise<void> {
   try {
+    if (takeBack) return await takeBack();
     const { readInstalledExtensionById } = await import("./canonical-store");
     const { deleteNonFinalizedCanonicalRow } = await import("./lifecycle-primitive");
     const row = await readInstalledExtensionById(rowId);
@@ -1197,6 +1237,22 @@ async function rollbackNonFinalizedCanonicalRow(rowId: string): Promise<void> {
     // out when every action starts to 404.
     throw new CanonicalRowCompensationFailedError(rowId, err);
   }
+}
+
+/** Undo a supplied install's take-over of an archived row: archived again, with
+ *  the source, version and dependencies it held. */
+async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
+  const { readInstalledExtensionById } = await import("./canonical-store");
+  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
+    await import("./lifecycle-primitive");
+  const opts = {
+    actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
+    reason: "undo of a supplied install over an archived row",
+  };
+  const now = await readInstalledExtensionById(row.id);
+  if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
+  await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
+  await recordExtensionDependencies(row.id, row.dependencies, opts);
 }
 
 /** The stable code a failed canonical-row compensation carries. */
@@ -1252,8 +1308,38 @@ async function compensateHandlerFailureAfterFinalize(input: {
   rowId: string;
   ownsRollback: boolean;
   capturedPriorVersion: string | null;
+  takeBack?: () => Promise<void>;
+  replaced?: InstalledExtension;
+  /** Registers the replaced version with its kind again, where the kind's handler
+   *  does not put it back itself. */
+  registerReplaced?: () => Promise<void>;
   actor: Actor;
 }): Promise<{ ok: true } | { ok: false; detail: string }> {
+  // An uploaded package that replaced a version (cinatra#5567) → install the
+  // replaced version's own upload again, from the source the row held.
+  if (input.replaced) {
+    const { version, source } = input.replaced;
+    try {
+      const { fireExtensionActivate } = await import("./activate-hook");
+      const res = await fireExtensionActivate(input.packageName, input.orgId, version ?? "0.0.0", {
+        ...(input.ownerLevel === undefined ? {} : { ownerLevel: input.ownerLevel }),
+        suppliedSource: source,
+      });
+      if (res.finalized !== true || res.rolledBack === true) {
+        return {
+          ok: false,
+          detail: `re-install of the replaced version ${version} did not finalize (${res.reason ?? "unknown"})`,
+        };
+      }
+      await input.registerReplaced?.();
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: `re-install of the replaced version ${version} threw (${err instanceof Error ? err.message : String(err)})`,
+      };
+    }
+  }
   // UPDATE of a previously-healthy install → forward re-install of OLD.
   if (input.op === "update" && !input.ownsRollback) {
     if (!input.capturedPriorVersion) {
@@ -1296,6 +1382,10 @@ async function compensateHandlerFailureAfterFinalize(input: {
   // FRESH install / retried broken row / re-activated archived row → archive
   // the finalized row so nothing ACTIVE is left without a run surface.
   try {
+    if (input.takeBack) {
+      await input.takeBack();
+      return { ok: true };
+    }
     const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
     await transitionExtensionLifecycle(input.rowId, "archive", {
       actor: { source: input.actor.source ?? "dispatcher", userId: input.actor.userId },
@@ -1332,13 +1422,15 @@ async function compensatePostCommitActivationFailure(
   packageName: string,
   rowId: string | null,
   actor: Actor,
+  takeBack?: () => Promise<void>,
 ): Promise<string> {
   const notes: string[] = [];
   let archived = false;
   if (rowId) {
     try {
       const { transitionExtensionLifecycle } = await import("./lifecycle-primitive");
-      await transitionExtensionLifecycle(rowId, "archive", {
+      if (takeBack) await takeBack();
+      else await transitionExtensionLifecycle(rowId, "archive", {
         actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
         reason: "install committed but could not activate in-process",
       });
@@ -1474,7 +1566,13 @@ class ExtensionRegistryImpl {
     typeId: string,
     ref: PackageRef,
     actor: Actor,
-    options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership },
+    options?: {
+      destination?: "private" | "public";
+      rowOwnership?: InstallRowOwnership;
+      /** The live row whose version this uploaded package replaces in place
+       *  (cinatra#5567). Absent, another version over a live row is refused. */
+      replaceInstalledRowId?: string;
+    },
   ): Promise<void> {
     await this.runHostInstall(typeId, ref, actor, "install", options);
   }
@@ -1535,12 +1633,12 @@ class ExtensionRegistryImpl {
   //
   // Carve-outs preserved: restore/re-install (archived row re-activated; for a
   // store-routed kind the idempotent pipeline re-fires against the finalized
-  // digest); add-from-chat (proposal-only, never reaches this dispatch);
+  // digest); a proposed, not yet resolved source (proposal-only, never reaches this dispatch);
   // handler-owned github/local skill installs (resolved INSIDE the handler from
   // the ref source — no canonical row, no pipeline: the "handler-owned" road in
   // syncCanonicalManifestInstall). A ref DECLARING supplied provenance with a
   // content digest is NOT carved out (cinatra#3204 D2) — it gets a real row with
-  // honest local/github provenance and rides the pipeline.
+  // honest local/git provenance and rides the pipeline.
   // ---------------------------------------------------------------------------
   private async runHostInstall(
     typeId: string,
@@ -1552,6 +1650,7 @@ class ExtensionRegistryImpl {
       expectedInstalledVersion?: string;
       rowOwnership?: InstallRowOwnership;
       rowSelector?: LifecycleRowSelector | null;
+      replaceInstalledRowId?: string;
     },
   ): Promise<void> {
     // Serialize the WHOLE direct-install path (ensure-row → native handler →
@@ -1601,6 +1700,7 @@ class ExtensionRegistryImpl {
       expectedInstalledVersion?: string;
       rowOwnership?: InstallRowOwnership;
       rowSelector?: LifecycleRowSelector | null;
+      replaceInstalledRowId?: string;
     },
   ): Promise<void> {
     const handler = this.resolve(typeId);
@@ -1631,7 +1731,7 @@ class ExtensionRegistryImpl {
     //    refused HERE, before the row-ensure/handler/pipeline mutations, so
     //    the refusal is fully inert on EVERY kind's path. Pure read over the
     //    canonical snapshot; the error NAMES the dependents + constraints.
-    if (op === "update" && ref.version) {
+    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
       // (The MCP/action surfaces always dispatch a registry-RESOLVED concrete
       // version; a versionless ref has nothing to evaluate.)
       const { listInstalledExtensions } = await import("./canonical-store");
@@ -1708,7 +1808,7 @@ class ExtensionRegistryImpl {
     // Every other install — org-anchored, or the platform tier itself — keeps the
     // pre-#2698 call exactly as it was, so "byte-identical to today" holds down
     // to the hook invocation.
-    const activateAnchor =
+    const tierAnchor =
       rowOrgId === null && rowAnchor.ownerLevel === "workspace"
         ? { ownerLevel: rowAnchor.ownerLevel }
         : undefined;
@@ -1741,7 +1841,20 @@ class ExtensionRegistryImpl {
     //    Finding-4 ordering fix). Scoped to the install's RESOLVED ROW ANCHOR so
     //    the saga and the activate hook (passed the same anchor) bind the SAME
     //    row.
-    const ensure = await syncCanonicalManifestInstall(ref.packageName, typeId, ref, actor, rowAnchor, op);
+    const ensure = await syncCanonicalManifestInstall(
+      ref.packageName,
+      typeId,
+      ref,
+      actor,
+      rowAnchor,
+      op,
+      options?.replaceInstalledRowId,
+    );
+    // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
+    // row still names the installed ones.
+    const activateAnchor = ensure.replaced
+      ? { ...tierAnchor, suppliedSource: suppliedRowSource(ref) ?? undefined }
+      : tierAnchor;
 
     // 1.5 (cinatra#793) METADATA-ONLY STORE-PIPELINE KINDS (agent/skill/
     //    artifact): fire the host activate hook (= the real-integrity pipeline:
@@ -1789,7 +1902,7 @@ class ExtensionRegistryImpl {
         // re-runs the pipeline; an update's previously-working install is left
         // intact (the pipeline's own compensation already restored it).
         if (ensure.ownsRollback && ensure.rowId) {
-          await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+          await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
           throw new Error(
             `${op} of ${ref.packageName} did not finalize the store install pipeline ` +
               `(${result.reason ?? "unknown"}) — no store payload was materialized; the placeholder ` +
@@ -1813,7 +1926,7 @@ class ExtensionRegistryImpl {
           // native handler to consume, so proceeding would re-open the
           // placeholder-as-success hole for these kinds.
           if (ensure.ownsRollback && ensure.rowId) {
-            await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+            await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
           }
           throw new Error(
             `${op} of ${ref.packageName} could not run the store install pipeline ` +
@@ -1827,6 +1940,9 @@ class ExtensionRegistryImpl {
         // rollback path, but honor a rolledBack verdict truthfully if one ever
         // surfaces — the update did NOT take.
         if (result.rolledBack === true) {
+          if (ensure.takeBack && ensure.rowId) {
+            await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
+          }
           throw new Error(
             `${op} of ${ref.packageName} did NOT take — the new digest was rolled back ` +
               `(${result.reason ?? "unknown"})${result.rollbackComplete === true ? "; the previous version is retained" : " and the durable rollback is INCOMPLETE — manual recovery required"}.`,
@@ -1857,11 +1973,24 @@ class ExtensionRegistryImpl {
         const comp = await compensateHandlerFailureAfterFinalize({
           packageName: ref.packageName,
           orgId: rowOrgId,
-          ownerLevel: activateAnchor?.ownerLevel,
+          ownerLevel: tierAnchor?.ownerLevel,
           op,
           rowId: ensure.rowId,
           ownsRollback: ensure.ownsRollback,
           capturedPriorVersion,
+          takeBack: ensure.takeBack,
+          replaced: ensure.replaced,
+          // The agent handler put its own agent back before it threw; the skill
+          // handler may have registered the new version's skills already.
+          registerReplaced:
+            typeId === "skill" && ensure.replaced
+              ? () =>
+                  handler.install(
+                    { ...ref, version: ensure.replaced?.version, provenance: ensure.replaced?.source as never },
+                    actor,
+                    options,
+                  )
+              : undefined,
           actor,
         });
         if (!comp.ok) {
@@ -1873,7 +2002,7 @@ class ExtensionRegistryImpl {
           );
         }
       } else if (ensure.ownsRollback && ensure.rowId) {
-        await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
       }
       throw err;
     }
@@ -1955,7 +2084,7 @@ class ExtensionRegistryImpl {
     //   so update does not report success.
     if (result.finalized === false) {
       if (ensure.ownsRollback && ensure.rowId) {
-        await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
         throw new Error(
           `${op} of ${ref.packageName} did not finalize the real-integrity pipeline ` +
             `(${result.reason ?? "unknown"}) — the package is not anchorable; the placeholder ` +
@@ -1979,7 +2108,7 @@ class ExtensionRegistryImpl {
     //   reports the truth (the placeholder-as-success path is closed).
     if (result.finalized === undefined) {
       if (ensure.ownsRollback && ensure.rowId) {
-        await rollbackNonFinalizedCanonicalRow(ensure.rowId);
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
       }
       throw new Error(
         `${op} of ${ref.packageName} could not hot-activate in-process ` +
@@ -2004,6 +2133,9 @@ class ExtensionRegistryImpl {
     //       is still quarantined/restorable on disk + boot-recoverable, but the
     //       durable anchor is inconsistent and an operator must reconcile it).
     if (result.rolledBack === true) {
+      if (ensure.takeBack && ensure.rowId) {
+        await rollbackNonFinalizedCanonicalRow(ensure.rowId, ensure.takeBack);
+      }
       if (result.rollbackComplete !== true) {
         throw new Error(
           `${op} of ${ref.packageName} FAILED and the durable rollback is INCOMPLETE — ` +
@@ -2040,6 +2172,7 @@ class ExtensionRegistryImpl {
         ref.packageName,
         ensure.rowId,
         actor,
+        ensure.takeBack,
       );
       throw new Error(
         `${op} of ${ref.packageName} committed but could not activate in this process ` +
@@ -2570,6 +2703,7 @@ export {
 } from "./activate-hook";
 export type {
   ExtensionActivateHook,
+  ExtensionActivateAnchor,
   ExtensionActivateResult,
 } from "./activate-hook";
 // Install-op JOURNAL-phase reader seam. Host-injected; the dispatcher

@@ -52,6 +52,8 @@ const { openaiShellSurface } = vi.hoisted(() => ({
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   // The seam under test — controllable per test.
   getLlmSkillDeliveryAdapterSurface: vi.fn(() => null),
+  // The shell provider's connector declares hosted_shell (cinatra#5112).
+  declaredSkillDeliveryTransport: vi.fn(() => ({ kind: "declared", transport: "hosted_shell" })),
   getLlmProviderAdapterSurface: vi.fn(() => null),
   getLlmProviderSurface: vi.fn((providerId: string) =>
     providerId === "openai" ? openaiShellSurface : null,
@@ -70,7 +72,7 @@ vi.mock("node:fs", () => ({
 import { getLlmSkillDeliveryAdapterSurface } from "@/lib/llm-provider-surfaces";
 import {
   selectSkillDeliveryAdapter,
-  OpenAiShellSkillDelivery,
+  HostedShellSkillDelivery,
 } from "./tools/skill-delivery";
 import { buildSkillTools, readSkillContent, resolveSkillSummaries } from "./tools/skills";
 
@@ -95,7 +97,7 @@ describe("selectSkillDeliveryAdapter — llm-skill-delivery-adapter surface (S4.
     const result = selectSkillDeliveryAdapter("openai");
 
     expect(result).toBe(adapter);
-    expect(result).not.toBeInstanceOf(OpenAiShellSkillDelivery);
+    expect(result).not.toBeInstanceOf(HostedShellSkillDelivery);
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
@@ -149,7 +151,7 @@ describe("selectSkillDeliveryAdapter — llm-skill-delivery-adapter surface (S4.
 
     const result = selectSkillDeliveryAdapter("openai");
 
-    expect(result).toBeInstanceOf(OpenAiShellSkillDelivery);
+    expect(result).toBeInstanceOf(HostedShellSkillDelivery);
     expect(vi.mocked(getLlmSkillDeliveryAdapterSurface)).toHaveBeenCalledWith("openai");
   });
 

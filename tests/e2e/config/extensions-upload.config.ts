@@ -26,7 +26,9 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   fullyParallel: false,
   workers: 1,
-  globalTimeout: process.env.CI ? 18 * 60_000 : undefined,
+  // 30 minutes in CI: the made-up agent's run to its end (cinatra#5380) joins
+  // the upload walk in this one suite.
+  globalTimeout: process.env.CI ? 30 * 60_000 : undefined,
   reporter: process.env.CI
     ? [["github"], ["list"], ["html", { open: "never", outputFolder: repoPath("playwright-report") }]]
     : [["list"]],

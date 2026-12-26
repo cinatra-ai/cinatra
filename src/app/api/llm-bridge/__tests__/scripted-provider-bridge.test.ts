@@ -96,6 +96,7 @@ vi.mock("@/lib/agents-store", () => ({
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
   return {
+    publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
     readAgentRunByContextId: vi.fn(async () => null),
     readAgentRunById: vi.fn(async () => null),
     readAgentRunByTokenHash: vi.fn(async () => null),
@@ -129,6 +130,7 @@ vi.mock("@cinatra-ai/agents", async () => {
 });
 
 import { UAT_SENTINEL } from "@cinatra-ai/llm/scripted-test-provider";
+import OPEN_STEPS from "../../../../../docker/wayflow/tests/fixtures/open_output_steps.json";
 
 const BRIDGE_TOKEN = "scripted-bridge-token-32chars-AAA";
 
@@ -198,6 +200,52 @@ describe("/api/llm-bridge under the scripted test provider (cinatra#2910)", () =
     const body = (await res.json()) as { title?: string; body?: string };
     expect(Object.keys(body).sort()).toEqual(["body", "title"]);
     expect(String(body.title)).toContain(UAT_SENTINEL);
+  });
+
+  // The loader's suite holds these five against the pinned agents
+  // (docker/wayflow/tests/test_bridge_output_schema.py).
+  // red-first-pin: knows the five steps of the pinned agents with an open output
+  it("knows the five steps of the pinned agents with an open output", () => {
+    expect(OPEN_STEPS.map(({ output }) => output)).toEqual(["outputSchema", "candidateMembers", "enrichedRows", "items", "items"]);
+  });
+
+  it.each(OPEN_STEPS)("answers $step so that the bridge's own check accepts it, filled (cinatra#7092)", async ({ output, schema }) => {
+    const res = await POST(bridgeRequest({ user: "do the work", agent_id: "worker", open_output_schema: schema }));
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(Object.keys(body)).toEqual(schema.required);
+    const filled = { value: expect.stringContaining(UAT_SENTINEL) };
+    expect(body[output]).toEqual(output === "outputSchema" ? filled : [filled]);
+  });
+
+  it("answers a STRING-ARRAY output with five members, each opening with a Title: line", async () => {
+    // The blog idea generator's bridge node: `ideas` is fanned out one
+    // artifact per member, titled from each member's first line behind
+    // "Title:". One untitled member failed the run at materialisation.
+    const res = await POST(
+      bridgeRequest({
+        user: "generate the ideas",
+        agent_id: "idea-generator",
+        output_schema: {
+          type: "object",
+          properties: {
+            ideas: { type: "array", title: "ideas", items: { type: "string" } },
+            notes: { type: "string", title: "notes" },
+          },
+          required: ["ideas", "notes"],
+          additionalProperties: false,
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ideas?: unknown; notes?: string };
+    expect(Array.isArray(body.ideas)).toBe(true);
+    const ideas = body.ideas as string[];
+    expect(ideas).toHaveLength(5);
+    ideas.forEach((member, i) => {
+      expect(member.split("\n", 1)[0]).toBe(`Title: ${UAT_SENTINEL} scripted ideas item ${i + 1}`);
+    });
+    expect(String(body.notes)).toContain(UAT_SENTINEL);
   });
 
   it("AUTH IS UNTOUCHED: a wrong bridge token is still 403, scripted or not", async () => {

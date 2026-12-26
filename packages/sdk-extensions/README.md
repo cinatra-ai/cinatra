@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.5.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.17.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -67,6 +67,94 @@ The ABI is semantic-versioned independently of the npm package version (see
   **narrow** — it is never authorization on its own, an unreadable value
   normalizes to `"none"`, and the host's family denies, destructive-verb
   backstop and admission decision remain authoritative (cinatra#2771).
+- **`2.6.0`** — added optional `capabilities.resolveChosenProvider(capability)`.
+  It answers the provider the host chooses for a capability: the provider
+  configured on the instance when it is registered, else the only registered
+  provider — `{ kind: "chosen", providerId }`, or `{ kind: "none" }` /
+  `{ kind: "ambiguous" }` (several registered, no valid choice). The answer
+  carries only the provider's package name (cinatra#5120).
+- **`2.7.0`** — added three transport-named `SkillDeliveryMode` members:
+  `hosted_shell`, `system_prompt_inline` and `provider_container`. The
+  vendor-named members they replace stay in the union as deprecated legacy
+  names; the host reads them as their transport name. They are removed with
+  the next MAJOR (cinatra#5111, cinatra#5128).
+- **`2.8.0`** — added optional `readConfigurationPresence()` on the host
+  Google OAuth service (`HostGoogleOAuthService`): `present`, `absent` or
+  `unknown` for the application's Google OAuth client, as a new object with
+  the one key `state` (any other answer of the source reads as `unknown`), read
+  the way the host's connection preflight reads it. From this version the host
+  context's `ctx.abiVersion` reports this ABI, the value the loader admits
+  `sdkAbiRange` against; it had stayed at `2.4.0` since 2.5.0 (cinatra#5319).
+- **`2.8.1`** — PATCH, a typing clarification with no surface change: the
+  `options` of `HostGoogleOAuthService.apiFetch` now name `signal` (an
+  `AbortSignal`). The host already passed it to the Google request; a caller
+  that limits its own work in time can cancel the call (cinatra#5169).
+- **`2.9.0`** — the optional `outward` of BOTH MCP registration shapes
+  (`HostMcpToolRegistration` and `ExtensionMcpToolConfig`) takes the value
+  `"none"`. A tool now has three states: `outward: {}` states that it acts
+  outward (it sends, publishes, or writes into an outside system that other
+  people see); `outward: "none"` states that it does not (it only reads, or
+  changes only the instance's own records); without the field nothing is
+  stated. Any other value the host cannot read counts as outward. The
+  statement is never authorization: a tool the host names itself stays held.
+  An older host that reads `outward` cannot read `"none"` and holds the tool
+  during an agent run, so a connector that states it needs a host with this
+  ABI (cinatra#4515).
+- **`2.10.0`** — added the optional `skillDeliveryTransport` key of the
+  `cinatra.llmProvider` block (`hosted_shell`, `system_prompt_inline` or
+  `provider_container`): the transport a provider connector's skills reach the
+  model through. Core reads a declared transport before its own provider map;
+  without one, nothing changes (cinatra#5112).
+- **`2.11.0`** — added the optional `attachmentInput` member of the LLM
+  provider adapter (`LlmProviderAdapter`) and its check
+  `validateLlmAttachmentInput`: per model, the file types a provider takes as
+  attachments, their size limit, the adapter's own label for the resolved
+  file, how long an uploaded file may be reused, and whether the provider's
+  file reference is a URL. Core read a declared value before its own rules
+  at first; since core's own rules left (cinatra#5113), the declared value is
+  the only rule, and an adapter without one takes no attachment as a file.
+  This version is also the first to carry the
+  optional `mediaInput` member of the adapter (the media types and URL hosts
+  a provider accepts as media input), added without a version raise
+  (cinatra#5113).
+- **`2.12.0`** — added the optional connector manifest field
+  `cinatra.connectionKeys`: a list of unique non-empty strings, the keys under
+  which the host stores the connector's connections. A host of this ABI checks
+  the value at install and in the conformance check; it does not read it yet
+  (cinatra#5317).
+- **`2.13.0`** — added the provider types of four capability ids, registered
+  through `ctx.capabilities`: `ConnectorReadinessProvider`
+  (`connector-readiness`), `ConnectionServiceSetupProvider`
+  (`connection-service-setup`), `SignInClientProvider` (`sign-in-client`) and
+  `SourceRepositoryProvider` (`source-repository`); the optional `readPricing`
+  member of `LlmProviderSurface`. Types only: a host of this ABI does not read
+  them yet (cinatra#5329).
+- **`2.14.0`** — added optional `annotations` on `HostMcpToolRegistration`
+  (the `mcp.registerTool` argument), with the type `ExtensionMcpToolConfig`
+  already carries (`ExtensionToolAnnotations`): the five tool markings of the
+  MCP standard revision 2026-07-28, `title`, `readOnlyHint`,
+  `destructiveHint`, `idempotentHint` and `openWorldHint`. The host passes a
+  registration's markings to `tools/list` unchanged on both registration
+  shapes. Declare all five on every tool: core's border check fails a new tool
+  without them, and a tool marked `readOnlyHint: true` together with
+  `destructiveHint: true` (cinatra#6423).
+- **`2.15.0`** — added the types of the `model-price-list` capability,
+  registered through `ctx.capabilities`: `ModelPriceListProvider`, with the one
+  read `readPriceList()`, and its rows `ModelPriceListRow` (provider, model,
+  input, output and optional cached-input price per million tokens, in US
+  dollars). The host asks the chosen provider, checks every row and stores the
+  prices; a failed or empty answer changes no stored price (cinatra#5066).
+- **`2.16.0`** — added optional `providerPackageName` on the `routing` argument
+  of `HostEmailRoutingService.saveSentEmailObject`: the package of the provider
+  that sent. The host keeps it on the sent-email record, so that a later reply
+  lookup can name that provider when two of them share a connector id
+  (cinatra#5121).
+- **`2.17.0`** — added `HostServiceUsageEvent`, a third event of
+  `ctx.telemetry.emitUsage`, with `source: "service"`: a billed call to an
+  outside service that carries its own cost in US dollars (`null` when it is
+  not known), the unit the service bills for and the quantity. The host stores
+  the cost as given under the package name of the emitting extension; it drops
+  a malformed event and counts it in its log (cinatra#5066).
 
 ### ABI-evolution policy
 
@@ -224,6 +312,54 @@ Key properties, per the contract module:
 - **NOT part of the frozen `register(ctx)` ABI.** The devSetup context is a
   separate, host-owned, dev-only shape; changing it is a dev-DX concern, not an
   SDK ABI break.
+
+## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
+
+A connector MAY declare `cinatra.devServices`: the package-relative path of one
+compose file (recommended `./dev-services/compose.yml`) that starts the demo copy
+of the outside system it talks to (cinatra#5374). The demo setup
+(`make setup-demo`) reads the field from the cloned connectors, checks the file
+and runs `docker compose up -d --wait` on it, so give each service that others
+wait for a `healthcheck`. `devSetup` then connects to the running service.
+
+The path is refused when it is not a string, is absolute, leaves the package or
+does not name a `.yml` or `.yaml` file ([`src/dev-services.ts`](src/dev-services.ts)).
+
+The compose file is checked against a fixed list of permitted keys
+([`scripts/dev-services.mjs`](../../scripts/dev-services.mjs)), after YAML merge
+keys are resolved. Any other key refuses the file by name:
+
+- top level: `name`, `services`, `volumes`, `networks`;
+- service: `image`, `build`, `pull_policy`, `container_name`, `command`,
+  `entrypoint`, `environment`, `env_file`, `volumes`, `ports`, `networks`,
+  `extra_hosts`, `depends_on`, `healthcheck`, `restart`, `profiles`;
+- build: `context`, `args`;
+- network: `driver`;
+- volume: none.
+
+Inside a service, `healthcheck` takes `test`, `interval`, `timeout` and
+`retries`, a dependency takes `condition`, a joined network takes `aliases`, and
+an env file takes `path` and `required`. The list has what the connectors' files
+use. It grows only by a reviewed change that also adds the rule for the value.
+
+The values:
+
+- `name:` is the compose project. Neither another connector nor the
+  application's own stack uses it. It and the names of volumes and networks have
+  lower case letters, digits and `-`; a network is not named `host`, `none`,
+  `bridge` or `default`;
+- a port is on the loopback interface: `"127.0.0.1:3999:80"`. The address is
+  written out, the port may be a variable;
+- a mount is `"<source>:/<target>"`, with or without `:ro`. The source is a
+  volume this file declares, or a path in the file's own folder, never the Docker
+  socket;
+- build contexts and env files come from that folder too. All these paths are
+  written without a variable, also not one with a safe default;
+- a service joins only networks this file declares, with the driver `bridge`;
+- `environment` and `args` are mappings that give every name a value.
+
+A refused file is named with its reasons and not started; the setup goes on.
+Development only: no loader, install or production deployment reads the field.
 
 ## `cinatra.envOverrides` — manifest-declared env-first settings/secrets keys
 

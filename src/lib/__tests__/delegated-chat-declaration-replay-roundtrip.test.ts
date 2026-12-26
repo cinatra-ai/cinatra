@@ -107,21 +107,27 @@ const PKG = "@cinatra-ai/acme";
 const PKG_VERSION = "2.4.0";
 const handler = async () => ({ structuredContent: { ok: true } });
 
+/** The read-only marking: a tool keeps a read-type chat class only with it (cinatra#5365). */
+const READ_ONLY_MARKED = { annotations: { readOnlyHint: true } };
+
 /**
  * Drive one registration all the way to the captured entry the call-time lookup
  * reads, through the real replay and capture seams. An outward declaration is
- * written into the registration only when one is given.
+ * written into the registration only when one is given. The tool is marked
+ * read-only, so a read-type class it declares is carried as declared.
  */
 function roundTrip(
   name: string,
   declared?: DelegatedChatToolClass,
   outward?: HostMcpToolRegistration["outward"],
+  marking: object = READ_ONLY_MARKED,
 ): CapturedHostPrimitive {
   registerExtensionMcpTool(
     PKG,
     {
       name,
       handler,
+      ...marking,
       ...(declared === undefined ? {} : { delegatedChat: declared }),
       ...(outward === undefined ? {} : { outward }),
     },
@@ -172,6 +178,16 @@ describe("declaration round trip: register → replay → capture", () => {
     for (const cls of ["read", "discovery", "dispatch", "none"] as const) {
       _resetExtensionMcpForTests();
       expect(roundTrip("acme_thing_list", cls).planned.declaredClass).toBe(cls);
+    }
+  });
+
+  it("plans a read-type class of a tool not marked read-only as dispatch, through both hops (cinatra#5365)", () => {
+    for (const cls of ["read", "discovery"] as const) {
+      _resetExtensionMcpForTests();
+      expect(roundTrip("acme_thing_list", cls, undefined, {}).planned.declaredClass).toBe("dispatch");
+      _resetExtensionMcpForTests();
+      expect(roundTrip("acme_thing_list", cls, undefined, { annotations: { readOnlyHint: false } }).planned.declaredClass)
+        .toBe("dispatch");
     }
   });
 
@@ -236,8 +252,12 @@ describe("call time: the SAME shared evaluator, over the SAME planned identity",
     // AND it dispatched at the identity that was ADMITTED — the default
     // registration of this package — never across a version.
     expect(pinnedDispatches).toEqual([
-      { kind: "extension-default", packageName: PKG, version: PKG_VERSION, name: "acme_thing_list" },
+      expect.objectContaining({ kind: "extension-default", packageName: PKG, version: PKG_VERSION, name: "acme_thing_list" }),
     ]);
+    // cinatra#3745: and it is pinned to the very registration whose declaration was admitted (the registry entry),
+    // so the dispatch never looks the registration up again by name and version.
+    const admitted = listExtensionMcpTools().find((t) => t.name === "acme_thing_list");
+    expect((pinnedDispatches[0] as { registration?: unknown }).registration).toBe(admitted);
   });
 
   it("refuses the SAME primitive at a DIFFERENT version — an admission does not cross versions", async () => {

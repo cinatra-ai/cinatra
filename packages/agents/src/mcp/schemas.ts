@@ -5,6 +5,8 @@
 import { z } from "zod";
 import { RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
+import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
+import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
 export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
 
@@ -39,6 +41,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       packageName: z.string().optional().describe("Package name of the agent to run (canonical scoped form '@cinatra-ai/<slug>-agent'). Resolved against `agent_templates.package_name` with current-vendor → `@cinatra-ai/<slug>` alias fallback. Mutually exclusive with `templateId`."),
       inputParams: z.string().optional().describe("JSON string of input parameters for the workflow run."),
       timeoutSeconds: z.number().int().min(1).max(AGENT_RUN_TIMEOUT_MAX_SECONDS).optional().describe(`Optional server-side timeout in seconds. The run self-terminates with a 'timed_out' error state if execution exceeds this limit. Max ${AGENT_RUN_TIMEOUT_MAX_SECONDS}s (24h) — aligned with the WayFlow ApiNode + A2A batch-LLM SLA. Omit for no timeout (default behavior).`),
+      idempotencyKey: z.string().regex(AGENT_RUN_START_KEY_RE).optional().describe(`Optional key that makes this start happen at most once: a later agent_run with the same key from the same caller in the same organization starts nothing and returns the first run (with alreadyStarted: true). A first run still queued is put in the queue again; when that is not possible now, the answer says so with requeued: false and the reason. That holds when the first run failed or had other inputs too; pass a new key to start again. Use a stable key per piece of work, for example a task id. ${AGENT_RUN_START_KEY_GRAMMAR}. Omit to start a new run every time.`),
+      startAt: z.string().optional().describe("Optional later start: one exact instant, ISO with offset, for example 2027-03-01T09:00:00Z. At most three digits for the fraction of a second. The run waits and starts at that time; a time that is over or less than a second away is refused. With an idempotencyKey that already names a run, nothing is started or changed: the answer states what is stored for that run, and is an error unless that run waits for the same time with the same inputs and timeout. A run of another project or scope is not described. Omit to start now."),
     }),
   },
   "agent_list": {
@@ -156,94 +160,6 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       excluded: z.boolean().optional().describe("Target exclusion state. Defaults true (exclude). Pass false to re-include. Idempotent."),
     }),
   },
-  // Run-scoped test-delivery send + parse primitives (#1625). Both are
-  // invoked as deterministic run-bound nodes from the email-test-delivery agent's
-  // OWN workflow via the #1794 pre-interrupt seam; the run + declaring package +
-  // submission id are derived from the run-bound invocation context, never from
-  // caller input. A bare chat/session call fails closed.
-  "email_test_delivery_run_send": {
-    description:
-      "Run-scoped test-delivery send. Performs a REAL server-side test email send under the run OWNER's authority (the run round-trip pattern, epic #1620) and returns a typed discriminated result the workflow routes back into the gate as an honest banner. The run, its declaring agent package, the campaign (pinned from run.inputParams — a caller campaign is IGNORED), and the submission id (the ledger dedupe identity) all come from the run-bound context. Idempotent per (run, submission): a transport retry of the same gate resume returns the prior result; a genuine second send is a new gate re-entry with a new submission id. Only the send input (recipientEmail, selectionMode, specific draft ids) crosses in. Returns { ok, seq, ... } | { ok:false, seq, reason, message }.",
-    inputSchema: z.object({
-      recipientEmail: z.string().min(1).max(320).describe("Recipient address for the test send."),
-      selectionMode: z
-        .enum(["random_initial", "specific_initial", "all_initial"])
-        .describe("Which campaign drafts to send: one random initial, an explicit set, or all initials."),
-      specificInitialDraftIds: z
-        .array(z.string().min(1))
-        .max(500)
-        .optional()
-        .describe("Explicit initial draft ids (specific_initial mode). Membership-checked against the campaign; unknown ids dropped. Bounded at 500."),
-      specificFollowUpDraftIds: z
-        .array(z.string().min(1))
-        .max(500)
-        .optional()
-        .describe("Explicit follow-up draft ids. Membership-checked against the campaign; unknown ids dropped. Bounded at 500."),
-    }),
-  },
-  "email_test_delivery_parse_action": {
-    description:
-      "Deterministic parse of the test-delivery gate's userResponse envelope into a typed, branch-readable action. Returns { action: 'send' | 'continue' | 'halt', recipientEmail?, selectionMode?, specificInitialDraftIds?, specificFollowUpDraftIds? }. `halt` when the run's ledger performed-send count has reached the template-trusted maxGateVisits cap (server-read, never caller input); a malformed/absent envelope defaults to `continue` (never crashes the run). The run comes from the run-bound context; the only caller input is the userResponse string.",
-    inputSchema: z.object({
-      userResponse: z
-        .string()
-        .max(20000)
-        .optional()
-        .describe("The gate's resolved userResponse envelope (a JSON string). Malformed/absent → action:'continue'."),
-    }),
-  },
-  "email_outreach_initial_drafts_update": {
-    description:
-      "Run-scoped persist of the operator's reviewed per-recipient draft edits (subject/body) onto THIS run's own draft-bundle object — the write the re-entrant drafts / follow-ups review gate's post-resume apply node dispatches. UPDATE-ONLY: the draft node pre-persists the generated bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. The run, its declaring agent package (restricted to packages that serve an email-drafts-review mid-run gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, updated, reviewedBundle, reviewedDocument } (the authoritative reviewed content the EndNode terminal output/artifact is sourced from); a genuine persist gap (missing bundle, partial/unmatched edits) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
-    inputSchema: z.object({
-      drafts: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            recipientId: z.string().optional(),
-            recipientEmail: z.string().nullable().optional(),
-            subject: z.string().optional(),
-            body: z.string().optional(),
-            status: z.string().optional(),
-            followUpDay: z.number().optional(),
-          }),
-        )
-        .max(2000)
-        .optional()
-        .describe(
-          "Per-recipient edit rows matched to the run's draft-bundle rows by id then recipient email. Empty/absent = a benign no-op (operator approved with no edits).",
-        ),
-    }),
-  },
-  "email_outreach_recipients_update": {
-    description:
-      "Run-scoped persist of the operator's reviewed recipient set onto THIS run's own recipients bundle object (@cinatra-ai/campaigns:recipients) — the write the re-entrant campaign-recipients review gate's post-resume apply node dispatches. UPDATE-ONLY: the generate node pre-persists the recipient bundle before the gate (design (a)), so a missing bundle at apply time is genuine corruption and fails closed. EXPLICIT-REMOVAL, NON-DESTRUCTIVE (codex #1960 findings 1+2): the payload carries the operator's EXPLICIT removals in `removedRecipients`, each matched one-to-one onto a stored row by its UNIQUE contactId (accountId and email can collide across rows and are NOT match keys); ONLY the matched rows are removed and every other stored row is KEPT. So an empty/absent `removedRecipients` is a benign no-op (parity with the #1959 drafts primitive), a stray self-MCP call cannot erase the bundle before approval, and a stored row the operator never saw is never silently deleted. The run, its declaring agent package (restricted to packages that serve a campaign-recipients-review mid-run gate, resolved from the manifest), and the actor all come from the run-bound invocation context; a caller runId/campaign is ignored. Only callable from inside such a run (the deterministic pre-interrupt seam or an agent-run OBO frame); a bare chat/session call fails closed. On success returns { ok:true, runId, agentPackageName, objectId, matched, removed, reviewedRecipients, reviewedCount } (the authoritative KEPT set the EndNode confirmedRecipients/recipientCount outputs are sourced from); a genuine persist gap (missing bundle with removals, or a partial/unmatched removal) returns an { error } the passthrough surfaces as a non-2xx so the apply node fails the run.",
-    inputSchema: z.object({
-      removedRecipients: z
-        .array(
-          z.object({
-            id: z.string().optional(),
-            contactId: z.string().nullable().optional(),
-            accountId: z.string().nullable().optional(),
-            recipientId: z.string().optional(),
-            startupId: z.string().optional(),
-            recipientEmail: z.string().nullable().optional(),
-            email: z.string().nullable().optional(),
-          }),
-        )
-        .max(5000)
-        .optional()
-        .describe(
-          "The operator's EXPLICITLY REMOVED recipient rows, each matched to a stored recipients-bundle row by its UNIQUE contactId (accountId/email can collide across rows and are NOT match keys). ONLY these rows are removed; every other stored row is kept. Empty/absent = a benign no-op (the operator approved with no removals).",
-        ),
-      approvedRecipientIds: z
-        .array(z.string())
-        .optional()
-        .describe(
-          "The kept recipient ids the renderer forwarded (the surfaced snapshot minus the removals). Informational to the persist itself, but used to disambiguate a legitimate zero-recipient run (empty surfaced snapshot) from a missing-bundle persistence gap whose surfaced snapshot was non-empty.",
-        ),
-    }),
-  },
   "agent_run_stop": {
     description: "Stop a running agent run by ID. Marks the run as stopped in the database; the background job halts after its current step completes.",
     inputSchema: z.object({
@@ -292,17 +208,17 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
        * follow-up milestone.)
        */
       agentDependencies: z.record(z.string(), z.string()).optional().describe("[DEPRECATED — use the canonical cinatra.dependencies vocabulary] Child agent dependencies for orchestrator templates. Maps packageName to semver range (e.g. { '@cinatra/stage-1': '^1.0.0' }). Pass {} to clear all dependencies."),
-      approvalPolicy: z.record(z.string(), z.unknown()).optional().describe("Replacement approval policy object (e.g. { steps: [...] }). Replaces the entire approvalPolicy field. Use to update HITL step definitions, renderers, gateCount, and hitlOwnedBy without republishing the agent package."),
+      approvalPolicy: z.record(z.string(), z.unknown()).optional().describe("Replacement approval policy object (e.g. { steps: [...] }). Replaces the entire approvalPolicy field. Use to update HITL step definitions, renderers, gateCount, and hitlOwnedBy without republishing the agent package. For a package whose source the runtime mounts, a run takes its steps from the installed version, so an approvalPolicy edit applies only to agents without a mounted source."),
     }),
   },
   "agent_export": {
-    description: "Export an agent template's canonical on-disk OAS source package as a portable ZIP archive (base64-encoded). The ZIP contains agent.json (the OAS Flow 26.1.0 agent definition), manifest.json with format metadata, and — when present on disk — the package's real sidecar files: package.json (package identity + SPDX license) and LICENSE/LICENSE.md/COPYING/.spdx (required by agent_import's license gate). Use agent_import to restore the agent on any Cinatra instance. Fails with an explicit error (no ZIP) when the template has no canonical on-disk OAS source (e.g. a DB-only template without a packageName): the DB row is a derived cache and cannot be inverted into an importable definition — materialize the source package first via agent_source_write + agent_source_compile.",
+    description: "Export an agent template's canonical on-disk OAS source package as a portable ZIP archive (base64-encoded). The ZIP contains cinatra/oas.json (the OAS Flow 26.1.0 agent definition), manifest.json with format metadata, and — when present on disk — the package's real sidecar files: package.json (package identity + SPDX license) and LICENSE/LICENSE.md/COPYING/.spdx (required by agent_import's license gate). Use agent_import to restore the agent on any Cinatra instance. Fails with an explicit error (no ZIP) when the template has no canonical on-disk OAS source (e.g. a DB-only template without a packageName): the DB row is a derived cache and cannot be inverted into an importable definition — materialize the source package first via agent_source_write + agent_source_compile.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to export."),
     }),
   },
   "agent_import": {
-    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside agent.json for provenance). Newly created templates start in 'draft' status.",
+    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
     inputSchema: z.object({
       zipBase64: z.string().describe("Base64-encoded ZIP archive produced by agent_export."),
       name: z.string().optional().describe("Override the agent name on import. If omitted, the original name from the archive is used."),
@@ -361,28 +277,28 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_list": {
     description:
-      "Exploration tool — use before starting the source-authoring pipeline. Lists all agent JSON files in the agents/ directory at the repo root. Returns items[], total. Each item includes path, packageName, packageVersion, name, and description.",
+      "Exploration tool — use before starting the source-authoring pipeline. Lists all agent definition files (cinatra/oas.json) in the extension source directory. Returns items[], total, warnings[]. Each item includes path, packageName, packageVersion, name, description, and shadowed (null, or { by, note } when another directory with the same slug is the one agent_source_read selects). A source directory that is not at <vendor>/<slug>/cinatra/oas.json (an agent.json, or a flat <slug>/ directory) is not listed; its warnings[] entry names the directory, the file found and the exact place the definition must be.",
     inputSchema: z.object({}),
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file from the canonical source-package directory (currently extensions/cinatra-ai/<packageSlug>/cinatra/oas.json regardless of operator vendor; the disk layout is a separate concern tracked for a future migration). Reads transparently fall back to legacy locations (cinatra/agent.json, then flat agents/<slug>/cinatra/agent.json, then agents/<slug>/agent.json). Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
     }),
   },
   "agent_source_write": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: write an OAS Flow 26.1.0 agent definition to the canonical source-package directory (currently extensions/cinatra-ai/<packageSlug>/cinatra/oas.json regardless of operator vendor; the disk layout is a separate concern tracked for a future migration). When a legacy file (agents/<packageSlug>/cinatra/agent.json or agents/<packageSlug>/agent.json) already exists it is overwritten in place. Creates directories and files as needed. The caller is responsible for bumping packageVersion before writing. Source-authoring pipeline step 1 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate `agent_creation_request` store — never these live tools.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: write an OAS Flow 26.1.0 agent definition to `extensions/<instance namespace>/<packageSlug>/cinatra/oas.json`, where the instance namespace is the vendor segment this instance publishes under. An old-layout file (cinatra/agent.json or agent.json) is neither read nor overwritten; the definition always goes to cinatra/oas.json. Creates directories and files as needed. The caller is responsible for bumping packageVersion before writing. Source-authoring pipeline step 1 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate `agent_creation_request` store — never these live tools.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'my-research-agent'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
       content: z
         .string()
@@ -409,12 +325,12 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_write_files": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: write the supplementary agent package files — package.json and skills/<packageSlug>/SKILL.md — that agent_source_write does not cover. Files land under the canonical source-package directory, currently extensions/cinatra-ai/<packageSlug>/ (the disk layout is a separate concern tracked for a future migration). The handler normalizes package.json#name to `@<vendorName>/<packageSlug>` defensively, where vendorName is read from `readInstanceIdentity().vendorName` (falling back to `instanceNamespace`, then to `cinatra-ai`). When the rescope changes the name, the response includes a `nameNormalized: { from, to }` hint so callers can correct future writes. Creates directories recursively. Overwrites existing files. Called once per agent creation, or when updating non-oas.json files. Use this together with agent_source_write to scaffold a new agent package from scratch. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate store — never these live tools.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: write the supplementary agent package file — package.json — that agent_source_write does not cover. An agent package carries NO SKILL.md: the agent's instructions go into the system_prompt of its model step in the flow (agent_source_write), and knowledge it needs belongs in its own skill package, declared as a dependency; a non-blank skillMd is refused. Files land under `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the same segment as the scope of the package name). The handler normalizes package.json#name to `@<vendorName>/<packageSlug>` defensively, where vendorName is read from `readInstanceIdentity().vendorName` (falling back to `instanceNamespace`, then to `cinatra-ai`). When the rescope changes the name, the response includes a `nameNormalized: { from, to }` hint so callers can correct future writes. Creates directories recursively. Overwrites existing files. Called once per agent creation, or when updating non-oas.json files. Use this together with agent_source_write to scaffold a new agent package from scratch. Non-admin invocations are rejected by both the delegated-chat tool policy and the handler's admin gate; the non-admin proposal→approval workflow runs through a separate store — never these live tools.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
       packageJson: z
         .string()
@@ -423,8 +339,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         ),
       skillMd: z
         .string()
+        .optional()
         .describe(
-          "Markdown string for skills/<packageSlug>/SKILL.md (YAML frontmatter + full taskSpec body).",
+          "Leave out. An agent package carries no SKILL.md; a non-blank value is refused. Put the agent's instructions into its model step's system_prompt in the flow instead.",
         ),
       // Append-only creation-progress emit context.
       // ONLY `runId` is caller-supplied; the notification recipient is ALWAYS
@@ -458,29 +375,29 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Directory name under agents/ (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
         ),
     }),
   },
   "agent_source_compile": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: recompile the prompt (legacy: taskSpec) of an existing OAS Flow agent at extensions/cinatra-ai/<packageSlug>/cinatra/oas.json (the canonical source-package directory; reads transparently fall back to legacy locations) and write the result back. Updates prompt and type only — all other fields are preserved. Also scans extensions/cinatra-ai/<packageSlug>/skills/ and registers each SKILL.md in the skills catalog via upsertSkill — returns registeredSkillIds with the IDs of all upserted skills. Source-authoring pipeline step 3 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Non-admin invocations are rejected at both the delegated-chat policy and the handler's admin gate (compile syncs into the live agent_templates row by package name); non-admin proposal→approval is a separate, later capability.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: recompile the prompt (legacy: taskSpec) of an existing OAS Flow agent at `extensions/<instance namespace>/<packageSlug>/cinatra/oas.json`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder) and write the result back. Updates prompt and type only — all other fields are preserved. Also scans the `skills/` folder of the same package folder and registers each SKILL.md in the skills catalog via upsertSkill — returns registeredSkillIds with the IDs of all upserted skills. Source-authoring pipeline step 3 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Non-admin invocations are rejected at both the delegated-chat policy and the handler's admin gate (compile syncs into the live agent_templates row by package name); non-admin proposal→approval is a separate, later capability.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ whose oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` whose cinatra/oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
     }),
   },
   "agent_source_publish": {
     description:
-      "Requires the `release_manager` role (gated via the RBAC `marketplace_template::publish` classification); `platform_admin` is a superset bypass. Live source mutation: publish an agent directly from its on-disk source-package directory (currently extensions/cinatra-ai/<packageSlug>/ regardless of operator vendor; the disk layout is a separate concern tracked for a future migration) to Verdaccio. Reads the canonical package name and version from package.json in that directory — the package name's scope IS vendor-aware (the operator's `instanceNamespace`), set by `agent_source_write_files`. Refuses to overwrite an already-published version (returns alreadyPublished: true instead). Returns packageName, packageVersion, registryUrl, published, alreadyPublished, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new` — the workspace route IS vendor-scoped) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself. Source-authoring pipeline step 4 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Authorized via the `requireAccess` primitive (an `audit_events` row is written on both allow and deny); the delegated-chat policy still restricts the chat surface. Non-`release_manager`/non-admin invocations are rejected; non-admin proposal→approval is a separate, later capability.",
+      "Requires the `release_manager` role (gated via the RBAC `marketplace_template::publish` classification); `platform_admin` is a superset bypass. Live source mutation: publish an agent directly from its on-disk source-package directory, `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder), to Verdaccio. Reads the canonical package name and version from package.json in that directory — the package name's scope IS vendor-aware (the operator's `instanceNamespace`), set by `agent_source_write_files`. Refuses to overwrite an already-published version (returns alreadyPublished: true instead). Returns packageName, packageVersion, registryUrl, published, alreadyPublished, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new` — the workspace route IS vendor-scoped) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself. Source-authoring pipeline step 4 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Authorized via the `requireAccess` primitive (an `audit_events` row is written on both allow and deny); the delegated-chat policy still restricts the chat surface. Non-`release_manager`/non-admin invocations are rejected; non-admin proposal→approval is a separate, later capability.",
     inputSchema: z.object({
       packageSlug: z
         .string()
         .describe(
-          "Directory name under agents/ (e.g. 'email-outreach'). Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
       changelog: z.string().optional().describe("Optional changelog note for this release."),
       // Publish destination (private | public). Defaults to "private".
@@ -518,11 +435,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   // ----------------------------------------------------------------------
   "artifact_source_write": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: scaffold + write an ARTIFACT EXTENSION PACKAGE to extensions/cinatra-ai/<packageSlug>/ — package.json (cinatra.kind is normalized to \"artifact\"; the cinatra.artifact semantic manifest declares accepts/satisfies/templates/skills/agentDependencies) and an optional skills/<packageSlug>/SKILL.md. DISTINCT from artifact_authoring_emit, which emits an artifact INSTANCE (a concrete object), NOT a reusable artifact TYPE package. Validates the cinatra.artifact manifest before writing (fails closed on an invalid manifest) and normalizes package.json#name to @<vendorName>/<packageSlug>. Source-authoring pipeline step 1 of 4: artifact_source_write → artifact_source_validate → artifact_source_compile → artifact_source_publish. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: scaffold + write an ARTIFACT EXTENSION PACKAGE to `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under — package.json (cinatra.kind is normalized to \"artifact\"; the cinatra.artifact semantic manifest declares accepts/satisfies/templates/skills/agentDependencies) and an optional skills/<packageSlug>/SKILL.md. DISTINCT from artifact_authoring_emit, which emits an artifact INSTANCE (a concrete object), NOT a reusable artifact TYPE package. Validates the cinatra.artifact manifest before writing (fails closed on an invalid manifest) and normalizes package.json#name to @<vendorName>/<packageSlug>. Source-authoring pipeline step 1 of 4: artifact_source_write → artifact_source_validate → artifact_source_compile → artifact_source_publish. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z
         .string()
-        .describe("Directory name under extensions/cinatra-ai/ (e.g. 'sales-playbook-artifact'). Must not contain path separators. Convention: kind at the END (-artifact)."),
+        .describe("Directory name under `extensions/<instance namespace>/` (e.g. 'sales-playbook-artifact'). Must not contain path separators. Convention: kind at the END (-artifact)."),
       packageJson: z
         .string()
         .describe("JSON string for package.json (npm manifest; cinatra.kind is normalized to \"artifact\"; cinatra.artifact is the semantic manifest)."),
@@ -546,14 +463,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "artifact_source_compile": {
     description:
-      "ADMIN-ONLY (platform_admin). Build/verify gate for an artifact PACKAGE: re-validates that the on-disk package.json#cinatra.artifact manifest parses + validates, and runs the sibling-file credential scan. An artifact package is purely declarative — there is NO agent_templates DB sync. Returns { compiled, valid }. Source-authoring pipeline step 3 of 4. Non-admin invocations are rejected at the delegated-chat policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Build/verify gate for an artifact PACKAGE: re-validates that the on-disk package.json#cinatra.artifact manifest parses + validates, and runs the sibling-file credential scan. There is NO agent_templates DB sync: an artifact package is not an agent template. Returns { compiled, valid }. Source-authoring pipeline step 3 of 4. Non-admin invocations are rejected at the delegated-chat policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z.string().describe("Artifact package slug. Must not contain path separators."),
     }),
   },
   "artifact_source_publish": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: publish an ARTIFACT PACKAGE from its on-disk directory (extensions/cinatra-ai/<packageSlug>/) to the configured registry. Reads name + version from package.json, carries the declarative cinatra block (kind=artifact) through to the published manifest, and re-runs the manifest validation gate before publishing. Refuses to overwrite an already-published version (returns alreadyPublished: true). Does NOT publish an artifact INSTANCE. Source-authoring pipeline step 4 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: publish an ARTIFACT PACKAGE from its on-disk directory, `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder), to the configured registry. Reads name + version from package.json, carries the declarative cinatra block (kind=artifact) through to the published manifest, and re-runs the manifest validation gate before publishing. Refuses to overwrite an already-published version (returns alreadyPublished: true). Does NOT publish an artifact INSTANCE. Source-authoring pipeline step 4 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z.string().describe("Artifact package slug. Must not contain path separators."),
       changelog: z.string().nullable().optional().describe("Optional changelog note for this release."),
@@ -581,11 +498,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   // ----------------------------------------------------------------------
   "skill_source_write": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: scaffold + write a SKILL EXTENSION PACKAGE to extensions/cinatra-ai/<packageSlug>/ — package.json (cinatra.kind is normalized to \"skill\"; cinatra.capabilities maps capability keys to co-located skill slugs; defaults to a single capability binding the slug when absent) and skills/<skillSlug>/SKILL.md (the skill content, frontmatter `name` required). DISTINCT from skills_personal_upsert / skills_installed_upsert (skill ROW mutations) and skills_packages_install (install of a published package) — this authors a reusable skill TYPE PACKAGE. Validates the SKILL.md frontmatter before writing (fails closed) and normalizes package.json#name to @<vendorName>/<packageSlug>. Source-authoring pipeline step 1 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: scaffold + write a SKILL EXTENSION PACKAGE to `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under — package.json (cinatra.kind is normalized to \"skill\"; cinatra.capabilities maps capability keys to co-located skill slugs; defaults to a single capability binding the slug when absent) and skills/<skillSlug>/SKILL.md (the skill content, frontmatter `name` required). DISTINCT from skills_personal_upsert / skills_installed_upsert (skill ROW mutations) and skills_packages_install (install of a published package) — this authors a reusable skill TYPE PACKAGE. Validates the SKILL.md frontmatter before writing (fails closed) and normalizes package.json#name to @<vendorName>/<packageSlug>. Source-authoring pipeline step 1 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z
         .string()
-        .describe("Directory name under extensions/cinatra-ai/ (e.g. 'blog-writing-skill'). Must not contain path separators. Convention: kind at the END, SINGULAR (-skill)."),
+        .describe("Directory name under `extensions/<instance namespace>/` (e.g. 'blog-writing-skill'). Must not contain path separators. Convention: kind at the END, SINGULAR (-skill)."),
       packageJson: z
         .string()
         .describe("JSON string for package.json (npm manifest; cinatra.kind is normalized to \"skill\"; cinatra.capabilities maps capability keys to skill slugs)."),
@@ -618,7 +535,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "skill_source_publish": {
     description:
-      "ADMIN-ONLY (platform_admin). Live source mutation: publish a SKILL PACKAGE from its on-disk directory (extensions/cinatra-ai/<packageSlug>/) to the configured registry. Reads name + version from package.json, carries the declarative cinatra block (kind=skill) through to the published manifest, and re-runs the capabilities↔SKILL.md validation gate before publishing. Refuses to overwrite an already-published version (returns alreadyPublished: true). Does NOT mutate a personal/installed skill ROW, and does NOT install a package. Source-authoring pipeline step 4 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
+      "ADMIN-ONLY (platform_admin). Live source mutation: publish a SKILL PACKAGE from its on-disk directory, `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder), to the configured registry. Reads name + version from package.json, carries the declarative cinatra block (kind=skill) through to the published manifest, and re-runs the capabilities↔SKILL.md validation gate before publishing. Refuses to overwrite an already-published version (returns alreadyPublished: true). Does NOT mutate a personal/installed skill ROW, and does NOT install a package. Source-authoring pipeline step 4 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
     inputSchema: z.object({
       packageSlug: z.string().describe("Skill package slug. Must not contain path separators."),
       changelog: z.string().nullable().optional().describe("Optional changelog note for this release."),
@@ -642,13 +559,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   // blockers gate agent_source_compile and agent_source_publish.
   // `agent_creation_review` replaces the broken
 // `@cinatra/agent-creation-finalizer` Flow with a deterministic MCP primitive
-// that calls the 4 review lanes (lint + 3 LLM advisors) in-process and
+// that calls the review lanes (lint + the declared LLM advisors) in-process and
 // aggregates via the shared merge helper. Chat-runner: prefer this over
 // `agent_run @cinatra/agent-creation-finalizer` because A2A for internal
 // sub-agent composition is forbidden.
 "agent_creation_review": {
     description:
-      "Deterministic chat-authoring review primitive. Runs the 4 review lanes (lint-policy + agent-security-reviewer + agent-code-reviewer + agent-planner) in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The 3 LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Blockers prevent agent_source_compile and agent_source_publish. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
+      "Deterministic chat-authoring review primitive. Runs the lint-policy lane and one advisory lane per reviewer agent that declares cinatra.newAgentReview in its manifest, in-process and returns a single bucketed report: { ok, blockers, warnings, suggestions, findings, ranAdvisoryAgents }. The lint lane runs every deterministic scanner (literal credentials, untrusted URLs, /api/llm-bridge wiring, runtime invariants OAS-RUNTIME-001..008). The LLM advisor lanes run in parallel via runDeterministicLlmTask using the reviewer agents' own system prompts (loaded from extensions/cinatra-ai/<slug>/cinatra/oas.json at call time — no hardcoded prompts). Only the lint lane (and the creation preflight) can report a blocker; a blocker an advisor lane reports is downgraded to a warning. The report this primitive returns gates nothing itself: agent_source_compile and agent_source_publish run the deterministic rule check again on the files and refuse on its blockers, and agent_creation_request_decide refuses to approve a request whose stored report holds a blocker or has no report. Replaces the agent-creation-finalizer Flow because A2A for internal sub-agent composition is forbidden per OAS-RUNTIME-008.",
     inputSchema: z.object({
       oasJson: z
         .string()
@@ -703,7 +620,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           .string()
           .optional()
           .describe(
-            "Directory name under agents/<root>/<packageSlug>/. Mutually exclusive with content.",
+            "Package directory name under `extensions/<instance namespace>/<packageSlug>/`. Mutually exclusive with content.",
           ),
         content: z
           .string()
@@ -776,14 +693,29 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_creation_request_propose": {
     description:
       "Chat authoring entry for the agent-creation workflow. Captures the agent " +
-      "OAS + package.json + SKILL.md as an isolated agent_creation_request row at status 'proposed' " +
-      "and runs the existing agent_creation_review to populate review_report. For a NON-ADMIN author " +
+      "OAS + package.json as an isolated agent_creation_request row at status 'proposed' " +
+      "(an agent package carries no SKILL.md: optional skillMd text is placed into the flow's single " +
+      "model step, and refused when that place is not unambiguous) " +
+      "and runs the existing agent_creation_review to populate review_report. When that review's fixed " +
+      "rule check finds a blocker, nothing is saved and nothing is published: the answer has code " +
+      "'review_blocked' and names the blockers (the review run still counts toward the author's review " +
+      "limit); correct them and propose again. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
-      "publish runs (private-scoped, under the admin's actor frame). For a platform_admin author the " +
-      "documented 'instant grant' fires: the proposal is immediately auto-approved + published under the " +
-      "admin actor via that same gated pipeline (no manual approval step) — only platform_admin reaches " +
-      "the publish path here.",
+      "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
+      "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
+      "checked as an approval checks it before anything is saved, the approval is refused and the request " +
+      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "written to the published agent. Without accessTarget nothing is published: the request stays " +
+      "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
+      "From the chat a proposal always waits at 'proposed'. " +
+      "A new agent may use as a subflow only an agent installed on this instance at an approved version. " +
+      "Declare each subflow agent as a dependency with kind \"agent\" in package.json cinatra.dependencies, " +
+      "at the installed version (an exact version, or a range in which the installed version is the newest the registry has), " +
+      "and give every dependency its kind. " +
+      "The chat and the author agent name the installed agent and its inputs and outputs (a FlowNode whose " +
+      "metadata.cinatra.packageName names it) without writing its steps: the host places the installed " +
+      "agent's steps.",
     inputSchema: z
       .object({
         packageSlug: z.string().describe("On-disk slug (no path separators)."),
@@ -791,21 +723,40 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         packageVersion: z.string().describe("Semver."),
         oas: z.unknown().describe("OAS Flow 26.1.0 object."),
         packageJson: z.unknown().describe("package.json object."),
-        skillMd: z.string().nullable().optional().describe("Optional SKILL.md content."),
+        skillMd: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            "Optional instruction text for the agent. An agent package carries no SKILL.md: this text is " +
+              "appended to the system_prompt of the flow's single model step (Agent component); a flow with " +
+              "no or several model steps refuses it. Prefer writing the instructions into the flow directly; " +
+              "knowledge belongs in its own skill package.",
+          ),
+        accessTarget: AgentApprovalAccessTargetSchema
+          .optional()
+          .describe(
+            "Who can access the agent when a platform_admin outside the chat publishes it at once: the " +
+              "organization, a team or a project, with its id. Read only for that publish; a proposal that " +
+              "waits at 'proposed' gets its access on the approval screen.",
+          ),
       })
       .strict(),
   },
   "agent_creation_request_edit": {
     description:
       "Author re-snapshots a REJECTED agent creation request and resubmits. Reruns the review and " +
-      "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset).",
+      "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
+      "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
+      "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
+      "blockers (the review run still counts toward the author's review limit).",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),
         packageVersion: z.string().optional(),
         oas: z.unknown().optional(),
         packageJson: z.unknown().optional(),
-        skillMd: z.string().nullable().optional(),
+        skillMd: z.string().nullable().optional().describe("Optional instruction text; placed into the flow's single model step, as in agent_creation_request_propose."),
       })
       .strict(),
   },
@@ -829,7 +780,11 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     description:
       "ADMIN-ONLY decide (CAS on snapshot_hash). Approve dispatches the existing gated publish " +
       "under the approving admin's actor frame (private-scoped, hard-rejects on " +
-      "package-name collision); reject records the reason. Self-approval is disallowed by default " +
+      "package-name collision); reject records the reason. An approve is refused, and nothing is " +
+      "decided, while the request's review report holds a blocker of the fixed rule check (code " +
+      "review_blocked, the blockers named) or the review produced no report (code " +
+      "review_report_missing); warnings of the review agents never refuse. Reject is always " +
+      "allowed. Self-approval is disallowed by default " +
       "(override via connector_config.agent_creation.allowSelfApproval=true). NOT on the " +
       "delegated-chat allowlist by design — admin acts via the /configuration/agents/approvals UI.",
     inputSchema: z

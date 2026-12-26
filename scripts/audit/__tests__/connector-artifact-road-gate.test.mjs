@@ -37,6 +37,7 @@ import {
   RoadScannerError,
 } from "../connector-artifact-road-gate.mjs";
 import { discoverExtensionDirs } from "../extension-produces-deps-gate.mjs";
+import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 const BASELINE_PATH = join(import.meta.dirname, "..", "connector-artifact-road-gate.baseline.json");
@@ -153,6 +154,127 @@ describe("T-B1 class 6 — a connector's staged change makes the application cre
     expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
     expect(live.creatingModules).toContain("src/lib/example-review-capture.ts");
     expect(live.creatingModules).not.toContain("src/lib/example-witness-reexport.ts");
+  });
+});
+
+// cinatra#5399: the typeHint creating form knows a type id by the product's canonical grammar
+// (CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts). On the base (the older presentation
+// pattern) the dotted case fails by assertion.
+describe("T-B1b the typeHint form reads the canonical type id grammar", () => {
+  const withHint = (hint) => ({
+    ...CASE_TWO,
+    "src/lib/example-review-capture.ts": CASE_TWO["src/lib/example-review-capture.ts"].replace("@example-org/widget:card", hint),
+  });
+
+  it("a typeHint with a dot, a colon or a slash in its local part is not a type id, so it creates nothing", () => {
+    for (const hint of ["@example-org/widget:card.v2", "@example-org/widget:card:v2", "@example-org/widget:cards/list"]) {
+      const live = scan(withHint(hint));
+      expect(live.creatingModules, hint).toEqual([]);
+      expect(live.roads, hint).toEqual({});
+    }
+  });
+
+  it("a canonical typeHint under a claimed namespace is the creating form", () => {
+    const live = scan(withHint("@example-org/widget:other_card"));
+    expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
+  });
+});
+
+describe("T-B1c the typeHint form reads same-file const bindings", () => {
+  const hint = `const typeHint = "@example-org/widget:card";`;
+  const ids = `const ids = { card: "@example-org/widget:card" };`;
+  const card = `const CARD = "@example-org/widget:card";`;
+  function roads(declaration, property, setup = "", parameter = "input: string") {
+    const live = scan({
+      ...CASE_TWO,
+      "src/lib/example-review-capture.ts": [
+        `import { saveObject } from "@/lib/example-objects";`,
+        declaration,
+        `export async function captureStagedWrite(${parameter}) {`,
+        setup,
+        `  return saveObject({ ${property} });`,
+        `}`,
+      ].join("\n"),
+    });
+    return Object.keys(live.roads);
+  }
+
+  it("typeHint written by name reads a same-file const string", () => {
+    expect(roads(`const CARD = "@example-org/widget:card" as const;`, "typeHint: (CARD!)")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a literal member of a same-file const object", () => {
+    const declaration = `const ids = { ...{}, card: ("@example-org/widget:card" satisfies string) } as const;`;
+    expect(roads(declaration, "typeHint: ids.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("shorthand typeHint reads a same-file const string", () => {
+    expect(roads(hint, "typeHint")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a member through an as assertion on the receiver", () => {
+    expect(roads(ids, "typeHint: (ids as typeof ids).card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads a member through a non-null assertion on the receiver", () => {
+    expect(roads(ids, "typeHint: ids!.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint reads an optional property access", () => {
+    expect(roads(ids, "typeHint: ids?.card")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  // red-first-pin: typeHint is a top-level destructuring target
+  it("typeHint is a top-level destructuring target", () => {
+    expect(roads(ids, "rawData: input", "({ typeHint: ids.card } = input);")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint is nested in an object pattern
+  it("typeHint is nested in an object pattern", () => {
+    expect(roads(ids, "rawData: input", "({ a: { typeHint: ids.card } } = input);")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint is nested in an array pattern
+  it("typeHint is nested in an array pattern", () => {
+    expect(roads(ids, "rawData: input", "[{ typeHint: ids.card }] = input;")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint belongs to a pattern with a default
+  it("typeHint belongs to a pattern with a default", () => {
+    expect(roads(ids, "rawData: input", "({ a: { typeHint: ids.card } = {} } = input);")).toEqual([]);
+  });
+
+  // red-first-pin: typeHint belongs to a for of target
+  it("typeHint belongs to a for of target", () => {
+    expect(roads(ids, "rawData: input", "for ({ typeHint: ids.card } of input) {}")).toEqual([]);
+  });
+
+  it("typeHint supplies a value in a destructuring default", () => {
+    expect(roads(card, "rawData: input", "let a; ({ a = { typeHint: CARD } } = input);")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  it("typeHint supplies a value in the iterable of a for of loop", () => {
+    expect(roads(card, "rawData: input", "for (const x of [{ typeHint: CARD }]) {}")).toEqual([CASE_TWO_ROAD]);
+  });
+
+  // red-first-pin: a let reassigned from input shadows the outer const
+  it("a let reassigned from input shadows the outer const", () => {
+    expect(roads(hint, "typeHint: typeHint", `let typeHint = "@example-org/widget:card"; typeHint = input;`)).toEqual([]);
+  });
+
+  // red-first-pin: a parameter shadows the outer const
+  it("a parameter shadows the outer const", () => {
+    expect(roads(hint, "typeHint", "", "typeHint: string")).toEqual([]);
+  });
+
+  // red-first-pin: a destructured input shadows the outer const
+  it("a destructured input shadows the outer const", () => {
+    expect(roads(hint, "typeHint: typeHint", "const { typeHint } = input;", "input: { typeHint: string }")).toEqual([]);
+  });
+
+  // red-first-pin: a later spread can overwrite the literal member
+  it("a later spread can overwrite the literal member", () => {
+    expect(roads(`const ids = { card: "@example-org/widget:card", ...{ card: "other" } };`, "typeHint: ids.card")).toEqual([]);
   });
 });
 
@@ -354,12 +476,26 @@ describe("T-B4 the floor mechanics and the edge rule", () => {
   });
 });
 
-describe("test of record: the connector artifact roads over the real tree", () => {
+// The real-tree cases need every pinned extension on disk. They skip only in
+// the required-only suite (its runner sets the signal); every other run reads
+// the whole tree and fails closed when an extension is missing (cinatra#5323).
+// The call is guarded so the file still loads on a script without the helper
+// (before cinatra#5323); the case below then fails by assertion.
+const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree();
+it("reads the required-only signal from the suite runner's own helper (cinatra#5323)", () => {
+  expect(typeof requiredOnlyTree).toBe("function");
+  expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
+});
+it.runIf(REQUIRED_ONLY)(`the test of record is skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs it`, () => {
+  expect(requiredOnlyTree()).toBe(true);
+});
+
+describe.skipIf(REQUIRED_ONLY)("test of record: the connector artifact roads over the real tree", () => {
   let committed;
   let live;
 
   beforeAll(() => {
-    // Fail closed on an absent tree: never skip, never a vacuous pass.
+    // Fail closed on an absent tree: no vacuous pass (the one skip is the signal above).
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     const expected = Object.keys(pkg.cinatra?.devExtensions ?? {}).length;
     const found = discoverExtensionDirs(join(REPO_ROOT, "extensions")).length;
@@ -389,8 +525,16 @@ describe("test of record: the connector artifact roads over the real tree", () =
     expect(removedByProblems(committed)).toEqual([]);
   });
 
-  it("exactly the three roads of today", () => {
-    expect(Object.keys(live.roads)).toHaveLength(3);
+  it("exactly the one road of today, the mail routing's", () => {
+    expect(Object.keys(live.roads)).toEqual(["@cinatra-ai/host:email-routing :: src/lib/register-email-providers.ts"]);
+  });
+
+  it("publishes no @cinatra-ai/host:cms-review capability and floors no road from it (cinatra#3862 leg 7)", () => {
+    const retired = "@cinatra-ai/host:cms-review";
+    expect(live.published.has(retired)).toBe(false);
+    expect(Object.keys(committed.capabilities)).not.toContain(retired);
+    expect(Object.keys(committed.roads).filter((k) => k.startsWith(`${retired} :: `))).toEqual([]);
+    expect(readSdkCreatingRoads(REPO_ROOT)).not.toContain(retired);
   });
 
   it("the blog-routing capability reaches no creating module", () => {

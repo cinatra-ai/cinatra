@@ -113,13 +113,6 @@ export function createBlogContentUseCases(
       contentRepresentationRevisionId: string;
     }) => publishingPort.updateLinkedInDraft(input),
 
-    publishLinkedInDraft: (input: {
-      projectId: string;
-      postId: string;
-      linkedinDraftId: string;
-      linkedinAccountId: string;
-    }) => publishingPort.publishLinkedInDraft(input),
-
     stopLinkedInDraftPublish: (projectId: string) => publishingPort.stopLinkedInDraftPublish(projectId),
 
     saveImageToMediaLibrary: (input: {

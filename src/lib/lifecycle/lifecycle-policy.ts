@@ -178,6 +178,314 @@ export interface CompiledManifestLifecycle {
   /** Whether this producer can implement a typed repair (S2). Recorded here;
    * unused by the lattice at S0. */
   repairCapable?: boolean;
+  /** The input of this producer's template that a dispatched repair run gets
+   * the reviewer's findings in (cinatra#4424). The dispatch drain builds the
+   * text from the findings with one generic function and puts it in exactly
+   * this input; the run start puts it into the input that the template it
+   * executes declares, when a re-import changed the declaration in between.
+   * Absent ⇒ the repair run gets its own inputs plus the typed request, as
+   * before. */
+  repairFindingsInput?: RepairFindingsInputDeclaration;
+  /** The step-scoped Regenerate declaration (cinatra#4264): per artifact-filing
+   * node, the producing step a Regenerate reruns and the step input the note
+   * goes into. Unique by `artifactNode`. Checked against the flow at compile
+   * time (`checkRegenerateDeclaration`); read with `readRegenerateEntry`. */
+  regenerate?: RegenerateEntry[];
+}
+
+/** One `cinatra.lifecycle.regenerate` entry (cinatra#4264). */
+export interface RegenerateEntry {
+  artifactNode: string;
+  step: string;
+  noteInput: string;
+}
+
+const REGENERATE_ENTRY_KEYS = ["artifactNode", "noteInput", "step"];
+
+/** All-or-nothing read of a `regenerate` list: every entry carries exactly the
+ * three members, non-empty ids, an admissible `noteInput` and a unique
+ * `artifactNode` (1 to 16 entries); otherwise null. Mirrors
+ * `regenerateDeclarationSchema` in `packages/agents/src/verdaccio/package-contract.ts`. */
+function readRegenerateList(raw: unknown): RegenerateEntry[] | null {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 16) return null;
+  const out: RegenerateEntry[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const e = entry as Record<string, unknown>;
+    if (Object.keys(e).sort().join() !== REGENERATE_ENTRY_KEYS.join()) return null;
+    const { artifactNode, step, noteInput } = e;
+    if (typeof artifactNode !== "string" || artifactNode.length === 0) return null;
+    if (typeof step !== "string" || step.length === 0) return null;
+    if (!isRepairFindingsInputName(noteInput)) return null;
+    if (out.some((o) => o.artifactNode === artifactNode)) return null;
+    out.push({ artifactNode, step, noteInput });
+  }
+  return out;
+}
+
+/** The Regenerate entry of the node that filed the reviewed artifact, or null
+ * (cinatra#4264). The one reader the Regenerate dispatch calls. */
+export function readRegenerateEntry(
+  lifecycle: Pick<CompiledManifestLifecycle, "regenerate"> | null | undefined,
+  artifactNode: string,
+): { step: string; noteInput: string } | null {
+  const entry = lifecycle?.regenerate?.find((e) => e.artifactNode === artifactNode);
+  return entry ? { step: entry.step, noteInput: entry.noteInput } : null;
+}
+
+/**
+ * The declaration of the input a repair run gets the reviewer's findings in
+ * (cinatra#4424). `input` names one root input of the producing template, as
+ * the template's own input title (the name its prompt reads, e.g.
+ * `instructions`).
+ *
+ * An object, not a bare string, so the declaration can grow without a second
+ * key: cinatra#4264 lets a producing STEP name its own text input for
+ * Regenerate, which is the same "the reviewer's words go into exactly this
+ * input" rule scoped to one step.
+ */
+export interface RepairFindingsInputDeclaration {
+  input: string;
+}
+
+/** The names a declared findings input may take: an identifier (an input title
+ * a template prompt can read as a variable). Mirrored by
+ * `agentLifecycleDeclarationSchema` in `packages/agents/src/verdaccio/package-contract.ts`;
+ * the two are pinned equal by `lifecycle-repair-findings-input.test.ts`. */
+export const REPAIR_FINDINGS_INPUT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Input names a findings declaration may never take: the typed request the
+ * dispatch drain delivers itself, and every property name of `Object.prototype`
+ * (`__proto__`, `constructor`, `toString`, `hasOwnProperty`, ...). */
+export const RESERVED_REPAIR_FINDINGS_INPUT_NAMES: readonly string[] = [
+  "lifecycleRepairRequest",
+  ...Object.getOwnPropertyNames(Object.prototype),
+];
+
+/** Whether `name` is an admissible declared findings input. */
+export function isRepairFindingsInputName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.length <= 128 &&
+    REPAIR_FINDINGS_INPUT_NAME_PATTERN.test(name) &&
+    !RESERVED_REPAIR_FINDINGS_INPUT_NAMES.includes(name)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The declared findings projection (cinatra#4424, #3862 leg 7).
+//
+// The ONE generic projection of a reviewer's findings onto the input a
+// producer declares for its repair runs. The repair dispatch drain
+// (`packages/agents/src/lifecycle-repair-dispatch-store.ts`) puts the text built
+// here into exactly the declared input, for every base the repair is anchored
+// to, and the run start (`packages/agents/src/execution.ts`) re-derives it from
+// the template the run executes. Nothing here reads the base's kind, a package
+// name or a stored row: the text is built from the findings alone, the same for
+// every producer.
+// ---------------------------------------------------------------------------
+
+/** One finding as the projection reads it (`RepairFinding` in
+ * `./lifecycle-repair`): its message and the field it names, if any. */
+export interface RepairFindingText {
+  message: string;
+  path?: string | null;
+}
+
+/** The opening line of every findings text. */
+export const REPAIR_FINDINGS_TEXT_LEAD =
+  "A reviewer requested changes to the work you produced. Apply the following requested changes:";
+
+/** The characters the findings text treats as a line break. */
+const LINE_BREAK = /[\n\r\v\f\u0085\u2028\u2029]/;
+
+/** `text` on one line: each run of blanks that holds a line break becomes
+ * one space, and the ends are trimmed; a run of blanks without a line break
+ * stays as it is. One pass with no backtracking: a finding's message has no
+ * length bound, and a long run of blanks costs time linear in its length. */
+function asOneLine(text: string): string {
+  return text.replace(/[\s\u0085]+/g, (blanks) => (LINE_BREAK.test(blanks) ? " " : blanks)).trim();
+}
+
+/**
+ * The findings as the text reads them, from a stored value read fail-soft
+ * (`lifecycle_repair.findings` is JSON): a value that is not an array gives
+ * none; an entry without a non-empty message text is left out; a path that is
+ * not text names no field. Message and path are put on one line each.
+ */
+function readRepairFindingTexts(findings: unknown): RepairFindingText[] {
+  if (!Array.isArray(findings)) return [];
+  const out: RepairFindingText[] = [];
+  for (const finding of findings) {
+    if (!finding || typeof finding !== "object") continue;
+    const { message, path } = finding as { message?: unknown; path?: unknown };
+    if (typeof message !== "string") continue;
+    const line = asOneLine(message);
+    if (!line) continue;
+    const field = typeof path === "string" ? asOneLine(path) : "";
+    out.push(field ? { message: line, path: field } : { message: line });
+  }
+  return out;
+}
+
+/**
+ * Build the findings text a repair run reads from its declared input: the
+ * lead line, then one numbered line per finding (its message, and the field it
+ * names when it names one). A line break inside a message or a path becomes
+ * one space, so a finding never spans two lines. With no findings the text is
+ * the lead line alone. Pure and deterministic; it reads only each finding's
+ * message and path.
+ */
+export function buildRepairFindingsText(findings: readonly RepairFindingText[]): string {
+  const read = readRepairFindingTexts(findings);
+  if (read.length === 0) return REPAIR_FINDINGS_TEXT_LEAD;
+  const lines = read.map(
+    (finding, index) => `${index + 1}. ${finding.message}${finding.path ? ` (field: ${finding.path})` : ""}`,
+  );
+  return [REPAIR_FINDINGS_TEXT_LEAD, lines.join("\n")].join("\n\n");
+}
+
+/** The id of the finding that carries the review floor's Note (the review
+ *  store records the Note field's words under it). */
+export const REVIEW_NOTE_FINDING_ID = "prompt-window";
+
+/**
+ * The reviewer's note of a Regenerate (cinatra#4264): the message of the one
+ * `prompt-window` finding, exactly as recorded, or null when there is no such
+ * finding, more than one, or its message is blank. Read from a stored value,
+ * fail-soft. No other finding stands in for it, and the words are never
+ * wrapped in the findings text: the producing step works from the Note
+ * field's words as they are.
+ */
+export function readRegenerateNote(findings: unknown): string | null {
+  return readWindowFinding(findings, REVIEW_NOTE_FINDING_ID);
+}
+
+/** The id of the finding that carries a picture review's prompt: the recorded
+ *  prompt the floor sends back beside the note (cinatra#3080 item 5). */
+export const PICTURE_PROMPT_FINDING_ID = "picture-prompt";
+
+/** The message of the one finding with `id`, or null when there is none, more
+ *  than one, or its message is blank. */
+function readWindowFinding(findings: unknown, id: string): string | null {
+  if (!Array.isArray(findings)) return null;
+  const matching = findings.filter(
+    (finding): finding is { message?: unknown } =>
+      !!finding && typeof finding === "object" && (finding as { id?: unknown }).id === id,
+  );
+  if (matching.length !== 1) return null;
+  const message = matching[0].message;
+  return typeof message === "string" && message.trim().length > 0 ? message : null;
+}
+
+/** What a Regenerate hands the producing step's one declared input. */
+export type RegenerateDelivery = {
+  /** The recorded words the declared input receives, exactly as recorded. */
+  value: string;
+  /** The findings whose recorded words are exactly `value`: the findings the
+   *  run is given. Every other finding reaches no input of the run. */
+  deliveredFindingIds: string[];
+};
+
+/**
+ * The value of the producing step's declared input for a Regenerate, and the
+ * findings it delivers (cinatra#4264). Which review field fills the input is
+ * a fact of the reviewed work, never of the input's name: the review store
+ * records the picture's prompt (`picture-prompt`) only when the reviewed
+ * revision is a picture with a recorded prompt, read on the server from the
+ * finalized ledger row of that revision (`recordReviewSurfaceChangesRequested`).
+ * So a request that carries that finding regenerates the step that made a
+ * picture, and its prompt fills the declared input whatever that input is
+ * called; the Note never stands in for a malformed or repeated prompt. Every
+ * other request carries the Note (`prompt-window`) alone, and the Note fills
+ * the input whatever that input is called. A finding is delivered when its
+ * words are exactly the value given. Null when the field's finding is
+ * missing, repeated or blank.
+ */
+export function routeRegenerateFindings(findings: unknown): RegenerateDelivery | null {
+  if (!Array.isArray(findings)) return null;
+  const hasPrompt = findings.some(
+    (finding) =>
+      !!finding && typeof finding === "object" && (finding as { id?: unknown }).id === PICTURE_PROMPT_FINDING_ID,
+  );
+  const value = readWindowFinding(findings, hasPrompt ? PICTURE_PROMPT_FINDING_ID : REVIEW_NOTE_FINDING_ID);
+  if (value === null) return null;
+  const deliveredFindingIds = findings
+    .filter(
+      (finding): finding is { id: string; message: string } =>
+        !!finding &&
+        typeof finding === "object" &&
+        typeof (finding as { id?: unknown }).id === "string" &&
+        (finding as { message?: unknown }).message === value,
+    )
+    .map((finding) => finding.id);
+  return { value, deliveredFindingIds };
+}
+
+/**
+ * The input a producer's compiled lifecycle declares for its repair findings,
+ * or null when it declares none, or names an input that is not admissible (the
+ * persisted text is read fail-soft, so a hand-edited row can never name the
+ * drain's own request field).
+ */
+export function readRepairFindingsInput(
+  lifecycle: Pick<CompiledManifestLifecycle, "repairFindingsInput"> | null | undefined,
+): string | null {
+  const input = lifecycle?.repairFindingsInput?.input;
+  return isRepairFindingsInputName(input) ? input : null;
+}
+
+/**
+ * The `inputParams` addition for a repair run of a producer with this compiled
+ * lifecycle: `{ [declared input]: findings text }`, or null when the producer
+ * declares no findings input (the drain then dispatches it as before).
+ */
+export function projectRepairFindingsInput(
+  lifecycle: Pick<CompiledManifestLifecycle, "repairFindingsInput"> | null | undefined,
+  findings: unknown,
+): Record<string, string> | null {
+  const input = readRepairFindingsInput(lifecycle);
+  if (!input) return null;
+  // buildRepairFindingsText reads the stored value fail-soft itself.
+  return { [input]: buildRepairFindingsText(findings as readonly RepairFindingText[]) };
+}
+
+/** What the run start does for a lifecycle repair run (`reconcileRepairFindingsInput`). */
+export type RepairFindingsInputReconciliation =
+  | { input: string; write: Record<string, string> }
+  | { input: string; noRequest: true };
+
+/**
+ * The run-start half of the projection (cinatra#4424). The drain projects the
+ * findings under the declaration it reads when it creates the repair run; the
+ * worker executes the template it loads later, and a re-import in between
+ * (a crash and re-drain over the existing deterministic run, or a run that
+ * waits in the queue) can change that declaration. Given the lifecycle of the
+ * template the run EXECUTES and the run's own inputs, this says what the run
+ * start does:
+ * - null: nothing, because that template declares no findings input, or the
+ *   input already carries the findings text of the run's request;
+ * - `{ input, write }`: write `write` (`{ [input]: findings text }`) into the
+ *   run's inputs;
+ * - `{ input, noRequest: true }`: refuse the run, because the template
+ *   declares a findings input but the run's `lifecycleRepairRequest` is
+ *   absent or not an object (a row the drain did not write as it writes
+ *   every repair run), so no findings text can be built for it.
+ * The caller applies it to lifecycle repair runs only (`sourceType`
+ * `lifecycle_repair`).
+ */
+export function reconcileRepairFindingsInput(
+  lifecycle: Pick<CompiledManifestLifecycle, "repairFindingsInput"> | null | undefined,
+  inputParams: Record<string, unknown>,
+): RepairFindingsInputReconciliation | null {
+  const input = readRepairFindingsInput(lifecycle);
+  if (!input) return null;
+  const request = inputParams.lifecycleRepairRequest;
+  if (!request || typeof request !== "object" || Array.isArray(request)) return { input, noRequest: true };
+  // buildRepairFindingsText reads the stored findings fail-soft itself.
+  const text = buildRepairFindingsText((request as { findings?: unknown }).findings as readonly RepairFindingText[]);
+  if (Object.prototype.hasOwnProperty.call(inputParams, input) && inputParams[input] === text) return null;
+  return { input, write: { [input]: text } };
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +517,17 @@ export interface EvaluatePolicyInput {
   changesRequestedOccurred?: boolean;
   orgRule: OrgPolicyRule;
   manifest?: CompiledManifestLifecycle;
+  /** A person's standing REVIEW waiver that fits this work and holds for it
+   * (cinatra#6436), resolved by the caller. It has a manifest skip's reach and no
+   * more: the REVIEW checkpoint only, where the org is silent and the class is not
+   * external. */
+  waiver?: ReviewWaiverInForce;
   elevation?: RunElevation;
+}
+
+/** The waiver a caller found in force, by its id. */
+export interface ReviewWaiverInForce {
+  readonly waiverId: string;
 }
 
 /** The lattice verdict. `fired` is the single boolean every emitter branches on;
@@ -236,7 +554,7 @@ export interface PolicyDecision {
   /** A stable, human-readable reason for the run-timeline record. */
   reason: string;
   /** Which lattice layer produced the outcome (for observability). */
-  decidedBy: "org-bound" | "core-default" | "manifest" | "elevation" | "fail-closed";
+  decidedBy: "org-bound" | "core-default" | "manifest" | "waiver" | "elevation" | "fail-closed";
 }
 
 // ---------------------------------------------------------------------------
@@ -294,10 +612,11 @@ export function coreDefault(input: {
 // ---------------------------------------------------------------------------
 
 /**
- * Evaluate the four-layer lattice for one checkpoint. Total + deterministic.
+ * Evaluate the policy lattice for one checkpoint. Total + deterministic.
  *
  * Precedence: org bound (required/forbidden are absolute) → core default (silent
- * region) → manifest skip (silent, non-external only) → per-run elevation
+ * region) → manifest skip (silent, non-external only) → a person's review waiver
+ * (review only; silent, non-external only) → per-run elevation
  * (force-on only) → external-effect fail-closed for an indeterminate default.
  */
 export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
@@ -309,6 +628,7 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
     changesRequestedOccurred,
     orgRule,
     manifest,
+    waiver,
     elevation,
   } = input;
 
@@ -388,6 +708,15 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
     outcome = "skip";
     decidedBy = "manifest";
     reason = `agent manifest requested ${checkpoint} skipped (org silent, non-external)`;
+  }
+
+  // Layer 3b — A PERSON'S REVIEW WAIVER (cinatra#6436), under the limits of a
+  // manifest skip. An org bound already returned above, so a required review is
+  // asked whatever was waived.
+  if (waiver && checkpoint === "review" && outcome === "fire" && !isExternalEffectClass(destinationClass)) {
+    outcome = "skip";
+    decidedBy = "waiver";
+    reason = `a person waived ${checkpoint} for the scope of this run (org silent, non-external)`;
   }
 
   // Layer 4 — PER-RUN ELEVATION (force-on only; strengthens, never weakens).
@@ -589,6 +918,15 @@ export function normalizeLifecycle(raw: unknown): CompiledManifestLifecycle | nu
 
   if (typeof src.repairCapable === "boolean") out.repairCapable = src.repairCapable;
 
+  const findingsInput = src.repairFindingsInput;
+  if (findingsInput && typeof findingsInput === "object" && !Array.isArray(findingsInput)) {
+    const input = (findingsInput as { input?: unknown }).input;
+    if (isRepairFindingsInputName(input)) out.repairFindingsInput = { input };
+  }
+
+  const regenerate = readRegenerateList(src.regenerate);
+  if (regenerate) out.regenerate = regenerate;
+
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -621,11 +959,49 @@ export function serializeLifecycleConfig(
     ordered.producedTypes = [...lifecycle.producedTypes];
   }
   if (lifecycle.repairCapable !== undefined) ordered.repairCapable = lifecycle.repairCapable;
+  if (lifecycle.repairFindingsInput) {
+    ordered.repairFindingsInput = { input: lifecycle.repairFindingsInput.input };
+  }
+  // cinatra#4264: the regenerate list, sorted by `artifactNode` in code-unit
+  // order, each entry's members in a fixed order. Every writer road either
+  // re-projects it from a readable manifest or, with none, revalidates the
+  // stored list against the new flow before it writes (A1b).
+  if (lifecycle.regenerate && lifecycle.regenerate.length > 0) {
+    ordered.regenerate = [...lifecycle.regenerate]
+      .sort((a, b) => (a.artifactNode < b.artifactNode ? -1 : a.artifactNode > b.artifactNode ? 1 : 0))
+      .map((e) => ({ artifactNode: e.artifactNode, step: e.step, noteInput: e.noteInput }));
+  }
   if (lifecycle.requestedSkips && lifecycle.requestedSkips.length > 0) {
     ordered.requestedSkips = [...lifecycle.requestedSkips];
   }
   if (Object.keys(ordered).length === 0) return null;
   return JSON.stringify(ordered);
+}
+
+/** The RAW `regenerate` value of a stored `lifecycle_config` text, or undefined
+ * when the column is NULL or the text carries no such key (cinatra#4264). Raw on
+ * purpose: a writer that keeps the stored column (no readable manifest) hands
+ * this value to the regenerate check against the new flow, so a stored list
+ * the normalizer would drop is refused there, never silently kept.
+ *
+ * THROWS on text it cannot read (empty, unparseable, or not a JSON object):
+ * such text may have carried a list, so reading it as "no list" would let a
+ * writer keep it unchecked. Every writer refuses on this throw, as on a failed
+ * row read. The column is JSON text or NULL; an empty text is not "NULL". */
+export function readStoredRegenerate(raw: string | null | undefined): unknown {
+  if (raw === null || raw === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `the stored lifecycle declaration cannot be read (${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("the stored lifecycle declaration cannot be read (it is not a JSON object)");
+  }
+  return (parsed as Record<string, unknown>).regenerate;
 }
 
 /** Parse the persisted JSON-as-text back into the compiled declaration

@@ -160,6 +160,25 @@ describe("acquireDevFleetExtensions — the dev road", () => {
     expect(fetchImpl.calls).toEqual([url]);
   });
 
+  it("requests the archive from the host the lock entry names (cinatra#5070)", async () => {
+    const buf = await makeArchive("@cinatra-ai/web-research-agent");
+    writeLock("cinatra-dev-extensions.lock.json", [
+      {
+        packageName: "@cinatra-ai/web-research-agent",
+        repo: "made-up-org/web-research-agent",
+        resolvedSha: SHA_B,
+        archiveHost: "mirror.example.test",
+      },
+    ]);
+    writeLock("cinatra-required-extensions.lock.json", []);
+    const url = `https://mirror.example.test/made-up-org/web-research-agent/tar.gz/${SHA_B}`;
+    const fetchImpl = fetchServing({ [url]: buf });
+
+    // red-first-expect: failed: HTTP 404
+    await acquireDevFleetExtensions({ repoRoot: workRoot, fleet: FLEET_DEV, fetchImpl, log: silent });
+    expect(fetchImpl.calls).toEqual([url]);
+  });
+
   it("is idempotent: a second run re-verifies the tree it wrote and makes no request", async () => {
     const buf = await makeArchive("@cinatra-ai/web-research-agent");
     writeLock("cinatra-dev-extensions.lock.json", [
@@ -241,7 +260,9 @@ describe("readDevFleetLock — the committed lock", () => {
     // The counts an image build is measured against: required-only, and the
     // union a dev-fleet build carries.
     expect(requiredNames.size).toBe(28);
-    expect(dev.packages.length).toBe(88);
+    // 90 since @cinatra-ai/blog-post-html-skill joined the dev lock (cinatra#4893);
+    // 89 since @cinatra-ai/website-artifacts joined it (cinatra#4366).
+    expect(dev.packages.length).toBe(90);
   });
 
   it("rejects a lock entry without a 40-hex commit SHA", () => {

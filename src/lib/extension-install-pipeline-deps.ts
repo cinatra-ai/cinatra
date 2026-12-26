@@ -11,7 +11,9 @@ import "server-only";
 //     materializer + canonical store + grant/journal stores; gatekept-install
 //     broker routing);
 //   - `makeTestInstallPipelineDeps` — the fully-wired INERT deps for unit tests.
-// The pipeline module RE-EXPORTS both, so every caller's import path
+//   - `withOwnStoreDirDisposal` / `isStoreDirInUse` — the rule for what the
+//     `gcStoreDir` dep may delete (cinatra#6094).
+// The pipeline module RE-EXPORTS the two factories, so every caller's import path
 // (`@/lib/extension-install-pipeline`) is byte-for-byte unchanged. Pure code
 // motion: no behaviour change, no signature drift.
 //
@@ -19,10 +21,18 @@ import "server-only";
 // there is NO runtime import cycle (pipeline → deps is the only value edge).
 // ---------------------------------------------------------------------------
 
+import path from "node:path";
+
 import { makeOwnershipGrantInstallDeps } from "@/lib/extension-capability-ownership-grants";
 import { readConnectorAccessDeclarationFromStore } from "@/lib/connector-access-config-host";
 import { readAssistantInstallSignalsFromStore } from "@/lib/assistant-declaration-host";
 import { readSkillPackagingSignalsFromStore } from "@/lib/skill-packaging-install-gate";
+import {
+  isExtensionStoreKind,
+  isStoreDigestSegment,
+  storeDigestDirV2,
+  storeSlugSegments,
+} from "@/lib/extension-package-store-core";
 import type { InstallPipelineDeps, SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
 /**
@@ -139,7 +149,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
         },
         fetchTarball ? { fetchTarball } : {},
       );
-      return { storeDir: mat.storeDir, digest: mat.digest, integrity: mat.integrity, contentHash: mat.contentHash };
+      return { storeDir: mat.storeDir, digest: mat.digest, integrity: mat.integrity, contentHash: mat.contentHash, reused: mat.reused };
     },
     readRequestedPorts: (storeDir) => readRequestedHostPortsFromStore(storeDir),
     // HOST-COMPAT GATE basis: the materialized manifest's `cinatra.sdkAbiRange`
@@ -254,6 +264,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       await rm(storeDir, { recursive: true, force: true });
       await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
     },
+    isStoreDirInUse,
     activateInProcess: async (i) => {
       const { activateInstalledPackageInProcess, summarizeActivation } = await import("@/lib/extension-runtime-activate");
       const results = await activateInstalledPackageInProcess(i.packageName, i.orgId, {
@@ -268,11 +279,13 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       const { activated, reason } = summarizeActivation(results, i.packageName);
       return reason === undefined ? { activated } : { activated, reason };
     },
+    // cinatra#5365: the chat class each tool of the activated version declared.
+    admitInstalledChatTools: admitInstalledExtensionChatTools,
     // The atomic hot-update activator with durable-rollback-first.
     activateUpdateWithRollback: async (i) => {
       const { hotUpdateWithDurableRollback } = await import("@/lib/extension-runtime-activate");
       return hotUpdateWithDurableRollback(i.packageName, i.orgId, i.storeDir,
-        { restoreDurableAnchor: i.restoreDurableAnchor },
+        { restoreDurableAnchor: i.restoreDurableAnchor, discardNewStoreDir: i.discardNewStoreDir },
         { ...(i.storeRoot ? { storeRoot: i.storeRoot } : {}), priorDigest: i.priorDigest ?? null });
     },
     // cinatra#158 (d): the structured operational-event sink. No central event bus
@@ -284,6 +297,29 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
       console.error(`[operational-event] ${JSON.stringify(event)}`);
     },
   };
+}
+
+/**
+ * cinatra#5365: the production `admitInstalledChatTools`. Records, in the
+ * delegated-chat admission store, the chat class each tool of the activated
+ * version declared on its registration (`installedExtensionChatDeclarations`).
+ * Never throws: a failure leaves the tools unadmitted (the chat is not offered
+ * them) and is reported loudly.
+ */
+export async function admitInstalledExtensionChatTools(input: { packageName: string; version: string }): Promise<void> {
+  const { packageName, version } = input;
+  try {
+    const [{ installedExtensionChatDeclarations }, { replaceDelegatedChatAdmissionsForVersion }] = await Promise.all([
+      import("@/lib/extension-mcp-registry"),
+      import("@/lib/delegated-chat-admission-store"),
+    ]);
+    const ok = await replaceDelegatedChatAdmissionsForVersion(packageName, version,
+      installedExtensionChatDeclarations(packageName, version));
+    if (!ok) console.error(`[extension-install-pipeline] chat admissions of ${packageName}@${version} were NOT recorded`);
+  } catch (err) {
+    console.error(`[extension-install-pipeline] chat admissions of ${packageName}@${version} FAILED:`,
+      err instanceof Error ? err.message : String(err));
+  }
 }
 
 /**
@@ -344,6 +380,109 @@ export function makeTestInstallPipelineDeps(
 }
 
 // ---------------------------------------------------------------------------
+// THE ONE RULE for deleting a just-materialized store directory (cinatra#6094).
+//
+// A store directory is keyed by kind, package and digest, never by organization:
+// every organization that installs the same bytes uses the same directory. So an
+// attempt that is refused or rolled back may delete the directory only when
+//   - this attempt PLACED it (the materializer did not reuse an existing one), and
+//   - no live install row uses the directory. This covers a second organization that
+//     reused the directory and recorded its install while this attempt still ran.
+// Otherwise the directory is KEPT ON PURPOSE. That is not a failed cleanup, and
+// nobody should clear it, so a caller can tell the two apart (`keptShared`).
+//
+// A directory this attempt placed and nobody uses is still deleted. It must not
+// stay beside a live digest: the run environment reads every digest of an agent,
+// and the store reaper would count it as one of the retained prior versions.
+// ---------------------------------------------------------------------------
+
+/** The directory in question, and the package and organization of the attempt. */
+export type StoreDirUse = { packageName: string; orgId: string | null; storeDir: string };
+
+/** The part of the materializer's result the rule reads. */
+export type MaterializedStoreDir = {
+  /** True when the directory was in the store before this attempt. */
+  reused?: boolean;
+};
+
+type StoreDirDisposalDeps = {
+  gcStoreDir: (storeDir: string) => Promise<void>;
+  isStoreDirInUse?: (input: StoreDirUse) => Promise<boolean>;
+};
+
+/**
+ * The same deps with a `gcStoreDir` that follows the rule above, for one install
+ * attempt. Every refusal and the hot-update rollback delete through it.
+ */
+export function withOwnStoreDirDisposal<D extends StoreDirDisposalDeps>(
+  deps: D,
+  attempt: { packageName: string; orgId: string | null },
+  mat: MaterializedStoreDir,
+): { deps: D; keptShared: () => boolean } {
+  const { packageName, orgId } = attempt;
+  let kept = false;
+  if (!deps.gcStoreDir) return { deps, keptShared: () => kept };
+  const gcStoreDir = async (storeDir: string): Promise<void> => {
+    kept = mat.reused === true || (await inUse(deps, { packageName, orgId, storeDir }));
+    if (kept) {
+      console.info(
+        "[extension-install-pipeline] kept the store dir of %s on purpose (another installation may use it): %s",
+        packageName,
+        storeDir,
+      );
+      return;
+    }
+    await deps.gcStoreDir(storeDir);
+  };
+  return { deps: { ...deps, gcStoreDir }, keptShared: () => kept };
+}
+
+async function inUse(deps: StoreDirDisposalDeps, use: StoreDirUse): Promise<boolean> {
+  try {
+    return (await deps.isStoreDirInUse?.(use)) ?? false;
+  } catch {
+    return true; // The install rows could not be read: never delete on a guess.
+  }
+}
+
+/**
+ * Whether a live install row of ANY organization uses exactly this directory.
+ *
+ * The directory's identity is its whole path: kind, package and digest. So each
+ * row is judged by the path the store computes for it (`storeDigestDirV2`), under
+ * the store root the directory itself stands in. The same bytes installed as
+ * another kind are another directory.
+ *
+ * A row whose path cannot be computed may use any directory, so it keeps this
+ * one. The only exception is a row of the attempt's own organization: it is the
+ * unfinished install itself, or an older install without a recorded digest, and
+ * neither can use a directory this attempt placed just now.
+ */
+export async function isStoreDirInUse(input: StoreDirUse): Promise<boolean> {
+  const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const { readInstallOp } = await import("@/lib/extension-install-ops");
+  const storeDir = path.resolve(input.storeDir);
+  // `<root>/<kind>/<slug>/<digest>`: the slug is one or two segments.
+  const root = path.resolve(storeDir, ...storeSlugSegments(input.packageName).map(() => ".."), "..", "..");
+  for (const row of await readInstalledExtensionsByPackageName(input.packageName)) {
+    if (row.status !== "active" && row.status !== "locked") continue;
+    const orgId = row.organizationId ?? null;
+    let digest = (row.source as { activeDigest?: string } | null)?.activeDigest ?? null;
+    if (digest === null) {
+      // A row from before the digest was recorded: the finalized journal names it.
+      const op = await readInstallOp(row.packageName, orgId);
+      digest = op?.phase === "finalized" ? op.digest : null;
+    }
+    const rowDir =
+      digest !== null && isStoreDigestSegment(digest) && isExtensionStoreKind(row.kind)
+        ? path.resolve(storeDigestDirV2(root, row.kind, row.packageName, digest))
+        : null;
+    if (rowDir === null ? orgId !== input.orgId : rowDir === storeDir) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // SUPPLIED-ROAD DI WIRING (cinatra#3204 D1) — the three deps the supplied
 // pipeline entry adds on top of `InstallPipelineDeps`, wired to the real store
 // and the real canonical writer, plus their inert test twins.
@@ -366,12 +505,15 @@ export function makeTestInstallPipelineDeps(
  * The supplied-road provenance writer. Routes through `sourceSwitchExtension` —
  * the ONLY sanctioned provenance writer, the same one the registry road uses —
  * so the row is re-validated on the way in and the lifecycle path is not
- * bypassed. What changes is the source it writes: `local` or `github`, carrying
+ * bypassed. What changes is the source it writes: `local` or `git`, carrying
  * the content digest, plus the store's active digest so the pipeline's
  * finalize-time cross-check has the same basis it has for a registry install.
  */
 async function makeSuppliedProvenanceWriter(): Promise<
-  Pick<SuppliedInstallPipelineDeps, "recordSuppliedProvenance" | "readActiveDigest">
+  Pick<
+    SuppliedInstallPipelineDeps,
+    "recordSuppliedProvenance" | "readActiveDigest" | "readCurrentSource" | "recordProvenance"
+  >
 > {
   const resolveTarget = async (packageName: string, orgId: string | null) => {
     const { readInstalledExtensionsByPackageName } = await import(
@@ -382,7 +524,35 @@ async function makeSuppliedProvenanceWriter(): Promise<
     return pickSingleActiveRow(rows, orgId);
   };
 
+  // The supplied row as it stood before this install (cinatra#5567). The base
+  // capture knows registry sources only, so without it a failed upgrade left the
+  // row on the new version while everything else went back to the old one.
+  let before: Awaited<ReturnType<typeof resolveTarget>> = null;
+
   return {
+    readCurrentSource: async (packageName, orgId) => {
+      before = await resolveTarget(packageName, orgId);
+      const src = before?.source;
+      if (!before || !src || (src.type !== "local" && src.type !== "git")) return null;
+      return {
+        registryUrl: "",
+        version: before.version ?? "0.0.0",
+        integrity: src.integrity ?? "",
+        ...(src.contentHash ? { contentHash: src.contentHash } : {}),
+        ...(src.activeDigest ? { activeDigest: src.activeDigest } : {}),
+      };
+    },
+    // Reached only when the pipeline puts the captured source back: the forward
+    // write of this road is `recordSuppliedProvenance`.
+    recordProvenance: async (p) => {
+      if (!before) throw new Error(`no source was captured for ${p.packageName}`);
+      const { sourceSwitchExtension } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      await sourceSwitchExtension(before.id, before.source, {
+        actor: { source: "runtime-installer" },
+        reason: `the previous supplied version ${p.version} stays`,
+        version: before.version,
+      });
+    },
     recordSuppliedProvenance: async (p) => {
       // Exactly ONE active row must match this (package, org) scope, for the
       // same reason the registry writer insists on it: provenance must bind the
@@ -395,9 +565,10 @@ async function makeSuppliedProvenanceWriter(): Promise<
       }
       const { sourceSwitchExtension } = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const source =
-        p.provenance.type === "github"
+        p.provenance.type === "git"
           ? {
-              type: "github" as const,
+              type: "git" as const,
+              host: p.provenance.host,
               repo: p.provenance.repo,
               ref: p.provenance.ref,
               resolvedSha: p.provenance.resolvedSha,
@@ -430,6 +601,8 @@ async function makeSuppliedProvenanceWriter(): Promise<
       await sourceSwitchExtension(target.id, source, {
         actor: { source: "runtime-installer" },
         reason: `supplied install provenance @ ${p.version}`,
+        // Another version over an installed one changes the row's version too.
+        version: p.version,
       });
     },
     // FINALIZE-TIME CROSS-CHECK basis for the supplied road. The base reader
@@ -439,7 +612,7 @@ async function makeSuppliedProvenanceWriter(): Promise<
     readActiveDigest: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
       const src = target?.source as { type?: string; activeDigest?: string } | undefined;
-      if (!src || (src.type !== "local" && src.type !== "github")) return null;
+      if (!src || (src.type !== "local" && src.type !== "git")) return null;
       return src.activeDigest ?? null;
     },
   };
@@ -466,6 +639,7 @@ export async function makeDefaultSuppliedInstallPipelineDeps(): Promise<Supplied
         digest: mat.digest,
         integrity: mat.integrity,
         contentHash: mat.contentHash,
+        reused: mat.reused,
       };
     },
     computeStoreTreeDigest: (storeDir) => computeSuppliedContentDigestForStoreDir(storeDir),

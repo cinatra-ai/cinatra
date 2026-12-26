@@ -40,7 +40,7 @@ export function buildClassifierSystemPrompt(catalog: readonly TypeCatalogEntry[]
     `3. Return \`normalizedData\` as a JSON-encoded STRING — the input JSON coerced to the chosen type's shape (drop irrelevant fields, keep all identifying ones). When you set \`objectTypeId\` to "${CLASSIFIER_UNMATCHED_TYPE_ID}" (rule 2) this field is ignored (the save is refused, not persisted), so returning the input unchanged is fine.`,
     "4. Return an HONEST `confidence` between 0 and 1 — never inflate it to avoid a refusal. A save persists only at confidence >= 0.4 AND a matched type; anything below 0.4 is refused exactly like an unmatched result — there is no low-confidence fallback save.",
     `5. When you set \`objectTypeId\` to "${CLASSIFIER_UNMATCHED_TYPE_ID}" (rule 2), also return \`inferredTypeName\` (a human-readable name for what you saw) and \`inferredCategory\` (one of: profile, content, project, idea, report) — they annotate the refusal for diagnostics only; they do not change the outcome.`,
-    "6. IMPORTANT: for a MATCHED type (rule 1), `objectTypeId` must be a FULL namespaced type ID string (e.g. `@cinatra-ai/campaigns:campaign`), never the bare word 'object' or a JSON Schema keyword.",
+    "6. IMPORTANT: for a MATCHED type (rule 1), `objectTypeId` must be a FULL namespaced type ID string exactly as listed above (the form `@<scope>/<package>:<type>`), never the bare word 'object' or a JSON Schema keyword.",
   ].join("\n");
 }
 

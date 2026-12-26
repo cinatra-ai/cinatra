@@ -38,7 +38,7 @@ const {
 
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
-  getPooledDb: () => ({ query: poolQueryMock }),
+  getPooledDb: () => ({ query: poolQueryMock, connect: async () => ({ query: poolQueryMock, release: () => {} }) }),
 }));
 vi.mock("@/lib/postgres-config", () => ({
   getPostgresConnectionString: () => "postgres://test",
@@ -79,7 +79,9 @@ vi.mock("../resolve-bound-artifact-type", () => ({
 vi.mock("../artifact-creation", () => ({
   createSemanticArtifact: createSemanticArtifactMock,
 }));
-vi.mock("../materialization-ledger", () => ({
+vi.mock("../materialization-ledger", async () => ({
+  // cinatra#4762: the reused revision's restamp, as the module ships it.
+  restampReusedRevision: (await vi.importActual<typeof import("../materialization-ledger")>("../materialization-ledger")).restampReusedRevision,
   claimMaterialization: claimMaterializationMock,
   buildFinalizeMaterializationQuery: buildFinalizeMaterializationQueryMock,
   readFinalizedMaterialization: readFinalizedMaterializationMock,
@@ -715,6 +717,64 @@ describe("materializeRunArtifacts", () => {
       expect(outcomes).toEqual([
         expect.objectContaining({ ok: false, outputId: "(binding-resolution)" }),
       ]);
+    });
+  });
+
+  // cinatra#5629 — a run started from the Run link pins no package version, so
+  // the template's flag cannot decide for it (the test above). The run's OWN
+  // record does: at dispatch the installer's compile is applied to the source
+  // the loader mounted for THIS run, and its binding presence is bound with that
+  // source. A run whose bound source declares no artifact output owes none.
+  describe("cinatra#5629 — an unpinned run whose bound source declares no artifact output", () => {
+    function boundRunMock(pauseSteps: Record<string, unknown> | undefined) {
+      poolQueryMock.mockImplementation((sql: string) => {
+        if (sql.includes("agent_run_outward_action_policies")) {
+          return Promise.resolve({
+            rows: [{ policy: { version: 1, contextId: "ctx", ...(pauseSteps ? { pauseSteps } : {}) } }],
+          });
+        }
+        return Promise.resolve({
+          rows: [{ package_name: "@test/agent", package_version: "1.0.0", has_artifact_bindings: false }],
+        });
+      });
+    }
+    const namespaceError = () =>
+      new Error("Instance namespace is not configured. Run /setup/name to provision a registry identity.");
+
+    it("ends with nothing to produce and never asks the registry", async () => {
+      boundRunMock({ version: 1, approvalPolicy: { steps: [] }, hasArtifactBindings: false });
+      getAgentPackageMock.mockRejectedValue(namespaceError());
+      const outcomes = await materializeRunArtifacts({ ...BASE_INPUT, packageVersion: null });
+      expect(outcomes).toEqual([]);
+      expect(getAgentPackageMock).not.toHaveBeenCalled();
+      expect(getPublishedExtensionSummaryMock).not.toHaveBeenCalled();
+    });
+
+    it("a bound source that declares an artifact output still reads the registry and fails closed", async () => {
+      boundRunMock({ version: 1, approvalPolicy: { steps: [] }, hasArtifactBindings: true });
+      getAgentPackageMock.mockRejectedValue(namespaceError());
+      const outcomes = await materializeRunArtifacts({ ...BASE_INPUT, packageVersion: null });
+      expect(getAgentPackageMock).toHaveBeenCalled();
+      expect(outcomes).toEqual([
+        expect.objectContaining({ ok: false, outputId: "(binding-resolution)" }),
+      ]);
+    });
+
+    it("a binding written before the presence was bound reads as unknown and falls through to the registry", async () => {
+      boundRunMock({ version: 1, approvalPolicy: { steps: [] } });
+      getAgentPackageMock.mockRejectedValue(namespaceError());
+      const outcomes = await materializeRunArtifacts({ ...BASE_INPUT, packageVersion: null });
+      expect(getAgentPackageMock).toHaveBeenCalled();
+      expect(outcomes).toEqual([
+        expect.objectContaining({ ok: false, outputId: "(binding-resolution)" }),
+      ]);
+    });
+
+    it("a PINNED run keeps the version-pin rule: a stale template flag still falls through to the registry", async () => {
+      boundRunMock({ version: 1, approvalPolicy: { steps: [] }, hasArtifactBindings: false });
+      const outcomes = await materializeRunArtifacts({ ...BASE_INPUT, packageVersion: "1.2.3" });
+      expect(getAgentPackageMock).toHaveBeenCalled();
+      expect(outcomes.some((o) => o.ok)).toBe(true);
     });
   });
 

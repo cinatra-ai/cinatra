@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   BUNDLED_SOURCE_DIGEST_RE,
+  EXTENSION_SOURCE_TYPES,
+  SOURCE_HOST_RE,
   SUPPLIED_SOURCE_CONTENT_DIGEST_RE,
   isExtensionSource,
   isSuppliedDigestSource,
@@ -14,7 +16,7 @@ import {
 } from "../canonical-types";
 // cinatra#3204 D2 — the dependency-inversion leaf owns the ONE content-digest
 // grammar; the canonical-types mirror is parity-tested against it below.
-import { CONTENT_DIGEST_RE } from "@cinatra-ai/extension-types";
+import { CONTENT_DIGEST_RE, SOURCE_HOST_RE as LEAF_SOURCE_HOST_RE } from "@cinatra-ai/extension-types";
 // Canonical grammar (host store module) — the parity guard for the mirror.
 // Relative import on purpose: binds the authored implementation, not an alias.
 import { isStoreDigestSegment } from "../../../../src/lib/extension-package-store-core";
@@ -120,27 +122,27 @@ describe("isExtensionSource / validateExtensionSource — verdaccio.activeDigest
 const CONTENT_DIGEST = "e".repeat(64);
 
 describe("isExtensionSource / validateExtensionSource — supplied contentDigest (cinatra#3204)", () => {
-  const github = { type: "github", repo: "owner/repo", ref: "main", resolvedSha: "f".repeat(40) };
+  const git = { type: "git", host: "git.example.test", repo: "owner/repo", ref: "main", resolvedSha: "f".repeat(40) };
   const local = { type: "local", path: "snapshots/x.tgz", resolvedCommitOrTreeHash: "abc123" };
 
   it("contentDigest stays OPTIONAL on both supplied sources (pre-#3204 rows validate)", () => {
-    expect(isExtensionSource(github)).toBe(true);
-    expect(validateExtensionSource(github)).toEqual([]);
+    expect(isExtensionSource(git)).toBe(true);
+    expect(validateExtensionSource(git)).toEqual([]);
     expect(isExtensionSource(local)).toBe(true);
     expect(validateExtensionSource(local)).toEqual([]);
   });
 
   it("accepts a well-formed contentDigest on both", () => {
-    expect(isExtensionSource({ ...github, contentDigest: CONTENT_DIGEST })).toBe(true);
-    expect(validateExtensionSource({ ...github, contentDigest: CONTENT_DIGEST })).toEqual([]);
+    expect(isExtensionSource({ ...git, contentDigest: CONTENT_DIGEST })).toBe(true);
+    expect(validateExtensionSource({ ...git, contentDigest: CONTENT_DIGEST })).toEqual([]);
     expect(isExtensionSource({ ...local, contentDigest: CONTENT_DIGEST })).toBe(true);
     expect(validateExtensionSource({ ...local, contentDigest: CONTENT_DIGEST })).toEqual([]);
   });
 
   it("refuses a PRESENT contentDigest that is malformed — the install entry treats it as a trust input", () => {
     for (const bad of ["", "pending-resolution", "a".repeat(63), "a".repeat(128), "A".repeat(64), "sha256-abc"]) {
-      expect(isExtensionSource({ ...github, contentDigest: bad })).toBe(false);
-      expect(validateExtensionSource({ ...github, contentDigest: bad })).toEqual(["github.contentDigest"]);
+      expect(isExtensionSource({ ...git, contentDigest: bad })).toBe(false);
+      expect(validateExtensionSource({ ...git, contentDigest: bad })).toEqual(["git.contentDigest"]);
       expect(isExtensionSource({ ...local, contentDigest: bad })).toBe(false);
       expect(validateExtensionSource({ ...local, contentDigest: bad })).toEqual(["local.contentDigest"]);
     }
@@ -175,19 +177,56 @@ describe("isExtensionSource / validateExtensionSource — supplied contentDigest
   });
 });
 
+describe("the git source kind carries its host (cinatra#5070)", () => {
+  const git = { type: "git", host: "git.example.test", repo: "owner/repo", ref: "main", resolvedSha: "f".repeat(40) };
+
+  it("the stored kinds are verdaccio, git, local and bundled; the github kind is gone", () => {
+    expect([...EXTENSION_SOURCE_TYPES]).toEqual(["verdaccio", "git", "local", "bundled"]);
+  });
+
+  it("host is REQUIRED: a git source without one, or with a value that is not a bare host name, is refused", () => {
+    const { host: _host, ...withoutHost } = git;
+    expect(isExtensionSource(withoutHost)).toBe(false);
+    expect(validateExtensionSource(withoutHost)).toEqual(["git.host"]);
+    for (const bad of ["", "https://git.example.test", "git.example.test/x", "u@git.example.test", "Git.Example.test", 5]) {
+      expect(isExtensionSource({ ...git, host: bad }), String(bad)).toBe(false);
+      expect(validateExtensionSource({ ...git, host: bad }), String(bad)).toEqual(["git.host"]);
+    }
+    expect(isExtensionSource({ ...git, host: "git.example.test:8443" })).toBe(true);
+  });
+
+  it("the old github kind is refused with a message that names the migration, not read as git", () => {
+    const old = { type: "github", repo: "owner/repo", ref: "main", resolvedSha: "f".repeat(40) };
+    expect(isExtensionSource(old)).toBe(false);
+    expect(isExtensionSource({ ...old, host: "git.example.test" })).toBe(false);
+    const errors = validateExtensionSource(old);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/'github' is retired/);
+    expect(errors[0]).toMatch(/core__0146/);
+    expect(isSuppliedDigestSource({ ...old, contentDigest: CONTENT_DIGEST })).toBe(false);
+  });
+
+  it("SOURCE_HOST_RE mirrors the leaf's SOURCE_HOST_RE exactly (parity guard)", () => {
+    expect(SOURCE_HOST_RE.source).toBe(LEAF_SOURCE_HOST_RE.source);
+    for (const candidate of ["git.example.test", "a", "a-b.c", "-a", "a-", "a..b", "a.b:1", "a.b:123456", "A.b", "", "a b", "a/b"]) {
+      expect(SOURCE_HOST_RE.test(candidate)).toBe(LEAF_SOURCE_HOST_RE.test(candidate));
+    }
+  });
+});
+
 describe("isSuppliedDigestSource — the one predicate the pipeline gate reads", () => {
   it("is true for a supplied source carrying a well-formed digest", () => {
     expect(
       isSuppliedDigestSource({ type: "local", path: "s.tgz", resolvedCommitOrTreeHash: "x", contentDigest: CONTENT_DIGEST }),
     ).toBe(true);
     expect(
-      isSuppliedDigestSource({ type: "github", repo: "o/r", ref: "main", resolvedSha: "s", contentDigest: CONTENT_DIGEST }),
+      isSuppliedDigestSource({ type: "git", host: "git.example.test", repo: "o/r", ref: "main", resolvedSha: "s", contentDigest: CONTENT_DIGEST }),
     ).toBe(true);
   });
 
-  it("is FALSE for every local/github row that exists today — no silent widening", () => {
+  it("is FALSE for every local/git row that exists today — no silent widening", () => {
     expect(isSuppliedDigestSource({ type: "local", path: "s", resolvedCommitOrTreeHash: "x" })).toBe(false);
-    expect(isSuppliedDigestSource({ type: "github", repo: "o/r", ref: "main", resolvedSha: "s" })).toBe(false);
+    expect(isSuppliedDigestSource({ type: "git", host: "git.example.test", repo: "o/r", ref: "main", resolvedSha: "s" })).toBe(false);
     expect(isSuppliedDigestSource({ type: "local", path: "s", contentDigest: "not-a-digest" })).toBe(false);
   });
 

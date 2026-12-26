@@ -112,6 +112,8 @@ async function seedArtifact(input: {
   orgId: string;
   createdAt: string;
   text?: string;
+  /** Further keys of the row's data, as a run's objects_update merges them. */
+  data?: Record<string, unknown>;
 }) {
   const s = q(SCHEMA);
   let latestRevision: string | null = null;
@@ -155,6 +157,7 @@ async function seedArtifact(input: {
         artifactType: "file",
         originKind: "agent_generated",
         ...(latestRevision ? { latestRepresentationRevisionId: latestRevision } : {}),
+        ...input.data,
       }),
       input.orgId,
       PERSON,
@@ -193,7 +196,7 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     // "the types the calling extension declares as artifact dependencies" a
     // real distinction rather than a naming convention.
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
-    const def = (type: string) =>
+    const def = (type: string, extra: Record<string, unknown> = {}) =>
       ({
         type,
         category: "content",
@@ -201,8 +204,20 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
         lifecycle: { states: ["active"], initial: "active", transitions: {} },
         renderers: {},
         isArtifact: true,
+        ...extra,
       }) as never;
-    objectTypeRegistry.register(def(IDEA_TYPE), IDEA_PKG);
+    // The idea type declares the published fields a publish run writes back
+    // (cinatra#6401); the read returns them.
+    objectTypeRegistry.register(
+      def(IDEA_TYPE, {
+        publishedFields: [
+          { field: "ideaPostedUrl", kind: "address" },
+          { field: "ideaPostedId", kind: "text" },
+          { field: "ideaPostedRevisionId", kind: "text" },
+        ],
+      }),
+      IDEA_PKG,
+    );
     objectTypeRegistry.register(def(POST_TYPE), POST_PKG);
 
     // The REGISTRATIONS the admission reads an owner from (cinatra#3597): each
@@ -299,6 +314,34 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     expect(capped.totalBytes).toBeGreaterThan(capped.bytesRead);
   });
 
+  it("the get answers the published fields the type declares, which a publish run wrote onto the artifact (cinatra#4313, cinatra#6401)", async () => {
+    const { extensionArtifactGet } = await import("@/lib/artifacts/extension-artifact-reads");
+    await seedArtifact({
+      id: "idea-published",
+      type: IDEA_TYPE,
+      orgId: ORG,
+      createdAt: "2026-08-20T09:00:00Z",
+      data: {
+        ideaPostedUrl: "https://blog.example.com/2026/09/the-lighthouse/",
+        ideaPostedId: "4711",
+        ideaPostedRevisionId: "rev-wp-2",
+      },
+    });
+    try {
+      const got = (await extensionArtifactGet(await readCtx(), {
+        artifactId: "idea-published",
+      })) as unknown as Record<string, unknown>;
+      expect(got.ideaPostedUrl).toBe("https://blog.example.com/2026/09/the-lighthouse/");
+      expect(got.ideaPostedId).toBe("4711");
+      expect(got.ideaPostedRevisionId).toBe("rev-wp-2");
+      // A row the run never published answers none of the keys.
+      const plain = await extensionArtifactGet(await readCtx(), { artifactId: "idea-3" });
+      expect(plain).not.toHaveProperty("ideaPostedUrl");
+    } finally {
+      await admin.query(`DELETE FROM "${q(SCHEMA)}"."objects" WHERE id = 'idea-published'`);
+    }
+  });
+
   it("IS REFUSED FOR AN UNDECLARED KIND — on the list, the get and the content read", async () => {
     const { extensionArtifactsList, extensionArtifactGet, extensionArtifactContentRead } =
       await import("@/lib/artifacts/extension-artifact-reads");
@@ -386,5 +429,77 @@ describeDb("dependency-scoped artifact reads (cinatra#3031 acceptance 3 and 4)",
     await expect(
       extensionArtifactsList(await readCtx(), { limit: 2, cursor: "not-a-cursor" }),
     ).rejects.toThrow(/is not a cursor this listing wrote/);
+  });
+
+  // THE TYPE A CALLER NAMES ON A READ. A caller that declares two artifact
+  // dependencies may list one type and then read one artifact of it. The two
+  // calls are two row reads, and a typed promotion may retype the artifact
+  // between them to the caller's OTHER declared type. The read is then still
+  // admitted, so it would return the other type's text. A caller that names
+  // the type it expects gets that type or a refusal, decided on the same row
+  // read that picks the revision it reads.
+  const BOTH_DEPENDENCIES = [IDEA_PKG, POST_PKG].map((packageName) => ({
+    packageName,
+    kind: "artifact",
+    edgeType: "runtime",
+    versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    requirement: "required",
+  }));
+
+  it("A READ THAT NAMES THE TYPE IT LISTED refuses a row retyped since the listing, and reads nothing", async () => {
+    const { extensionArtifactsList, extensionArtifactContentRead } = await import(
+      "@/lib/artifacts/extension-artifact-reads"
+    );
+    const ctx = await readCtx(BOTH_DEPENDENCIES);
+    const page = await extensionArtifactsList(ctx, { types: [IDEA_TYPE], limit: 50 });
+    expect(page.artifacts.find((a) => a.artifactId === "idea-2")?.objectType).toBe(IDEA_TYPE);
+    // The retype, between the listing and the read: the row's type is what a
+    // typed promotion changes, and the read admits the new type too.
+    await admin.query(`UPDATE "${q(SCHEMA)}"."objects" SET type = $1 WHERE id = 'idea-2'`, [POST_TYPE]);
+    try {
+      auditEvents.length = 0;
+      const refused = await extensionArtifactContentRead(ctx, {
+        artifactId: "idea-2",
+        objectType: IDEA_TYPE,
+      }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(refused).toMatchObject({ name: "ArtifactContentRefusal", reason: "type-mismatch" });
+      expect(auditEvents).toHaveLength(1);
+      expect(auditEvents[0]).toMatchObject({
+        decision: "denied",
+        operation: "artifact_content_read",
+        resourceId: "idea-2",
+      });
+      expect((auditEvents[0]?.metadata as Record<string, unknown>).reason).toBe("type-mismatch");
+      // Without the type name the same read is admitted and answers the type it
+      // read: the caller can see what it got, and the type name refuses it.
+      const unnamed = await extensionArtifactContentRead(ctx, { artifactId: "idea-2" });
+      expect(unnamed.text).toBe("# idea 2\n\nthe body of idea 2\n");
+      expect(unnamed.objectType).toBe(POST_TYPE);
+    } finally {
+      await admin.query(`UPDATE "${q(SCHEMA)}"."objects" SET type = $1 WHERE id = 'idea-2'`, [IDEA_TYPE]);
+    }
+  });
+
+  it("a read that names the row's own type reads it, and every content read answers the type it read", async () => {
+    const { extensionArtifactContentRead } = await import("@/lib/artifacts/extension-artifact-reads");
+    const ctx = await readCtx(BOTH_DEPENDENCIES);
+    const named = await extensionArtifactContentRead(ctx, { artifactId: "idea-3", objectType: IDEA_TYPE });
+    expect(named.text).toBe("# idea 3\n\nthe body of idea 3\n");
+    expect(named.objectType).toBe(IDEA_TYPE);
+    const post = await extensionArtifactContentRead(ctx, { artifactId: "post-1" });
+    expect(post.objectType).toBe(POST_TYPE);
+  });
+
+  it("the get that names a type refuses an artifact of another admitted type", async () => {
+    const { extensionArtifactGet } = await import("@/lib/artifacts/extension-artifact-reads");
+    const ctx = await readCtx(BOTH_DEPENDENCIES);
+    await expect(
+      extensionArtifactGet(ctx, { artifactId: "post-1", objectType: IDEA_TYPE }),
+    ).rejects.toMatchObject({ name: "ArtifactContentRefusal", reason: "type-mismatch" });
+    const got = await extensionArtifactGet(ctx, { artifactId: "post-1", objectType: POST_TYPE });
+    expect(got.objectType).toBe(POST_TYPE);
   });
 });

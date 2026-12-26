@@ -8,12 +8,15 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/hitl-gate-submit.test.ts
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
+import * as gateSubmit from "../hitl-gate-submit";
 import {
   applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
+  createGateValidityStore,
+  hasUsableListPick,
   hitlRendererFieldName,
   isAlreadyResolvedError,
   isGroupedSetupRenderer,
@@ -24,6 +27,7 @@ import {
   setupFieldRendererValue,
 } from "../hitl-gate-submit";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "../agent-builder-ids";
+import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import {
   GENERIC_FIELD_LABEL,
   HITL_PLACEHOLDER_FIELD_NAME,
@@ -31,6 +35,19 @@ import {
 } from "../humanize-field-name";
 
 const NOW = "2026-01-02T03:04:05.000Z";
+
+// A made-up agent whose binding declares the setup form kind on an id that does
+// not end in `:setup-form`, noted on the road a runtime binding takes
+// (cinatra#5445). An id that only ends in `:setup-form` declares nothing here.
+const DECLARED_SETUP = "@example-org/intake-agent:intake";
+const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
+const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
+beforeEach(() => {
+  noteFieldRendererBindingKinds([
+    { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
+    { id: OTHER_KIND_SUFFIX, kind: "cta" },
+  ]);
+});
 
 const ATTACHMENT: LlmAttachmentRef = {
   artifactId: "art-1",
@@ -55,15 +72,13 @@ describe("gate classification", () => {
     expect(isGroupedSetupRenderer("@cinatra-ai/other:setup-form")).toBe(false);
   });
 
-  it("isGroupedSetupRenderer includes ':setup-form' suffixes only when opted in (orchestrator semantics)", () => {
-    expect(
-      isGroupedSetupRenderer("@cinatra-ai/email-outreach-agent:setup-form", {
-        includeSetupFormSuffix: true,
-      }),
-    ).toBe(true);
-    expect(
-      isGroupedSetupRenderer("@cinatra-ai/email-outreach-agent:setup-form"),
-    ).toBe(false);
+  it("isGroupedSetupRenderer includes a declared setup form binding only when opted in (orchestrator semantics)", () => {
+    expect(isGroupedSetupRenderer(DECLARED_SETUP, { includeSetupFormSuffix: true })).toBe(true);
+    expect(isGroupedSetupRenderer(DECLARED_SETUP)).toBe(false);
+    // The end of the id decides nothing (cinatra#5445): undeclared, or declared
+    // with another kind, a `:setup-form` id is no grouped setup form.
+    expect(isGroupedSetupRenderer(UNDECLARED_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
+    expect(isGroupedSetupRenderer(OTHER_KIND_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
     // The base grouped-setup id must NOT be treated as a `:setup-form`
     // suffix match (its own last segment merely CONTAINS "setup-form").
     expect(
@@ -272,19 +287,126 @@ describe("liftRendererApprovalNote", () => {
     });
   });
 
-  it(":setup-form lifts the three sender fields (undefined keys dropped by JSON)", () => {
+  it(":list-picker with several picks lifts every ticked id in tick order, each once, with its name (cinatra#3562)", () => {
     const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:setup-form",
-      { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" },
+      "@cinatra-ai/x:list-picker",
+      {
+        type: "list",
+        listIds: ["v2", "v1", "v2", "", 7],
+        listNames: ["Second view", "First list", "Second view", "Blank", "Number"],
+      },
       NOW,
     );
     expect(JSON.parse(lift!.approvalNote)).toEqual({
-      offeringCompanyWebsite: "https://x.io",
-      callToAction: "Book",
-      senderName: "Ada",
+      type: "list",
+      listIds: ["v2", "v1"],
+      listNames: ["Second view", "First list"],
+      snapshotAt: NOW,
     });
-    const sparse = liftRendererApprovalNote("@cinatra-ai/x:setup-form", {}, NOW);
-    expect(JSON.parse(sparse!.approvalNote)).toEqual({});
+    const unnamed = liftRendererApprovalNote(
+      "@cinatra-ai/x:list-picker",
+      { listIds: ["v3"] },
+      NOW,
+    );
+    expect(JSON.parse(unnamed!.approvalNote)).toEqual({
+      type: "list",
+      listIds: ["v3"],
+      listNames: [""],
+      snapshotAt: NOW,
+    });
+  });
+
+  it(":list-picker with an empty pick array keeps the one-pick snapshot (cinatra#3562)", () => {
+    const lift = liftRendererApprovalNote(
+      "@cinatra-ai/x:list-picker",
+      { listIds: [], listId: "l1", listName: "My list", memberCount: 5 },
+      NOW,
+    );
+    expect(JSON.parse(lift!.approvalNote)).toEqual({
+      type: "list",
+      listId: "l1",
+      listName: "My list",
+      memberCount: 5,
+      snapshotAt: NOW,
+    });
+  });
+
+  it(":list-picker whose picks are all unusable keeps the one-pick snapshot (cinatra#3562)", () => {
+    for (const listIds of [[7, ""], "v1"]) {
+      const lift = liftRendererApprovalNote(
+        "@cinatra-ai/x:list-picker",
+        { listIds, listId: "l1", listName: "My list", memberCount: 5 },
+        NOW,
+      );
+      expect(JSON.parse(lift!.approvalNote)).toEqual({
+        type: "list",
+        listId: "l1",
+        listName: "My list",
+        memberCount: 5,
+        snapshotAt: NOW,
+      });
+    }
+  });
+
+  it(":list-picker takes a blank (whitespace-only) id for no pick (cinatra#3562)", () => {
+    // Only blank picks: the one-pick snapshot stays.
+    const blank = liftRendererApprovalNote(
+      "@cinatra-ai/x:list-picker",
+      { listIds: ["   ", "\t\n"], listId: "l1", listName: "My list", memberCount: 5 },
+      NOW,
+    );
+    expect(JSON.parse(blank!.approvalNote)).toEqual({
+      type: "list",
+      listId: "l1",
+      listName: "My list",
+      memberCount: 5,
+      snapshotAt: NOW,
+    });
+    // A blank pick beside a usable one: only the usable one, with its own name.
+    const mixed = liftRendererApprovalNote(
+      "@cinatra-ai/x:list-picker",
+      { listIds: [" ", "v1"], listNames: ["Blank", "First"] },
+      NOW,
+    );
+    expect(JSON.parse(mixed!.approvalNote)).toEqual({
+      type: "list",
+      listIds: ["v1"],
+      listNames: ["First"],
+      snapshotAt: NOW,
+    });
+  });
+
+  it(":list-picker gives a pick an empty name where its name is missing or not a string (cinatra#3562)", () => {
+    const lift = liftRendererApprovalNote(
+      "@cinatra-ai/x:list-picker",
+      { listIds: ["v1", "v2", "v3"], listNames: ["First", 5] },
+      NOW,
+    );
+    expect(JSON.parse(lift!.approvalNote)).toEqual({
+      type: "list",
+      listIds: ["v1", "v2", "v3"],
+      listNames: ["First", "", ""],
+      snapshotAt: NOW,
+    });
+  });
+
+  it("a declared setup form lifts an empty note: core names no field of it (cinatra#5700)", () => {
+    // The bytes a form that holds none of the three once-named fields always sent.
+    const none = JSON.stringify({
+      offeringCompanyWebsite: undefined,
+      callToAction: undefined,
+      senderName: undefined,
+    });
+    expect(none).toBe("{}");
+    expect(liftRendererApprovalNote(DECLARED_SETUP, {}, NOW)).toEqual({ approvalNote: none });
+    expect(liftRendererApprovalNote(DECLARED_SETUP, { accountScope: "all" }, NOW)).toEqual({ approvalNote: none });
+    // A form with fields of the three once-named names gets the same.
+    const typed = { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" };
+    // red-first-expect: to deeply equal { approvalNote: '{}' }
+    expect(liftRendererApprovalNote(DECLARED_SETUP, typed, NOW)).toEqual({ approvalNote: "{}" });
+    // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
+    expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
+    expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
   });
 
   it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {
@@ -316,6 +438,40 @@ describe("liftRendererApprovalNote", () => {
   it("returns null for renderers without a lift", () => {
     expect(liftRendererApprovalNote("@cinatra-ai/x:output", { a: 1 }, NOW)).toBeNull();
     expect(liftRendererApprovalNote(GROUPED_SETUP_FORM_RENDERER_ID, {}, NOW)).toBeNull();
+  });
+});
+
+describe("hasUsableListPick (cinatra#3562)", () => {
+  it("reads no buffer, an empty one and one with only blank or non-string ids as no pick", () => {
+    expect(typeof hasUsableListPick).toBe("function");
+    expect(hasUsableListPick(null)).toBe(false);
+    expect(hasUsableListPick(undefined)).toBe(false);
+    expect(hasUsableListPick({})).toBe(false);
+    expect(hasUsableListPick({ listIds: [] })).toBe(false);
+    expect(hasUsableListPick({ listIds: ["", "  ", "\t\n"] })).toBe(false);
+    expect(hasUsableListPick({ listIds: [1, null, { id: "l1" }] })).toBe(false);
+    expect(hasUsableListPick({ listId: "" })).toBe(false);
+    expect(hasUsableListPick({ listId: "   " })).toBe(false);
+    expect(hasUsableListPick({ listId: 7 })).toBe(false);
+    expect(hasUsableListPick({ listIds: ["  "], listId: " " })).toBe(false);
+  });
+
+  it("reads a usable id in listIds as a pick, also among blank and non-string ids", () => {
+    expect(typeof hasUsableListPick).toBe("function");
+    expect(hasUsableListPick({ listIds: ["l1"] })).toBe(true);
+    expect(hasUsableListPick({ listIds: ["", 3, " ", "l2"] })).toBe(true);
+    expect(hasUsableListPick({ listIds: ["l1"], listId: "" })).toBe(true);
+  });
+
+  it("reads a usable listId as a pick when listIds is empty, holds only blank ids or is not an array", () => {
+    expect(typeof hasUsableListPick).toBe("function");
+    expect(hasUsableListPick({ listId: "l1" })).toBe(true);
+    expect(hasUsableListPick({ listIds: [], listId: "l1" })).toBe(true);
+    expect(hasUsableListPick({ listIds: [" ", ""], listId: "l1" })).toBe(true);
+    expect(hasUsableListPick({ listIds: "l9", listId: "l1" })).toBe(true);
+    // A non-array listIds is no pick of its own, even when it is a usable string.
+    expect(hasUsableListPick({ listIds: "l9" })).toBe(false);
+    expect(hasUsableListPick({ listIds: { 0: "l9" } })).toBe(false);
   });
 });
 
@@ -541,5 +697,198 @@ describe("hitlRendererFieldName (cinatra#2541)", () => {
     expect(resolveFieldLabel(hitlRendererFieldName(undefined))).toBe(
       GENERIC_FIELD_LABEL,
     );
+  });
+});
+
+describe("createGateValidityStore (cinatra#3562)", () => {
+  it("holds a gate only while a report on it is false, and only that gate", () => {
+    const store = createGateValidityStore();
+    const a = {};
+    const b = {};
+    store.attach(a);
+    store.attach(b);
+    expect(store.isHeld("g1")).toBe(false);
+    expect(store.isHeld(null)).toBe(false);
+    store.report(a, "g1", false);
+    expect(store.isHeld("g1")).toBe(true);
+    expect(store.isHeld("g2")).toBe(false);
+    expect(store.isHeld(null)).toBe(false);
+    store.report(b, "g2", true);
+    expect(store.isHeld("g1")).toBe(true);
+    expect(store.isHeld("g2")).toBe(false);
+    store.report(a, "g1", true);
+    expect(store.isHeld("g1")).toBe(false);
+    // An owner keeps one report, its latest: a report on another gate replaces it.
+    store.report(a, "g2", false);
+    expect(store.isHeld("g1")).toBe(false);
+    expect(store.isHeld("g2")).toBe(true);
+  });
+
+  it("a release drops only its owner's report, and tells the listeners only on a change", () => {
+    const store = createGateValidityStore();
+    const a = {};
+    const b = {};
+    store.attach(a);
+    store.attach(b);
+    let calls = 0;
+    const unsubscribe = store.subscribe(() => {
+      calls += 1;
+    });
+    store.release({});
+    expect(calls).toBe(0);
+    store.report(a, "g1", false);
+    store.report(a, "g1", false);
+    expect(calls).toBe(1);
+    store.report(b, "g1", true);
+    expect(calls).toBe(2);
+    expect(store.isHeld("g1")).toBe(true);
+    store.release(b);
+    expect(calls).toBe(3);
+    expect(store.isHeld("g1")).toBe(true);
+    store.release(a);
+    expect(calls).toBe(4);
+    expect(store.isHeld("g1")).toBe(false);
+    store.release(a);
+    expect(calls).toBe(4);
+    const c = {};
+    store.attach(c);
+    expect(calls).toBe(4);
+    unsubscribe();
+    store.report(c, "g1", false);
+    expect(calls).toBe(4);
+    expect(store.isHeld("g1")).toBe(true);
+  });
+
+  it("a report made under a new owner before the old owner's release stays", () => {
+    const store = createGateValidityStore();
+    const before = {};
+    const after = {};
+    store.attach(before);
+    store.report(before, "g1", false);
+    // The replacing renderer reports from its own layout effect, before its
+    // owner is attached and before the old owner is released.
+    store.report(after, "g1", false);
+    store.attach(after);
+    store.release(before);
+    expect(store.isHeld("g1")).toBe(true);
+    store.release(after);
+    expect(store.isHeld("g1")).toBe(false);
+  });
+
+  it("a report that is not exactly true holds the gate, as false does", () => {
+    const store = createGateValidityStore();
+    const a = {};
+    store.attach(a);
+    for (const report of [1, "yes", undefined, null]) {
+      store.report(a, "g1", report as unknown as boolean);
+      expect(store.isHeld("g1")).toBe(true);
+      store.report(a, "g1", true);
+      expect(store.isHeld("g1")).toBe(false);
+    }
+  });
+
+  it("a report through an owner that is not attached, or no longer is, holds nothing", () => {
+    const store = createGateValidityStore();
+    const live = {};
+    const gone = {};
+    store.attach(live);
+    store.attach(gone);
+    let calls = 0;
+    store.subscribe(() => {
+      calls += 1;
+    });
+    store.report(gone, "g1", true);
+    store.release(gone);
+    expect(calls).toBe(2);
+    // A renderer that has left the screen reports late: nothing is held.
+    store.report(gone, "g1", false);
+    expect(store.isHeld("g1")).toBe(false);
+    // An owner that was never attached holds nothing either.
+    store.report({}, "g1", false);
+    expect(store.isHeld("g1")).toBe(false);
+    expect(calls).toBe(2);
+    // The attached owner still holds on anything but true.
+    store.report(live, "g1", false);
+    expect(store.isHeld("g1")).toBe(true);
+    expect(calls).toBe(3);
+  });
+
+  it("an owner attached again holds with its latest report, as StrictMode and a shown subtree attach it again", () => {
+    const store = createGateValidityStore();
+    const a = {};
+    store.attach(a);
+    store.report(a, "g1", false);
+    expect(store.isHeld("g1")).toBe(true);
+    store.release(a);
+    expect(store.isHeld("g1")).toBe(false);
+    store.attach(a);
+    expect(store.isHeld("g1")).toBe(true);
+    store.release(a);
+    store.report(a, "g1", true);
+    store.attach(a);
+    expect(store.isHeld("g1")).toBe(false);
+    store.report(a, "g1", false);
+    expect(store.isHeld("g1")).toBe(true);
+  });
+});
+
+// cinatra#3562, two gates never share one identity: the gate identity is
+// injective. Reached through the module namespace, so each case fails on its
+// own assertion where a helper is missing. The identity is
+// `hitlGateIdentityKey` (cinatra#3380), the one gate key of every run surface.
+describe("the run gate identity, hitlGateIdentityKey (cinatra#3562)", () => {
+  const key = (reviewTaskId: string, xRenderer: string, fieldName?: string | null) =>
+    gateSubmit.hitlGateIdentityKey({ reviewTaskId, xRenderer, fieldName });
+
+  it("gives two gates whose parts join to the same `::` string two identities", () => {
+    expect(typeof gateSubmit.hitlGateIdentityKey).toBe("function");
+    expect(["a", "r", "b::r::c"].join("::")).toBe(["a::r::b", "r", "c"].join("::"));
+    expect(key("a", "r", "b::r::c")).not.toBe(key("a::r::b", "r", "c"));
+    expect(key("a", "r::x", "c")).not.toBe(key("a::r", "x", "c"));
+  });
+
+  it("is one identity for one gate, and a missing field is the null field", () => {
+    expect(typeof gateSubmit.hitlGateIdentityKey).toBe("function");
+    expect(key("t", "r", "f")).toBe(key("t", "r", "f"));
+    expect(key("t", "r", undefined)).toBe(key("t", "r", null));
+    expect(key("t", "r", "f")).not.toBe(key("t2", "r", "f"));
+  });
+
+  it("is the only gate identity the module exports", () => {
+    expect(gateSubmit).not.toHaveProperty("runGateIdentityKey");
+  });
+});
+
+// cinatra#3562, fold 3 (MUST-FIX 3): a lifted list-step note is the resume
+// text, so a buffered `userResponse` cannot shadow it on the server.
+describe("applyRendererApprovalNote (cinatra#3562)", () => {
+  const LIST = "@cinatra-test/pack-agent:list-picker";
+  const buffered = { listIds: ["L1"], listNames: ["One"], userResponse: "continue" };
+
+  it("removes a list step's userResponse and keeps the lifted note", () => {
+    const apply = gateSubmit.applyRendererApprovalNote;
+    expect(typeof apply).toBe("function");
+    const lift = liftRendererApprovalNote(LIST, buffered, NOW);
+    const out = apply(LIST, { ...buffered, approved: true }, lift);
+    expect(out).not.toHaveProperty("userResponse");
+    expect(out).toMatchObject({ approved: true, listIds: ["L1"], approvalNote: lift!.approvalNote });
+    expect(JSON.parse(out.approvalNote as string)).toMatchObject({ type: "list", listIds: ["L1"] });
+  });
+
+  it("merges every other renderer's lift as before, its userResponse kept", () => {
+    const apply = gateSubmit.applyRendererApprovalNote;
+    expect(typeof apply).toBe("function");
+    const SETUP = DECLARED_SETUP;
+    const lift = liftRendererApprovalNote(SETUP, { callToAction: "Book" }, NOW);
+    expect(lift).not.toBeNull();
+    const out = apply(SETUP, { userResponse: "keep", approved: true }, lift);
+    expect(out).toMatchObject({ userResponse: "keep", approvalNote: lift!.approvalNote });
+  });
+
+  it("returns the payload itself when there is no lift", () => {
+    const apply = gateSubmit.applyRendererApprovalNote;
+    expect(typeof apply).toBe("function");
+    const payload = { userResponse: "continue" };
+    expect(apply(LIST, payload, null)).toBe(payload);
   });
 });

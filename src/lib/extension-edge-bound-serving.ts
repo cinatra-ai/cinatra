@@ -105,6 +105,7 @@ import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import type { DelegatedChatToolClass, HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
+import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
 import {
   resolveVersionKeyedMcpTool,
   resolveVersionKeyedMcpTools,
@@ -634,7 +635,16 @@ export async function dispatchPlannedExtensionMcpTool(
         expected: "default";
         tool: { packageName: string; name: string; handler: (input: unknown) => unknown | Promise<unknown> };
       }
-    | { expected: "versioned"; packageName: string; name: string; version: string },
+    | {
+        expected: "versioned";
+        packageName: string;
+        name: string;
+        version: string;
+        /** cinatra#3745: given, the retained entry served must be exactly this
+         * object (the one whose declaration and loaded identity were planned);
+         * a same-version re-registration since refuses as drift. */
+        registration?: RetainedVersionKeyedMcpTool | null;
+      },
   input: unknown,
   deps: ResolveEdgeBoundExtensionDeps = {},
 ): Promise<unknown> {
@@ -676,6 +686,14 @@ export async function dispatchPlannedExtensionMcpTool(
       `edge-bound serving refused for MCP tool "${name}" — ${served.message}`,
     );
   }
+  if ("registration" in planned && served.value !== planned.registration) {
+    throw new EdgeBoundMcpServeRefusal(
+      "EDGE_BOUND_PLAN_DRIFT",
+      `edge-bound serving refused — MCP tool "${name}" of ${packageName}@${planned.version} was ` +
+        `re-registered by another load since it was planned; refusing rather than running other bytes ` +
+        `than the ones admitted (retry re-plans against the current registration)`,
+    );
+  }
   const versionedHandler = served.value.handler;
   return versionedHandler(input);
 }
@@ -703,6 +721,8 @@ export type DiscoveryDefaultTool = {
   delegatedChat?: DelegatedChatToolClass;
   /** The registration's outward declaration (cinatra#3745), as the registration wrote it. */
   outward?: HostMcpToolRegistration["outward"];
+  /** The registration's five MCP tool markings (cinatra#6423), as the registration wrote them. */
+  annotations?: HostMcpToolRegistration["annotations"];
   /**
    * The EXACT version of the record that produced this registration
    * (cinatra#2817 slice 1), or `null`/absent when the host cannot state one.
@@ -710,6 +730,8 @@ export type DiscoveryDefaultTool = {
    * that is actually about to serve it.
    */
   resolvedVersion?: string | null;
+  /** cinatra#3745: the loaded identity the registry keeps beside this handler. */
+  loadedIdentity?: LoadedExtensionIdentity | null;
 };
 
 /** One tool a per-request MCP server build must register for the CURRENT caller. */
@@ -937,6 +959,8 @@ export type SelfInvokerRetainedUnionPlan = {
     delegatedChat?: DelegatedChatToolClass;
     /** The retained registration's outward declaration (cinatra#3745), as it wrote it. */
     outward?: HostMcpToolRegistration["outward"];
+    /** The retained registration's five MCP tool markings (cinatra#6423), as it wrote them. */
+    annotations?: HostMcpToolRegistration["annotations"];
   }>;
   /** Effective-set entries for the names actually registered (merge/upsert semantics). */
   effective: Array<{ name: string; packageName: string }>;
@@ -994,6 +1018,8 @@ export function planSelfInvokerRetainedUnion(
       delegatedChat: r.tool.delegatedChat,
       // The retained registration's outward declaration, only when it states one.
       ...(r.tool.outward !== undefined ? { outward: r.tool.outward } : {}),
+      // Its five MCP tool markings, only when it declares them (cinatra#6423).
+      ...(r.tool.annotations !== undefined ? { annotations: r.tool.annotations } : {}),
     });
     effective.push({ name, packageName: r.packageName });
   }

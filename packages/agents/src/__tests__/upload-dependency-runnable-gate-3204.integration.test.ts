@@ -65,12 +65,23 @@ const HAS_DB = typeof DB_URL === "string" && DB_URL.length > 0 && !isPlaceholder
 const TEST_SCHEMA = `cinatra_test_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 const q = (s: string) => s.replaceAll('"', '""');
 
-// THE FIXTURE — the generated catalog's own opt-in agent and its one required
-// pack dependency. Both are public packages of the organisation.
-const AGENT = "@cinatra-ai/email-test-delivery-agent";
-const AGENT_VERSION = "0.1.2";
-const DEP = "@cinatra-ai/email-delivery-agent";
-const DEP_LABEL = "Email Delivery Agent (@cinatra-ai/email-delivery-agent)";
+// THE FIXTURE — a generated-catalog opt-in agent and its one required pack
+// dependency, chosen from the catalog by that shape rather than by name, so a
+// pin move that changes one agent's edges does not take the fixture away: the
+// first guarded-optional agent (by package name) with exactly one required,
+// non-peer dependency, where that dependency is in the catalog and has a
+// required dependency of its own (so the registry step installs a closure and
+// the saga writes its durable batch; a lone package takes the root-only fast
+// path, which writes no ledger row). Set in `beforeAll` once the catalog is
+// loaded; the premise case asserts the shape.
+let AGENT = "";
+let AGENT_VERSION = "";
+let DEP = "";
+let DEP_LABEL = "";
+
+function requiredEdges(record: CatalogRecord | undefined): CatalogDependency[] {
+  return (record?.dependencies ?? []).filter((d) => d.requirement === "required" && d.edgeType !== "peer");
+}
 
 // Suite-unique Better Auth rows: `public` is shared by every suite in the DB.
 const ORG = `org-upload-gate-${randomUUID().slice(0, 8)}`;
@@ -177,7 +188,7 @@ vi.mock("@/lib/supplied-package-install", async (importOriginal) => {
           packageName,
           version: published.version,
           provenance: {
-            type: "github",
+            type: "git", host: "git.example.test",
             repo: `${input.owner}/${input.repo}`,
             ref: input.ref ?? "main",
             resolvedSha: input.pin.resolvedSha,
@@ -253,7 +264,8 @@ vi.mock("@/lib/extension-install-batch", async (importOriginal) => {
         return actual.installExtensionWithDependencies(input, {
           ...real,
           isGatekeptInstallEnabled: () => false,
-          triggerAgentRuntimeReload: async () => ({ ok: true as const }),
+          triggerAgentRuntimeReload: async () => ({ ok: false as const, reason: "no_base_url" as const }),
+          agentRuntimeNotLoaded: async () => null,
           installMember: async (member, actor) => {
             const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
             const organizationId = member.rowOwnership?.organizationId ?? actor.orgId ?? null;
@@ -415,6 +427,19 @@ beforeAll(async () => {
   seams.session.session.activeOrganizationId = ORG;
 
   catalog = (await import("@/lib/generated/extensions.server")).STATIC_EXTENSION_MANIFEST as unknown as Catalog;
+  const fixture = Object.values(catalog)
+    .filter((record) => record.kind === "agent" && record.resolution === "guardedOptional")
+    .sort((a, b) => a.packageName.localeCompare(b.packageName))
+    .find((record) => {
+      const edges = requiredEdges(record);
+      return edges.length === 1 && requiredEdges(catalog[edges[0]!.packageName]).length > 0;
+    });
+  if (fixture) {
+    AGENT = fixture.packageName;
+    AGENT_VERSION = fixture.version;
+    DEP = requiredEdges(fixture)[0]!.packageName;
+    DEP_LABEL = `${catalog[DEP]?.displayName ?? DEP} (${DEP})`;
+  }
   actions = await import("../supplied-install-actions");
   gate = await import("../runtime-install-gate");
   agentStore = await import("../store");
@@ -478,14 +503,13 @@ afterAll(async () => {
 
 describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with its dependency is runnable and listed (real Postgres)", () => {
   it("premise: the generated catalog governs the fixture agent at the installed version with one required edge to its dependency", () => {
+    expect(AGENT, "the catalog holds no opt-in agent with exactly one required dependency that has a closure").not.toBe("");
     const record = catalog[AGENT];
     expect(record?.version).toBe(AGENT_VERSION);
     expect(record?.resolution).toBe("guardedOptional");
-    const required = (record?.dependencies ?? []).filter(
-      (d) => d.requirement === "required" && d.edgeType !== "peer",
-    );
-    expect(required.map((d) => d.packageName)).toEqual([DEP]);
-    expect(catalog[DEP]?.displayName).toBe("Email Delivery Agent");
+    expect(requiredEdges(record).map((d) => d.packageName)).toEqual([DEP]);
+    expect(requiredEdges(catalog[DEP]).length).toBeGreaterThan(0);
+    expect(catalog[DEP]?.displayName).toBeTruthy();
   });
 
   it("ARM A — from the registry, on the file road: the dependency is installed first and the gate admits the agent, which agent_list returns", async () => {
@@ -533,7 +557,7 @@ describe.skipIf(!HAS_DB)("cinatra#3204 criterion 25 — an uploaded agent with i
     expect(seams.written.indexOf(DEP)).toBeLessThan(seams.written.indexOf(AGENT));
     expect(await canonicalRows([AGENT, DEP])).toEqual([
       expect.objectContaining({ package_name: DEP, status: "active", organization_id: ORG, source_type: "verdaccio" }),
-      expect.objectContaining({ package_name: AGENT, status: "active", organization_id: ORG, source_type: "github" }),
+      expect.objectContaining({ package_name: AGENT, status: "active", organization_id: ORG, source_type: "git" }),
     ]);
 
     await expectAdmittedAndListed();

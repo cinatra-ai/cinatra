@@ -18,7 +18,12 @@ import "server-only";
 import { z } from "zod";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
-import { normalizeDelegatedChatToolClass } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
+import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
+import { resolveVersionKeyedMcpTools } from "@/lib/extension-version-keyed-serving";
+import {
+  clampDelegatedChatClassToMarkings,
+  normalizeDelegatedChatToolClass,
+} from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
 import {
   CapabilityPlanRecorder,
   HOST_PRIMITIVE_OWNER_PACKAGE,
@@ -44,6 +49,14 @@ export type RegisteredExtensionMcpTool = HostMcpToolRegistration & {
    * cannot have reviewed.
    */
   resolvedVersion: string | null;
+  /**
+   * cinatra#3745: the loaded identity the host's loader stamped for the attempt
+   * whose `register(ctx)` produced this registration, or `null` when it stamped
+   * none. Written by the host after the extension's own fields, so a
+   * registration can never name one itself. It travels with the handler, so an
+   * outward call checks and records the identity of the bytes that run.
+   */
+  loadedIdentity?: LoadedExtensionIdentity | null;
 };
 
 class ExtensionMcpRegistryImpl {
@@ -52,7 +65,7 @@ class ExtensionMcpRegistryImpl {
   register(
     packageName: string,
     tool: HostMcpToolRegistration,
-    options?: { resolvedVersion?: string | null },
+    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
   ): void {
     const name = tool?.name;
     if (!name || typeof name !== "string") {
@@ -78,11 +91,18 @@ class ExtensionMcpRegistryImpl {
     // Note this is validation ONLY. The declaration is not authorization: what
     // an extension declares here still cannot admit a name the delegated-chat
     // policy refuses.
+    //
+    // cinatra#5365: the class is also never looser than the tool's markings
+    // (`clampDelegatedChatClassToMarkings`): a tool not marked read-only that
+    // declares `read` or `discovery` is taken as `dispatch`. Every reader (the
+    // install's admission writer, the replay and its plan, the boundary) reads
+    // this one value, so they agree.
     this.entries.set(name, {
       ...tool,
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
-      delegatedChat: normalizeDelegatedChatToolClass(tool.delegatedChat),
+      loadedIdentity: options?.loadedIdentity ?? null,
+      delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(tool.delegatedChat), tool),
     });
   }
 
@@ -128,7 +148,7 @@ export const extensionMcpRegistry: ExtensionMcpRegistryImpl =
 export function registerExtensionMcpTool(
   packageName: string,
   tool: HostMcpToolRegistration,
-  options?: { resolvedVersion?: string | null },
+  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
 ): void {
   extensionMcpRegistry.register(packageName, tool, options);
 }
@@ -218,6 +238,146 @@ export function getEffectiveExtensionMcpTool(name: string): { packageName: strin
   return pkg ? { packageName: pkg } : undefined;
 }
 
+// ---------------------------------------------------------------------------
+// THE ACCESS CLASS OF AN EXTENSION TOOL (cinatra#5365). A tool an extension
+// registers through `ctx.mcp.registerTool` is in no host table, so the boundary
+// takes its class from the registration itself, and core names no extension
+// tool to classify it:
+//
+//   - its MCP markings: `annotations.readOnlyHint: true` gives `read`; any other
+//     value, an absent or an unreadable marking gives `execute`;
+//   - a class the registration declares in `access` (`read`, `list`, `execute`
+//     or `admin`) is taken only when it is not looser than its markings:
+//     `list` and `read` only on a read-only-marked tool (`list` for a tool that
+//     enumerates), `execute` and `admin` always. A looser or unreadable value
+//     is ignored and the markings decide.
+// ---------------------------------------------------------------------------
+
+export type ExtensionToolAccessClass = "read" | "list" | "execute" | "admin";
+
+const ACCESS_RANK: Record<ExtensionToolAccessClass, number> = { read: 0, list: 0, execute: 1, admin: 2 };
+
+function readField(value: unknown, key: string): unknown {
+  try {
+    return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The access class of one registration, from its markings and its declared class. Total: never throws. */
+export function deriveExtensionToolAccessClass(registration: unknown): ExtensionToolAccessClass {
+  const marked: ExtensionToolAccessClass =
+    readField(readField(registration, "annotations"), "readOnlyHint") === true ? "read" : "execute";
+  const declared = readField(registration, "access");
+  if (typeof declared !== "string" || !Object.hasOwn(ACCESS_RANK, declared)) return marked;
+  const declaredClass = declared as ExtensionToolAccessClass;
+  return ACCESS_RANK[declaredClass] >= ACCESS_RANK[marked] ? declaredClass : marked;
+}
+
+/** Where a call of an extension tool goes, as its planned entry resolved it (the plan's dispatch target). */
+export type ExtensionToolTarget = Readonly<{ kind: string; packageName: string; version: string }>;
+
+/**
+ * Every registration `packageName` holds at exactly `version`: the default
+ * registry's entries registered at that version, and the tools a side-by-side
+ * (non-default) activation of that version retained (`extension-version-keyed-
+ * serving`). A version is kept in one of the two; a name in both is read off
+ * the default registry.
+ */
+function registrationsAtVersion(packageName: string, version: string): HostMcpToolRegistration[] {
+  const out = new Map<string, HostMcpToolRegistration>();
+  for (const tool of extensionMcpRegistry.listAll()) {
+    if (tool.packageName === packageName && tool.resolvedVersion === version) out.set(tool.name, tool);
+  }
+  const retained = resolveVersionKeyedMcpTools(packageName, version);
+  if (retained.kind === "serve") {
+    for (const tool of retained.value) if (!out.has(tool.name)) out.set(tool.name, tool);
+  }
+  return [...out.values()];
+}
+
+/**
+ * The registration a call of tool `name` of `packageName` runs (cinatra#5365):
+ * - with no target, the default registry's entry (the default version);
+ * - for a target of the default version, that same entry;
+ * - for a target of another, side-by-side version, the registration of exactly
+ *   that version (the retained one);
+ * - nothing for a target of another package or of the host.
+ */
+export function extensionToolRegistrationFor(
+  name: string,
+  packageName: string,
+  target?: ExtensionToolTarget | null,
+): HostMcpToolRegistration | undefined {
+  if (target && (target.packageName !== packageName || target.kind === "host")) return undefined;
+  if (!target || target.kind === "extension-default") {
+    return extensionMcpRegistry.listAll().find((t) => t.name === name && t.packageName === packageName);
+  }
+  return registrationsAtVersion(packageName, target.version).find((t) => t.name === name);
+}
+
+/**
+ * The access class of the EFFECTIVE extension tool `name` owned by
+ * `packageName`, read off the registration the call runs
+ * (`extensionToolRegistrationFor`). `execute` when there is no such
+ * registration (the class every extension tool had before its markings were read).
+ */
+export function effectiveExtensionToolAccessClass(
+  name: string,
+  packageName: string,
+  target?: ExtensionToolTarget | null,
+): ExtensionToolAccessClass {
+  const registration = extensionToolRegistrationFor(name, packageName, target);
+  return registration ? deriveExtensionToolAccessClass(registration) : "execute";
+}
+
+/**
+ * The chat class of one extension tool registration (cinatra#5365): its
+ * declared class, normalized, and never looser than its markings
+ * (`clampDelegatedChatClassToMarkings`: a tool not marked read-only that
+ * declares `read` or `discovery` is `dispatch`). The install's admission writer
+ * and the delegated-chat boundary both read it, so the admitted class and the
+ * class the call is decided under are the same.
+ */
+export function extensionToolChatClass(registration: unknown): DelegatedChatToolClass | undefined {
+  let raw: unknown;
+  try {
+    raw = (registration as { delegatedChat?: unknown } | null | undefined)?.delegatedChat;
+  } catch {
+    return "none";
+  }
+  return clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(raw), registration);
+}
+
+/**
+ * The chat declarations of the tools one installed package version registered:
+ * every tool of `packageName` registered at exactly `resolvedVersion`, as the
+ * default version or as a side-by-side one, that declares a chat class (`read`,
+ * `discovery` or `dispatch`), at the class `extensionToolChatClass` gives (never
+ * looser than its markings), with whether it is marked read-only. A tool without
+ * a declared chat class, one that declines chat (`none`) and an unversioned or
+ * other-version registration give nothing (cinatra#5365).
+ */
+export function installedExtensionChatDeclarations(
+  packageName: string,
+  resolvedVersion: string,
+): { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch"; readOnlyMarked: boolean }[] {
+  const out: { ownerPackage: string; resolvedVersion: string; primitiveName: string; declaredClass: "read" | "discovery" | "dispatch"; readOnlyMarked: boolean }[] = [];
+  for (const tool of registrationsAtVersion(packageName, resolvedVersion)) {
+    const declaredClass = extensionToolChatClass(tool);
+    if (declaredClass !== "read" && declaredClass !== "discovery" && declaredClass !== "dispatch") continue;
+    out.push({
+      ownerPackage: packageName,
+      resolvedVersion,
+      primitiveName: tool.name,
+      declaredClass,
+      readOnlyMarked: deriveExtensionToolAccessClass({ annotations: readField(tool, "annotations") }) === "read",
+    });
+  }
+  return out;
+}
+
 /** @internal Tests only — clear both the registry and the effective set. */
 export function _resetExtensionMcpForTests(): void {
   extensionMcpRegistry._clearForTests();
@@ -267,7 +427,18 @@ export type CapturedHostPrimitive = {
   handler: CapturedMcpToolHandler;
   /** The planned identity this capture was recorded under. */
   planned: PlannedPrimitive;
+  /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
+  inputSchema?: unknown;
 };
+
+/** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
+function readInputSchema(config: unknown): unknown {
+  try {
+    return (config as { inputSchema?: unknown } | null | undefined)?.inputSchema;
+  } catch {
+    return {}; // unreadable: refused as a schema that cannot be asked, never read as no schema
+  }
+}
 
 /** The minimal shape the replay reads off a registered extension tool. */
 export type ReplayedExtensionRegistration = {
@@ -276,6 +447,14 @@ export type ReplayedExtensionRegistration = {
   delegatedChat?: DelegatedChatToolClass;
   /** The registration's outward declaration (cinatra#3745), as the registration wrote it. */
   outward?: HostMcpToolRegistration["outward"];
+  /** The registration's `passthroughStep` as it wrote it (cinatra#3745); only the plan's reader gives it a meaning. */
+  passthroughStep?: unknown;
+  /** The registration's five MCP tool markings (cinatra#6423), as the registration wrote them. */
+  annotations?: HostMcpToolRegistration["annotations"];
+  /** The loaded identity the registry keeps beside this registration's handler (cinatra#3745). */
+  loadedIdentity?: LoadedExtensionIdentity | null;
+  /** The registration's handler, present when `registration` is the registry or retained entry itself. */
+  handler?: (input: unknown) => unknown | Promise<unknown>;
 };
 
 /**
@@ -321,6 +500,13 @@ export function buildReplayedExtensionToolConfig(
     // agent run's frame exactly as a `(name, config, handler)` registration
     // that declares outward.
     ...(registration.outward !== undefined ? { outward: registration.outward } : {}),
+    // Its `passthroughStep` on the same terms (cinatra#3745).
+    ...(registration.passthroughStep !== undefined ? { passthroughStep: registration.passthroughStep } : {}),
+    // Its five MCP tool markings (cinatra#6423), written only when the
+    // registration declares them and copied as they stand, so `tools/list`
+    // shows a `ctx.mcp.registerTool` tool's markings as it shows those of a
+    // `(name, config, handler)` registration.
+    ...(registration.annotations !== undefined ? { annotations: registration.annotations } : {}),
     // An UNVERSIONED registration is stamped with the sentinel below rather
     // than left unstamped. Leaving it unstamped would make it read as a
     // core/bundled host registration and inherit the HOST's identity — and with
@@ -331,7 +517,21 @@ export function buildReplayedExtensionToolConfig(
       ? primitiveProvenanceStamp({
           ownerPackage: provenance.ownerPackage,
           resolvedVersion: provenance.resolvedVersion ?? UNRESOLVED_EXTENSION_VERSION,
-          ...(provenance.dispatchTarget ? { dispatchTarget: provenance.dispatchTarget } : {}),
+          // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. An extension dispatch
+          // target carries THIS registration object (when it is the registry or
+          // retained entry itself, i.e. it has a handler) and the loaded identity
+          // kept beside its handler. The declaration planned from this config,
+          // the identity the outward check reads and the handler the host's
+          // pinned dispatch invokes then all come from one object.
+          ...(provenance.dispatchTarget
+            ? { dispatchTarget: provenance.dispatchTarget.kind === "host"
+                ? provenance.dispatchTarget
+                : {
+                    ...provenance.dispatchTarget,
+                    ...(registration.loadedIdentity ? { loadedIdentity: registration.loadedIdentity } : {}),
+                    ...(typeof registration.handler === "function" ? { registration } : {}),
+                  } }
+            : {}),
         })
       : {}),
   };
@@ -383,7 +583,7 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
       return undefined as never;
     },
     registerResource: () => undefined as never,

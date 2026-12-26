@@ -1,7 +1,7 @@
 "use client";
 
 import { createElement, type ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { CircleAlert, Copy, type LucideProps } from "lucide-react";
 import { toast as sonnerToast, type ExternalToast } from "sonner";
 
 /**
@@ -122,6 +122,12 @@ export function buildOptions(
   const next: ExternalToast = { ...rest };
   let ghostCopyAction = false;
 
+  // The drawing makes a toast icon led ("an icon on the left identifies the
+  // type"), so a falsy `icon` (null, false, 0, an empty string) is no icon and does not take
+  // the glyph away: the toast keeps its type's glyph, and a caller's own icon
+  // element still replaces it (cinatra#3189).
+  if (!next.icon) delete next.icon;
+
   if (action === null) {
     // explicit opt-out — leave action undefined
   } else if (action) {
@@ -189,9 +195,33 @@ export function buildOptions(
   return next;
 }
 
+/**
+ * The default toast's glyph: a muted circled alert. With no caller icon, the
+ * library draws an icon only for a typed toast, so the wrapper hands the
+ * untyped toast (the bare call and `.message`) this one (cinatra#3189). It is
+ * the icon set's own `CircleAlert` at the size of the stock toaster's typed
+ * icons (`size-4`), so the mark sits in its circle with the same gap as the
+ * `i` of the info icon.
+ */
+function defaultToastIcon() {
+  // The icon's prop type has no `data-` name, and an object literal in the
+  // call is checked for unknown names. A typed constant carries the attribute.
+  const props: LucideProps & { "data-toast-glyph": string } = {
+    className: "size-4 text-muted-foreground",
+    "aria-hidden": "true",
+    "data-toast-glyph": "",
+  };
+  return createElement(CircleAlert, props);
+}
+
+function untypedOptions(message: ToastMessage, options?: CinatraToastOptions): ExternalToast {
+  const next = buildOptions(message, options);
+  return { ...next, icon: next.icon ?? defaultToastIcon() };
+}
+
 export const cinatraToast = Object.assign(
   function cinatraToast(message: ToastMessage, options?: CinatraToastOptions) {
-    return sonnerToast(message as string, buildOptions(message, options));
+    return sonnerToast(message as string, untypedOptions(message, options));
   },
   {
     success(message: ToastMessage, options?: CinatraToastOptions) {
@@ -207,7 +237,7 @@ export const cinatraToast = Object.assign(
       return sonnerToast.info(message as string, buildOptions(message, options));
     },
     message(message: ToastMessage, options?: CinatraToastOptions) {
-      return sonnerToast.message(message as string, buildOptions(message, options));
+      return sonnerToast.message(message as string, untypedOptions(message, options));
     },
     promise: sonnerToast.promise,
     loading: sonnerToast.loading,

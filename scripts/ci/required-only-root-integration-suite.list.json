@@ -1,0 +1,22 @@
+{
+  "note": "Root integration tiers (root package scripts, each a plain vitest run of one vitest/integration config) whose test files run with only the required extensions present (cinatra#5058), each with the test files of that tier that cannot pass there, each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base to a tier the base lists, no tier the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
+  "scripts": {
+    "test:agent-ui-durable-resume": {},
+    "test:async-notification-seam": {},
+    "test:email-fanout-history": {},
+    "test:extension-tables": {},
+    "test:lent-action-grant": {},
+    "test:lifecycle-c-w2": {},
+    "test:lifecycle-c-w3": {},
+    "test:lifecycle-c-w4-object-backed": {},
+    "test:lifecycle-c-w8": {},
+    "test:lifecycle-moment": {},
+    "test:named-agent-start": {},
+    "test:run-folder": {},
+    "test:run-window": {},
+    "test:screen-fill": {},
+    "test:typed-promotion-real-writer": {},
+    "test:typed-schedule-adjust": {},
+    "test:widget-schedule-grant": {}
+  }
+}

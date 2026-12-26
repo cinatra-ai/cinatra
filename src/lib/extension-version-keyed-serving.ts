@@ -55,10 +55,19 @@ import "server-only";
 // design — a teardown drops every version unconditionally).
 
 import type { HostMcpToolRegistration } from "@cinatra-ai/sdk-extensions";
-import { normalizeDelegatedChatToolClass } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
+import {
+  clampDelegatedChatClassToMarkings,
+  normalizeDelegatedChatToolClass,
+} from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
+import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
 
 /** A version-keyed MCP tool, carrying the authoritative provider identity. */
-export type RetainedVersionKeyedMcpTool = HostMcpToolRegistration & { packageName: string };
+export type RetainedVersionKeyedMcpTool = HostMcpToolRegistration & {
+  packageName: string;
+  /** cinatra#3745: the loaded identity of the attempt that retained this handler
+   * (written by the host ctx after the tool's own fields), or null/absent. */
+  loadedIdentity?: LoadedExtensionIdentity | null;
+};
 
 /** A version-keyed capability provider (identity already host-bound by the port). */
 export type RetainedVersionKeyedCapabilityProvider = { packageName: string; impl: unknown };
@@ -214,10 +223,11 @@ export function beginVersionKeyedRegistration(
       // Same structural validation the default registry applies
       // (cinatra#2771) — a RETAINED non-default version's declaration is read
       // by the same edge-bound serve paths, so it must be normalized on the
-      // same terms or the two registration paths would disagree.
+      // same terms or the two registration paths would disagree; that includes
+      // the clamp to the tool's markings (cinatra#5365).
       entry.mcpTools.set(name, {
         ...tool,
-        delegatedChat: normalizeDelegatedChatToolClass(tool.delegatedChat),
+        delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(tool.delegatedChat), tool),
       });
     },
     retainCapabilityProvider: (capability, provider) => {

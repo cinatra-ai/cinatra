@@ -5,1287 +5,1052 @@
     {
       "primitiveName": "agent_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 11
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_creation_request_decide",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 828
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_creation_request_edit",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 798
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_creation_request_get",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 824
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_creation_request_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 812
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_creation_request_propose",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 776
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "agent_creation_request_propose",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "agent_creation_request_retry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 844
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_delete",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 262
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_export",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 298
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_get",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 54
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_import",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 304
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 44
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_named_start",
       "file": "src/lib/lifecycle/named-agent-start-mcp.ts",
-      "line": 420
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_registry_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 319
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_registry_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 311
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 33
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_get",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 60
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_hitl_prompts_exclude",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 151
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "agent_run_hitl_prompts_exclude",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "agent_run_hitl_prompts_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 146
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "agent_run_hitl_prompts_list",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "agent_run_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 67
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_messages_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 139
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_move_with_outputs",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 112
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_resume",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 131
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_stop",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 247
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_trigger_delete",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 769
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_trigger_get",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 763
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_trigger_set",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 731
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_run_update",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 88
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_runs_stop",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 253
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_save",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 19
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 465
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 362
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 476
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_read",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 367
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_review",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 696
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_validate",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 447
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_write",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 378
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_source_write_files",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 410
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_template_duplicate",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 268
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_update",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 275
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_version_diff",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 333
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_version_get",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 341
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_version_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 347
+      "road": "mcp"
     },
     {
       "primitiveName": "agent_version_rollback",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 355
+      "road": "mcp"
     },
     {
       "primitiveName": "agents_list",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 857
+      "road": "mcp"
     },
     {
-      "primitiveName": "apollo_administration_get",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "line": 10
-    },
-    {
-      "primitiveName": "apollo_administration_logging",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "line": 14
-    },
-    {
-      "primitiveName": "apollo_people_search",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "line": 22
-    },
-    {
-      "primitiveName": "apollo_status",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "line": 5
-    },
-    {
-      "primitiveName": "apollo_validate",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "line": 18
-    },
-    {
-      "primitiveName": "appointment_schedule_add",
-      "file": "src/lib/appointment-schedule-add-mcp.ts",
-      "line": 67
-    },
-    {
-      "primitiveName": "appointment_schedule_list",
-      "file": "extensions/cinatra-ai/google-appointment-schedules-connector/src/mcp/registry.ts",
-      "line": 8
+      "primitiveName": "appointment_schedules_list",
+      "file": "src/lib/connector-inventory-mcp.ts",
+      "road": "mcp"
     },
     {
       "primitiveName": "approvals_decide",
       "file": "src/lib/approvals/approvals-mcp.ts",
-      "line": 349
+      "road": "mcp"
     },
     {
       "primitiveName": "approvals_get",
       "file": "src/lib/approvals/approvals-mcp.ts",
-      "line": 344
+      "road": "mcp"
     },
     {
       "primitiveName": "approvals_list",
       "file": "src/lib/approvals/approvals-mcp.ts",
-      "line": 339
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_assertion_get",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 301
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_assertion_list",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 286
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_authoring_chain_get",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 481
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_authoring_emit",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 433
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_content_read",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "artifact_extension_get",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 414
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_extension_search",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 397
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifact_image_generate",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "artifact_materialize",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "artifact_page_capture",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "artifact_promote_request",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 505
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_representation_get",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 342
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_representation_latest",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 372
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_representation_list",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 324
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_review_gate_render",
       "file": "src/lib/lifecycle/lifecycle-pull-mcp.ts",
-      "line": 452
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_review_gates_list",
       "file": "src/lib/lifecycle/lifecycle-pull-mcp.ts",
-      "line": 444
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 547
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_source_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 554
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_source_validate",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 539
+      "road": "mcp"
     },
     {
       "primitiveName": "artifact_source_write",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 519
+      "road": "mcp"
     },
     {
       "primitiveName": "artifacts_get",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 247
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifacts_get",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "artifacts_list",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 218
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "artifacts_list",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "artifacts_tombstone",
       "file": "src/lib/artifacts/mcp.ts",
-      "line": 259
+      "road": "mcp"
     },
     {
       "primitiveName": "assistant_send",
       "file": "src/lib/assistant-mcp.ts",
-      "line": 934
+      "road": "mcp"
     },
     {
       "primitiveName": "assistant_thread_get",
       "file": "src/lib/assistant-mcp.ts",
-      "line": 944
+      "road": "mcp"
     },
     {
       "primitiveName": "assistant_thread_list",
       "file": "src/lib/assistant-mcp.ts",
-      "line": 939
-    },
-    {
-      "primitiveName": "blog_connector_list",
-      "file": "extensions/cinatra-ai/blog-connector/src/mcp/module.ts",
-      "line": 28
-    },
-    {
-      "primitiveName": "blog_media_image_save",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 95
-    },
-    {
-      "primitiveName": "blog_media_list",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 99
-    },
-    {
-      "primitiveName": "blog_personal_skill_create",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 103
-    },
-    {
-      "primitiveName": "blog_post_generate_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 49
-    },
-    {
-      "primitiveName": "blog_post_generate_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 45
-    },
-    {
-      "primitiveName": "blog_post_ideas_generate_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 41
-    },
-    {
-      "primitiveName": "blog_post_ideas_generate_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 37
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 78
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_publish",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 87
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_publish_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 91
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 74
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_update",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 82
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 62
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_delete",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 66
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 58
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_status",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 70
+      "road": "mcp"
     },
     {
       "primitiveName": "blog_post_update",
       "file": "src/lib/blog/mcp/registry.ts",
-      "line": 53
-    },
-    {
-      "primitiveName": "blog_project_create",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 33
-    },
-    {
-      "primitiveName": "blog_project_get",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 29
-    },
-    {
-      "primitiveName": "blog_project_list",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 24
-    },
-    {
-      "primitiveName": "blog_transcripts_list",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 107
-    },
-    {
-      "primitiveName": "blog_wordpress_content_convert",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "line": 111
+      "road": "mcp"
     },
     {
       "primitiveName": "change_set_eligibility_get",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 75
+      "road": "mcp"
     },
     {
       "primitiveName": "change_set_get",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 60
+      "road": "mcp"
     },
     {
       "primitiveName": "change_set_list",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 65
+      "road": "mcp"
     },
     {
       "primitiveName": "change_set_undo",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 50
+      "road": "mcp"
     },
     {
       "primitiveName": "chat_mention_reply",
       "file": "packages/chat/src/mcp/registry.ts",
-      "line": 36
+      "road": "mcp"
     },
     {
       "primitiveName": "chat_mentions_poll",
       "file": "packages/chat/src/mcp/registry.ts",
-      "line": 12
+      "road": "mcp"
     },
     {
       "primitiveName": "connector_inventory_list",
       "file": "src/lib/connector-inventory-mcp.ts",
-      "line": 75
+      "road": "mcp"
     },
     {
       "primitiveName": "context_list_eligible_assertions",
       "file": "src/lib/artifacts/context-mcp.ts",
-      "line": 294
+      "road": "mcp"
     },
     {
       "primitiveName": "context_resolve",
       "file": "src/lib/artifacts/context-mcp.ts",
-      "line": 255
-    },
-    {
-      "primitiveName": "crm_account_create",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 380
-    },
-    {
-      "primitiveName": "crm_account_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 371
-    },
-    {
-      "primitiveName": "crm_account_search",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 362
-    },
-    {
-      "primitiveName": "crm_account_update",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 393
-    },
-    {
-      "primitiveName": "crm_contact_create",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 324
-    },
-    {
-      "primitiveName": "crm_contact_find_by_email",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 351
-    },
-    {
-      "primitiveName": "crm_contact_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 315
-    },
-    {
-      "primitiveName": "crm_contact_search",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 306
-    },
-    {
-      "primitiveName": "crm_contact_update",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 338
-    },
-    {
-      "primitiveName": "crm_list_create",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 426
-    },
-    {
-      "primitiveName": "crm_list_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 417
-    },
-    {
-      "primitiveName": "crm_list_member_add",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 444
-    },
-    {
-      "primitiveName": "crm_list_member_remove",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 456
-    },
-    {
-      "primitiveName": "crm_list_members_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 435
-    },
-    {
-      "primitiveName": "crm_list_search",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "line": 408
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_archive",
       "file": "packages/dashboards/src/mcp/registry.ts",
-      "line": 58
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_create",
       "file": "packages/dashboards/src/mcp/registry.ts",
-      "line": 34
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "dashboards_create",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "dashboards_cube_chart",
       "file": "packages/dashboards/src/mcp-cubes/registry.ts",
-      "line": 48
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_cube_discover",
       "file": "packages/dashboards/src/mcp-cubes/registry.ts",
-      "line": 35
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_cube_load",
       "file": "packages/dashboards/src/mcp-cubes/registry.ts",
-      "line": 44
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_cube_validate",
       "file": "packages/dashboards/src/mcp-cubes/registry.ts",
-      "line": 40
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_get",
       "file": "packages/dashboards/src/mcp/registry.ts",
-      "line": 28
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_list",
       "file": "packages/dashboards/src/mcp/registry.ts",
-      "line": 23
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_publish",
       "file": "packages/dashboards/src/mcp/registry.ts",
-      "line": 53
+      "road": "mcp"
     },
     {
       "primitiveName": "dashboards_update",
       "file": "packages/dashboards/src/mcp/registry.ts",
-      "line": 45
+      "road": "mcp"
     },
     {
-      "primitiveName": "drupal_content_editor_run",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 112
-    },
-    {
-      "primitiveName": "drupal_instances_list",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 82
-    },
-    {
-      "primitiveName": "drupal_node_create_draft_revision",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 97
-    },
-    {
-      "primitiveName": "drupal_node_get",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 87
-    },
-    {
-      "primitiveName": "drupal_node_list",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 102
-    },
-    {
-      "primitiveName": "drupal_node_publish",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 107
-    },
-    {
-      "primitiveName": "drupal_node_update",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 92
-    },
-    {
-      "primitiveName": "drupal_status",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "line": 76
-    },
-    {
-      "primitiveName": "email_outreach_initial_drafts_update",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 195
-    },
-    {
-      "primitiveName": "email_outreach_recipients_update",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 218
+      "primitiveName": "email_replies_check",
+      "file": "extensions/cinatra-ai/email-connector/src/register.ts",
+      "road": "register_ctx"
     },
     {
       "primitiveName": "email_send",
       "file": "extensions/cinatra-ai/email-connector/src/mcp/module.ts",
-      "line": 59
+      "road": "mcp"
     },
     {
-      "primitiveName": "email_test_delivery_parse_action",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 184
+      "primitiveName": "email_send",
+      "file": "extensions/cinatra-ai/email-connector/src/register.ts",
+      "road": "register_ctx"
     },
     {
-      "primitiveName": "email_test_delivery_run_send",
-      "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 164
+      "primitiveName": "email_sender_addresses_list",
+      "file": "extensions/cinatra-ai/email-connector/src/register.ts",
+      "road": "register_ctx"
+    },
+    {
+      "primitiveName": "extension_data",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "extension_tool",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "extensions_archive",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 38
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_force_delete",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 48
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_install",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 22
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_purge",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 58
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_purge_execute",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 65
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_registry_delete",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 76
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_registry_unpublish",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 71
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_restore",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 43
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_search",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 16
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_uninstall",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 32
+      "road": "mcp"
     },
     {
       "primitiveName": "extensions_update",
       "file": "packages/extensions/src/mcp/registry.ts",
-      "line": 27
+      "road": "mcp"
     },
     {
       "primitiveName": "freshness_check_for_change_set",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 85
-    },
-    {
-      "primitiveName": "gmail_aliases_list",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "line": 21
-    },
-    {
-      "primitiveName": "gmail_aliases_refresh",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "line": 25
-    },
-    {
-      "primitiveName": "gmail_email_find_reply",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "line": 33
-    },
-    {
-      "primitiveName": "gmail_email_send",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "line": 29
-    },
-    {
-      "primitiveName": "gmail_status",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "line": 16
+      "road": "mcp"
     },
     {
       "primitiveName": "lifecycle_bound_card_decide",
       "file": "src/lib/lifecycle/lent-action-mcp.ts",
-      "line": 1178
+      "road": "mcp"
     },
     {
       "primitiveName": "lifecycle_bound_screen_fill",
       "file": "src/lib/lifecycle/bound-screen-fill-mcp.ts",
-      "line": 279
+      "road": "mcp"
     },
     {
-      "primitiveName": "linkedin_accounts_list",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "line": 20
-    },
-    {
-      "primitiveName": "linkedin_destinations_list",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "line": 24
-    },
-    {
-      "primitiveName": "linkedin_post_publish",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "line": 28
-    },
-    {
-      "primitiveName": "linkedin_status",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "line": 15
-    },
-    {
-      "primitiveName": "media_feed_podcast_list",
-      "file": "extensions/cinatra-ai/media-feeds-connector/src/mcp/registry.ts",
-      "line": 22
-    },
-    {
-      "primitiveName": "media_feed_youtube_list",
-      "file": "extensions/cinatra-ai/media-feeds-connector/src/mcp/registry.ts",
-      "line": 16
+      "primitiveName": "list_bind",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "memory_promote_request",
       "file": "src/lib/memory/mcp.ts",
-      "line": 51
+      "road": "mcp"
     },
     {
       "primitiveName": "memory_recall",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 44
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_cost_budget_get",
       "file": "packages/metric-cost-api/src/mcp/registry.ts",
-      "line": 22
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_cost_by_agent",
       "file": "packages/metric-cost-api/src/mcp/registry.ts",
-      "line": 14
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_cost_by_provider",
       "file": "packages/metric-cost-api/src/mcp/registry.ts",
-      "line": 10
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_cost_recent_events",
       "file": "packages/metric-cost-api/src/mcp/registry.ts",
-      "line": 18
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_cost_summary",
       "file": "packages/metric-cost-api/src/mcp/registry.ts",
-      "line": 5
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_cost_timeseries",
       "file": "packages/metric-cost-api/src/mcp/registry.ts",
-      "line": 26
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_usage_events",
       "file": "packages/metric-usage-api/src/mcp/registry.ts",
-      "line": 5
+      "road": "mcp"
     },
     {
       "primitiveName": "metric_usage_summary",
       "file": "packages/metric-usage-api/src/mcp/registry.ts",
-      "line": 10
+      "road": "mcp"
     },
     {
       "primitiveName": "object_history_list",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 70
+      "road": "mcp"
     },
     {
       "primitiveName": "object_version_restore",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 55
+      "road": "mcp"
     },
     {
       "primitiveName": "objects_classify",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 30
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "objects_classify",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "objects_delete",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 26
+      "road": "mcp"
     },
     {
       "primitiveName": "objects_get",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 18
+      "road": "mcp"
     },
     {
       "primitiveName": "objects_list",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 14
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "objects_read",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "objects_save",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 8
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "objects_save",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "objects_save_many",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "objects_types_list",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 35
+      "road": "mcp"
     },
     {
       "primitiveName": "objects_update",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 22
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "objects_update",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "permissions_invitations_cancel",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 33
+      "road": "mcp"
     },
     {
       "primitiveName": "permissions_members_invite",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 16
+      "road": "mcp"
     },
     {
       "primitiveName": "permissions_members_remove",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 25
+      "road": "mcp"
     },
     {
       "primitiveName": "permissions_members_update_role",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 21
+      "road": "mcp"
     },
     {
       "primitiveName": "permissions_users_update_platform_role",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 29
-    },
-    {
-      "primitiveName": "plane_instances_list",
-      "file": "extensions/cinatra-ai/plane-connector/src/mcp/module.ts",
-      "line": 37
-    },
-    {
-      "primitiveName": "plane_projects_list",
-      "file": "extensions/cinatra-ai/plane-connector/src/mcp/module.ts",
-      "line": 48
-    },
-    {
-      "primitiveName": "plane_status",
-      "file": "extensions/cinatra-ai/plane-connector/src/mcp/module.ts",
-      "line": 26
+      "road": "mcp"
     },
     {
       "primitiveName": "project_access_check",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 120
+      "road": "mcp"
     },
     {
       "primitiveName": "project_access_grant",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 105
+      "road": "mcp"
     },
     {
       "primitiveName": "project_access_list",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 115
+      "road": "mcp"
     },
     {
       "primitiveName": "project_access_revoke",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 110
+      "road": "mcp"
     },
     {
       "primitiveName": "project_agent_template_bindings_create",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 127
+      "road": "mcp"
     },
     {
       "primitiveName": "project_agent_template_bindings_delete",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 137
+      "road": "mcp"
     },
     {
       "primitiveName": "project_agent_template_bindings_list",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 142
+      "road": "mcp"
     },
     {
       "primitiveName": "project_agent_template_bindings_update",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 132
+      "road": "mcp"
     },
     {
       "primitiveName": "project_dispatch_worker",
       "file": "src/lib/project-seam-mcp.ts",
-      "line": 646
+      "road": "mcp"
     },
     {
       "primitiveName": "project_instantiate",
       "file": "src/lib/project-seam-mcp.ts",
-      "line": 636
+      "road": "mcp"
     },
     {
       "primitiveName": "project_tick_context",
       "file": "src/lib/project-seam-mcp.ts",
-      "line": 641
+      "road": "mcp"
     },
     {
       "primitiveName": "projects_archive",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 93
+      "road": "mcp"
     },
     {
       "primitiveName": "projects_create",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 81
+      "road": "mcp"
     },
     {
       "primitiveName": "projects_get",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 71
+      "road": "mcp"
     },
     {
       "primitiveName": "projects_list",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 76
+      "road": "mcp"
     },
     {
       "primitiveName": "projects_unarchive",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 98
+      "road": "mcp"
     },
     {
       "primitiveName": "projects_update",
       "file": "packages/projects/src/mcp/registry.ts",
-      "line": 85
+      "road": "mcp"
     },
     {
       "primitiveName": "remote_effect_attempt_retry",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 95
+      "road": "mcp"
     },
     {
       "primitiveName": "remote_effect_attempts_list_for_change_set",
       "file": "packages/objects/src/mcp/registry.ts",
-      "line": 90
+      "road": "mcp"
     },
     {
       "primitiveName": "role_grant_grant",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 38
+      "road": "mcp"
     },
     {
       "primitiveName": "role_grant_list",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 46
+      "road": "mcp"
     },
     {
       "primitiveName": "role_grant_revoke",
       "file": "packages/permissions/src/mcp/registry.ts",
-      "line": 42
+      "road": "mcp"
+    },
+    {
+      "primitiveName": "run_decision_items_used",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "run_folder_list",
+      "file": "src/lib/run-folder-tools.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "run_folder_read",
+      "file": "src/lib/run-folder-tools.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "run_folder_write",
+      "file": "src/lib/run-folder-tools.ts",
+      "road": "passthrough"
+    },
+    {
+      "primitiveName": "run_refuse",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "schedule_proposal_render",
       "file": "src/lib/lifecycle/schedule-proposal-mcp.ts",
-      "line": 311
+      "road": "mcp"
     },
     {
       "primitiveName": "skill_source_compile",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 612
+      "road": "mcp"
     },
     {
       "primitiveName": "skill_source_publish",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 619
+      "road": "mcp"
     },
     {
       "primitiveName": "skill_source_validate",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 605
+      "road": "mcp"
     },
     {
       "primitiveName": "skill_source_write",
       "file": "packages/agents/src/mcp/schemas.ts",
-      "line": 582
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_catalog_list",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 28
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_installed_get",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 69
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_installed_list",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 73
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_installed_resolve_for_agent",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 81
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_installed_upsert",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 89
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_library_list",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 65
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_match_batch_cancel",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 110
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_match_batch_run_now",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 102
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_match_evaluate_pair",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 106
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_match_schedule_get",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 94
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_match_schedule_set",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 98
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_matches_refresh",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 77
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_packages_install_from_github",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 57
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_packages_list",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 53
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_packages_uninstall",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 61
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_personal_delete",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 49
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_personal_get",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 41
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_personal_list",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 33
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_personal_list_for_agent",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 37
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_personal_skill_create_or_update",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 85
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_personal_upsert",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 45
+      "road": "mcp"
     },
     {
       "primitiveName": "skills_recommend_for_task",
       "file": "packages/skills/src/mcp/registry.ts",
-      "line": 114
-    },
-    {
-      "primitiveName": "social_media_publish",
-      "file": "extensions/cinatra-ai/social-media-connector/src/mcp/module.ts",
-      "line": 47
+      "road": "mcp"
     },
     {
       "primitiveName": "trigger_config_delete",
       "file": "packages/trigger/src/mcp/registry.ts",
-      "line": 46
+      "road": "mcp"
     },
     {
       "primitiveName": "trigger_config_get",
       "file": "packages/trigger/src/mcp/registry.ts",
-      "line": 34
+      "road": "mcp"
     },
     {
       "primitiveName": "trigger_config_set",
       "file": "packages/trigger/src/mcp/registry.ts",
-      "line": 40
+      "road": "mcp"
     },
     {
-      "primitiveName": "twenty_instances_list",
-      "file": "extensions/cinatra-ai/twenty-connector/src/mcp/module.ts",
-      "line": 33
-    },
-    {
-      "primitiveName": "twenty_status",
-      "file": "extensions/cinatra-ai/twenty-connector/src/mcp/module.ts",
-      "line": 22
+      "primitiveName": "trigger_config_set",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
     },
     {
       "primitiveName": "verification_record_render",
       "file": "src/lib/lifecycle/lifecycle-pull-mcp.ts",
-      "line": 461
-    },
-    {
-      "primitiveName": "wordpress_site_tool_call",
-      "file": "extensions/cinatra-ai/wordpress-mcp-connector/src/mcp/registry.ts",
-      "line": 32
-    },
-    {
-      "primitiveName": "wordpress_site_tools_list",
-      "file": "extensions/cinatra-ai/wordpress-mcp-connector/src/mcp/registry.ts",
-      "line": 37
+      "road": "mcp"
     }
   ]
 }

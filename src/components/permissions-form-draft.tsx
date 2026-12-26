@@ -26,9 +26,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { Loader2, Trash2, Users } from "lucide-react";
+import { Loader2, Trash2 } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "@/lib/user-avatar";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -38,11 +39,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@/components/ui/popover";
+import { BoundedPopoverContent } from "@/components/bounded-overlays";
+import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 import {
@@ -93,16 +91,6 @@ export type PermissionsFormDraftProps = {
    */
   showAccess?: boolean;
 };
-
-function getInitials(name: string): string {
-  if (!name) return "";
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 0 || !parts[0]) return "";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  const first = parts[0][0] ?? "";
-  const last = parts[parts.length - 1][0] ?? "";
-  return (first + last).toUpperCase();
-}
 
 export function PermissionsFormDraft({
   value,
@@ -268,7 +256,7 @@ export function PermissionsFormDraft({
                   className="bg-surface-strong"
                 />
               </PopoverAnchor>
-              <PopoverContent
+              <BoundedPopoverContent
                 align="start"
                 sideOffset={4}
                 onOpenAutoFocus={(e) => e.preventDefault()}
@@ -317,7 +305,7 @@ export function PermissionsFormDraft({
                     )}
                   </CommandList>
                 </Command>
-              </PopoverContent>
+              </BoundedPopoverContent>
             </Popover>
             <p className="text-xs text-muted-foreground">
               Owners have full rights such as view, edit, delete, manage permissions.
@@ -326,17 +314,17 @@ export function PermissionsFormDraft({
         )}
 
         {coOwners.length > 0 && (
-          <ScrollArea className={coOwners.length > 6 ? "max-h-[280px]" : undefined}>
+          <ScrollArea type="scroll" className={coOwners.length > 6 ? "max-h-[280px]" : undefined}>
             <ul className="flex flex-col">
               {coOwners.map((c) => (
                 <li
                   key={c.userId}
                   className="flex items-center gap-3 py-2 border-b border-line last:border-b-0"
                 >
-                  <Avatar className="h-8 w-8 rounded-full">
+                  <Avatar className="h-8 w-8">
                     <AvatarImage src={c.image ?? undefined} alt={c.name} />
-                    <AvatarFallback>
-                      {getInitials(c.name) || <Users className="size-4" />}
+                    <AvatarFallback {...avatarAccentProps(userAvatarAccent({ id: c.userId }))}>
+                      {userInitials(c)}
                     </AvatarFallback>
                   </Avatar>
                   <div className="flex flex-col flex-1 min-w-0 leading-tight">

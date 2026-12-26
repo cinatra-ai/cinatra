@@ -114,7 +114,13 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
     expect(stepText(BUILD)).toMatch(
       /^ {10}CINATRA_TURBOPACK_BUILD_FS_CACHE: \$\{\{ steps\.build-cache\.outputs\.fs-cache \}\}$/m,
     );
-    expect(runLine(BUILD)).toBe('pnpm build || bash scripts/ci/design-build-cache.sh rebuild "$?"');
+    // The build and its rebuild run under the machine's design build lock
+    // (design-build-host-lock.test.mjs), which these run cases leave unused,
+    // and inside the hosted build memory cap (hosted-e2e-build-worker-cap.test.mjs),
+    // which these run cases turn off.
+    expect(runLine(BUILD)).toBe(
+      "bash scripts/ci/design-build-host-lock.sh bash scripts/ci/hosted-build-memory-cap.sh run bash -c 'pnpm build || bash scripts/ci/design-build-cache.sh rebuild \"$?\"'",
+    );
   });
 
   it("keeps the cache only after a build that succeeded with it on", () => {
@@ -136,7 +142,7 @@ describe("design-visual-verify.yml pixel-diff: the runner-local build cache", ()
   it("turns the framework's build cache on in next.config.ts for exactly \"1\"", () => {
     const config = readFileSync(path.join(REPO_ROOT, "next.config.ts"), "utf8");
     expect(config).toMatch(
-      /\.\.\.\(process\.env\.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1"\s*\?\s*\{ turbopackFileSystemCacheForBuild: true \}\s*:\s*\{\}\)/,
+      /^\s*turbopackFileSystemCacheForBuild: process\.env\.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",$/m,
     );
   });
 });
@@ -180,6 +186,14 @@ function makeRunner() {
   mkdirSync(path.join(checkout, "scripts", "ci"), { recursive: true });
   mkdirSync(bin);
   copyFileSync(SCRIPT, path.join(checkout, "scripts", "ci", "design-build-cache.sh"));
+  copyFileSync(
+    path.join(REPO_ROOT, "scripts", "ci", "design-build-host-lock.sh"),
+    path.join(checkout, "scripts", "ci", "design-build-host-lock.sh"),
+  );
+  copyFileSync(
+    path.join(REPO_ROOT, "scripts", "ci", "hosted-build-memory-cap.sh"),
+    path.join(checkout, "scripts", "ci", "hosted-build-memory-cap.sh"),
+  );
   writeFileSync(path.join(checkout, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   writeFileSync(path.join(checkout, "next.config.ts"), "export default {};\n");
   writeFileSync(path.join(bin, "pnpm"), FAKE_PNPM);
@@ -207,6 +221,8 @@ function makeRunner() {
       FAKE_PNPM_LOG: log,
       // The disk these cases run on may be fuller than the default floor.
       DESIGN_BUILD_CACHE_MIN_FREE_PERCENT: "0",
+      // A CI job's own RUNNER_ENVIRONMENT must not cap the stand-in build.
+      CINATRA_BUILD_MEMORY_CAP: "0",
       ...env,
     };
     const run = (command, extra) =>

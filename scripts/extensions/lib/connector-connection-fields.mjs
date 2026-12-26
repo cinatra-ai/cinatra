@@ -1,0 +1,46 @@
+// The four optional fields a connector declares about its tools and its
+// connection (cinatra#5317), and the ONE rule that judges them:
+//
+//   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
+//                                       the names of the tools this connector owns.
+//                                       `[]` says "no tools of its own"; leaving the
+//                                       field out says nothing.
+//   cinatra.consumesConnectionFrom      the full package name of the connector whose
+//                                       connection this one uses, for a connector
+//                                       that holds no connection of its own.
+//   cinatra.connectionConfigurationOnly a boolean: the setup configures an OAuth
+//                                       client and connects no account.
+//   cinatra.connectionKeys              a list of unique non-empty strings: the keys
+//                                       under which the host stores this connector's
+//                                       connections (such as ["exampleMail"]). Core
+//                                       does not read it yet (cinatra#5317, step 4b).
+//
+// Read by the manifest generator (a source checkout and the packages built into
+// the image), by the install road (src/lib/extension-kind-role-install-gate.ts)
+// and by the check that runs in a connector's own repository
+// (scripts/extensions/conformance-gate.mjs, rule manifest.connector-connection-fields),
+// so all three refuse the same value with the same sentence.
+//
+// WHAT A PREFIX LOOKS LIKE. The rule asks only for non-empty strings, but what
+// reads prefixes relies on more:
+//   - every reader compares with `startsWith`, the longest prefix winning
+//     (`buildCapabilityKeyResolver` in src/lib/connector-inventory.server.ts,
+//     `oasConnectorCandidates` in scripts/extensions/inventory.mjs). Without a
+//     trailing underscore, "example" would also claim the tool "examples_list";
+//   - an empty prefix would claim every tool, so the readers drop it and the rule
+//     refuses it;
+//   - the inventory looks only at names of the form `[a-z][a-z0-9]*_[a-z0-9_]+`,
+//     so a prefix with a capital letter never matches there.
+// So write it in lower case with a trailing underscore: "example_".
+//
+// The rule's code stands in conformance-rules.mjs, the one file of rules the
+// check in a connector's own repository loads (its workflow fetches only that
+// file); this module names it for the generator, the install road and the store.
+// Both are plain JavaScript with no imports but Node's own: the generator runs
+// before any install.
+
+export {
+  CONNECTOR_CONNECTION_FIELDS,
+  connectorConnectionDeclarationOf,
+  connectorConnectionProblems,
+} from "../../../packages/extensions/check/src/conformance-rules.mjs";

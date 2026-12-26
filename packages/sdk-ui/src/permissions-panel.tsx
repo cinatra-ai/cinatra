@@ -28,12 +28,13 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Lock, Trash2, Users } from "lucide-react";
+import { Loader2, Lock, Trash2 } from "lucide-react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 
 import { toast } from "./toast";
+import { avatarAccentProps, userAvatarAccent, userInitials } from "./lib/user-avatar";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import {
@@ -45,6 +46,7 @@ import {
 } from "./ui/command";
 import { Input } from "./ui/input";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover";
+import { overlayCollisionPadding } from "./lib/overlay-collision";
 import { ScrollArea } from "./ui/scroll-area";
 import {
   AlertDialog,
@@ -75,6 +77,8 @@ export type OwnerView = {
   name: string;
   email: string;
   image: string | null;
+  /** The person's persisted avatar accent (`user.accent_color`), when the host has it. */
+  accentColor?: string | null;
 };
 
 export type SharingCandidate = {
@@ -185,16 +189,6 @@ const PAGE_SIZE = 20;
 // guarantees non-emptiness so the picker always has a floor token.
 const AccessFormSchema = z.object({ access: z.array(z.string()).nonempty() });
 type AccessFormValues = z.infer<typeof AccessFormSchema>;
-
-function getInitials(name: string): string {
-  if (!name) return "";
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 0 || !parts[0]) return "";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  const first = parts[0][0] ?? "";
-  const last = parts[parts.length - 1][0] ?? "";
-  return (first + last).toUpperCase();
-}
 
 // ---------------------------------------------------------------------------
 // Component
@@ -542,6 +536,7 @@ export function PermissionsPanel({
               </PopoverAnchor>
               <PopoverContent
                 align="start"
+                collisionPadding={overlayCollisionPadding()}
                 sideOffset={4}
                 onOpenAutoFocus={(e) => e.preventDefault()}
                 onInteractOutside={(e) => {
@@ -608,15 +603,17 @@ export function PermissionsPanel({
                     key={c.userId}
                     className="flex items-center gap-3 py-2 border-b border-line last:border-b-0"
                   >
-                    {/* `size-9` is pinned here because this package's Avatar
-                        defaults to `size-8` while the app's defaults to
-                        `size-9`. Stating it keeps the merged class SET
-                        identical to the one the app produced before the
-                        extraction, so the row is unchanged for a person. */}
-                    <Avatar className="size-9 h-8 w-8 rounded-full">
+                    {/* The same classes as the Avatar root of the app's
+                        resource ownership panel
+                        (src/components/resource-ownership-panel.tsx;
+                        src/components/ui/__tests__/avatar-corners-4294.test.tsx
+                        holds that the two class sets are equal). */}
+                    <Avatar className="h-8 w-8">
                       <AvatarImage src={c.image ?? undefined} alt={c.name} />
-                      <AvatarFallback>
-                        {getInitials(c.name) || <Users className="size-4" />}
+                      <AvatarFallback
+                        {...avatarAccentProps(userAvatarAccent({ id: c.userId, accentColor: c.accentColor }))}
+                      >
+                        {userInitials(c)}
                       </AvatarFallback>
                     </Avatar>
                     <div className="flex flex-col flex-1 min-w-0 leading-tight">

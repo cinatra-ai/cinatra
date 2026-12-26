@@ -9,7 +9,7 @@ import type {
   ValidationResult,
 } from "@cinatra-ai/extension-types";
 import { visibleManifestPackageNames } from "@cinatra-ai/extension-types";
-import { objectTypeRegistry } from "@cinatra-ai/objects";
+import { artifactPackSurfaceRegistry, objectTypeRegistry } from "@cinatra-ai/objects";
 import {
   artifactObjectTypeClaimManifestSchema,
   validateObjectTypeClaimSchemaSources,
@@ -19,10 +19,11 @@ import {
   ARTIFACT_ALLOWED_CINATRA_KEYS as ALLOWED_CINATRA_KEYS,
   parseArtifactUi,
 } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 
 // Validate the SEMANTIC artifact manifest. An artifact extension declares a
 // semantic work-product type; representation details live under
-// accepts/templates/skills. It is never an agent (no oas/agent.json).
+// accepts/templates/skills. It is never an agent (no cinatra/oas.json).
 // BYTE-MIRROR of the canonical
 // `packages/objects/src/semantic-manifest.ts semanticArtifactManifestSchema`
 // — an objects↔extensions import cycle forbids sharing, so the two copies
@@ -144,36 +145,25 @@ const artifactDescriptorSchema = z
 //     bridge, not a bundle rebuild — so there is nothing to throw about.
 //
 // validate(): real validation — confirms the package declares
-//   `cinatra.kind === "artifact"`, matches the `@<vendor>/<slug>-artifact(s)`
-//   kind-at-end naming convention (VENDOR-AGNOSTIC since cinatra#1425; the
-//   singular `-artifact` or plural `-artifacts` suffix both accepted since
-//   cinatra#1453 — the old first-party-only pattern made a third-vendor
-//   artifact package unregistrable; ids keep their vendor scope), and does
-//   NOT carry an agent payload
+//   `cinatra.kind === "artifact"` (the manifest is the only source of the
+//   kind, cinatra#5466; the ending of the name decides nothing), has a
+//   well-formed scoped name `@<vendor>/<slug>` of any vendor (ids keep their
+//   vendor scope), and does NOT carry an agent payload
 //   (`cinatra.oas` / agent-only manifest fields) — an artifact extension is
 //   metadata-only and must never be mountable by WayFlow's agent loader.
 // ---------------------------------------------------------------------------
 
-// Vendor-agnostic kind-at-end convention (cinatra#1425 multi-vendor fix —
-// the old first-party-only pattern made a third-vendor `kind:"artifact"`
-// package unregistrable). Structurally follows GENERIC_VENDOR_CONNECTOR_NAME_RE
-// (vendor segment `@[a-z0-9][a-z0-9-]*`, kind-at-end slug), but the artifact
-// slug suffix is `-artifacts?`: BOTH the singular `-artifact` (single-type
-// pack) and the plural `-artifacts` (multi-type pack) forms are accepted per
-// the ratified naming decision (epic cinatra#1448 / cinatra#1453 — the plural
-// suffix is used when a pack holds, or is expected to grow to, more than one
-// type; the singular stays valid for single-type packs). The KIND convention
-// stays enforced; the VENDOR is not. Exported for the policy-boundary tests
-// (the connector-handler precedent).
-export const GENERIC_VENDOR_ARTIFACT_NAME_RE =
-  /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-artifacts?$/;
-const ARTIFACT_NAME_RE = GENERIC_VENDOR_ARTIFACT_NAME_RE;
+// The shape of a scoped package name `@<vendor>/<slug>`, for any vendor
+// (cinatra#1425). Each segment starts with a lowercase alphanumeric, hyphens
+// allowed after; no `.`, no nested `/`, no uppercase. The shape says nothing
+// about the kind: that is the manifest's `cinatra.kind` (cinatra#5466).
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 export function createArtifactExtensionHandler(): ExtensionTypeHandler {
   return {
     typeId: "artifact",
 
-    async install(ref: PackageRef, _actor: Actor): Promise<void> {
+    async install(ref: PackageRef): Promise<void> {
       // Descriptor (re)registration is owned by the registry bridge at
       // load/boot. The handler call is recorded for audit parity with the
       // other kinds; no bundle work and nothing to throw.
@@ -182,13 +172,13 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
       );
     },
 
-    async update(ref: PackageRef, _actor: Actor): Promise<void> {
+    async update(ref: PackageRef): Promise<void> {
       console.info(
         `[artifactExtensionHandler] update recorded for "${ref.packageName}" (descriptor refreshed via the object-registry bridge)`,
       );
     },
 
-    async uninstall(ref: PackageRef, _actor: Actor): Promise<void> {
+    async uninstall(ref: PackageRef): Promise<void> {
       // The handler itself does no descriptor/claim work (it has no scope). The
       // durable claim retirement + governed-row archival for `kind:"artifact"` is
       // fired by the DISPATCHER, scope-resolved from the canonical row, via the
@@ -199,7 +189,7 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
       );
     },
 
-    async archive(ref: PackageRef, _actor: Actor): Promise<void> {
+    async archive(ref: PackageRef): Promise<void> {
       // Same as uninstall: the durable, scope-resolved claim retirement + governed-
       // row archival is fired by the dispatcher's fail-closed claim-archival seam
       // (cinatra#1454), not by this metadata-only handler.
@@ -208,7 +198,7 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
       );
     },
 
-    async restore(ref: PackageRef, _actor: Actor): Promise<void> {
+    async restore(ref: PackageRef): Promise<void> {
       console.info(
         `[artifactExtensionHandler] restore recorded for "${ref.packageName}" (artifact type marked available)`,
       );
@@ -224,6 +214,15 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
     // (`@scope/pkg:slug` -> `@scope/pkg`); we keep only descriptors whose
     // package is BOTH lifecycle-live AND owner-visible per the shared gate, so
     // a row is never surfaced just because its package name is live elsewhere.
+    //
+    // After the object-type descriptors come the PACK descriptors
+    // (cinatra#3319), one per manifest surface the bridge registered for a
+    // lifecycle-live, owner-visible package (a pack can have a store surface
+    // and a development-tree surface): `{ packageName, artifactPack }`, the
+    // surface as the bridge recorded it (version, file accepts, matcher skill
+    // ids, and the record it read). A pack whose types the host registers has
+    // no object-type descriptor, so this is the only capability the
+    // dispatcher reports for it. Package-level, like the `listArchived` rows.
     async listActive({
       scope,
       manifests,
@@ -233,9 +232,14 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
       manifests: ActiveExtensionManifest[];
     }) {
       const live = visibleManifestPackageNames(manifests, scope);
-      return objectTypeRegistry
+      const typeDescriptors: unknown[] = objectTypeRegistry
         .listArtifacts()
         .filter((def) => live.has(def.type.split(":")[0]));
+      const packDescriptors = artifactPackSurfaceRegistry
+        .list()
+        .filter((surface) => live.has(surface.packageName))
+        .map((surface) => ({ packageName: surface.packageName, artifactPack: surface }));
+      return [...typeDescriptors, ...packDescriptors];
     },
 
     // Archived twin of listActive (cinatra#948). The in-memory object-type
@@ -269,10 +273,10 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
       }
       if (typeof s.name !== "string") {
         errors.push("package.json is missing `name`");
-      } else if (!ARTIFACT_NAME_RE.test(s.name)) {
+      } else if (!SCOPED_PACKAGE_NAME_RE.test(s.name)) {
         errors.push(
-          `package name "${s.name}" does not match the kind-at-end convention ` +
-            `(expected @<vendor>/<slug>-artifact or @<vendor>/<slug>-artifacts)`,
+          `package name "${s.name}" is not a well-formed scoped package name ` +
+            `(expected @<vendor>/<slug>)`,
         );
       }
       const cinatra = s.cinatra as
@@ -358,6 +362,22 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
             `artifact extensions may only declare cinatra.{${[...ALLOWED_CINATRA_KEYS].join(",")}}; ` +
               `unexpected key(s): ${extraneous.join(", ")}`,
           );
+        }
+      }
+      // cinatra.declaredTables (cinatra#6254): an artifact extension may own
+      // tables exactly as an agent does, and its declaration meets the SAME
+      // parser (`parseDeclaredTables`) the install preflight and the publisher
+      // apply to an agent's — so a broken declaration is refused here with the
+      // very message an agent would get, before it can reach an install.
+      if (
+        cinatra != null &&
+        typeof s.name === "string" &&
+        (cinatra as { declaredTables?: unknown }).declaredTables != null
+      ) {
+        try {
+          parseDeclaredTables((cinatra as { declaredTables?: unknown }).declaredTables, s.name);
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
         }
       }
       // cinatra.artifact.ui (cinatra#1621, epic #1620): FAIL-CLOSED at the

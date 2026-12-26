@@ -1,45 +1,25 @@
 {
   "note": "Host display floor (cinatra#3821): the places where the application draws an artifact's content itself, or a step of one agent, instead of the extension that owns it. Each entry names its owner (the extension or the item that takes it over). SHRINK-ONLY: a new key or a grown count fails; a fallen count is stale until `node scripts/audit/host-display-floor-gate.mjs --write-baseline` ratchets it down (it refuses growth). See scripts/audit/host-display-floor.md.",
   "handlerKinds": {},
-  "displays": {
-    "src/app/artifacts/[id]/dashboard-pointer-detail.tsx": {
-      "owner": "@cinatra-ai/dashboard-artifact",
-      "removedBy": "none filed; the dashboard pointer is held by the ruling recorded for the dashboard type in the data-contract allowlist"
-    }
-  },
+  "displays": {},
   "stepRenderers": {
-    "blog-idea-selection :: packages/agents/src/blog-idea-selection-renderer.tsx": {
-      "owner": "@cinatra-ai/blog-pipeline-agent"
-    },
     "campaign-recipients-review :: packages/agents/src/campaign-recipients-review-renderer.tsx": {
       "owner": "@cinatra-ai/email-artifacts"
     },
     "context-selector :: packages/agents/src/context-selector-renderer.tsx": {
-      "owner": "@cinatra-ai/context-selection-agent"
+      "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
     "cta :: packages/agents/src/cta-renderer.tsx": {
-      "owner": "@cinatra-ai/email-outreach-agent"
-    },
-    "email-drafts-review :: packages/agents/src/email-drafts-review-renderer.tsx": {
-      "owner": "@cinatra-ai/email-artifacts"
+      "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
     },
     "list-picker :: packages/agents/src/list-picker-renderer.tsx": {
-      "owner": "@cinatra-ai/email-outreach-agent"
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
     "wayflow-setup-form :: packages/agents/src/grouped-setup-form-renderer.tsx": {
       "owner": "application generic setup form"
     }
   },
   "ceilings": {
-    "packages/agents/src/blog-idea-selection-renderer.tsx": {
-      "topLevel": 2,
-      "imports": [
-        "packages/agents/src/schema-field-renderer",
-        "react",
-        "src/components/ui/radio-group"
-      ],
-      "owner": "@cinatra-ai/blog-pipeline-agent"
-    },
     "packages/agents/src/campaign-recipients-review-renderer.tsx": {
       "topLevel": 2,
       "imports": [
@@ -68,7 +48,7 @@
         "src/components/ui/label",
         "src/components/ui/separator"
       ],
-      "owner": "@cinatra-ai/context-selection-agent"
+      "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
     "packages/agents/src/cta-renderer.tsx": {
       "topLevel": 1,
@@ -80,21 +60,7 @@
         "src/components/ui/select",
         "src/components/ui/textarea"
       ],
-      "owner": "@cinatra-ai/email-outreach-agent"
-    },
-    "packages/agents/src/email-drafts-review-renderer.tsx": {
-      "topLevel": 2,
-      "imports": [
-        "packages/agents/src/email-outreach-stage-actions",
-        "packages/agents/src/output-extract",
-        "react",
-        "src/components/ui/button",
-        "src/components/ui/input",
-        "src/components/ui/label",
-        "src/components/ui/textarea",
-        "src/lib/cinatra-toast"
-      ],
-      "owner": "@cinatra-ai/email-artifacts"
+      "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
     },
     "packages/agents/src/grouped-setup-form-renderer.tsx": {
       "topLevel": 2,
@@ -118,31 +84,109 @@
       "topLevel": 3,
       "imports": [
         "date-fns",
-        "next/link",
         "packages/agents/src/list-picker-actions",
         "react",
         "src/components/ui/badge",
-        "src/components/ui/button",
         "src/components/ui/card",
         "src/components/ui/input",
         "src/lib/cinatra-toast"
       ],
-      "owner": "@cinatra-ai/email-outreach-agent"
-    },
-    "src/app/artifacts/[id]/dashboard-pointer-detail.tsx": {
-      "topLevel": 5,
-      "imports": [
-        "date-fns",
-        "lucide-react",
-        "next/link",
-        "server-only",
-        "src/components/artifacts/dashboard-library-row",
-        "src/components/ui/button",
-        "src/lib/dashboards/dashboard-artifact-surface"
-      ],
-      "owner": "@cinatra-ai/dashboard-artifact"
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     }
   },
   "mimeConstructions": {},
-  "hostMounts": {}
+  "hostMounts": {},
+  "translators": {},
+  "specialCases": {
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #1": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #2": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #3": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #4": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #5": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #6": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":context-selector\"": {
+      "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":list-picker\"": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":final-list-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":list-picker\"": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":list-picker\" #2": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":scrape-schema-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":final-list-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":list-picker\"": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":scrape-schema-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-count :: packages/agents/src/hitl-gate-submit.ts :: == #1": {
+      "owner": "application generic setup form: the comparison with its own renderer id; kept"
+    },
+    "id-count :: packages/agents/src/hitl-gate-submit.ts :: startsWith #1": {
+      "owner": "application generic setup form: the comparison with its own renderer id; kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-mid-run-hitl.ts :: == #1": {
+      "owner": "application generic lookup of a declared binding by its id; kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #1": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #2": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #3": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #4": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #5": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :context-selector": {
+      "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :final-list-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :list-picker": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :scrape-schema-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :final-list-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :list-picker": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :scrape-schema-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    }
+  }
 }

@@ -23,6 +23,7 @@ import { designPartition } from "../../../src/lib/test-support/design-partition"
 import { defineConfig } from "@playwright/test";
 import { baseUse, desktopChrome, suitePath, REPO_ROOT, repoPath } from "./base";
 import { FUNCTIONAL_ACCEPTANCE_FAMILY, designWorkers } from "./design-workers.mjs";
+import { DESIGN_SUITE_DEFAULT_PACK, designSuitePackState } from "../design/pack-state";
 
 const partition = designPartition();
 const workers = designWorkers({ partitioned: partition !== undefined });
@@ -39,6 +40,17 @@ const artifacts = (name: string) => partition ? resolve(artifactRoot!, partition
 
 const PORT = Number(process.env.E2E_DESIGN_PORT ?? 3101);
 const BASE_URL = process.env.E2E_DESIGN_BASE_URL ?? `http://localhost:${PORT}`;
+
+/**
+ * The pack every page of this suite opens in (cinatra#4728, cinatra#5614): the
+ * default pack, `neutral`, the pack the product ships as its default. Every
+ * project starts with the person's pack cookie set to it. The retro pack stays
+ * graded: a spec whose readings were drawn from a retro page opens in retro
+ * itself (`openInPack` in tests/e2e/design/pack-state.ts), design-fixtures.spec.ts
+ * takes its baselines in both packs, and the functional-acceptance family runs
+ * each manifest under the state of the pack it names (one function for all).
+ */
+export const DESIGN_SUITE_PACK_STATE = designSuitePackState(DESIGN_SUITE_DEFAULT_PACK, BASE_URL);
 
 export default defineConfig({
   testDir: suitePath("design"),
@@ -112,6 +124,8 @@ export default defineConfig({
     video: "off",
     // Deterministic viewport so baselines are stable.
     viewport: { width: 1280, height: 900 },
+    // The default pack (cinatra#4728, cinatra#5614). A retro reading names its pack in its spec.
+    storageState: DESIGN_SUITE_PACK_STATE,
   },
 
   // In CI the workflow prebuilds + serves the standalone PRODUCTION server

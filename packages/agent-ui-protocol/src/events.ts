@@ -35,6 +35,13 @@ export type RunFinishedEvent = BaseAgUiEvent & {
   threadId: string;
   runId: string;
   status?: "completed" | "stopped";
+  /**
+   * How the run ended, in the shape of the AG-UI 1.1 draft (cinatra#6324);
+   * absent means success. An interrupted run is built and read only through
+   * the AG-UI interrupt section at the end of this module, the one place that
+   * shape lives.
+   */
+  outcome?: RunFinishedOutcome;
 };
 
 export type RunErrorEvent = BaseAgUiEvent & {
@@ -90,25 +97,15 @@ export type InterruptEvent = BaseAgUiEvent & {
   runId: string;
   /** JSON Schema describing the input the renderer needs. */
   schema: Record<string, unknown>;
-  /** Namespaced renderer ID, e.g. "@cinatra-ai/email-delivery-agent:send-confirmation". */
+  /** Namespaced renderer ID, e.g. "@scope/agent:local-id". */
   xRenderer: string;
   /**
    * Current field values pre-populated for the renderer. Empty object when none.
    *
-   * May optionally include a ``presentation`` key whose value is a
-   * ``PresentationHint``-shaped object (discriminated union: ``contacts_table`` |
-   * ``card_list`` | ``text_sections`` | ``tool_call_summary``; see
-   * ``packages/agent-builder/src/result-renderers``). When present, the A2UI
-   * adapter and the frontend HITL renderer both route through
-   * ``translateHintToA2UiMessages`` / ``DispatchRenderer`` instead of the
-   * per-xRenderer dispatch table. Consumers narrow locally with
-   * ``(values as { presentation?: PresentationHint }).presentation`` and also
-   * verify ``typeof presentation.type === "string"`` to reject arrays and
-   * shape-less objects.
-   *
-   * NOTE: ``PresentationHint`` is intentionally NOT imported here — this module
-   * is plain-types (no zod, no server-only, no cross-package type dependency).
-   * Keeping the field as ``Record<string, unknown>`` preserves that constraint.
+   * DATA ONLY: these may hold the run's inputs and a step's data, keys an
+   * agent's author named, so no key of them is read as an instruction. A
+   * drawing hint travels in ``schema`` under ``GATE_DRAWING_HINT`` instead
+   * (``readGateDrawingHint``, cinatra#5951).
    */
   values: Record<string, unknown>;
   /** Opaque identifier the client passes back on RESUME to route approveReviewTask. */
@@ -310,4 +307,304 @@ export function isLifecycleCardReplacementDataPart(
     d.ref.length > 0 &&
     d.ref !== d.supersededRef
   );
+}
+
+// ---------------------------------------------------------------------------
+// The AG-UI interrupt and resume shape (cinatra#6324).
+//
+// Kept in this module (already reached by every route that reads AG-UI
+// events) rather than a module of its own, so the shape adds no module to a
+// route's graph.
+//
+// SOURCE. The draft of AG-UI 1.1, pattern "interrupt-resume"
+// (https://docs.ag-ui.com/spec/draft/basic/patterns/interrupt-resume.md) and its
+// schema: a run that needs an answer ends with
+//   RUN_FINISHED { outcome: { type: "interrupt", interrupts: Interrupt[] } }
+// and the next run of the same thread answers in its input with
+//   resume: ResumeEntry[]   (one entry per interrupt, status resolved|cancelled).
+//
+// THE ONE PLACE. Core builds and reads this shape here and nowhere else, so a
+// change of the draft before 1.1 is released touches only this section. Core
+// sends and reads the shape itself; nothing depends on the AG-UI SDK
+// implementing the draft.
+//
+// WHAT THE DRAFT REQUIRES AND THIS MODULE KEEPS:
+//   - an interrupt id is unique within the run (a duplicate is refused when the
+//     event is built and when it is read);
+//   - an interrupted run is never reported as success (the built event carries
+//     no `status: "completed"`);
+//   - a resume list covers every interrupt of the run it continues; an
+//     uncovered interrupt refuses the whole input ("omission is not
+//     abandonment");
+//   - an entry that names no interrupt of that run is left out and reported, so
+//     the caller can warn;
+//   - an interrupt whose `expiresAt` has passed cannot be resolved, only
+//     cancelled.
+//
+// ---------------------------------------------------------------------------
+
+/** The reason of an interrupt that holds a tool call until a person confirms it. */
+export const CONFIRMATION_INTERRUPT_REASON = "confirmation";
+
+/** A JSON value other than `null` (the draft's `payload` type). */
+export type AgUiJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | AgUiJsonValue[]
+  | { [key: string]: AgUiJsonValue };
+
+/** One open question that ended a run (draft `Interrupt`, a closed object). */
+export type AgUiInterrupt = {
+  id: string;
+  /** An open string; core uses `CONFIRMATION_INTERRUPT_REASON` for a held tool call. */
+  reason: string;
+  message?: string;
+  /** The tool call an approval concerns. */
+  toolCallId?: string;
+  responseSchema?: Record<string, unknown>;
+  /** ISO 8601. */
+  expiresAt?: string;
+  subagentRunId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+/** The draft `RunFinishedOutcome`: absent means success. */
+export type RunFinishedOutcome =
+  | { type: "success"; pendingToolCallIds?: string[] }
+  | { type: "interrupt"; interrupts: AgUiInterrupt[] }
+  | { type: "cancelled" };
+
+/** One answer to an interrupt in the next run's input (draft `ResumeEntry`, a closed object). */
+export type AgUiResumeEntry = {
+  interruptId: string;
+  status: "resolved" | "cancelled";
+  payload?: Exclude<AgUiJsonValue, null>;
+  metadata?: Record<string, unknown>;
+};
+
+const INTERRUPT_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "reason",
+  "message",
+  "toolCallId",
+  "responseSchema",
+  "expiresAt",
+  "subagentRunId",
+  "metadata",
+]);
+const RESUME_ENTRY_KEYS: ReadonlySet<string> = new Set(["interruptId", "status", "payload", "metadata"]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(value).every((key) => allowed.has(key));
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalRecord(value: unknown): boolean {
+  return value === undefined || isPlainRecord(value);
+}
+
+/** True for a value a JSON round trip keeps as it is (no undefined, functions, NaN or cycles). */
+function isJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > 64) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every((item) => isJsonValue(item, depth + 1));
+  if (isPlainRecord(value)) return Object.values(value).every((item) => isJsonValue(item, depth + 1));
+  return false;
+}
+
+function readInterrupt(value: unknown): AgUiInterrupt | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, INTERRUPT_KEYS)) return null;
+  if (!isNonEmptyString(value.id) || typeof value.reason !== "string") return null;
+  if (
+    !isOptionalString(value.message) ||
+    !isOptionalString(value.toolCallId) ||
+    !isOptionalString(value.expiresAt) ||
+    !isOptionalString(value.subagentRunId) ||
+    !isOptionalRecord(value.responseSchema) ||
+    !isOptionalRecord(value.metadata)
+  ) {
+    return null;
+  }
+  return value as AgUiInterrupt;
+}
+
+/**
+ * The interrupt that holds the tool call `toolCallId` until a person confirms
+ * it. `id` names the held call on the server; the answer names it back.
+ */
+export function buildConfirmationInterrupt(input: {
+  id: string;
+  toolCallId: string;
+  message?: string;
+  expiresAt?: string;
+  metadata?: Record<string, unknown>;
+}): AgUiInterrupt {
+  if (!isNonEmptyString(input.id)) throw new Error("a confirmation interrupt needs an id");
+  if (!isNonEmptyString(input.toolCallId)) {
+    throw new Error("a confirmation interrupt needs the id of the tool call it holds");
+  }
+  return {
+    id: input.id,
+    reason: CONFIRMATION_INTERRUPT_REASON,
+    toolCallId: input.toolCallId,
+    ...(input.message !== undefined ? { message: input.message } : {}),
+    ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+    ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+  };
+}
+
+/**
+ * The terminal event of a run that stops on open interrupts. At least one
+ * interrupt, each id once; never reported as completed.
+ */
+export function buildInterruptedRunFinished(input: {
+  threadId: string;
+  runId: string;
+  interrupts: readonly AgUiInterrupt[];
+  timestamp?: number;
+}): RunFinishedEvent {
+  if (input.interrupts.length === 0) throw new Error("an interrupted run needs at least one interrupt");
+  const ids = new Set(input.interrupts.map((interrupt) => interrupt.id));
+  if (ids.size !== input.interrupts.length) throw new Error("interrupt ids must be unique within the run");
+  return {
+    type: "RUN_FINISHED",
+    threadId: input.threadId,
+    runId: input.runId,
+    outcome: { type: "interrupt", interrupts: [...input.interrupts] },
+    ...(input.timestamp !== undefined ? { timestamp: input.timestamp } : {}),
+  };
+}
+
+/**
+ * The interrupts a RUN_FINISHED event ended its run on, or `null` when the
+ * event is no interrupted RUN_FINISHED or its outcome does not read.
+ */
+export function readRunFinishedInterrupts(event: unknown): AgUiInterrupt[] | null {
+  if (!isPlainRecord(event) || event.type !== "RUN_FINISHED") return null;
+  const outcome = event.outcome;
+  if (!isPlainRecord(outcome) || outcome.type !== "interrupt") return null;
+  if (!hasOnlyKeys(outcome, new Set(["type", "interrupts"]))) return null;
+  if (!Array.isArray(outcome.interrupts) || outcome.interrupts.length === 0) return null;
+  const interrupts: AgUiInterrupt[] = [];
+  const ids = new Set<string>();
+  for (const raw of outcome.interrupts) {
+    const interrupt = readInterrupt(raw);
+    if (!interrupt || ids.has(interrupt.id)) return null;
+    ids.add(interrupt.id);
+    interrupts.push(interrupt);
+  }
+  return interrupts;
+}
+
+export type ResumeReadRefusal = "malformed" | "duplicate_entry" | "uncovered_interrupt" | "expired_interrupt";
+
+export type ResumeRead =
+  | { ok: true; entries: AgUiResumeEntry[]; unknownInterruptIds: string[] }
+  | { ok: false; reason: ResumeReadRefusal };
+
+function readResumeEntry(value: unknown): AgUiResumeEntry | null {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, RESUME_ENTRY_KEYS)) return null;
+  if (!isNonEmptyString(value.interruptId)) return null;
+  if (value.status !== "resolved" && value.status !== "cancelled") return null;
+  if ("payload" in value && (value.payload === null || value.payload === undefined || !isJsonValue(value.payload))) {
+    return null;
+  }
+  if (!isOptionalRecord(value.metadata)) return null;
+  return value as AgUiResumeEntry;
+}
+
+/**
+ * Read the `resume` field of a run input against the interrupts of the run it
+ * continues. Refuses the whole input when it is malformed, answers one
+ * interrupt twice, leaves an open interrupt unanswered, or resolves an expired
+ * one. An entry that names no open interrupt is left out and its id reported.
+ */
+export function readResumeEntries(
+  raw: unknown,
+  openInterrupts: readonly AgUiInterrupt[],
+  options: { now?: Date } = {},
+): ResumeRead {
+  if (raw !== undefined && !Array.isArray(raw)) return { ok: false, reason: "malformed" };
+  const list = (raw as unknown[] | undefined) ?? [];
+  const open = new Map(openInterrupts.map((interrupt) => [interrupt.id, interrupt]));
+  const seen = new Set<string>();
+  const entries: AgUiResumeEntry[] = [];
+  const unknownInterruptIds: string[] = [];
+  for (const item of list) {
+    const entry = readResumeEntry(item);
+    if (!entry) return { ok: false, reason: "malformed" };
+    if (seen.has(entry.interruptId)) return { ok: false, reason: "duplicate_entry" };
+    seen.add(entry.interruptId);
+    if (!open.has(entry.interruptId)) {
+      unknownInterruptIds.push(entry.interruptId);
+      continue;
+    }
+    entries.push(entry);
+  }
+  for (const id of open.keys()) {
+    if (!seen.has(id)) return { ok: false, reason: "uncovered_interrupt" };
+  }
+  const now = (options.now ?? new Date()).getTime();
+  for (const entry of entries) {
+    if (entry.status !== "resolved") continue;
+    const expiresAt = open.get(entry.interruptId)?.expiresAt;
+    if (expiresAt === undefined) continue;
+    const at = Date.parse(expiresAt);
+    // An expiry that does not read is treated as passed: a held call is never
+    // released on a date the host cannot check.
+    if (!Number.isFinite(at) || at <= now) return { ok: false, reason: "expired_interrupt" };
+  }
+  return { ok: true, entries, unknownInterruptIds };
+}
+
+// ---------------------------------------------------------------------------
+// A PAUSED STEP'S DRAWING HINT TRAVELS ON A ROAD OF ITS OWN (cinatra#5951).
+//
+// A pause's `values` carry the run's inputs and a step's data: keys an agent's
+// author named. A run input that happened to be named like the hint was read as
+// an instruction to draw the step, and a question about one of the outer
+// agent's inputs could no longer be answered. So the hint is never read from
+// `values`. The host writes it into the pause's schema under GATE_DRAWING_HINT,
+// from the step's own message only, and only for a step during the run: a
+// question about one of the outer agent's inputs has none. The schema is the
+// carrier because every road stores it whole (the interrupt, the durable gate
+// row, the polled context, the run stream), like the host's other `x-` keys.
+// Only the host writes the key: a schema source that already holds it loses it.
+// On a step pause the key is always there, the hint or null. A pause without it
+// has no hint (cinatra#5971).
+// ---------------------------------------------------------------------------
+
+/** Schema key under which the host hands a paused step's drawing hint. */
+export const GATE_DRAWING_HINT = "x-gate-drawing-hint";
+
+/** A drawing hint: an object with a text `type` (the result renderers' kinds). */
+export type GateDrawingHint = Record<string, unknown> & { type: string };
+
+/** A value read as a drawing hint, or null: an object, not a list, with a text `type`. */
+export function readDrawingHint(value: unknown): GateDrawingHint | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return typeof (value as { type?: unknown }).type === "string" ? (value as GateDrawingHint) : null;
+}
+
+/** The drawing hint a pause's schema carries under GATE_DRAWING_HINT, or null. */
+export function readGateDrawingHint(schema: unknown): GateDrawingHint | null {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return null;
+  if (!Object.prototype.hasOwnProperty.call(schema, GATE_DRAWING_HINT)) return null;
+  return readDrawingHint((schema as Record<string, unknown>)[GATE_DRAWING_HINT]);
 }

@@ -15,9 +15,9 @@
 //
 // Runner: hosted by the root vitest include glob `scripts/__tests__/**/*.test.{ts,mjs}`.
 
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -28,6 +28,37 @@ import * as routeGraph from "../route-graph.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const SCRIPT = path.join(REPO_ROOT, "scripts", "route-graph.mjs");
+
+// The pack-fixture tests below need a pack folder under an `extensions/` tree.
+// They build a small repository of their own in the OS temp directory (a copy
+// of the analyzer, which takes its repository root from its own location, a
+// minimal tsconfig, a one-file `@cinatra-ai/errors` package and a made-up pack),
+// never in this checkout's `extensions/` tree, which other tests list while they
+// run in parallel (cinatra#5029).
+const PACK_SCOPE = "rg-pack-fixture";
+const tempRoots = [];
+
+afterEach(() => {
+  while (tempRoots.length) rmSync(tempRoots.pop(), { recursive: true, force: true });
+});
+
+function makeTempRepo() {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "rg-repo-")));
+  tempRoots.push(root);
+  const put = (rel, text) => {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  };
+  put("scripts/route-graph.mjs", readFileSync(SCRIPT, "utf8"));
+  put("tsconfig.json", JSON.stringify({ compilerOptions: { paths: { "@cinatra-ai/errors": ["./packages/errors/src/index.ts"] } } }));
+  put("packages/errors/src/index.ts", "export const errorsFixture = 1;\n");
+  return { root, put, script: path.join(root, "scripts", "route-graph.mjs") };
+}
+
+const listRealExtensions = () => {
+  const dir = path.join(REPO_ROOT, "extensions");
+  return existsSync(dir) ? readdirSync(dir).sort() : [];
+};
 
 function runFixedRouteSet(outDir) {
   return spawnSync("node", [SCRIPT, "--out", outDir], {
@@ -189,25 +220,24 @@ describe("route-graph.mjs — extension-owned modules leave the core count (cina
   // still fails closed) and reported, but they are not core graph pressure: the
   // core count excludes every module under the extension tree.
   it("an extension-tree module is extension-owned and leaves the core count; the report names the excluded count", () => {
-    const tmp = mkdtempSync(path.join(REPO_ROOT, "rg-core-fixture-"));
-    const packScope = mkdtempSync(path.join(REPO_ROOT, "extensions", "rg-pack-"));
-    try {
-      const packDir = path.join(packScope, "fixture-pack");
-      mkdirSync(packDir, { recursive: true });
-      writeFileSync(path.join(packDir, "index.ts"), 'import { helper } from "./helper";\nexport const packValue = helper;\n');
-      writeFileSync(path.join(packDir, "helper.ts"), "export const helper = 1;\n");
+    const repo = makeTempRepo();
+    const tmp = path.join(repo.root, "rg-core-fixture");
+    {
+      const packDir = path.join(repo.root, "extensions", PACK_SCOPE, "fixture-pack");
+      repo.put(`extensions/${PACK_SCOPE}/fixture-pack/index.ts`, 'import { helper } from "./helper";\nexport const packValue = helper;\n');
+      repo.put(`extensions/${PACK_SCOPE}/fixture-pack/helper.ts`, "export const helper = 1;\n");
       const packIndexRel = path.relative(tmp, path.join(packDir, "index")).split(path.sep).join("/");
       const entryAbs = path.join(tmp, "entry.ts");
       // value bindings (not `import type`) so both edges are real graph edges.
-      writeFileSync(
-        entryAbs,
+      repo.put(
+        "rg-core-fixture/entry.ts",
         `import { packValue } from "./${packIndexRel}";\nimport * as errors from "@cinatra-ai/errors";\nexport const use = [packValue, errors];\n`,
       );
-      const entryRel = path.relative(REPO_ROOT, entryAbs).split(path.sep).join("/");
-      const packKey = `@${path.basename(packScope)}/fixture-pack`;
+      const entryRel = path.relative(repo.root, entryAbs).split(path.sep).join("/");
+      const packKey = `@${PACK_SCOPE}/fixture-pack`;
       const outJson = path.join(tmp, "result.json");
-      const res = spawnSync("node", [SCRIPT, "--routes", entryRel, "--json", outJson], {
-        cwd: REPO_ROOT,
+      const res = spawnSync("node", [repo.script, "--routes", entryRel, "--json", outJson], {
+        cwd: repo.root,
         encoding: "utf8",
         timeout: 120_000,
       });
@@ -228,9 +258,6 @@ describe("route-graph.mjs — extension-owned modules leave the core count (cina
       expect(routeGraph.isExtensionModule("extensions/fixture-org/pack-a/src/a.ts")).toBe(true);
       expect(routeGraph.isExtensionModule("src/lib/a.ts")).toBe(false);
       expect(routeGraph.isExtensionModule("packages/agents/src/a.ts")).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-      rmSync(packScope, { recursive: true, force: true });
     }
   });
 });
@@ -240,26 +267,25 @@ describe("route-graph.mjs — a core module reached only through a pack is that 
   // count only when the route reaches it through core modules. Reached only
   // through a pack's modules, it is listed under that pack and left out.
   it("a core module a pack imports stays out of the core count and is listed under the pack; imported by the route as well, it counts", () => {
-    const tmp = mkdtempSync(path.join(REPO_ROOT, "rg-reach-fixture-"));
-    const packScope = mkdtempSync(path.join(REPO_ROOT, "extensions", "rg-pack-"));
-    try {
-      const packDir = path.join(packScope, "fixture-pack");
-      mkdirSync(packDir, { recursive: true });
+    const repo = makeTempRepo();
+    const tmp = path.join(repo.root, "rg-reach-fixture");
+    {
+      const packDir = path.join(repo.root, "extensions", PACK_SCOPE, "fixture-pack");
       // A core module outside the extension tree (a workspace package's entry),
       // imported by relative path so both importers name the same file.
-      const coreModule = path.join(REPO_ROOT, "packages", "errors", "src", "index");
+      const coreModule = path.join(repo.root, "packages", "errors", "src", "index");
       const importPath = (fromDir) => path.relative(fromDir, coreModule).split(path.sep).join("/");
       // The pack imports the core module (value binding, a real edge).
-      writeFileSync(path.join(packDir, "index.ts"), `import * as core from "${importPath(packDir)}";\nexport const packValue = core;\n`);
+      repo.put(`extensions/${PACK_SCOPE}/fixture-pack/index.ts`, `import * as core from "${importPath(packDir)}";\nexport const packValue = core;\n`);
       const packIndexRel = path.relative(tmp, path.join(packDir, "index")).split(path.sep).join("/");
-      const packKey = `@${path.basename(packScope)}/fixture-pack`;
+      const packKey = `@${PACK_SCOPE}/fixture-pack`;
       const analyze = (name, source) => {
         const entryAbs = path.join(tmp, name);
-        writeFileSync(entryAbs, source);
-        const entryRel = path.relative(REPO_ROOT, entryAbs).split(path.sep).join("/");
+        repo.put(path.relative(repo.root, entryAbs), source);
+        const entryRel = path.relative(repo.root, entryAbs).split(path.sep).join("/");
         const outJson = path.join(tmp, `${name}.json`);
-        const res = spawnSync("node", [SCRIPT, "--routes", entryRel, "--json", outJson], {
-          cwd: REPO_ROOT,
+        const res = spawnSync("node", [repo.script, "--routes", entryRel, "--json", outJson], {
+          cwd: repo.root,
           encoding: "utf8",
           timeout: 120_000,
         });
@@ -291,9 +317,34 @@ describe("route-graph.mjs — a core module reached only through a pack is that 
       expect(both.route.packReachedCoreModules).toEqual({});
       expect(both.route.moduleCount).toBe(3);
       expect(both.stdout).not.toContain("reached through");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-      rmSync(packScope, { recursive: true, force: true });
     }
+  });
+});
+
+describe("route-graph.mjs — the pack fixtures stay out of the real extensions tree (cinatra#5029)", () => {
+  // Other unit tests list this checkout's `extensions/` and read each folder in
+  // parallel workers; a fixture folder there that is removed between the listing
+  // and the read made them fail with ENOENT.
+  // red-first-pin: the pack fixture repository is built outside this checkout and leaves the real extensions folder unchanged
+  it("the pack fixture repository is built outside this checkout and leaves the real extensions folder unchanged", () => {
+    const before = listRealExtensions();
+    const repo = makeTempRepo();
+    repo.put(`extensions/${PACK_SCOPE}/fixture-pack/index.ts`, "export const packValue = 1;\n");
+    repo.put("rg-entry/entry.ts", `import { packValue } from "../extensions/${PACK_SCOPE}/fixture-pack/index";\nexport const use = packValue;\n`);
+    const outJson = path.join(repo.root, "result.json");
+    const res = spawnSync("node", [repo.script, "--routes", "rg-entry/entry.ts", "--json", outJson], {
+      cwd: repo.root,
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(res.status, `stderr: ${res.stderr}`).toBe(0);
+    const route = JSON.parse(readFileSync(outJson, "utf8")).routes.find((r) => r.route === "rg-entry/entry.ts");
+    expect(route.extensionModuleCount).toBe(1);
+    // The fixture pack exists in its own root, not under this checkout.
+    expect(path.relative(REPO_ROOT, repo.root).startsWith("..")).toBe(true);
+    expect(existsSync(path.join(repo.root, "extensions", PACK_SCOPE, "fixture-pack"))).toBe(true);
+    // A listing of the real extensions folder, taken while the fixture exists, shows no fixture folder.
+    expect(listRealExtensions()).toEqual(before);
+    expect(listRealExtensions().some((name) => name.startsWith("rg-pack"))).toBe(false);
   });
 });

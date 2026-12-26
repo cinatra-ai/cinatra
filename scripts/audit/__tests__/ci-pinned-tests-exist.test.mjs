@@ -20,6 +20,8 @@ import {
   argvUntilRedirect,
   splitShellSegments,
   invokesRootSuite,
+  rootSuiteShardOf,
+  rootSuiteShardSetComplete,
   rootSuiteScriptRunsVitest,
   jobIsLiterallyDisabled,
   isLiterallyFalse,
@@ -713,6 +715,39 @@ describe("audit-suite → runner coverage", () => {
       [],
     );
     expect(findRootSuiteInvocations(join(afterCd, ".github", "workflows"))).toEqual([]);
+  });
+
+  it("credits the root suite run in shards only as a COMPLETE set in one file (cinatra#3477)", () => {
+    expect(typeof rootSuiteShardOf, "the gate exports rootSuiteShardOf").toBe("function");
+    expect(typeof rootSuiteShardSetComplete, "the gate exports rootSuiteShardSetComplete").toBe("function");
+    expect(rootSuiteShardOf("pnpm test:root --shard=1/2")).toEqual({ index: 1, count: 2 });
+    expect(rootSuiteShardOf("CI=1 pnpm run test:root --shard=2/2")).toEqual({ index: 2, count: 2 });
+    // not a shard of the wholesale run
+    expect(rootSuiteShardOf("pnpm test:root")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root --shard=3/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root --shard=0/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root -- scripts/audit --shard=1/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm test:root --shard 1/2")).toBe(null);
+    expect(rootSuiteShardOf("pnpm exec vitest run --shard=1/2")).toBe(null);
+    expect(rootSuiteShardOf("echo pnpm test:root --shard=1/2")).toBe(null);
+    // a shard is never the whole run by itself
+    expect(invokesRootSuite("pnpm test:root --shard=1/2")).toBe(false);
+    expect(rootSuiteShardSetComplete([{ index: 1, count: 2 }, { index: 2, count: 2 }])).toBe(true);
+    expect(rootSuiteShardSetComplete([{ index: 1, count: 2 }, { index: 1, count: 2 }])).toBe(false);
+    expect(rootSuiteShardSetComplete([{ index: 1, count: 2 }, { index: 2, count: 3 }])).toBe(false);
+    const job = (i, n) => `  s${i}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test:root --shard=${i}/${n}\n`;
+    const fx = (body) => {
+      const root = fixtureRepo(`on:\n  pull_request:\njobs:\n${body}`, []);
+      writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "test:root": "vitest run --config vitest.config.ts --no-coverage" } }));
+      return root;
+    };
+    const both = fx(job(1, 2) + job(2, 2));
+    expect(findRootSuiteInvocations(join(both, ".github", "workflows"))).toEqual(["build-image.yml"]);
+    expect(rootSuiteIsEnforced(join(both, ".github", "workflows"), both)).toBe(true);
+    for (const partial of [fx(job(1, 2)), fx(job(1, 2) + job(2, 3))]) {
+      expect(findRootSuiteInvocations(join(partial, ".github", "workflows"))).toEqual([]);
+      expect(rootSuiteIsEnforced(join(partial, ".github", "workflows"), partial)).toBe(false);
+    }
   });
 
   it("the LIVE repo: every audit suite has a runner, the root suite is invoked, and no exclusion is stale", () => {
@@ -2139,6 +2174,44 @@ describe("direction 3 — round-8 fail-open closures", () => {
     ).toEqual([]);
   });
 
+  it("reads a literal runs-on value label by label, never as one joined string", () => {
+    const job = (...value) => ["jobs:", "  a:", ...value.map((v, i) => (i === 0 ? "    runs-on: " + v : v)), "    steps:", "      - run: x"];
+    // A label that only CONTAINS the word is not a Linux label.
+    expect(jobRunsOnLinux(job("windows-linux-tools"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("[self-hosted, windows, windows-linux-tools]"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job('["self-hosted", "windows-linux-tools"]'), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("", "      - self-hosted", "      - windows-linux-tools"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: windows-linux-tools"), 4)).toBe(false);
+    // A group NAME is not a label either.
+    expect(jobRunsOnLinux(job("", "      group: linux-pool", "      labels: windows-8core"), 4)).toBe(false);
+    // The real Linux spellings keep their reading in every literal form.
+    expect(jobRunsOnLinux(job("ubuntu-latest"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("ubuntu-24.04"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("'ubuntu-latest'"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("[self-hosted, linux, x64, cinatra-ci]"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job('["self-hosted","linux","x64","cinatra-ci"]'), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("[self-hosted, windows, linux-arm64]"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      - self-hosted", "      - linux"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: ubuntu-latest"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: [self-hosted, linux]"), 4)).toBe(true);
+    // Other labels without Linux stay refused.
+    expect(jobRunsOnLinux(job("windows-latest"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("macos-latest"), 4)).toBe(false);
+    // The expression forms the repository's workflows use keep their reading.
+    expect(
+      jobRunsOnLinux(
+        job("${{ inputs.cohort == 'large' && fromJSON('{\"group\":\"ci-build-trial-3316\",\"labels\":\"ci-build-trial-3316-8core\"}') || 'ubuntu-24.04' }}"),
+        4,
+      ),
+    ).toBe(false);
+    expect(
+      jobRunsOnLinux(
+        job("${{ (github.event_name != 'pull_request') && fromJSON(vars.CI_RUNNER_DEV_SMOKE || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"),
+        4,
+      ),
+    ).toBe(false);
+  });
+
   it("READS the variable-driven fromJSON runs-on form by the expression's DEFAULT literal", () => {
     const job = (value) => ["jobs:", "  a:", "    runs-on: " + value, "    steps:", "      - run: x"];
     // The plain scalar is the reference classification every other spelling of
@@ -2928,5 +3001,29 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
     });
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/cannot be compared with the base: the base "origin\/no-such-base-3832" did not resolve/);
+  });
+});
+
+// cinatra#5528: `pnpm -C <package> exec vitest run <files>` (a form the
+// workflows use) runs in that package, so its pins resolve there, not root-wide.
+describe("a pin under `pnpm -C <package>` resolves in that package (cinatra#5528)", () => {
+  const fixture = (run) => {
+    const root = mkdtempSync(join(tmpdir(), "pin-c-"));
+    const workflowDir = join(root, ".github", "workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    writeFileSync(join(workflowDir, "w.yml"), `on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`);
+    return { root, workflowDir };
+  };
+  const tracked = ["packages/q/src/live.test.ts", "packages/r/src/stale.test.ts"];
+
+  it("reports a stale pin that only another package's file would satisfy", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect(findMissingPinnedTests(root, workflowDir, tracked, new Map()).map((m) => m.resolved)).toEqual(["packages/q/src/stale.test.ts"]);
+  });
+
+  it("credits only the package's own file as run", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect([...resolveWorkflowPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
+    expect([...resolveEnforcedPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
   });
 });

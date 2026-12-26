@@ -1,0 +1,4 @@
+{
+  "note": "The tool names of installed extensions that the agents passthrough route matched by name on main when the check landed (cinatra#4513), found by position (see passthrough-extension-tool-names-gate.mjs). This list only shrinks: an item not on it fails, a listed item that is gone or stands less often must be removed or lowered, and against the base branch a new entry or a raised count fails. The last recorded tools are deleted, so it is empty.",
+  "entries": []
+}

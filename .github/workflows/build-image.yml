@@ -1,10 +1,9 @@
 # CI runner routing is VARIABLE-DRIVEN: every job in every workflow reads
 # `runs-on: ${{ fromJSON(vars.CI_RUNNER_<CLASS> || '"ubuntu-latest"') }}` for one of
-# six classes — POOL (the install-heavy invariant jobs pinned to the dedicated
+# five classes — POOL (the install-heavy invariant jobs pinned to the dedicated
 # six-runner box), HEAVY (a pnpm install plus node work, no `services:`/`container:`),
 # E2E (declares `services:`/`container:` or drives a browser, Playwright or docker),
-# GATE (small gate/lint/aggregator jobs), PIXEL (the two jobs that draw or compare the
-# committed /design-fixtures picture goldens) and SMOKE (a job that LOADS a freshly built
+# GATE (small gate/lint/aggregator jobs) and SMOKE (a job that LOADS a freshly built
 # image into the runner's own docker daemon and has to find it there in a LATER step) —
 # so routing is changed by setting the repository variable, never by pushing a workflow:
 # each variable holds a JSON string, either a quoted label (`"ubuntu-latest"`) or a label
@@ -12,14 +11,13 @@
 # to `ubuntu-latest`. CI_RUNNER_* supersedes the older `vars.CI_BUILD_RUNNER` escape
 # hatch.
 #
-# PIXEL is a class of its own for one reason: the goldens are DRAWN on the hosted
-# class, and a self-hosted machine renders the fixtures page differently, so the
-# picture comparison never passes anywhere else. Its two jobs are the `pixel-diff` job
-# of design-visual-verify.yml and the `refresh` job of design-baselines-refresh.yml.
-# Point PIXEL somewhere else only together with a full goldens re-draw on that same
-# machine, never on its own.
+# THE TWO PICTURE JOBS take no class: the `pixel-diff` job of design-visual-verify.yml,
+# which compares the committed /design-fixtures picture goldens, and the `refresh` job
+# of design-baselines-refresh.yml, which draws them, both name the pinned hosted image
+# `ubuntu-26.04`. Another image can render the fixtures page differently, so the two
+# lines change only together and only with a goldens re-draw on the new image.
 #
-# SMOKE is a class of its own for a comparable reason, and it is a ROUTING class, never
+# SMOKE is a class of its own for one reason, and it is a ROUTING class, never
 # a licence to skip anything: its job loads an image into the runner's docker daemon in
 # one step and runs it in the next, and where the docker engine is shared between
 # concurrently running jobs that tag did not survive the gap (the exec worker image at
@@ -82,9 +80,26 @@ permissions:
   contents: read
   packages: write
 
+# A newer run cancels the older one of the same ref EXCEPT on main. A pull
+# request, a merge-queue candidate, a tag and a manual run on another branch keep
+# the group `image-<ref>` with cancelling on: a newer head makes the older run
+# pointless. A push to main takes a group of its own per commit
+# (`image-refs/heads/main-<sha>`) and never cancels: every merge commit's build
+# runs to its end, so the summary jobs of an earlier merge no longer turn red
+# because a later merge cancelled them. Cancelling alone is not enough: with the
+# group `image-refs/heads/main` and `cancel-in-progress: false`, GitHub keeps at
+# most ONE pending run per group and cancels an older pending run when a newer
+# one queues, so a third merge would still drop the second merge's build. A group
+# per commit has nothing to replace. The only runs that share it are runs at the
+# same commit (a push and a manual run), and those queue one behind the other.
+# Builds of several merge commits now run side by side, so the one job that
+# writes the moving image tags, `publish-nonrelease-image`, orders itself: on
+# main it has a group per commit and nothing is ever replaced, every publish
+# pushes its own `:<sha>` tag, and `:latest` / `:main` are moved only by a short
+# last step, and only by the commit that is still the head of main then.
 concurrency:
-  group: image-${{ github.ref }}
-  cancel-in-progress: true
+  group: image-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Execution jobs use !cancelled(): prerequisite failures still reach their red
 # guards, while a newer PR head can stop old builds and suites. Job-level
@@ -101,6 +116,10 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 
 jobs:
@@ -198,7 +217,7 @@ jobs:
     if: ${{ needs.detect.outputs.skip_feedback != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
     # Budget rationale for EVERY job on the self-hosted classes
-    # (CI_RUNNER_HEAVY / CI_RUNNER_POOL / CI_RUNNER_PIXEL), cinatra#3364:
+    # (CI_RUNNER_HEAVY / CI_RUNNER_POOL), cinatra#3364:
     # `timeout-minutes` covers the WHOLE job, and on a loaded host the setup
     # phase alone (checkout + the Node setup cache restore + the dependency
     # install) is most of it. Measured over the 26 most recent runs of this
@@ -631,6 +650,11 @@ jobs:
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
+          elif [ -n "${{ github.event.merge_group.base_sha }}" ]; then
+            # A merge group's baseline is the event's own base_sha, not the
+            # branch ref: origin/main can move under a queued group, which
+            # would make the touched-path set over- or under-report.
+            base="${{ github.event.merge_group.base_sha }}"
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
             base="${{ github.event.before }}"
           else
@@ -672,11 +696,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for 5432 (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -1012,11 +1036,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for 5432 (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -1024,12 +1048,15 @@ jobs:
           --health-retries 5
       redis:
         image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -1045,6 +1072,7 @@ jobs:
     # cannot read — the first step exports them to $GITHUB_ENV instead, so
     # every later step still sees them unconditionally (cinatra#3267).
     env:
+      DOCKERHUB_AUTH_AVAILABLE: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
       SUPABASE_SCHEMA: cinatra
       # cinatra#2675 — the registry half of the AC1 preflight proof (see the
       # "Start a disposable Verdaccio" step below for the container itself and
@@ -1083,6 +1111,13 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Login to Docker Hub (pulls)
+        if: ${{ env.DOCKERHUB_AUTH_AVAILABLE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # cinatra#2675 AC1 — the one suite that can prove a colliding publish
       # refuses BEFORE it reaches the registry
@@ -1362,6 +1397,12 @@ jobs:
   # "Guard prerequisite gates" step hard-fails immediately if ANY `needs:`
   # job's result isn't `success`. Docs-only/draft PRs (`detect` succeeds with
   # `skip: true`) still skip this job entirely, exactly as before.
+  # One exception, the same rule `build` applies (scripts/ci/ci-result-gate.mjs):
+  # `test` may be `skipped` when `detect` switched it off itself
+  # (`skip_feedback: 'true'`, the output `test`'s own `if:` reads). The other
+  # prerequisites run whenever this job runs, so they must still be `success`;
+  # `failure` and `cancelled` are never accepted, and the coverage script below
+  # reads only committed files, so it stays meaningful without `test`.
   #
   # RESOLVED (was a KNOWN MISMATCH flagged, not fixed, when this job was
   # first wired in #2209): the gate script's SELF_WORKFLOW/SELF_JOB constants
@@ -1389,9 +1430,9 @@ jobs:
       # prerequisite gate did not succeed — see DEPENDENCY-HONEST above.
       # No-ops on the success path (zero extra latency there).
       - name: Guard prerequisite gates (detect + test + extension-lifecycle-db-tests + perpetual-loops-invariants + agents-integration-db + e2e-rbac)
-        if: ${{ needs.detect.result != 'success' || needs.test.result != 'success' || needs['extension-lifecycle-db-tests'].result != 'success' || needs['perpetual-loops-invariants'].result != 'success' || needs['agents-integration-db'].result != 'success' || needs['e2e-rbac'].result != 'success' }}
+        if: ${{ needs.detect.result != 'success' || (needs.test.result != 'success' && !(needs.test.result == 'skipped' && needs.detect.outputs.skip_feedback == 'true')) || needs['extension-lifecycle-db-tests'].result != 'success' || needs['perpetual-loops-invariants'].result != 'success' || needs['agents-integration-db'].result != 'success' || needs['e2e-rbac'].result != 'success' }}
         run: |
-          echo "::error::Prerequisite gate failed — detect=${{ needs.detect.result }} test=${{ needs.test.result }} extension-lifecycle-db-tests=${{ needs['extension-lifecycle-db-tests'].result }} perpetual-loops-invariants=${{ needs['perpetual-loops-invariants'].result }} agents-integration-db=${{ needs['agents-integration-db'].result }} e2e-rbac=${{ needs['e2e-rbac'].result }}. A green coverage-completeness gate must not be reachable when the CI it depends on failed (cinatra#1943, codex finding recorded in #2703). Refusing to report this gate green."
+          echo "::error::Prerequisite gate failed — detect=${{ needs.detect.result }} test=${{ needs.test.result }} (skip_feedback=${{ needs.detect.outputs.skip_feedback }}) extension-lifecycle-db-tests=${{ needs['extension-lifecycle-db-tests'].result }} perpetual-loops-invariants=${{ needs['perpetual-loops-invariants'].result }} agents-integration-db=${{ needs['agents-integration-db'].result }} e2e-rbac=${{ needs['e2e-rbac'].result }}. A green coverage-completeness gate must not be reachable when the CI it depends on failed (cinatra#1943, codex finding recorded in #2703). Refusing to report this gate green."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1751,10 +1792,13 @@ jobs:
   # before a fifth recurrence lands. Runs the gate script PLUS its companion
   # parser tests so a regression in either the source pattern or the gate
   # itself is caught.
-  perpetual-core:
-    name: Perpetual core invariants (loops, ratchets, unit tiers)
+  perpetual-core-gates:
+    name: Perpetual core invariants, gates and pinned unit tiers
     needs: detect
-    # REQUIRED status check on `main`. Run even when `detect` FAILED, so the
+    # One of the three jobs behind the REQUIRED context `Perpetual core
+    # invariants (loops, ratchets, unit tiers)`, the `perpetual-core` fan-in
+    # below (cinatra#3477: the root unit suite moved to two parallel shards).
+    # Run even when `detect` FAILED, so the
     # guard step below reports a definitive job FAILURE instead of a SKIP —
     # GitHub counts a skipped required check as satisfied, so a failed `detect`
     # merely *skipping* this job would NOT block a merge (same hole the `build`
@@ -1796,7 +1840,10 @@ jobs:
     # 2026-09-26: the setup phase measured 20 minutes on the shared six-runner box (Node setup 12),
     # so every self-hosted budget carries that setup figure; this job's root suite (15 measured)
     # gets a loaded-pool allowance of twice that, since the pool cancelled it at 37 without a verdict.
-    timeout-minutes: 55
+    # cinatra#3477: 35 = the setup phase (20) + 10 for the steps that stay here once
+    # the root unit suite moved to its two shards (they measured 4.7 at worst over
+    # the 16 most recent main runs, doubled for a loaded pool) + the margin (5).
+    timeout-minutes: 35
     steps:
       # Hard-fail (definitive RED, never a non-failing "skip") when detect did
       # not pass. No-ops on the success path; its failure short-circuits every
@@ -1828,6 +1875,11 @@ jobs:
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
+          elif [ -n "${{ github.event.merge_group.base_sha }}" ]; then
+            # A merge group's baseline is the event's own base_sha, not the
+            # branch ref: origin/main can move under a queued group, which
+            # would make the touched-path set over- or under-report.
+            base="${{ github.event.merge_group.base_sha }}"
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
             base="${{ github.event.before }}"
           else
@@ -2425,15 +2477,12 @@ jobs:
 
       # Cinatra design-system shadcn registry (`@cinatra-ai`),
       # generated from src/components/ui + cn (the single source of truth).
-      # These gates keep the committed public/r and the vendored extension
-      # primitives from drifting from that source, and prove a clean standalone
-      # consumer can resolve + copy + import-rewrite + install registry items.
+      # These gates keep the committed public/r from drifting from that source,
+      # and prove a clean standalone consumer can resolve + copy + import-rewrite
+      # + install registry items.
       # PINNED shadcn CLI (never @latest).
       - name: Design-system registry drift gate (public/r == fresh build)
         run: node scripts/extensions/build-design-registry.mjs --check
-
-      - name: Vendored extension-primitive provenance gate
-        run: node scripts/extensions/vendor-extension-primitives.mjs --check
 
       # --full also installs the copied source's declared deps + `tsc --noEmit`s
       # it (proves "the copied source typechecks", not merely "files copied"), and
@@ -2459,7 +2508,6 @@ jobs:
           scripts/ci/__tests__/extension-pin-divergence-report.test.mjs
           scripts/ci/__tests__/resolve-prev-release-images.test.mjs
           scripts/extensions/__tests__/strip-comments.test.mjs
-          scripts/extensions/__tests__/vendor-extension-primitives.test.mjs
           packages/cli/src/__tests__
           packages/migrations/src
           src/lib/__tests__/extension-host-context.test.ts
@@ -2478,20 +2526,12 @@ jobs:
           src/lib/__tests__/register-objects-provider.test.ts
           --no-coverage
 
-      # Wholesale root Vitest suite — the gate of record for the root
-      # `vitest.config.ts` include (src/**/__tests__, scripts/**/__tests__,
-      # packages/cli, packages/sdk-extensions). Runs the
-      # STABILIZED set: every file is fixed or carved out in vitest.config.ts
-      # `test.exclude` (node:test files, the DB-integration tier, and the
-      # documented quarantines). This closes the
-      # ungated-root-suite gap below: a NEW src/**/__tests__ file is now
-      # exercised by default — no per-file pin needed — and a new failure
-      # turns this job red.
-      - name: Root Vitest suite (wholesale — gate of record)
-        run: pnpm test:root
+      # The wholesale root Vitest suite (`pnpm test:root`, the gate of record
+      # for the root include) runs in the two `perpetual-core-root-suite-<n>`
+      # shard jobs below (cinatra#3477), beside this job instead of after it.
 
       # Live Runtime Extension Installer. The per-file pins below are now
-      # REDUNDANT belt-and-suspenders: the wholesale `test:root` step above runs
+      # REDUNDANT belt-and-suspenders: the wholesale `test:root` shards run
       # the full root include, so new src/lib tests are gated by default. The
       # explicit pins are retained as a defense-in-depth signal
       # (and to keep a fast, named failure surface for these critical files).
@@ -2831,6 +2871,150 @@ jobs:
       - name: Authz inventory drift gate
         run: pnpm exec vitest run src/lib/authz/__tests__/drift-gate.test.ts
 
+      # THE PROMPT WINDOW BELONGS TO THE RUN PAGE'S CHROME (cinatra#3487), and
+      # the maintainer asked for that to be enforced deterministically: "ensure
+      # deterministically, e.g. via CI, that this is enforced and ensured that
+      # it won't be circumvented". Two structural invariants carry it —
+      #
+      #   E1  the run-window panel module has exactly ONE importer, the run page
+      #       chrome, and the allowlist is a single literal in the test;
+      #   E2  the one request builder at the network boundary takes no parameter
+      #       that narrows tools, intents or capabilities, and both roads — the
+      #       chat composer's and the window's — call it.
+      #
+      # They ride THIS job because it is the perpetual core invariants tier and
+      # a REQUIRED status check. There is no waiver flag, no environment switch
+      # and no skip list for either of them; widening an allowlist means editing
+      # a file on the attribution gate's high-risk path list, which needs a
+      # maintainer-tier approval.
+      - name: Prompt-window structural invariants (run page chrome)
+        run: >-
+          cd packages/agents && pnpm exec vitest run --no-coverage
+          src/__tests__/run-window-panel-single-importer.invariant.test.ts
+          src/__tests__/run-window-request-builder.invariant.test.ts
+
+  perpetual-core-root-suite-1:
+    name: Perpetual core invariants, root unit suite shard 1 of 2
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    # 43 = the setup phase (20) + 18 for this shard (60% of the 30 the whole root
+    # suite is allowed under a loaded pool: a shard runs half of its files, and the
+    # split is by file, not by time) + the margin (5).
+    timeout-minutes: 43
+    steps:
+      - name: Guard — detect must have succeeded
+        if: ${{ needs.detect.result != 'success' }}
+        run: |
+          echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing this shard rather than passing it silently."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: tests of the root suite read pinned commits from git.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Wholesale root Vitest suite — the gate of record for the root
+      # `vitest.config.ts` include (src/**/__tests__, scripts/**/__tests__,
+      # packages/cli, packages/sdk-extensions), every file fixed or carved out in
+      # its `test.exclude`. A NEW src/**/__tests__ file is exercised by default.
+      # vitest's `--shard=<i>/2`: the same command and config in both shards, so
+      # every file of the suite runs in exactly one of them.
+      - name: Root Vitest suite, shard 1 of 2 (wholesale — gate of record)
+        run: pnpm test:root --shard=1/2
+
+  perpetual-core-root-suite-2:
+    name: Perpetual core invariants, root unit suite shard 2 of 2
+    needs: detect
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    # 43 = the setup phase (20) + 18 for this shard (60% of the 30 the whole root
+    # suite is allowed under a loaded pool: a shard runs half of its files, and the
+    # split is by file, not by time) + the margin (5).
+    timeout-minutes: 43
+    steps:
+      - name: Guard — detect must have succeeded
+        if: ${{ needs.detect.result != 'success' }}
+        run: |
+          echo "::error::detect job did not succeed (result=${{ needs.detect.result }}); failing this shard rather than passing it silently."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: tests of the root suite read pinned commits from git.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Wholesale root Vitest suite — the gate of record for the root
+      # `vitest.config.ts` include (src/**/__tests__, scripts/**/__tests__,
+      # packages/cli, packages/sdk-extensions), every file fixed or carved out in
+      # its `test.exclude`. A NEW src/**/__tests__ file is exercised by default.
+      # vitest's `--shard=<i>/2`: the same command and config in both shards, so
+      # every file of the suite runs in exactly one of them.
+      - name: Root Vitest suite, shard 2 of 2 (wholesale — gate of record)
+        run: pnpm test:root --shard=2/2
+
+  # FAN-IN, and the REQUIRED context: `Perpetual core invariants (loops,
+  # ratchets, unit tiers)` is the name `main` requires, as before cinatra#3477
+  # split its root unit suite into two shards beside the gates job. It fails
+  # unless the gates job and BOTH shards succeeded; `!cancelled()` makes a
+  # failed prerequisite a definitive RED rather than a skip GitHub would count
+  # as satisfied; docs-only/draft PRs (detect skip) skip it as before.
+  perpetual-core:
+    name: Perpetual core invariants (loops, ratchets, unit tiers)
+    needs: [detect, perpetual-core-gates, perpetual-core-root-suite-1, perpetual-core-root-suite-2]
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Guard — the gates job and both root unit suite shards must have succeeded
+        run: |
+          fail=0
+          for pair in "detect=${{ needs.detect.result }}" "perpetual-core-gates=${{ needs['perpetual-core-gates'].result }}" "shard-1=${{ needs['perpetual-core-root-suite-1'].result }}" "shard-2=${{ needs['perpetual-core-root-suite-2'].result }}"; do
+            case "$pair" in *"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;; esac
+          done
+          if [ "$fail" != 0 ]; then
+            exit 1
+          fi
+          echo "gates job and both root unit suite shards green"
+
   # RBAC browser e2e — builds the app and boots the production (standalone)
   # server against a Postgres + Redis service container, runs Playwright. The
   # unit-level resolver matrix (src/lib/authz/__tests__/resolver-matrix.test.ts)
@@ -2962,7 +3146,7 @@ jobs:
   # steps-browser — the step tests in a real browser (cinatra#3750).
   #
   # The step tests under tests/e2e/steps/ run every case against a page double
-  # in the root unit tier (the "Root Vitest suite" step of perpetual-core). With
+  # in the root unit tier (the "Root Vitest suite" shards of perpetual-core). With
   # E2E_STEPS_UNIT_BROWSER=1 the same cases also drive a real browser over the
   # same fixture pages, which is what keeps the double honest. No other job sets
   # that switch, so without this one a change to how a step behaves in a browser
@@ -3012,8 +3196,8 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container-only port: the runner maps a free host port per job.
-          - "5432"
+          # Loopback address, no host port: Docker picks a free one per job.
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -3101,8 +3285,12 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # Dev-mode (Turbopack) compiles each route segment cold on first hit (the
     # permissions page alone took ~60s). With route pre-warming below the suite
-    # fits comfortably, but keep generous headroom over the default.
-    timeout-minutes: 45
+    # fits comfortably. The cap is the longest successful setup (16.4 min), the
+    # 13-minute shell timeout around the suite plus its 60s kill-after, and 5
+    # minutes for the uploads, rounded up to the next 5 minutes (2026-12-18
+    # measurement of main and pull request runs). The shell timeout stays below
+    # the cap so a hung suite still exits and the uploads run.
+    timeout-minutes: 40
     services:
       postgres:
         image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'postgres:18' || '' }}
@@ -3114,11 +3302,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for 5432 (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -3126,12 +3314,15 @@ jobs:
           --health-retries 5
       redis:
         image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'redis:8' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -3304,6 +3495,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ needs.detect.outputs.skip_runtime != 'true' && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Build app (production)
         if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
         # Run the suite against a production build, not `pnpm dev`. Turbopack
@@ -3316,10 +3512,10 @@ jobs:
         # build needs.
         #
         # Step-level cap: catch a memory-thrash HANG fast instead of eating the
-        # 45-min job cap. Bumped 15 -> 20: a healthy cold-CI build now runs
+        # 40-min job cap. Bumped 15 -> 20: a healthy cold-CI build now runs
         # ~10-15 min (the app grew past the old ~8-min assumption, so a 15-min cap
         # FALSE-cancelled legitimately-slow-but-healthy builds on contended runners
-        # — observed here as a flaky e2e). 20 keeps headroom under the 45-min job
+        # — observed here as a flaky e2e). 20 keeps headroom under the 40-min job
         # cap for server-wait + the ~13-min Playwright budget while still failing a
         # true hang well before the job cap.
         timeout-minutes: 20
@@ -3328,7 +3524,22 @@ jobs:
           # postgres sidecar (swap-thrash → hang); the default ~2GB OOMs. 3072 is
           # the stable middle that GCs cleanly instead of thrashing.
           NODE_OPTIONS: --max-old-space-size=3072
-        run: pnpm build
+          # One page-data worker, as the /agents smoke build already runs. This
+          # build sits at the hosted runner's memory size (measured tree peak
+          # ~15.5 GiB with 3 workers on a ~15.6 GiB runner, see
+          # docs/internals/workflows/constrained-host-builds.md) and the service
+          # containers come on top. With the default 3 workers this step hung
+          # until the job cap with the runner no longer responding (the step
+          # cap above never fired, the job log was never uploaded). The knob
+          # maps to experimental.cpus in next.config.ts.
+          CINATRA_BUILD_CPUS: "1"
+        run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && needs.detect.outputs.skip_runtime != 'true' && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       - name: Start production server on port 3000
         if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
@@ -3338,7 +3549,7 @@ jobs:
         run: |
           cp -r .next/static .next/standalone/.next/static
           [ -d public ] && cp -r public .next/standalone/public || true
-          (cd .next/standalone && PORT=3000 HOSTNAME=0.0.0.0 node server.js > /tmp/dev.log 2>&1) &
+          (cd .next/standalone && PORT=3000 HOSTNAME=127.0.0.1 node server.js > /tmp/dev.log 2>&1) &
           echo "prod server launched as PID $!"
 
       - name: Wait for server ready (prod boot + DB schema provisioning)
@@ -3433,6 +3644,10 @@ jobs:
     # contended runner, with nothing in `agent_runs` while it happens. 50 minutes
     # leaves headroom over the suite's own 40-minute globalTimeout (which bounds
     # the whole run, webServer boot included) and the 45-minute shell timeout below.
+    # Kept at 50 on the 2026-12-18 measurement of main and pull request runs: the
+    # longest successful setup (4.9 min), the 45-minute shell timeout plus its 60s
+    # kill-after and 5 minutes for the uploads sum to 55.9 minutes, above the cap,
+    # so the cap is not lowered.
     timeout-minutes: 50
     services:
       # Conditional images, the required-check idiom this workflow already uses:
@@ -3447,11 +3662,11 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_DB: postgres
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.postgres.ports` in this
           # job's first step, so two jobs holding a postgres on ONE
           # self-hosted machine never race for 5432 (cinatra#3267).
-          - "5432"
+          - "127.0.0.1::5432"
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -3459,12 +3674,15 @@ jobs:
           --health-retries 5
       redis:
         image: ${{ needs.detect.result == 'success' && needs.detect.outputs.skip_runtime != 'true' && 'redis:8' || '' }}
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
         ports:
-          # Container port only: the runner publishes it on a RANDOM free
+          # Loopback address, no host port: Docker picks a RANDOM free
           # host port, read back from `job.services.redis.ports` in this
           # job's first step, so two jobs holding a redis on ONE
           # self-hosted machine never race for 6379 (cinatra#3267).
-          - "6379"
+          - "127.0.0.1::6379"
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -4043,6 +4261,35 @@ jobs:
           node scripts/audit/chat-hitl-one-card-gate.mjs
           node scripts/audit/chat-hitl-one-card-gate.mjs --audit
 
+      # cinatra#3089 (lifecycle-d W1), acceptance item 5 - the email fan-out
+      # cutover is forward-only. A fixture schema holds the raw body rows, the
+      # recipient rows and the associations a send wrote before the cutover;
+      # the production fan-out then runs twice over the same send, and every row
+      # the schema held before the first drive must read back byte-identical
+      # after both. A stubbed store cannot rewrite a row, so only this database
+      # can show that none was rewritten. Wired here on arrival, by the same
+      # convention as the real-DB tiers above, so it cannot join the class of
+      # root tiers that run nowhere.
+      #
+      # APPENDED, after the one-card gate, for the reason that gate records:
+      # adding a step after the last one is the one placement that cannot have
+      # changed the measured order of the steps above. The tier creates a schema
+      # under a name it draws for the run
+      # (`cinatra_test_email_fanout_history_3089_<pid>_<random>`) and at its end
+      # drops that schema without `CASCADE`, keeping it, and failing, when
+      # pg_depend shows an object outside it that depends on one inside it (a
+      # reference Postgres does not record there, or a dependent not yet
+      # committed, is not seen). It also
+      # reads objects and table rows outside that schema, `public` included,
+      # and fails when its teardown reads them differently than its setup did,
+      # so a change made there while it runs can fail it. `shell: bash` and
+      # `!cancelled()` are the siblings' and load-bearing for the same reasons
+      # stated at the tiers above.
+      - name: Email fan-out history byte-identical - real-DB tier (cinatra#3089, item 5)
+        if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
+        shell: bash
+        run: pnpm test:email-fanout-history
+
   image:
     # The container build itself, UN-SERIALIZED from the unit tier (critical-path
     # fix): it now starts at `detect` instead of waiting ~5-6 min for `test` +
@@ -4182,6 +4429,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       - name: Login to Docker Hub (pulls)
         if: ${{ env.DOCKERHUB_AUTH_AVAILABLE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -4189,7 +4441,18 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # The buildkit container gets the memory cap of every hosted production
+      # build (scripts/ci/hosted-build-memory-cap.sh): the in-image `next build`
+      # may use the runner's RAM minus a reserve, so a memory squeeze stays
+      # inside the build and the runner keeps answering. Empty on a
+      # self-hosted runner (no cap there).
+      - name: Size the build memory cap (GitHub-hosted only)
+        id: memcap
+        run: bash scripts/ci/hosted-build-memory-cap.sh buildx-opts
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: ${{ steps.memcap.outputs.driver_opts }}
 
       # SELF-HOSTED CACHE BACKEND (cinatra#3267). The Actions cache service
       # behind `type=gha` is only served to GitHub-hosted runners: on the
@@ -4248,10 +4511,23 @@ jobs:
           # in-build tsc (types are gated by the required Typecheck job). Only set
           # here, in CI — a local `docker build` (no build-arg) keeps the check.
           # MUST stay identical on the push step below so its cache hit is total.
+          # CINATRA_BUILD_CPUS=1: one page-data worker for the in-image
+          # `next build` (Dockerfile ARG -> experimental.cpus in next.config.ts).
+          # Uncapped, Next runs 3 workers on this 4-vCPU runner, the build's
+          # measured tree peak (~15.5 GiB) sits at the runner's memory, and this
+          # step hung until the runner stopped responding. The same cap as the
+          # hosted e2e "Build app (production)" steps; it changes no app code.
           build-args: |
             CI=true
+            CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
           cache-to: ${{ runner.environment == 'github-hosted' && 'type=gha,mode=max' || format('type=local,dest={0},mode=max', env.LOCAL_BUILDX_CACHE_DIR) }}
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
       # Boot the image WITHOUT private extensions cloned (the checkout above
       # has no extensions/ tree at all): fresh Postgres + Redis on an isolated
@@ -4346,12 +4622,33 @@ jobs:
     if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
+    # No publish is ever replaced or cancelled. On main the group is per commit
+    # (the same form as the workflow's own group), so publishes of different
+    # commits run side by side and none can displace another: a group keeps one
+    # PENDING run and cancels it when a later-queued run arrives, and "later
+    # queued" is not "newer commit". Only runs at the same commit (a push and a
+    # manual run) share a group and queue one behind the other. Any other ref
+    # keeps one group per ref.
+    concurrency:
+      group: publish-nonrelease-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The buildkit container gets the memory cap of every hosted production
+      # build (scripts/ci/hosted-build-memory-cap.sh): the in-image `next build`
+      # may use the runner's RAM minus a reserve, so a memory squeeze stays
+      # inside the build and the runner keeps answering. Empty on a
+      # self-hosted runner (no cap there).
+      - name: Size the build memory cap (GitHub-hosted only)
+        id: memcap
+        run: bash scripts/ci/hosted-build-memory-cap.sh buildx-opts
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: ${{ steps.memcap.outputs.driver_opts }}
 
       # SELF-HOSTED CACHE BACKEND (cinatra#3267) — the reader half of the same
       # design: this job only IMPORTS the cache (cache-from, no cache-to). On a
@@ -4378,18 +4675,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # On main the build pushes ONLY the immutable `:<sha>` tag. The moving tags
+      # `:main` and `:latest` are written by the last step of this job, never by
+      # the build, so a build that runs for a long time cannot put older code
+      # back under them. A manual run on another branch keeps its branch tag.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=branch
+            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/main' }}
             type=ref,event=pr
             type=ref,event=tag
             type=semver,pattern={{version}}
             type=sha,format=long,prefix=
-            type=raw,value=latest,enable={{is_default_branch}}
 
       # A cache miss can rebuild this image (for example, producer and consumer
       # ran on different hosts). Keep hosted-runner headroom even on that path.
@@ -4453,6 +4753,11 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       # Identical build arguments preserve cache compatibility. A missing cache
       # still performs a real build and is covered by the memory provision above.
       - name: Push image
@@ -4464,7 +4769,50 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             CI=true
+            CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
+
+      # The moving tags, in a short last step. Builds of merge commits run side by
+      # side, so this commit's build may end after a newer commit's. Right before
+      # the write, the head of main is read from the remote: only when this
+      # commit is that head are `:latest` and `:main` pointed at the image just
+      # pushed as `:<sha>` (a retag by manifest, no rebuild: the seconds between
+      # the check and the write, not the length of a build). Why this closes the
+      # order problem: a commit newer than this one can only reach its own
+      # retag after its own build, which takes far longer than those seconds, so
+      # a newer commit's tags are always written after this commit's check and
+      # retag have finished or been skipped; and the publish of an older commit
+      # that ends late skips the moving tags because it is no longer the head.
+      # A head that cannot be read moves nothing and warns (the tags stay as they
+      # are until the next merge); a failing retag fails the step. The limits: a
+      # head whose own build is red moves nothing, and an older commit does not
+      # take over; a manual run on main re-points the tags at a rebuild of the
+      # head, or, when the head has moved on meanwhile, moves nothing.
+      - name: Move the moving tags if this commit is still the head of main
+        id: move-tags
+        if: ${{ github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          head=""
+          if ! head="$(git ls-remote origin refs/heads/main | cut -f1)" || [ -z "$head" ]; then
+            note="the head of main could not be read: :latest and :main stay as they are; pushed only :$GITHUB_SHA"
+            echo "::warning::$note"
+          elif [ "$head" != "$GITHUB_SHA" ]; then
+            note="$GITHUB_SHA is no longer the head of main ($head): :latest and :main stay as they are; pushed only :$GITHUB_SHA"
+          else
+            docker buildx imagetools create --tag "$image:latest" --tag "$image:main" "$image:$GITHUB_SHA"
+            note="$GITHUB_SHA is the head of main: :latest and :main now point at $image:$GITHUB_SHA"
+          fi
+          echo "$note"
+          echo "$note" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
 
   # ---------------------------------------------------------------------------
   # upgrade-proof — the release recurrence barrier for the prod schema-sync
@@ -4539,8 +4887,20 @@ jobs:
             echo "::notice::Tag '$TAG' is not a release tag — checkpoint image, upgrade proof not applicable."
           fi
 
+      # The buildkit container gets the memory cap of every hosted production
+      # build (scripts/ci/hosted-build-memory-cap.sh): the in-image `next build`
+      # may use the runner's RAM minus a reserve, so a memory squeeze stays
+      # inside the build and the runner keeps answering. Empty on a
+      # self-hosted runner (no cap there).
+      - name: Size the build memory cap (GitHub-hosted only)
+        id: memcap
+        if: ${{ steps.guard.outputs.release == 'true' }}
+        run: bash scripts/ci/hosted-build-memory-cap.sh buildx-opts
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: ${{ steps.guard.outputs.release == 'true' }}
+        with:
+          driver-opts: ${{ steps.memcap.outputs.driver_opts }}
 
       # SELF-HOSTED CACHE BACKEND (cinatra#3267) — the reader half of the same
       # design: this job only IMPORTS the cache (cache-from, no cache-to). On a
@@ -4601,6 +4961,7 @@ jobs:
           tags: cinatra-upgrade-proof:candidate
           build-args: |
             CI=true
+            CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
 
       - name: Upgrade proof from each previous-release base
@@ -4683,7 +5044,18 @@ jobs:
           echo "::notice::Release clearance confirmed for '$TAG'."
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The buildkit container gets the memory cap of every hosted production
+      # build (scripts/ci/hosted-build-memory-cap.sh): the in-image `next build`
+      # may use the runner's RAM minus a reserve, so a memory squeeze stays
+      # inside the build and the runner keeps answering. Empty on a
+      # self-hosted runner (no cap there).
+      - name: Size the build memory cap (GitHub-hosted only)
+        id: memcap
+        run: bash scripts/ci/hosted-build-memory-cap.sh buildx-opts
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: ${{ steps.memcap.outputs.driver_opts }}
 
       # SELF-HOSTED CACHE BACKEND (cinatra#3267) — the reader half of the same
       # design: this job only IMPORTS the cache (cache-from, no cache-to). On a
@@ -4735,6 +5107,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             CI=true
+            CINATRA_BUILD_CPUS=1
           cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || format('type=local,src={0}', env.LOCAL_BUILDX_CACHE_DIR) }}
 
   # GATED prod-deploy dispatch. Release-gating (Model A): on a v* tag, after the
@@ -4865,10 +5238,15 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
-    # Long-pole build job: 31 = the measured worst setup phase on the
-    # self-hosted classes (17) + this job's longest measured post-install build
-    # phase over the 26 most recent runs, 8m42s rounded up to 9, + the margin.
-    timeout-minutes: 34
+    # 25: the longest of 1,249 healthy runs on the hosted runners took 16.6
+    # minutes (3 to 16 December 2026), and the build step's own 18-minute limit
+    # plus the setup still fit. 25 is also the least that the self-hosted
+    # budget test allows. A hung job held its runner for the old 34 minutes
+    # (cinatra#6011).
+    # cinatra#5058: the unit suites in the pruned tree run in the two jobs below,
+    # in parallel with this one (stage 3: in this job they made it the longest
+    # job of the workflow, about 43 minutes).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -4971,17 +5349,639 @@ jobs:
           fi
           exit 0
 
+      - name: Compressed swap in memory before the build
+        # zswap in front of the swap file (cinatra#6011); best effort, see the action.
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+
       # Same inert env placeholders as the Dockerfile build stage; CI=true is
       # implicit on Actions runners, so next.config skips the in-build tsc
       # (types are gated by the REQUIRED typecheck job on the full tree).
       - name: Build against the shrunk maps (the #109 class is a build error)
+        # This step hangs in about one of eight attempts; a healthy one takes up to about 13 minutes (cinatra#6011).
+        timeout-minutes: 18
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+          # One page-data worker, as every other hosted production app build
+          # runs (scripts/ci/__tests__/hosted-e2e-build-worker-cap.test.mjs).
+          # This was the one hosted `pnpm build` left at the default fan-out
+          # (3 workers on the 4-vCPU runner). It lost its runner in this step
+          # on a main push: the 34-minute job cap fired late, the job log was
+          # never uploaded, and the whole run ended cancelled. The knob maps to
+          # experimental.cpus in next.config.ts; it changes no app code.
+          CINATRA_BUILD_CPUS: "1"
           SUPABASE_DB_URL: postgresql://build:build@127.0.0.1:5432/build
           BETTER_AUTH_SECRET: build-only-placeholder-not-used-at-runtime
           NANGO_ENCRYPTION_KEY: build-only-placeholder-not-used-at-runtime
           OPENAI_API_KEY: build-only-placeholder-not-used-at-runtime
-        run: pnpm build
+        run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Swap and pressure after the build
+        if: ${{ always() && runner.environment == 'github-hosted' }}
+        uses: ./.github/actions/compressed-swap
+        with:
+          phase: after
+
+  # cinatra#5058 stage 3: core's unit suites in the pruned tree, one job per
+  # suite, in parallel with "Presence-degraded build" (which keeps the prune
+  # assertions, the degradation suites and the build). Each job prunes the tree
+  # and regenerates the maps itself, then runs one suite in its two passes.
+  # The root suite is the longest (25 and 32 minutes measured, the one job that
+  # set the time of every merge), so it runs in two shards, two jobs, and the
+  # fan-in below keeps its check name.
+  presence-degraded-root-suite-1:
+    name: Presence-degraded root unit suite, shard 1 of 2 (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    # 45 = the measured worst setup phase (20) + 18 for this shard of the root
+    # unit suite (the whole suite measured 30 at worst in the one job: 15 in
+    # "Perpetual core invariants" doubled for a loaded pool; a shard runs half
+    # of its files, and 18 = 60% of 30 leaves room for an uneven split, the
+    # runner's split being by file, not by time) + 2 for the listed files
+    # (pass 2, in shard 1 only; both shards carry the same budget) + the margin
+    # (5). The one job measured 25 and 32 minutes whole, setup included.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch, and
+          # tests of the root suite read pinned commits from git.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build": the same prune, probe
+      # removal, frozen install and map regeneration, in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # cinatra#5058: core's ROOT UNIT suite (the command of `pnpm test:root`)
+      # with only the required extensions present. A core test that cannot pass
+      # without an optional extension stands in
+      # scripts/ci/required-only-root-suite.list.json with the issue that moves
+      # its proof into the extension. The list only shrinks against the base
+      # branch; a listed file that passes here must leave it (a second pass runs
+      # the listed files alone). A failure prints the files to add or remove.
+      # Both shards read the list (the check is a read; --run repeats it before
+      # any test runs). Pass 1 is vitest's `--shard=1/2` of the suite without
+      # the listed files: the same command, config and list in both shards, so
+      # every file of the suite runs in exactly one of them. Pass 2 (listed
+      # files must still fail) runs whole in shard 1.
+      - name: Required-only test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check
+
+      - name: Root unit suite, shard 1 of 2, with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --shard 1/2
+
+  presence-degraded-root-suite-2:
+    name: Presence-degraded root unit suite, shard 2 of 2 (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    # 45 = the measured worst setup phase (20) + 18 for this shard of the root
+    # unit suite (the whole suite measured 30 at worst in the one job: 15 in
+    # "Perpetual core invariants" doubled for a loaded pool; a shard runs half
+    # of its files, and 18 = 60% of 30 leaves room for an uneven split, the
+    # runner's split being by file, not by time) + 2 for the listed files
+    # (pass 2, in shard 1 only; both shards carry the same budget) + the margin
+    # (5). The one job measured 25 and 32 minutes whole, setup included.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch, and
+          # tests of the root suite read pinned commits from git.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build": the same prune, probe
+      # removal, frozen install and map regeneration, in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # cinatra#5058: core's ROOT UNIT suite (the command of `pnpm test:root`)
+      # with only the required extensions present. A core test that cannot pass
+      # without an optional extension stands in
+      # scripts/ci/required-only-root-suite.list.json with the issue that moves
+      # its proof into the extension. The list only shrinks against the base
+      # branch; a listed file that passes here must leave it (a second pass runs
+      # the listed files alone). A failure prints the files to add or remove.
+      # Both shards read the list (the check is a read; --run repeats it before
+      # any test runs). Pass 1 is vitest's `--shard=2/2` of the suite without
+      # the listed files: the same command, config and list in both shards, so
+      # every file of the suite runs in exactly one of them. Pass 2 (listed
+      # files must still fail) runs whole in shard 1.
+      - name: Required-only test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check
+
+      - name: Root unit suite, shard 2 of 2, with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --shard 2/2
+
+  # FAN-IN, and the check name merge-readiness lists for this suite: `Presence-
+  # degraded root unit suite (required-only universe)` is what it was before the
+  # split into two shards. It fails unless BOTH shards succeeded; always() makes
+  # a failed shard a definitive RED rather than a skip GitHub would count as
+  # satisfied; when detect selects no runtime jobs it skips with the shards.
+  presence-degraded-root-suite:
+    name: Presence-degraded root unit suite (required-only universe)
+    needs: [detect, presence-degraded-root-suite-1, presence-degraded-root-suite-2]
+    if: ${{ always() && needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Gate - both root unit suite shards must have succeeded
+        run: |
+          fail=0
+          for pair in "detect=${{ needs.detect.result }}" "shard-1=${{ needs['presence-degraded-root-suite-1'].result }}" "shard-2=${{ needs['presence-degraded-root-suite-2'].result }}"; do
+            case "$pair" in *"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;; esac
+          done
+          [ "$fail" = 0 ] && echo "both root unit suite shards green"
+          exit "$fail"
+
+  presence-degraded-agents-suite:
+    name: Presence-degraded agents unit suite (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    # 61 = the measured worst setup phase (20) + 34 for the packages/agents unit
+    # suite (its step in "Typecheck and unit tests" measured 16m43s at worst,
+    # rounded up to 17, doubled the same way) + 2 for its listed files + the
+    # margin (5). The workspace package suites run in their own job below
+    # (cinatra#3477), beside this one instead of after it.
+    timeout-minutes: 61
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build": the same prune, probe
+      # removal, frozen install and map regeneration, in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # cinatra#5058 stage 2: the same for the packages/agents unit suite (the
+      # command of `pnpm test` in packages/agents, as "Typecheck and unit tests"
+      # runs it), with its own list,
+      # scripts/ci/required-only-agents-suite.list.json, under the same rules.
+      - name: Required-only agents test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite agents
+
+      - name: Agents unit suite with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents
+
+  # cinatra#5310: the unit suites of the workspace packages with only the
+  # required extensions present. Its own job since cinatra#3477, beside the
+  # agents unit suite instead of after it, in a tree pruned the same way.
+  presence-degraded-packages-suite:
+    name: Presence-degraded package unit suites (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    # 35 = the measured worst setup phase (20) + 8 for the package suites (their
+    # step measured 7.1 at worst in the agents job over the 16 most recent main
+    # runs, rounded up) + 2 for their listed files + the margin (5).
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build": the same prune, probe
+      # removal, frozen install and map regeneration, in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # cinatra#5310: the unit suites of the workspace packages named in
+      # scripts/ci/required-only-packages-suite.list.json (a package joins by a
+      # list change), each with its own shrink-only file list.
+      - name: Required-only package test lists (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite packages
+
+      - name: Package unit suites with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite packages
+
+  # cinatra#5058: the packages/agents INTEGRATION suite with only the required
+  # extensions present. The database and Redis are this job's own service
+  # containers on RANDOM host ports, as in `agents-integration-db` (cinatra#3267);
+  # no step starts a server; the one step-run container, the disposable
+  # Verdaccio of `agents-integration-db` (cinatra#5528), takes a per-job name
+  # and a random host port as there, and the prune writes its
+  # record to this job's own $RUNNER_TEMP, so no fixed port, name or path is
+  # shared with a job on the same machine.
+  presence-degraded-agents-integration-suite:
+    name: Presence-degraded agents integration suite (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
+    # 30 = the measured worst setup phase of the required-only jobs (20, clone,
+    # prune, install and map regeneration included) + 1 for the two schema
+    # passes (about 2 s each) + 4 for the suite (the gated set measured 52 s,
+    # rounded up to 1 and doubled for a loaded pool, once for pass 1 and once
+    # for pass 2) + the margin (5).
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.postgres.ports` in this
+          # job's first step, so two jobs holding a postgres on ONE
+          # self-hosted machine never race for 5432 (cinatra#3267).
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.redis.ports` in this
+          # job's first step, so two jobs holding a redis on ONE
+          # self-hosted machine never race for 6379 (cinatra#3267).
+          - "127.0.0.1::6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DOCKERHUB_AUTH_AVAILABLE: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      SUPABASE_SCHEMA: cinatra
+      CINATRA_TEST_VERDACCIO_REQUIRED: "1"
+    steps:
+      # The URLs of the RANDOM host ports the runner mapped: `job.services.*` is
+      # unreadable from a job-level `env:` (cinatra#3267).
+      - name: Export the mapped service ports
+        run: |
+          {
+            echo "SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "CINATRA_TEST_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build", in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # The baseline of `agents-integration-db`, in the same order: the Better
+      # Auth tables first (the store DDL carries FKs to them), then the store.
+      - name: Provision Better Auth tables (public schema)
+        run: node scripts/apply-public-schema.mjs
+
+      - name: Provision the cinatra store schema (bootstrap DDL)
+        run: node --import tsx scripts/ci/apply-store-schema.mjs
+
+      - name: Login to Docker Hub (pulls)
+        if: ${{ env.DOCKERHUB_AUTH_AVAILABLE == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # The registry of `agents-integration-db`, copied from its two steps of the
+      # same names, so the registry preflight file runs here as well (cinatra#5528).
+      - name: Start a disposable Verdaccio (cinatra#2675 AC1 registry-refusal proof)
+        run: |
+          set -euo pipefail
+          VERDACCIO_IMAGE="$(awk '
+            $0 ~ "^  verdaccio:[[:space:]]*$" {found=1; next}
+            found && /^  [a-zA-Z0-9_-]+:[[:space:]]*$/ {exit}
+            found && $1=="image:" {print $2; exit}' "${GITHUB_WORKSPACE}/docker-compose.yml")"
+          [ -n "$VERDACCIO_IMAGE" ] || { echo "::error::could not scrape the verdaccio image from docker-compose.yml"; exit 1; }
+          echo "Starting disposable Verdaccio from ${VERDACCIO_IMAGE}"
+          # Loopback-only publish (127.0.0.1, not every interface): this
+          # registry grants `publish: $all` (see config.ci.yaml), so nothing
+          # else should be able to reach it — hardening-only on a
+          # single-tenant, ephemeral GitHub-hosted runner, but free and
+          # matches scripts/ci/works-after/verdaccio.sh's identical `-p
+          # 127.0.0.1::4873`.
+          # An EMPTY host port: Docker picks a free one, so two jobs running
+          # this registry on ONE self-hosted machine never race for 4873
+          # (cinatra#3267). The mapping is read back below and published as
+          # CINATRA_TEST_VERDACCIO_URL for the integration suite further down.
+          # A per-job container NAME, from the one shared derivation
+          # (scripts/ci/job-scoped-name.sh — read its header for the class):
+          # a FIXED name can exist once per MACHINE, so a second job holding
+          # this registry on one self-hosted box died at `docker run` with
+          # `Conflict. The container name "/agents-it-verdaccio" is already
+          # in use` and exit 125, before it reached a single test
+          # (cinatra#3332). $GITHUB_ENV carries the derived name to the
+          # always() "Stop the disposable Verdaccio" step at the end of this
+          # job, so the cleanup removes THIS job's container and can never
+          # reach into a neighbouring job's.
+          VERDACCIO_CONTAINER="$("${GITHUB_WORKSPACE}/scripts/ci/job-scoped-name.sh" agents-it-verdaccio)"
+          echo "AGENTS_IT_VERDACCIO_CONTAINER=${VERDACCIO_CONTAINER}" >> "$GITHUB_ENV"
+          echo "container name: ${VERDACCIO_CONTAINER}"
+          docker run -d --name "$VERDACCIO_CONTAINER" -p 127.0.0.1::4873 \
+            -v "${GITHUB_WORKSPACE}/docker/verdaccio/config.ci.yaml:/verdaccio/conf/config.yaml:ro" \
+            "$VERDACCIO_IMAGE" >/dev/null
+          VERDACCIO_PORT="$(docker port "$VERDACCIO_CONTAINER" 4873/tcp | head -n 1 | sed 's/.*://')"
+          [ -n "$VERDACCIO_PORT" ] || { echo "::error::could not read back the mapped verdaccio host port"; exit 1; }
+          VERDACCIO_URL="http://127.0.0.1:${VERDACCIO_PORT}"
+          # $GITHUB_ENV reaches the LATER steps (the integration suite reads
+          # process.env.CINATRA_TEST_VERDACCIO_URL); this step's own curl loop
+          # has to use the local variable, which $GITHUB_ENV does not feed.
+          echo "CINATRA_TEST_VERDACCIO_URL=${VERDACCIO_URL}" >> "$GITHUB_ENV"
+          for i in $(seq 1 40); do
+            if curl -fsS "${VERDACCIO_URL}/-/ping" >/dev/null 2>&1; then
+              echo "verdaccio is up at ${VERDACCIO_URL} (attempt ${i}/40)"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::disposable verdaccio did not answer /-/ping within 120s"
+          docker logs "$VERDACCIO_CONTAINER" || true
+          exit 1
+
+      # The command of "Agents integration tests — gated set (packages/agents)"
+      # with its own list, scripts/ci/required-only-agents-integration-suite.list.json,
+      # under the same rules as the unit suites above. Next stage: the arguments
+      # are written in the runner; that they stay equal to that step is not
+      # checked yet.
+      - name: Required-only agents integration test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite agents-integration
+
+      - name: Agents integration suite with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration
+
+      - name: Stop the disposable Verdaccio
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AGENTS_IT_VERDACCIO_CONTAINER:-}" ]; then
+            docker rm -fv "${AGENTS_IT_VERDACCIO_CONTAINER}" >/dev/null 2>&1 || true
+          fi
+
+  # cinatra#5058: core's ROOT integration tiers with only the required
+  # extensions present: the root package scripts named in
+  # scripts/ci/required-only-root-integration-suite.list.json, each a plain
+  # `vitest run` of one vitest/integration config, one after the other; then
+  # (cinatra#5528) the root integration test files that "Extension-anchor
+  # lifecycle DB tests" runs one by one. The
+  # database and Redis are this job's own service containers on RANDOM host
+  # ports (cinatra#3267); no step starts a server or a step-run container, and
+  # the prune writes its record to this job's own $RUNNER_TEMP, so no fixed
+  # port, name or path is shared with a job on the same machine. The job-level
+  # `env:` is the one `chat-hitl-held-turn-e2e` gives most of these tiers
+  # today, its VITEST_MAX_WORKERS "1" included (the tier configs declare
+  # `fileParallelism: false`, which a larger worker cap overrides). Its URLs
+  # name no server this job starts.
+  presence-degraded-root-integration-suites:
+    name: Presence-degraded root integration suites (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
+    # 45 = the measured worst setup phase of the required-only jobs (20, clone,
+    # prune, install and map regeneration included) + 1 for the Better Auth
+    # schema pass + 19 for the 16 tiers (an estimate, not yet measured here:
+    # about 35 s each with start-up, doubled for a loaded pool, pass 2 included)
+    # + 10 for the 11 single test files and the run-seam store schema (the same
+    # estimate) + the margin (5).
+    timeout-minutes: 55
+    services:
+      postgres:
+        image: postgres:18
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.postgres.ports` in this
+          # job's first step, so two jobs holding a postgres on ONE
+          # self-hosted machine never race for 5432 (cinatra#3267).
+          - "127.0.0.1::5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        ports:
+          # Loopback address, no host port: Docker picks a RANDOM free
+          # host port, read back from `job.services.redis.ports` in this
+          # job's first step, so two jobs holding a redis on ONE
+          # self-hosted machine never race for 6379 (cinatra#3267).
+          - "127.0.0.1::6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SUPABASE_SCHEMA: cinatra
+      BULLMQ_QUEUE_NAME: cinatra-chat-hitl-s9k-jobs
+      BETTER_AUTH_SECRET: chat-hitl-s9k-secret-do-not-use-in-prod-xxxxxxxxxxxxxxxxxxx
+      BETTER_AUTH_URL: http://localhost:3126
+      NEXT_PUBLIC_BETTER_AUTH_URL: http://localhost:3126
+      NEXT_PUBLIC_APP_URL: http://localhost:3126
+      NEXT_PUBLIC_SITE_URL: http://localhost:3126
+      OPENAI_API_KEY: sk-test-placeholder
+      CINATRA_ENCRYPTION_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+      CINATRA_RUNTIME_MODE: development
+      A2A_DEV_BYPASS: "true"
+      CINATRA_E2E_SETUP_BYPASS: "true"
+      CINATRA_SKIP_DEV_PREFLIGHT: "1"
+      VITEST_MAX_WORKERS: "1"
+    steps:
+      # The URLs of the RANDOM host ports the runner mapped: `job.services.*` is
+      # unreadable from a job-level `env:` (cinatra#3267).
+      - name: Export the mapped service ports
+        run: |
+          {
+            echo "SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build", in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # The Better Auth tables the store DDL these tiers replay carries foreign
+      # keys into, as in `chat-hitl-held-turn-e2e`; each tier builds its own
+      # schema.
+      - name: Provision Better Auth tables (public schema)
+        run: node scripts/apply-public-schema.mjs
+
+      # Each listed tier with its own list of files that may fail, under the
+      # same rules as the suites above.
+      - name: Required-only root integration test lists (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite root-integration
+
+      - name: Root integration tiers with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration
+
+      # The root integration test files that "Extension-anchor lifecycle DB
+      # tests" runs one by one (cinatra#5528), each as `vitest run <file>` with
+      # the variables its step there sets (the list's `env`). The run-seam file
+      # reads its own store schema, provisioned as in that job.
+      - name: Provision a store schema for the run-seam suite (cinatra#1705 AC9)
+        env:
+          SUPABASE_SCHEMA: cinatra_exec_run_seam
+        run: node --import tsx scripts/ci/apply-store-schema.mjs
+
+      - name: Required-only root integration file list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files
+
+      - name: Root integration test files with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files
 
   # Publish a GitHub Release for a semver v* tag with auto-generated notes
   # (merged PRs / commits since the previous tag). A SEPARATE job (least

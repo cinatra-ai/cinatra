@@ -361,3 +361,22 @@ describe("delegated-chat allowlist policy", () => {
     ).toBe(false);
   });
 });
+
+// cinatra#5375: the extension search tool's description gives the model no
+// example of an extension's artifact kind.
+describe("artifact_extension_search description", () => {
+  it("names no example artifact kind", () => {
+    const metas: Array<{ name: string; description: string }> = [];
+    registerArtifactPrimitives({
+      registerTool: (name: string, meta: { description: string }) => {
+        metas.push({ name, description: meta.description });
+      },
+    } as never);
+    const search = metas.find((m) => m.name === "artifact_extension_search");
+    expect(search).toBeDefined();
+    expect(search!.description).not.toMatch(/e\.g\./);
+    expect(search!.description).toContain(
+      "by intent words, matched against each extension's short label",
+    );
+  });
+});

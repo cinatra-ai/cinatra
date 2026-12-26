@@ -48,6 +48,12 @@ export function systemLoopPhases(): BootPhase[] {
           auditFrameAnomaly,
         });
         console.log("[background-jobs-system-frame] job-system runtime registered at boot");
+        // cinatra#5075 — the extension package-job dispatcher and its
+        // per-organisation check, by the same slot pattern (boot-only modules).
+        const { registerExtensionJobAccess } = await import("@/lib/extension-job-access");
+        registerExtensionJobAccess();
+        const { registerExtensionJobDispatch } = await import("@/lib/extension-job-dispatch");
+        registerExtensionJobDispatch();
       },
     },
     {
@@ -56,6 +62,19 @@ export function systemLoopPhases(): BootPhase[] {
       run: async () => {
         // Schedule weekly LiteLLM pricing sync (one-time at startup). BullMQ
         // deduplicates by jobId, so restarts don't create duplicates.
+        //
+        // While no price list is stored, a new job is first due after a minute
+        // instead of a week (cinatra#5066). It is the weekly job itself: the one
+        // jobId makes it one read however many processes boot together, a job
+        // that already waits keeps its time, and a failed read re-delays it by
+        // a week like any other cycle.
+        let listStored = true;
+        try {
+          const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
+          listStored = hasStoredPriceList();
+        } catch (err) {
+          console.warn("[metric-cost-api] could not read the stored price list; keeping the weekly schedule:", err);
+        }
         const {
           enqueueBackgroundJob,
           BACKGROUND_JOB_NAMES,
@@ -66,13 +85,17 @@ export function systemLoopPhases(): BootPhase[] {
           {},
           {
             jobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
-            delay: 7 * 24 * 60 * 60 * 1000, // 7 days
+            delay: listStored ? 7 * 24 * 60 * 60 * 1000 : 60_000, // 7 days, or 1 minute
             overwriteIfStale: true,
             skipWorker: true,
             inheritActorContext: false,
           },
         );
-        console.log("[metric-cost-api] LiteLLM weekly sync scheduled (7-day delay)");
+        console.log(
+          listStored
+            ? "[metric-cost-api] LiteLLM weekly sync scheduled (7-day delay)"
+            : "[metric-cost-api] no price list stored: the weekly sync is due in 1 minute unless a job already waits",
+        );
       },
     },
     {
@@ -450,32 +473,6 @@ export function systemLoopPhases(): BootPhase[] {
       },
     },
     {
-      name: "bind-cms-review-host-seam",
-      policy: "retryable",
-      run: async () => {
-        // Bind the `@cinatra-ai/host:cms-review` capability's runtime deps
-        // (cinatra#2043 S5) to the globalThis DI slot, BEFORE any run can reach
-        // the wordpress-mcp-connector's staged-write trigger. The capability
-        // PROVIDER is published from register-host-connector-services.ts (a
-        // route-reachable module) as a DEFERRED wrapper; the REAL deps — whose
-        // members lazy-import the heavy capture / read-back / effect-disposition
-        // stores — live in the boot-only register-cms-review-host-seam-runtime
-        // module, resolved off globalThis here so those stores ride only boot,
-        // never a route (a literal dynamic-import specifier in the seam module
-        // still grows every locked route's reachable graph and trips the
-        // route-graph ratchet — the same posture as bind-artifact-review-gate-seam
-        // above and the background-jobs-registry runner slots). UNCONDITIONAL:
-        // capability publication is fence-independent (the fence is read per-call
-        // by isReviewActive), so a fence-off host stays byte-identical while the
-        // capability is present. Idempotent (last write wins).
-        const { bindCmsReviewHostSeamRuntime } = await import(
-          "@/lib/register-cms-review-host-seam-runtime"
-        );
-        bindCmsReviewHostSeamRuntime();
-        console.log("[cms-review] host seam runtime deps bound to the S5 stores at boot");
-      },
-    },
-    {
       name: "seed-artifact-review-resume-delivery",
       policy: "retryable",
       run: async () => {
@@ -497,11 +494,24 @@ export function systemLoopPhases(): BootPhase[] {
         const { registerArtifactReviewResumeDeliveryRunner } = await import(
           "@/lib/background-jobs-registry"
         );
-        const { sweepArtifactReviewResumeIntents } = await import(
+        const { sweepArtifactReviewResumeIntents, sweepPublishDecisionsOnce, sweepDeadSendersOnce } = await import(
           "@cinatra-ai/agents/artifact-review-resume-delivery"
         );
+        // cinatra#4150: the publish-decision sweep rides this UNFENCED loop, first in each
+        // cycle; its fault is logged and never stops the resume drain. It closes the open
+        // decisions of ended runs and finishes unmade stops; since cinatra#6437 it ends no
+        // decision because of its age. cinatra#5983: the dead-sender sweep rides it the same way: a run
+        // whose sender of a person's answer died leaves `running` with a reason a person can read.
         registerArtifactReviewResumeDeliveryRunner({
-          sweep: () => sweepArtifactReviewResumeIntents(),
+          sweep: async () => {
+            await sweepPublishDecisionsOnce().catch((err: unknown) => {
+              console.error("[publish-decision-sweep] pass failed:", err instanceof Error ? err.name : "error");
+            });
+            await sweepDeadSendersOnce().catch((err: unknown) => {
+              console.error("[dead-sender-sweep] pass failed:", err instanceof Error ? err.name : "error");
+            });
+            return sweepArtifactReviewResumeIntents();
+          },
         });
         const {
           enqueueBackgroundJob,

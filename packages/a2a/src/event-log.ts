@@ -1,6 +1,5 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
 
 import { Redis } from "ioredis";
 
@@ -30,6 +29,29 @@ import { Redis } from "ioredis";
 // ---------------------------------------------------------------------------
 
 const STREAM_MAXLEN = 1000;
+
+// The A2UI publisher writes each frame as one entry whose `channel` key is
+// last (agent-ui-protocol's a2ui-adapter.ts), so an A2UI entry ends with this text.
+const A2UI_ENTRY_END = ',"channel":"a2ui"}';
+
+/** The A2UI entry bound a caller may give the run log reader (cinatra#5680). */
+export type A2UiEntryBoundOptions = {
+  /**
+   * The most UTF-8 bytes of one A2UI entry. An A2UI entry above it is not
+   * parsed: the reader skips it as it skips an entry that does not parse.
+   * The caller that knows A2UI passes the frame bound
+   * (`A2UI_FRAME_MAX_BYTES` of agent-ui-protocol); without it the reader
+   * bounds nothing.
+   */
+  maxA2uiEntryBytes?: number;
+};
+
+function isA2UiEntryAboveBound(data: string, maxBytes: number | undefined): boolean {
+  if (maxBytes === undefined || !data.endsWith(A2UI_ENTRY_END)) return false;
+  // A text of more UTF-16 code units than the bound has more bytes than it.
+  return data.length > maxBytes || Buffer.byteLength(data, "utf8") > maxBytes;
+}
+
 const TERMINAL_TTL_SECONDS = 3600;
 const DEFAULT_INACTIVITY_MS = 5 * 60 * 1000;
 
@@ -158,6 +180,7 @@ export async function expireRunStream(
 export async function readRecentRunEventsReverse(
   runId: string,
   count = 200,
+  opts: A2UiEntryBoundOptions = {},
 ): Promise<Array<{ id: string; event: Record<string, unknown> }>> {
   const r = getPublisher();
   const entries = (await r.xrevrange(
@@ -178,7 +201,7 @@ export async function readRecentRunEventsReverse(
         break;
       }
     }
-    if (dataIdx < 0) continue;
+    if (dataIdx < 0 || isA2UiEntryAboveBound(fields[dataIdx], opts.maxA2uiEntryBytes)) continue;
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(fields[dataIdx]) as Record<string, unknown>;
@@ -190,7 +213,7 @@ export async function readRecentRunEventsReverse(
   return out;
 }
 
-export type StreamReadOptions = {
+export type StreamReadOptions = A2UiEntryBoundOptions & {
   /**
    * Lower bound for XRANGE catch-up. The reader yields events with IDs
    * STRICTLY GREATER than this value. Use "0" (or omit) to yield the full
@@ -290,7 +313,7 @@ export async function* readRunEvents(
             break;
           }
         }
-        if (dataIdx < 0) {
+        if (dataIdx < 0 || isA2UiEntryAboveBound(fields[dataIdx], opts.maxA2uiEntryBytes)) {
           lastYieldedId = id;
           continue;
         }
@@ -413,20 +436,48 @@ export async function rememberWayflowGateTask(
  * gates interleave. Mirrors `getOrAddWayflowGateIndex` but on a separate list
  * (`cinatra:wayflow:renderer-gates:<runId>`); also keeps the all-gate list +
  * reverse-map current via `rememberWayflowGateTask`.
+ *
+ * cinatra#6050: a gate may be visited again, and each visit is a new task. With
+ * `gateNode` (the node the runtime signed for this pause, when it names one step
+ * of the flow) every visit keeps the place of the first one, so the gates after
+ * it keep theirs. A task already placed keeps its place in any case.
+ *
+ * A place is told by its task or by its node, whichever the host knows when it
+ * is asked, so the same task gets the same place with the node and without it,
+ * in either order (a host that checks the node's claim may answer after one
+ * that did not, or the other way round, after a restart). Each place is the
+ * first task that opened it in the list; the later tasks of a place and the
+ * node of a place are kept beside the list, for the same time as the list.
  */
 export async function getOrAddWayflowRendererGateIndex(
   runId: string,
   taskId: string,
+  gateNode?: string,
 ): Promise<number> {
   await rememberWayflowGateTask(runId, taskId);
   const key = `cinatra:wayflow:renderer-gates:${runId}`;
+  const taskKey = `cinatra:wayflow:renderer-place-of-task:${runId}:${taskId}`;
+  const nodeKey = gateNode === undefined ? null : `cinatra:wayflow:renderer-place-of-node:${runId}:${gateNode}`;
   const r = getPublisher();
   const list = (await r.lrange(key, 0, -1)) as string[];
-  const existing = list.indexOf(taskId);
-  if (existing !== -1) return existing;
-  await r.rpush(key, taskId);
+  const kept = async (at: string | null): Promise<number | null> => {
+    if (at === null) return null;
+    const read = Number.parseInt((await r.get(at)) ?? "", 10);
+    return Number.isInteger(read) && read >= 0 && read < list.length ? read : null;
+  };
+  const listed = list.indexOf(taskId);
+  const known = listed !== -1 ? listed : ((await kept(taskKey)) ?? (await kept(nodeKey)));
+  let place = known;
+  if (place === null) {
+    await r.rpush(key, taskId);
+    place = list.length; // new renderer-gate index = old list length
+  }
+  // The task and the node of this place are kept from now on: a node is kept for the place of
+  // its first task only, so a task asked for with a node that holds another place keeps its own.
+  await r.set(taskKey, String(place), "EX", GATE_SEQUENCE_TTL_S);
+  if (nodeKey !== null && (await kept(nodeKey)) === null) await r.set(nodeKey, String(place), "EX", GATE_SEQUENCE_TTL_S);
   await r.expire(key, GATE_SEQUENCE_TTL_S);
-  return list.length; // new renderer-gate index = old list length
+  return place;
 }
 
 /**
@@ -520,119 +571,6 @@ export async function resolveWayflowGateNodeClaim(
   } catch {
     return null;
   }
-}
-
-// ---------------------------------------------------------------------------
-// #1987 (F1 deferred from #1960) — ANSWERED-gate-submission provenance.
-//
-// GENERALIZES the #1625 `verifiedSubmissionId` substrate (the `latest-task` map
-// above) from a single-consumer dedupe key into a REQUIRED, single-use authz
-// binding for run-scoped PERSIST primitives (#1959 drafts / #1960 recipients /
-// future #1946-template members). The gap it closes: the `latest-task` map is
-// set at INTERRUPT-EMIT and is therefore present while a gate is merely PENDING,
-// so on its own it cannot tell "the operator ANSWERED this gate" apart from "an
-// in-run OBO node ran while the gate is open". A persist primitive authorized on
-// the run frame alone (verified run + declaring package + `respondToHitl`) — all
-// properties of the whole agent-run OBO context, NOT of the individual gate
-// answer — could therefore write a payload the operator never submitted.
-//
-// This record is minted ONLY at the operator's ANSWER (approveReviewTaskInternal
-// wayflow- branch, BEFORE the WayFlow resume dispatch), keyed by the EXACT gate
-// a2a task id, carrying a digest of the operator's canonical resume payload. The
-// persist seam consumes it ATOMICALLY (single-use) at the post-resume `apply`
-// node, binding (run, exact gate identity, canonical payload) — so a persist that
-// cannot present valid, unconsumed answered-gate provenance for its own gate +
-// payload FAILS CLOSED, is not replayable, and cannot be presented for a mutated
-// payload. The join key is the gate a2a task id: the passthrough seam already
-// stamps `verifiedSubmissionId = resolveLatestWayflowGateTaskId(runId)` (this
-// gate's id, unchanged until the NEXT interrupt, which the post-resume apply node
-// precedes), so the consume side re-derives the same identity from the trusted
-// frame, never caller input.
-// ---------------------------------------------------------------------------
-
-function answeredGateKey(runId: string, taskId: string): string {
-  return `cinatra:wayflow:answered-gate:${runId}:${taskId}`;
-}
-
-// The canonical binding digest over the operator's resume payload string. The
-// mint (the operator's `userResponse`) and the consume (the apply node's
-// verbatim-forwarded `resumePayloadJson`) hash the SAME byte string — WayFlow
-// passes the InputMessageNode's user text through UNCHANGED (the documented
-// byte-identical invariant the #1959/#1960 seams already rely on) — so any
-// mutation of the persisted payload changes the digest and fails the bind.
-export function answeredGatePayloadDigest(resumePayload: string): string {
-  return createHash("sha256").update(resumePayload, "utf8").digest("hex");
-}
-
-/**
- * #1987 — mint the ANSWERED-gate-submission provenance for a run's gate at the
- * operator's answer. Keyed by the exact gate a2a task id, valued with the
- * canonical payload digest. A plain Redis SET with the same TTL as the gate
- * sequence substrate. MUST be awaited and treated as correctness-critical: a
- * Redis failure THROWS so the resume is NOT dispatched (fail closed) — an
- * unrecorded answer means the post-resume persist denies, never persists an
- * unbound write. Mirrors `rememberLatestWayflowGateTask`'s fail-closed posture.
- */
-export async function rememberAnsweredGateSubmission(
-  runId: string,
-  taskId: string,
-  resumePayload: string,
-): Promise<void> {
-  if (!runId || !taskId) return;
-  const r = getPublisher();
-  await r.set(
-    answeredGateKey(runId, taskId),
-    answeredGatePayloadDigest(resumePayload),
-    "EX",
-    GATE_SEQUENCE_TTL_S,
-  );
-}
-
-export type AnsweredGateConsumeResult = "consumed" | "mismatch" | "absent";
-
-// Atomic compare-and-consume: GET the stored digest, DEL it iff it equals the
-// presented payload's digest, in ONE server-side Lua step so no interleaving can
-// double-consume. Returns which arm fired. `mismatch` deliberately does NOT
-// delete — a wrong-payload attempt must not burn the operator's genuine answer
-// (the real apply node can still consume it), and a second correct consume after
-// a `consumed` returns `absent` (single-use / replay-safe).
-const ANSWERED_GATE_CONSUME_LUA = `
-local v = redis.call('GET', KEYS[1])
-if not v then return 'absent' end
-if v == ARGV[1] then
-  redis.call('DEL', KEYS[1])
-  return 'consumed'
-end
-return 'mismatch'
-`;
-
-/**
- * #1987 — atomically consume a run's answered-gate provenance for the EXACT gate
- * task id, binding the presented resume payload to the operator's answer.
- *   - `consumed`: a record existed for (run, gate) AND its digest matched the
- *     presented payload → it is atomically DELETED (single-use). The persist is
- *     authorized exactly once.
- *   - `mismatch`: a record existed but the presented payload's digest differed →
- *     NOT consumed (payload substitution/mutation). The persist must deny.
- *   - `absent`: no record — the gate was never answered, its answer was already
- *     applied (replay), or it expired. The persist must deny (fail closed).
- * The caller treats a THROW (Redis unreadable) as `absent`-equivalent and fails
- * closed — never a run-frame-only decision.
- */
-export async function consumeAnsweredGateSubmission(
-  runId: string,
-  taskId: string,
-  resumePayload: string,
-): Promise<AnsweredGateConsumeResult> {
-  if (!runId || !taskId) return "absent";
-  const r = getPublisher();
-  const res = await r.eval(
-    ANSWERED_GATE_CONSUME_LUA,
-    1,
-    answeredGateKey(runId, taskId),
-    answeredGatePayloadDigest(resumePayload),
-  );
-  return res === "consumed" ? "consumed" : res === "mismatch" ? "mismatch" : "absent";
 }
 
 /**

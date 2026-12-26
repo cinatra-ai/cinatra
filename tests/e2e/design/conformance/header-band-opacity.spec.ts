@@ -27,6 +27,11 @@
 import { test, expect, type Page } from "@playwright/test";
 
 import { parseCssColor as parseLegacyCssColor } from "../../../../src/lib/color-contrast";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 /** Read computed modern colors without rounding a nearly opaque alpha to 1. */
 function parseCssColor(input: string) {
@@ -74,11 +79,8 @@ async function visitInTheme(
   }, theme);
   await page.reload({ waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
-  const root = await page.evaluate(() => document.documentElement.className);
-  expect(
-    root.split(/\s+/),
-    `the root carries "${root}" rather than the ${theme} palette's own class`,
-  ).toContain(theme === "dark" ? "dark" : "cinatra");
+  const root = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
+  expect(root, `the root carries data-mode="${root}" rather than the ${theme} mode`).toBe(theme === "dark" ? "dark" : "light");
 }
 
 /** The page-coordinate top of a fixture element. */

@@ -70,14 +70,30 @@ const ASKING = {
   gate: {
     reviewTaskId: "task-2930",
     // A MID-RUN gate, which is what this kind IS: the agent parked mid-flight
-    // to ask. The `:output` suffix is the run panel's own classifier for that,
-    // and it is what draws the outer Continue on both surfaces.
-    xRenderer: "cinatra.schema-field:output",
+    // to ask. Its binding's declared output translator (declareAskingOutputStep)
+    // is what draws the outer Continue (cinatra#5444).
+    xRenderer: "@cinatra-test/output-agent:review",
     inputSchema: { type: "object", properties: { answer: { type: "string" } } },
     currentValues: {},
     fieldName: undefined,
   },
 };
+
+/**
+ * The mid-run gate's DECLARATION (cinatra#5444): its binding declares an A2UI
+ * mid-run translator, which is what makes it an output step. The id carries no
+ * `:output` suffix on purpose; the suffix no longer decides. Registered after
+ * every registry clear, beside the entry that draws the gate.
+ */
+function declareAskingOutputStep(): void {
+  fieldRendererRegistry.register({
+    id: ASKING.gate.xRenderer,
+    priority: 0,
+    condition: () => false,
+    renderer: () => null,
+    a2uiTranslator: "drafts-output",
+  });
+}
 
 /** A SETUP-LOOP gate on an OBJECT-typed field — the shape the panel and the
  *  card must submit identically, and the one a value-shaped branch got wrong. */
@@ -124,6 +140,7 @@ const BOUND_MARKER = "cookie-bound-renderer-mounted";
 
 function registerRendererFixtures(): void {
   fieldRendererRegistry.clear();
+  declareAskingOutputStep();
   fieldRendererRegistry.register({
     id: "@cinatra-ai/test:session-free",
     priority: 90,
@@ -662,12 +679,12 @@ describe("the broker submit", () => {
   it("a COOKIE host hands the renderer the reader's CONNECTED ACCOUNTS", async () => {
     // The regression this closes: inside a conversation the run panel stands
     // DOWN in favour of this card, and the panel is what used to load the
-    // reader's connected sending accounts. A shipped condition — the Gmail
-    // sender picker — matches only when those are present, so without the card
-    // loading them a signed-in reader with Gmail connected would be handed the
-    // plain schema fallback instead of their alias picker.
+    // reader's connected sending accounts. A condition or a component may read
+    // that connectivity, so without the card loading it the two surfaces would
+    // hand one renderer a different context for the same reader.
     let seen: Record<string, unknown> | null = null;
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:context-probe",
       priority: 90,
@@ -688,9 +705,9 @@ describe("the broker submit", () => {
     });
     expect(rendererContextMock).toHaveBeenCalled();
     expect((seen as unknown as { connectedApps: string[] }).connectedApps).toEqual(["gmail"]);
-    expect(
-      (seen as unknown as { gmailAliases?: unknown[] }).gmailAliases,
-    ).toHaveLength(1);
+    // cinatra#4852: the card hands on the connected apps and no account list of
+    // one connector, whatever else the loader answers with.
+    expect(Object.keys(seen as unknown as object).filter((key) => /alias/i.test(key))).toEqual([]);
   });
 
   it("the WIDGET never calls that cookie-bound loader, and sees no connectivity", async () => {
@@ -702,6 +719,7 @@ describe("the broker submit", () => {
     // against connectivity this surface cannot prove.
     let seen: Record<string, unknown> | null = null;
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     fieldRendererRegistry.register({
       id: "@cinatra-ai/test:context-probe",
       priority: 90,
@@ -754,6 +772,7 @@ describe("the broker submit", () => {
       "../register-default-renderers"
     );
     fieldRendererRegistry.clear();
+    declareAskingOutputStep();
     ensureDefaultFieldRenderersRegistered();
     expect(
       fieldRendererRegistry.list().length,
@@ -820,5 +839,52 @@ describe("the broker submit", () => {
     ).toBeNull();
     expect(requests).toHaveLength(0);
     expect(approveMock).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5444 — an output step is found by its declared binding, not its id
+// ---------------------------------------------------------------------------
+
+describe("an output step by its declared binding (cinatra#5444)", () => {
+  /** A made-up extension's gate on the run card, drawn by an entry that keeps
+   *  its own send, so only a MID-RUN gate draws the card's Continue there. */
+  function mountExampleGate(xRenderer: string, declaresTranslator: boolean) {
+    fieldRendererRegistry.clear();
+    fieldRendererRegistry.register({
+      id: xRenderer,
+      priority: 90,
+      condition: (_f, _s, ctx) => ctx.xRenderer === xRenderer,
+      renderer: () => <span>{SAFE_MARKER}</span>,
+      credentialSafe: true,
+      drawsOwnSubmit: true,
+      ...(declaresTranslator ? { a2uiTranslator: "drafts-output" } : {}),
+    });
+    screenStateMock.mockImplementation(async () => ({
+      ...ASKING,
+      gate: { ...ASKING.gate, xRenderer },
+    }));
+    return mountOn("run_card");
+  }
+
+  async function drawnGate(mounted: ReturnType<typeof mountOn>): Promise<HTMLElement> {
+    await settle();
+    return waitFor(() => {
+      const found = mounted.container.querySelector<HTMLElement>(
+        '[data-lifecycle-card="agent_hitl_screen"]',
+      );
+      if (!found || !found.textContent?.includes(SAFE_MARKER)) throw new Error("no drawn gate");
+      return found;
+    });
+  }
+
+  it("a step whose id lacks the suffix but whose binding declares the translator draws the outer Continue", async () => {
+    const root = await drawnGate(mountExampleGate("@example-org/review-agent:review", true));
+    expect(root.querySelectorAll('[data-action="submit-hitl-screen"]')).toHaveLength(1);
+  });
+
+  it("a step whose id ends in :output but whose binding declares nothing draws no outer Continue", async () => {
+    const root = await drawnGate(mountExampleGate("@example-org/review-agent:output", false));
+    expect(root.querySelectorAll('[data-action="submit-hitl-screen"]')).toHaveLength(0);
   });
 });

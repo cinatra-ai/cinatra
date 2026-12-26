@@ -319,7 +319,7 @@ export type LifecycleCardDelivery = (typeof LIFECYCLE_CARD_DELIVERIES)[number];
 export type ChatThreadCarriageRow = {
   kind: LifecycleCardKind;
   /** How the kind reaches the transcript, mirrored from the protocol package. */
-  carriage: "data_part" | "interrupt";
+  carriage: "data_part" | "interrupt" | "read";
   /**
    * WHICH FACT DECIDES THE CARD IS LIVE, mirrored from the protocol package
    * (cinatra#2930). `run_state` for every run-carried kind; `data_part` only
@@ -334,7 +334,7 @@ export type ChatThreadCarriageRow = {
   /** The canonical part that triggers this kind's chat_thread render. */
   triggeringPart: string;
   /**
-   * For an `interrupt` row: the tool name of the triggering tool result. The
+   * For an `interrupt` or `read` row: the tool name of the triggering tool result. The
    * transcript slot of THAT part is the position the card must render at.
    */
   triggerToolName: string | null;
@@ -484,11 +484,21 @@ export const CHAT_THREAD_CARRIAGE_CONTRACT: readonly ChatThreadCarriageRow[] = O
     // selector here inside one declaring root, so leaving the row-level pair
     // would have failed the real card on controls it no longer draws. Both
     // routes arrived at the same three names, which is the reassuring part.
-    decisionControls: Object.freeze([
-      '[data-skill-action="confirm"]',
-      '[data-skill-action="adjust"]',
-      '[data-skill-action="skip"]',
-    ]),
+    //
+    // RE-READ AGAIN FOR THE CONVERSATION'S OWN READING (cinatra#3062). This row
+    // is the CHAT_THREAD carriage, and the chat draws §V's checklist now: "The
+    // reader sets the boxes and presses Continue beneath the list … and the
+    // whole row is answered at once, every box together." So this host's
+    // decision act is the Continue, and it is the only one — the three per-chip
+    // names are drawn on the review page's gate region, which this table does
+    // not describe. The evaluator requires EVERY selector here inside one
+    // declaring root, so naming a control this host stopped drawing would fail
+    // the real card on a reading it does not have.
+    //
+    // THE BOXES ARE NOT LISTED, for the reason the capture contract gives at the
+    // same field: a box is drawn in every reading, including the read-only one,
+    // so it says nothing about whether a decision is open. The Continue does.
+    decisionControls: Object.freeze(["[data-skills-step-continue]"]),
     foreignHostSubtrees: RUN_CARD_SUBTREES,
     enforcer: "held-turn-card-contract",
   },
@@ -513,10 +523,15 @@ export const CHAT_THREAD_CARRIAGE_CONTRACT: readonly ChatThreadCarriageRow[] = O
     // §II's floor, on the shipped `ReviewDecisionBar` the card composes. The
     // three the bar really emits — a reader who may only comment keeps Comment,
     // so the set is what the card CAN offer, checked against the state it drew.
+    //
+    // REDRAWN BY cinatra#3080 to the ratified floor, in the bar's order:
+    // Comment · Regenerate · Continue, with the drawing's outcome words. The
+    // retired `reject-review` name is emitted nowhere now, and `approve-review`
+    // became `continue-review`.
     decisionControls: Object.freeze([
-      '[data-action="approve-review -> resolved"]',
-      '[data-action="reject-review -> resolved"]',
       '[data-action="comment-review -> annotated"]',
+      '[data-action="regenerate-review -> successor-gate-opened"]',
+      '[data-action="continue-review -> resolved"]',
     ]),
     foreignHostSubtrees: RUN_CARD_SUBTREES,
     enforcer: "chat-hitl-one-card-gate",
@@ -551,7 +566,7 @@ export const CHAT_THREAD_CARRIAGE_CONTRACT: readonly ChatThreadCarriageRow[] = O
     // card that cannot exist. Save changes is pinned where it belongs instead:
     // in the one-card gate's ratified anchor set for this kind, and in the card
     // suite's own settled cases.
-    decisionControls: Object.freeze(['[data-action="confirm-schedule-proposal"]']),
+    decisionControls: Object.freeze(['[data-action="confirm-schedule -> scheduled"]']),
     foreignHostSubtrees: RUN_CARD_SUBTREES,
     enforcer: "chat-hitl-one-card-gate",
   },
@@ -608,6 +623,30 @@ export const CHAT_THREAD_CARRIAGE_CONTRACT: readonly ChatThreadCarriageRow[] = O
     // in a conversation, and both submit the same gate answer.
     decisionControls: Object.freeze([
       '[data-action="submit-hitl-screen"]',
+    ]),
+    foreignHostSubtrees: RUN_CARD_SUBTREES,
+    enforcer: "chat-hitl-one-card-gate",
+  },
+  {
+    // cinatra#4150 -- the SIXTH kind, the publish card. Carried by a READ, not an interrupt: the run is stopped in
+    // front of a step the agent declares as publishing until a person answers, but the publish gate emits no typed
+    // interrupt, so the card mounts at the dispatch's `agent_run` part and finds the decision by reading the run's
+    // record. It is registered in the same change that mounts its card, so it takes no row on either obligation list.
+    kind: "publish_decision",
+    carriage: LIFECYCLE_CARD_CARRIAGE.publish_decision.represent,
+    canonical: LIFECYCLE_CARD_CARRIAGE.publish_decision.canonical,
+    deliveries: Object.freeze(["platform_injected"] as const),
+    triggeringPart: "the durable agent_run tool result of the stopped run, read for its open publish decision",
+    triggerToolName: "agent_run",
+    alsoTriggeredBy: ["agent_named_start"],
+    owner: "PublishDecisionCard",
+    // The card's own conformance id, kept apart from the ruled root declaration for the hitl screen's reason above.
+    ownerAnchors: Object.freeze([`[data-conformance-id="publish-card"]`]),
+    ruledRootAnchors: rootAnchorsFor("publish_decision"),
+    // The two controls of the drawing (XV), each named by its action and the outcome it records.
+    decisionControls: Object.freeze([
+      '[data-action="decline-publish -> declined"]',
+      '[data-action="approve-publish -> released"]',
     ]),
     foreignHostSubtrees: RUN_CARD_SUBTREES,
     enforcer: "chat-hitl-one-card-gate",

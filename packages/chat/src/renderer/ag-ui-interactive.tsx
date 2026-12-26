@@ -34,6 +34,8 @@
 import { isRunStartToolName } from "../run-start-tool-names";
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { CircleAlert } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { renderableViewType, safeUrl } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import {
   formatToolCallLabel,
@@ -190,22 +192,10 @@ export function CitationsList({ citations }: { citations: UiCitation[] }) {
 
 export function RunErrorBanner({ error }: { error: string; errorRaw?: string }) {
   return (
-    <div
-      className="max-w-full overflow-hidden rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3"
-      role="alert"
-      data-run-error
-    >
-      <div className="flex items-start gap-2.5">
-        <svg viewBox="0 0 20 20" fill="currentColor" className="mt-0.5 h-4 w-4 shrink-0 text-destructive">
-          <path
-            fillRule="evenodd"
-            d="M10 18a8 8 0 100-16 8 8 0 000 16zM9 9a1 1 0 012 0v4a1 1 0 11-2 0V9zm1-5a1 1 0 100 2 1 1 0 000-2z"
-            clipRule="evenodd"
-          />
-        </svg>
-        <div className="min-w-0 flex-1 text-sm text-foreground">{error}</div>
-      </div>
-    </div>
+    <Alert variant="destructive" className="max-w-full" data-run-error>
+      <CircleAlert aria-hidden="true" />
+      <AlertDescription>{error}</AlertDescription>
+    </Alert>
   );
 }
 

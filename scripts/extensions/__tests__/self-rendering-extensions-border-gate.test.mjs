@@ -1123,7 +1123,6 @@ describe("self-rendering-extensions border gate — the statements of an empty f
     bundle: "packages/sdk-extensions/src/artifact-client-bundle.ts",
     contractTest: "packages/sdk-extensions/src/__tests__/design-primitives-contract.test.ts",
     contractDoc: "docs/internals/contracts/host-shared-primitives-contract.md",
-    vendor: "scripts/extensions/vendor-extension-primitives.mjs",
     baseline: FLOOR_FILE,
   };
   const OLD_CLAIMS = [
@@ -1152,9 +1151,15 @@ describe("self-rendering-extensions border gate — the statements of an empty f
     ["H7", "contractDoc", "Remove the package's pairs from the border floor and move its dev-lock pin. (Only a kind:agent package also has a VENDOR_MANIFEST entry to drop; see #3470.)"],
     ["H8", "contractDoc", "## What this slice did not do"],
     ["H8", "contractDoc", "Migrated since: #3509, #3510 and #3471; the border floor is empty."],
-    ["H9", "vendor", "The copies those packages carried were recorded by the shrink-only baseline of scripts/extensions/self-rendering-extensions-border-gate.mjs until #3471 emptied it; that gate now refuses any copy in either kind outright."],
     ["H10", "baseline", "The floor emptied with #3471 and stays empty: a design-primitive copy under src/components/ui/ of a synced kind:connector / kind:artifact package fails the gate."],
   ];
+
+  it("the vendoring script is retired: no file of it and no workflow step runs it", () => {
+    expect(realFs.existsSync(join(REPO_ROOT, "scripts/extensions/vendor-extension-primitives.mjs"))).toBe(false);
+    expect(readFileSync(join(REPO_ROOT, ".github/workflows/build-image.yml"), "utf8")).not.toContain(
+      "vendor-extension-primitives",
+    );
+  });
 
   it("holds only while the committed floor is empty", () => {
     expect(JSON.parse(readFileSync(join(REPO_ROOT, FLOOR_FILE), "utf8")).copies).toEqual({});
@@ -1272,5 +1277,80 @@ describe("self-rendering-extensions border gate — a package named like an Obje
     const { status, stderr } = runGate(tree);
     expect(status).toBe(1);
     expect(stderr).toContain("REFUSED: @cinatra-ai/__proto__ is not a package name this census can map to a directory");
+  });
+});
+
+describe("self-rendering-extensions border gate — (f) no review control in a display (cinatra#3080 item 7)", () => {
+  const display = (files) => ({ dir: "demo-artifact", kind: "artifact", files });
+
+  it("FAILS on a display that draws a Regenerate button, naming the package, the file and the word", () => {
+    const tree = makeTree(
+      [display({ "src/renderers/detail.tsx": "export default function D() { return <button>Regenerate</button>; }\n" })],
+      {},
+    );
+    const { status, stderr } = runGate(tree);
+    expect(status).not.toBe(0);
+    expect(stderr).toContain("(f) REVIEW CONTROL IN A DISPLAY");
+    expect(stderr).toContain("demo-artifact :: src/renderers/detail.tsx names regenerate");
+  });
+
+  it("FAILS on the retired Approve and Reject labels written as strings", () => {
+    const tree = makeTree(
+      [display({ "src/renderers/preview.tsx": 'export const LABELS = ["Approve", \'reject\'];\n' })],
+      {},
+    );
+    const { status, stderr } = runGate(tree);
+    expect(status).not.toBe(0);
+    expect(stderr).toContain("demo-artifact :: src/renderers/preview.tsx names approve, reject");
+  });
+
+  it("FAILS on a display that posts to the host's review decision route, in any file of the package", () => {
+    const tree = makeTree(
+      [display({ "lib/act.mjs": "export const go = () => fetch(`/api/lifecycle-views/decide`, { method: \"POST\" });\n" })],
+      {},
+    );
+    const { status, stderr } = runGate(tree);
+    expect(status).not.toBe(0);
+    expect(stderr).toContain("demo-artifact :: lib/act.mjs names lifecycle-views/decide");
+  });
+
+  it("PASSES on the words in a comment, in the package's own tests, in longer words, and in a connector", () => {
+    const tree = makeTree(
+      [
+        display({
+          "src/renderers/detail.tsx":
+            "// no Regenerate here: Regenerate is the review screen's\n" +
+            "export const regenerateCount = 0; export const status = \"Approved\";\n" +
+            "export default function D() { return null; }\n",
+          "tests/surfaces.test.tsx": 'expect(text).not.toContain("Regenerate");\n',
+          "src/__tests__/labels.tsx": 'const forbidden = ["Approve", "Reject"];\n',
+          "src/renderers/detail.spec.ts": 'it("draws no Regenerate", () => {});\n',
+        }),
+        { dir: "demo-connector", kind: "connector", files: { "src/setup.tsx": "export const label = \"Approve\";\n" } },
+      ],
+      {},
+    );
+    const { status, stdout, stderr } = runGate(tree);
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
+    expect(stdout).toContain("no review control in a display");
+  });
+
+  it("reads the words from code with comments stripped and string and JSX text kept", () => {
+    expect(gate.reviewControlWords("/* Regenerate */ const a = 1; // Reject\n")).toEqual([]);
+    expect(gate.reviewControlWords("const b = <button>REGENERATE</button>;\n")).toEqual(["regenerate"]);
+    expect(gate.reviewControlWords('const u = "/api/lifecycle-views/decide"; const w = "Reject";\n')).toEqual([
+      "lifecycle-views/decide",
+      "reject",
+    ]);
+  });
+
+  it("counts a file as a test only under a test directory or by a test or spec name", () => {
+    for (const rel of ["tests/a.tsx", "test/a.ts", "src/__tests__/a.ts", "src/a.test.tsx", "src/a.spec.mjs"]) {
+      expect(gate.isPackageTestFile(rel), rel).toBe(true);
+    }
+    for (const rel of ["src/renderers/detail.tsx", "src/testing-helpers.ts", "src/contest/a.ts", "lib/attest.mjs"]) {
+      expect(gate.isPackageTestFile(rel), rel).toBe(false);
+    }
   });
 });

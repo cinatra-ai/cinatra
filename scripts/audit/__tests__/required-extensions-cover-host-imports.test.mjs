@@ -126,6 +126,37 @@ describe("scanHostImportedExtensions", () => {
     expect(byFile["src/lib/commented.ts"]).toBeUndefined();
   });
 
+  it("reads a route or page file under src/app in a folder named test; a real test there is still skipped (cinatra#5363)", () => {
+    const imp = `import "@scope/probe-connector";\n`;
+    const root = scratchRepo({
+      "src/app/settings/probe/test/route.ts": imp,
+      "src/app/settings/probe/test/page.tsx": imp,
+      "src/app/settings/probe/test/x.test.ts": imp,
+      "src/app/settings/probe/test/__tests__/route.ts": imp,
+      "src/app/settings/probe/test/page.mts": imp,
+      "src/app/settings/probe/__stubs__/route.ts": imp,
+      "src/app/settings/probe/__fixtures__/route.ts": imp,
+    });
+    const { names, byFile } = scanHostImportedExtensions(["src"], new Set(["@scope/probe-connector"]), root);
+    expect([...names]).toEqual(["@scope/probe-connector"]);
+    expect(Object.keys(byFile).sort()).toEqual([
+      "src/app/settings/probe/test/page.tsx",
+      "src/app/settings/probe/test/route.ts",
+    ]);
+  });
+
+  it.each([
+    ["dist", true],
+    ["vendor", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const imp = `import "@scope/probe-connector";\n`;
+    const root = scratchRepo({ [`src/app/${name}/route.ts`]: imp, [`src/app/${name}/helper.ts`]: imp });
+    const { byFile } = scanHostImportedExtensions(["src"], new Set(["@scope/probe-connector"]), root);
+    expect(Object.keys(byFile)).toEqual(read ? [`src/app/${name}/route.ts`] : []);
+  });
+
   it("sees imports the legacy regex stripper went blind on (line comment containing /*)", () => {
     const root = scratchRepo({
       "src/lib/transport.ts": [

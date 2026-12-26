@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { CircleX } from "lucide-react";
 
-import { Button, Spinner } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import {
   reviewBlockedCopy,
   reviewSettledCopy,
@@ -97,16 +99,15 @@ export function ReviewGateBlocked({
  * draws this marker as ONE ROW, left-aligned with the display it sits under:
  * `display:flex; flex-wrap:wrap; align-items:center; gap:8px;
  *  border:1px solid var(--line); border-radius:8px; background:var(--surface);
- *  padding:9px 12px`, holding a pill — `border-radius:9999px`, a 7px dot, 12px
- * semibold, in the one success tint every disposition shares — and then the
- * sentence at 12px in
- * `var(--muted)`. The thirteenth graded reading measured the centred treatment
+ *  padding:9px 12px`, holding a pill with a 7px dot and then the sentence at 12px
+ * in `var(--muted)`. The pill itself is the Badge primitive's outline badge
+ * (cinatra#3092): where the drawing's tinted pill and the primitive differ, the
+ * primitive holds. The thirteenth graded reading measured the centred treatment
  * on both palettes; this is the row it should have been.
  *
  * THE TOKENS ARE THE REGISTERED ONES. The drawing's `--line` is `--line` here,
- * its `--surface` is `--surface`, its `--muted` is `--muted-foreground`, and its
- * `--green` on the settled pill is the status palette's `--success`, which is
- * the token this component's tint already took. Nothing new is registered.
+ * its `--surface` is `--surface`, its `--muted` is `--muted-foreground`, and the
+ * pill's dot is the status palette's `--success`. Nothing new is registered.
  *
  * NO REFRESH, AND THAT IS THE POINT. `ReviewGateBlocked` carries one because its
  * copy cannot say which of two things happened, so a fresh pull is the reader's
@@ -136,16 +137,18 @@ export function ReviewGateSettled({
       // sentence outruns a narrow card.
       className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-[9px]"
     >
-      {/* The marker's pill — the drawing's dot and label, one face for every
-          disposition. Not a status glyph: a status glyph per outcome is the
-          "second status" §XIII.1 says there is not. */}
-      <span
+      {/* The marker's pill — a dot and a label, one face for every disposition.
+          Not a status glyph: a status glyph per outcome is the "second status"
+          §XIII.1 says there is not. It is the Badge primitive's outline badge:
+          the one border colour, the foreground text, the state in the dot. */}
+      <Badge
+        variant="outline"
         data-conformance-id="review-gate-settled-pill"
-        className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2.5 py-[3px] font-sans text-xs font-semibold text-success"
+        className="gap-1.5 rounded-full"
       >
         <span aria-hidden="true" className="size-[7px] rounded-full bg-success" />
         {copy.title}
-      </span>
+      </Badge>
       <span
         data-conformance-id="review-gate-settled-sentence"
         className="text-xs text-muted-foreground"

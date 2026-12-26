@@ -1,4 +1,11 @@
 // cinatra#4248: the three LinkedIn/Nango connector pins track their merged commits.
+// cinatra#4515: the linkedin-connector pin moves to a later commit whose
+// linkedin_post_publish registration declares that it acts outward.
+// cinatra#5102: it moves again to the commit whose registration declares its chat step.
+// cinatra#3828: the nango and linkedin-oauth pins move to the commits that carry the conformance caller.
+// cinatra#5500: the nango pin moves to the commit that registers its connection-service setup step.
+// cinatra#5317: the linkedin and linkedin-oauth pins move to the commits that declare their tool prefixes and connection.
+// cinatra#5317: they move again to the commits that declare their connection keys and setup pages.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -17,20 +24,21 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 
 describe("connector pins for the Community Management change (cinatra#4248)", () => {
   it("pins nango-connector in the required lock to its merged commit", () => {
+    // cinatra#4517: this commit ships the vendor's own logo.
     expect(shaOf(readLock("cinatra-required-extensions.lock.json"), "@cinatra-ai/nango-connector")).toBe(
-      "cb06457c0d28776df806fd20ea6a0b6fe20ae519",
+      "21ff318b0c8d72f6057e36837a61e0ef7f0fb1b3",
     );
   });
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "43469ef082b3548e6b58285cbcfef3841d6244ff",
+      "b570a95afdbf41aad9db167d5921c1c88616cdd1",
     );
   });
 
   it("pins linkedin-oauth-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
-      "f0db670f829aad61d44a3da411e51ed6f1f2ceba",
+      "1e424234f4aa303a8f3b602751674d3d79edfa1f",
     );
   });
 });

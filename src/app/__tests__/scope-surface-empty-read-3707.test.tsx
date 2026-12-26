@@ -16,6 +16,7 @@
 // scope reaches no agent.
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
 vi.mock("next/link", () => ({
@@ -89,6 +90,13 @@ async function renderRoute(load: () => Promise<{ default: (props: never) => Prom
   const mod = await load();
   render((await mod.default({ params: Promise.resolve({ id: "o1" }) } as never)) as ReactNode);
 }
+
+// A cold load of the two routes' module graph can outlast one case's limit, and
+// the late render would then land in the next case. Load both once here, with a
+// limit of its own; each case's own import then resolves from the module cache.
+beforeAll(async () => {
+  await Promise.all(ROUTES.map(([, load]) => load()));
+}, 180_000);
 
 beforeEach(() => {
   loader.state.agents = { rows: [], read: true };

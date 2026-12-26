@@ -33,15 +33,16 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SegmentedToggleGroup } from "@/components/segmented-toggle-group";
+import { ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Toolbar, ToolbarGroup, ToolbarSeparator } from "@/components/ui/toolbar";
+  Toolbar,
+  ToolbarGroup,
+  ToolbarSearchInput,
+  ToolbarSeparator,
+} from "@/components/ui/toolbar";
 import { ScopeFilterCombobox } from "@/components/scope-filter-combobox";
 import type { AvailableScopes } from "@/components/access-combobox";
 import type { AssistantDirectoryRow } from "@/lib/assistants-directory.server";
@@ -116,7 +117,7 @@ export function AssistantsDirectoryClient({
     <>
       <Toolbar aria-label="Assistants filters">
         <ToolbarGroup>
-          <ToggleGroup
+          <SegmentedToggleGroup
             type="single"
             size="sm"
             value={filterType}
@@ -152,18 +153,23 @@ export function AssistantsDirectoryClient({
               <ExternalLink data-icon="inline-start" aria-hidden="true" />
               Connected sites
             </ToggleGroupItem>
-          </ToggleGroup>
+          </SegmentedToggleGroup>
         </ToolbarGroup>
         <ToolbarSeparator />
         <ToolbarGroup>
-          <div className="relative">
-            <Input
+          {/* The toolbar's own search pill (app-components.html §Toolbar:
+              "embedded controls: borderless"; the search field keeps its white
+              surface), not a standalone bordered Input. `type="text"` keeps
+              the browser's own search clear glyph off, so only the ✕ shows. */}
+          <div className="relative w-[180px] lg:w-[260px]">
+            <ToolbarSearchInput
+              type="text"
               placeholder="Search assistants"
               // A placeholder is only a FALLBACK accessible name and drops out
               // of the accessibility tree in some AT configurations, so the
               // field carries its own label like the sort control does.
               aria-label="Search assistants"
-              className="h-8 w-[180px] pr-7 lg:w-[260px]"
+              className="pr-4"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
@@ -216,7 +222,7 @@ export function AssistantsDirectoryClient({
                 </DropdownMenuTrigger>
                 {/* Sized so neither acquisition label wraps — the menu's
                     intrinsic width breaks both labels across lines. */}
-                <DropdownMenuContent align="start" className="w-64">
+                <BoundedDropdownMenuContent align="start" className="w-64">
                   {canReachMarketplace ? (
                     // The marketplace has no assistant tab: assistants live
                     // under Agents (`agent_kind='assistant'`) and the browse
@@ -240,7 +246,7 @@ export function AssistantsDirectoryClient({
                       </Link>
                     </DropdownMenuItem>
                   ) : null}
-                </DropdownMenuContent>
+                </BoundedDropdownMenuContent>
               </DropdownMenu>
             </ToolbarGroup>
           </>
@@ -260,7 +266,7 @@ export function AssistantsDirectoryClient({
                 <SlidersHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <BoundedDropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setSort("asc")}>
                 <ArrowUpAZ />
                 <span className="flex-1">Ascending</span>
@@ -271,7 +277,7 @@ export function AssistantsDirectoryClient({
                 <span className="flex-1">Descending</span>
                 {sort === "desc" && <Check />}
               </DropdownMenuItem>
-            </DropdownMenuContent>
+            </BoundedDropdownMenuContent>
           </DropdownMenu>
         </ToolbarGroup>
       </Toolbar>

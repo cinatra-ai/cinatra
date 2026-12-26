@@ -17,7 +17,11 @@
  *  1. FIRST-PARTY (`phantomDeps`): a source import of another pnpm WORKSPACE
  *     member (e.g. `@cinatra-ai/llm`) not declared by the importer. Scanned
  *     across every workspace member (`packages/*` + every synced
- *     `extensions/*` tree).
+ *     `extensions/*` tree). One exact exemption, for synced extensions only:
+ *     the host-served read-only dashboard COMPOSITION specifier
+ *     (`HOST_DASHBOARD_COMPOSITION_MODULE`, cinatra#3092), whose package is a
+ *     workspace member but which an extension may not declare (see
+ *     `extractInternalImports`).
  *
  *  2. THIRD-PARTY (`thirdPartyPhantomDeps`, cinatra#2480): a production-value
  *     import of an npm-registry package not declared by the importer. Scoped
@@ -123,6 +127,7 @@ import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 // The HOST-SERVED virtual module id, imported from its ONE definition (the
 // client-bundle builder, which leaves it external as a host peer —
@@ -138,7 +143,8 @@ import {
 const REPO_ROOT = process.cwd();
 const WORKSPACE_FILE = join(REPO_ROOT, "pnpm-workspace.yaml");
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
-const BASELINE_FILE = join(REPO_ROOT, "scripts/audit/workspace-phantom-deps.baseline.json");
+const BASELINE_REL = "scripts/audit/workspace-phantom-deps.baseline.json";
+const BASELINE_FILE = join(REPO_ROOT, BASELINE_REL);
 
 // Node built-in module names (bare form, e.g. "fs", "fs/promises" -> "fs" once
 // resolved through resolveSpecifierToPackage). The `node:`-prefixed form is
@@ -199,8 +205,22 @@ export function resolveSpecifierToPackage(spec) {
 /** Extract the set of OTHER-workspace package names imported by `source`.
  * Covers `from "x"`, side-effect `import "x"`, `import("x")`, `require("x")`,
  * and `export ... from "x"`. `internalNames` is the Set of workspace member
- * names; `selfName` is excluded. */
-export function extractInternalImports(source, internalNames, selfName) {
+ * names; `selfName` is excluded.
+ *
+ * `hostServedExempt` (true for a SYNCED-EXTENSION member only) skips an import
+ * of EXACTLY the host-served read-only dashboard composition specifier
+ * (`HOST_DASHBOARD_COMPOSITION_MODULE`, cinatra#3092). Its package is a
+ * workspace member here, so the import lands on this first-party leg, not on
+ * the third-party leg that already exempts it. A synced extension cannot
+ * declare it: the extension kind gate and scripts/extensions/inventory.mjs
+ * admit the specifier, never its base package, so a declared
+ * `@cinatra-ai/sdk-dashboard` in a production bucket (dependencies,
+ * peerDependencies, optionalDependencies; devDependencies are not read by
+ * those gates) is an SDK-only violation. The match is on the RAW
+ * specifier, before the resolver collapses a subpath, so the package root
+ * and every other subpath stay findings. A `packages/*` member keeps the
+ * plain rule (it can declare the workspace package). */
+export function extractInternalImports(source, internalNames, selfName, { hostServedExempt = false } = {}) {
   const found = new Set();
   const patterns = [
     /\bfrom\s*["']([^"']+)["']/g,            // import/export ... from "x"
@@ -211,6 +231,7 @@ export function extractInternalImports(source, internalNames, selfName) {
   for (const re of patterns) {
     let m;
     while ((m = re.exec(source)) !== null) {
+      if (hostServedExempt && m[1] === HOST_DASHBOARD_COMPOSITION_MODULE) continue;
       const pkg = resolveSpecifierToPackage(m[1]);
       if (pkg && pkg !== selfName && internalNames.has(pkg)) found.add(pkg);
     }
@@ -510,7 +531,7 @@ function scan() {
       const relFile = relative(REPO_ROOT, file);
       if (TEST_RE.test(relFile)) continue;
       const source = readFileSync(file, "utf8");
-      const imported = extractInternalImports(source, internalNames, m.name);
+      const imported = extractInternalImports(source, internalNames, m.name, { hostServedExempt: m.synced });
       for (const dep of imported) if (!m.declared.has(dep)) missing.add(dep);
       // THIRD-PARTY leg is scoped to synced-extension members only (see the
       // file header) — packages/* is deliberately not scanned for this class.
@@ -589,14 +610,16 @@ function main() {
       console.error(`[workspace-phantom-deps] FAIL — WORKSPACE_PHANTOM_DEPS_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/workspace-phantom-deps.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // The merge base when the base moved and the change left the baseline as it was.
+    const ref = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const base = readBaseFloor(REPO_ROOT, ref, BASELINE_REL, "object");
+    if (base.problem !== undefined) {
+      console.error(`[workspace-phantom-deps] FAIL — ${base.problem}. Failing closed.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const baseJson = JSON.parse(baseText);
+    // absent: the base has no baseline file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const baseJson = base.value;
       // Class-aware: a class ENTIRELY ABSENT from the base baseline is being
       // bootstrapped by this PR — its one-time grandfathered write is reported,
       // not failed (see classGrowth). Growth in a class that already exists on
@@ -605,13 +628,13 @@ function main() {
       const thirdParty = classGrowth(baseJson, baseline, "thirdPartyPhantomDeps");
       for (const [label, res] of [["first-party", firstParty], ["third-party", thirdParty]]) {
         if (res.bootstrap !== null) {
-          console.log(`[workspace-phantom-deps] ${label} class bootstrap: ${res.bootstrap} grandfathered entries (class absent from ${baseRef}; the one-time introducing write is exempt from the growth guard — every later addition to it fails).`);
+          console.log(`[workspace-phantom-deps] ${label} class bootstrap: ${res.bootstrap} grandfathered entries (class absent from ${ref}; the one-time introducing write is exempt from the growth guard — every later addition to it fails).`);
         }
       }
       const grew = firstParty.grew;
       const grewThirdParty = thirdParty.grew;
       if (grew.length || grewThirdParty.length) {
-        console.error(`[workspace-phantom-deps] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
+        console.error(`[workspace-phantom-deps] FAIL — committed baseline GREW vs ${ref} (regenerate-to-pass bypass):`);
         grew.forEach((e) => console.error("  + " + e));
         grewThirdParty.forEach((e) => console.error("  + [third-party] " + e));
         process.exit(1);

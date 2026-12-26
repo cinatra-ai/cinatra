@@ -9,11 +9,12 @@
  * This module owns the wire shape AND the STRICT extractor. The author-agent
  * emits a single `{"draft":{…}}` JSON envelope — anything else (prose, code
  * fences, top-level arrays, sibling envelope keys, malformed children) fires
- * the typed-artifact gate (`AuthorDraftExtractionError`) and the dispatch
- * caller (`runAuthorAgent` in `run-author-agent.ts`) propagates it.
+ * the typed-artifact gate (`AuthorDraftExtractionError`); the caller that files
+ * the author run's draft as a proposal (`fileAuthorRunProposal` in
+ * `author-run-proposal.ts`, cinatra#6322) refuses the draft on it.
  *
- * Field shape matches the agent-authoring SKILL.md spec at
- * `extensions/cinatra-ai/author-agent/skills/agent-authoring/SKILL.md`.
+ * Field shape matches the draft contract the author agent states in its flow
+ * and its drafting skill package.
  *
  * Standing invariants:
  *   - The assistant NEVER reinterprets prose into authoring actions —
@@ -32,7 +33,7 @@ import "server-only";
 export type AuthorDraftKind = "agent" | "skill" | "connector" | "artifact";
 
 export type AuthorDraftPackage = {
-  /** `@cinatra-ai/<slug>-<kind>` — kind-at-end naming convention. */
+  /** `@<scope>/<slug>`; the kind is `cinatra.kind`, not the name. */
   name: string;
   /** Semver. */
   version: string;
@@ -57,6 +58,12 @@ export type AuthorDraft = {
   oas: Record<string, unknown>;
   /** Zero or more SKILL.md drafts (co-located under the extension's `skills/`). */
   skills: AuthorDraftSkillFile[];
+  /**
+   * The whole `draft.package` object as the author wrote it (cinatra#6322):
+   * the package file a proposal carries, its `cinatra.dependencies` edges
+   * included. `package` above holds only the fields this gate validated.
+   */
+  packageJson: Record<string, unknown>;
 };
 
 // ---------------------------------------------------------------------------
@@ -87,29 +94,15 @@ export class AuthorDraftExtractionError extends Error {
 // STRICT extractor
 // ---------------------------------------------------------------------------
 
-// Two-layer package-name validation.
-//
-// Layer 1: StandardPackageName — the canonical shape every NEW extension
-// must follow. Scope is open ended for connectors to support generic vendors;
-// other kinds are first-party-scoped by naming-conformance tests.
-// `skills` is accepted as a directory-suffix synonym for `cinatra.kind: "skill"`.
-//
-// Layer 2: VENDORED_PACKAGE_NAME_ALLOWLIST — exact-name allowlist for
-// upstream packages that don't follow Cinatra's <slug>-<kind> convention.
-// Today: @anthropics/skills. Future entries are added by amending this set.
-// Naming-conformance tests enforce that the package's cinatra.kind matches.
-const STANDARD_PACKAGE_NAME_REGEX = /^@[a-z0-9-]+\/[a-z0-9-]+-(agent|skill|skills|connector|artifact)$/;
-const VENDORED_PACKAGE_NAME_ALLOWLIST: ReadonlySet<string> = new Set(["@anthropics/skills"]);
+// Package-name validation: the scoped npm shape `@<scope>/<slug>`, with no rule
+// on the ending of the name (cinatra#5466). The extension's kind is the one its
+// manifest declares (`cinatra.kind`, checked against VALID_KINDS below).
+const PACKAGE_NAME_REGEX = /^@[a-z0-9-]+\/[a-z0-9-]+$/;
 
 export function isValidPackageName(name: string): boolean {
-  if (STANDARD_PACKAGE_NAME_REGEX.test(name)) return true;
-  if (VENDORED_PACKAGE_NAME_ALLOWLIST.has(name)) return true;
-  return false;
+  return PACKAGE_NAME_REGEX.test(name);
 }
 
-// Export-compatible regex alias for tests that directly import it.
-// Prefer isValidPackageName() for new package-name checks.
-const PACKAGE_NAME_REGEX = STANDARD_PACKAGE_NAME_REGEX;
 const VALID_KINDS: ReadonlySet<AuthorDraftKind> = new Set(["agent", "skill", "connector", "artifact"]);
 
 // `draft.skills[].relPath` MUST be a package-local path under
@@ -265,7 +258,7 @@ export function extractAuthorDraftFromText(text: string): AuthorDraft {
   if (!isValidPackageName(pkg.name)) {
     throw new AuthorDraftExtractionError(
       "invalid_name_shape",
-      `draft.package.name "${pkg.name}" must match @<scope>/<slug>-(agent|skill|skills|connector|artifact) or appear in the vendored allowlist`,
+      `draft.package.name "${pkg.name}" must match @<scope>/<slug>`,
     );
   }
   if (typeof pkg.version !== "string" || pkg.version.length === 0) {
@@ -352,5 +345,6 @@ export function extractAuthorDraftFromText(text: string): AuthorDraft {
     },
     oas: draft.oas as Record<string, unknown>,
     skills,
+    packageJson: { ...pkg },
   };
 }

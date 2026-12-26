@@ -73,6 +73,167 @@ const defaultFetch: PreflightFetch = (url, init) =>
 
 const PREFLIGHT_TIMEOUT_SENTINEL = Symbol("wayflow-preflight-timeout");
 
+// The verdict of a runtime reload for ONE package, shared by the install roads
+// that must tell a person whether the agent they installed was mounted: the
+// agent import (import-agent-core.ts) and, through `agentRuntimeNotLoaded`
+// below, the Upload Extension road, the in-product publish and the registry
+// batch install (cinatra#5461, cinatra#5586). A pure function over the
+// reload client's result; it sends nothing. It lives here, beside the card
+// read, because every route that reaches either road already reaches this
+// module (the route-graph ratchet counts a new module on /chat).
+/**
+ * cinatra#3493 — did a runtime reload leave THIS package unmounted?
+ *
+ * The reload report (docker/wayflow/agent_loader.py) carries what CHANGED —
+ * `added` / `changed` / `removed` / `failed`, each label `<vendor>/<slug>` —
+ * plus `agents`, the total the runtime has mounted. It does NOT enumerate the
+ * labels that were already mounted and unchanged, so a re-import of an
+ * identical package is named by neither `added` nor `changed`. This predicate
+ * therefore reports only what it can actually SEE to be a failure and never
+ * guesses at the rest:
+ *
+ *   - the reload did not happen at all (no runtime configured, HTTP, timeout,
+ *     network) — nothing confirms a mount;
+ *   - the runtime tried this very label and FAILED it;
+ *   - the runtime finished with ZERO agents mounted — the symptom measured on
+ *     the instance in #3493 — so this one is certainly not among them.
+ *
+ * Returns the reason to report to the person, or null when the runtime reports
+ * the package as mounted.
+ */
+export function runtimeMountFailureReason(
+  reload: ReloadResult,
+  packageName: string | null,
+  wasReinstall: boolean,
+): string | null {
+  if (!reload.ok) {
+    return `the runtime reload did not succeed: ${reload.reason}${
+      reload.detail ? ` — ${reload.detail}` : ""
+    }`;
+  }
+  // The mount label is the package name without its leading `@`: the mount is
+  // `<mount>/<vendor>/<slug>` and the loader labels it `<vendor>/<slug>`.
+  const label = packageName?.startsWith("@") ? packageName.slice(1) : packageName;
+  const failedHere = label
+    ? reload.report.failed.find((entry) => entry.label === label)
+    : undefined;
+  if (failedHere) {
+    return `the runtime refused to mount ${label}: ${failedHere.error}`;
+  }
+  if (label && reload.report.removed.includes(label)) {
+    return `the runtime UNMOUNTED ${label} on this reload`;
+  }
+  if (reload.report.agents === 0) {
+    return "the runtime reports 0 mounted agents";
+  }
+  // cinatra#3493 (convergence round 1) — POSITIVE confirmation where the report
+  // can give it. A FRESH mount (nothing was there before this import) is new to
+  // the runtime, so the loader must name it in `added`; a non-zero total that
+  // never names this label means the runtime is serving OTHER agents and not
+  // this one — the aggregate count alone proves nothing about this package. A
+  // RE-install cannot be held to that bar: the report enumerates what changed,
+  // and a re-import of byte-identical content is named by neither `added` nor
+  // `changed`, so there the checks above are all the report can support.
+  if (!wasReinstall && label && !reload.report.added.includes(label)) {
+    return `the runtime did not report ${label} among the agents it mounted`;
+  }
+  return null;
+}
+
+/** The agent card's address under an agent's runtime base URL
+ *  (`resolveWayflowUrl`). Shared with the Upload Extension road's card read
+ *  (supplied-install-actions.ts), which asks only and never reloads. */
+export function wayflowAgentCardUrl(agentBaseUrl: string): string {
+  // Trailing slashes are cut by a scan from the end, in linear time: the base
+  // URL is derived from the package name, which an uploaded package controls.
+  let end = agentBaseUrl.length;
+  while (end > 0 && agentBaseUrl.charCodeAt(end - 1) === 47 /* "/" */) end--;
+  return `${agentBaseUrl.slice(0, end)}/.well-known/agent-card.json`;
+}
+
+/**
+ * An operator's answer never carries a server filesystem path (convergence
+ * finding, cinatra#3534). The agent loader reads a pack by absolute path, so
+ * its own refusals — a missing document, an unreadable one — quote that path in
+ * the message a road passes on. The full text still goes to the server log.
+ */
+export function withoutServerPaths(message: string): string {
+  return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
+}
+
+/**
+ * Has the flow runtime NOT loaded this agent after a reload? The one reading
+ * shared by every road that installs an agent and must warn a person when the
+ * runtime could not mount it: the Upload Extension road (cinatra#5461), the
+ * in-product publish and the registry batch install (cinatra#5586).
+ *
+ * The report is judged with `runtimeMountFailureReason`, never with the
+ * history of an install row: a re-anchored install has a new row for an agent
+ * the runtime already serves, so the rule that a fresh mount must be named in
+ * `added` is turned off, and where the report names nothing for the agent its
+ * own card answers instead (see `notServedReason`).
+ *
+ * Returns null when the runtime serves the agent. Otherwise `reason` is the
+ * full text for the server log and `warning` is the sentence for the person,
+ * with any server path removed. A reload that was not delivered is a warning
+ * too. A card read that fails or times out is a warning, never an exception:
+ * it must not fail the install that already succeeded.
+ */
+export async function agentRuntimeNotLoaded(
+  reload: ReloadResult,
+  packageName: string,
+): Promise<{ reason: string; warning: string } | null> {
+  const reason =
+    runtimeMountFailureReason(reload, packageName, true) ??
+    (await notServedReason(reload, packageName));
+  if (!reason) return null;
+  return {
+    reason,
+    warning: `The agent is installed, but the flow runtime has not loaded it (${withoutServerPaths(reason)}), so it may not run until the runtime reloads or restarts.`,
+  };
+}
+
+/**
+ * Why the runtime is not serving THIS agent when its reload report names
+ * nothing for it, or null when it is. Read only after the shared verdict found
+ * no failure in the report.
+ */
+async function notServedReason(
+  reload: ReloadResult,
+  packageName: string,
+): Promise<string | null> {
+  if (!reload.ok) return null;
+  const label = packageName.startsWith("@") ? packageName.slice(1) : packageName;
+  // Named as mounted by this reload: newly (`added`) or with new bytes
+  // (`changed`). `failed` and `removed` were judged by the shared verdict.
+  if (reload.report.added.includes(label) || reload.report.changed.includes(label)) {
+    return null;
+  }
+  // NO DELTA FOR IT. Either the runtime already serves these exact bytes (an
+  // unchanged mount is in no list), or the loader skipped the folder without a
+  // word: a folder whose published marker is not valid and that was never
+  // mounted is a silent skip (docker/wayflow/agent_loader.py, the reload
+  // discovery). The report carries only a count of mounted agents, not their
+  // labels, so the agent's own card answers instead: the runtime routes it only
+  // for a mounted agent. `preflightWayflowAgent` reads the same card at the
+  // same address, but on a 404 it reloads by itself; this read only asks, so
+  // the road sends exactly one reload. A 404 means not mounted; any other
+  // answer means mounted, as the preflight reads it.
+  let status: number;
+  try {
+    const res = await fetch(wayflowAgentCardUrl(resolveWayflowUrl(packageName)), {
+      method: "GET",
+      signal: AbortSignal.timeout(WAYFLOW_PREFLIGHT_TIMEOUT_MS),
+    });
+    status = res.status;
+  } catch (probeErr) {
+    return `the runtime's card for ${label} could not be read: ${
+      probeErr instanceof Error ? probeErr.message : String(probeErr)
+    }`;
+  }
+  return status === 404 ? `the runtime does not serve ${label} after the reload` : null;
+}
+
 /**
  * Probe the WayFlow agent-card endpoint for `packageName`. See module
  * docstring for full semantics. Returns one of OK |
@@ -101,7 +262,7 @@ export async function preflightWayflowAgent(
     };
   }
 
-  const expectedUrl = `${baseUrl.replace(/\/+$/, "")}/.well-known/agent-card.json`;
+  const expectedUrl = wayflowAgentCardUrl(baseUrl);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<typeof PREFLIGHT_TIMEOUT_SENTINEL>(

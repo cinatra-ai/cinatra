@@ -29,7 +29,7 @@ import {
   ConnectorSharingPanels,
   CONNECTOR_SHARING_LOADING_LABEL,
   type ConnectorSharingPanelView,
-} from "@cinatra-ai/sdk-ui/connector-sharing-panels";
+} from "../connector-sharing-panels";
 import type { PermissionsPanelProps } from "@cinatra-ai/sdk-ui/permissions-panel";
 import {
   CONNECTOR_SHARING_INITIAL_SCOPE,

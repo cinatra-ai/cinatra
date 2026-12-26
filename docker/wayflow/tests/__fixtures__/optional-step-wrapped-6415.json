@@ -1,0 +1,1227 @@
+{
+ "authored": {
+  "component_type": "Flow",
+  "id": "made-up-6415",
+  "name": "made-up-6415",
+  "metadata": {
+   "madeUpFlow": true
+  },
+  "inputs": [
+   {
+    "title": "site",
+    "type": "string"
+   }
+  ],
+  "outputs": [
+   {
+    "title": "cues",
+    "type": "string"
+   }
+  ],
+  "start_node": {
+   "$component_ref": "start"
+  },
+  "nodes": [
+   {
+    "$component_ref": "start"
+   },
+   {
+    "$component_ref": "read_site"
+   },
+   {
+    "$component_ref": "use_child"
+   },
+   {
+    "$component_ref": "end"
+   }
+  ],
+  "control_flow_connections": [
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "start>read_site",
+    "from_node": {
+     "$component_ref": "start"
+    },
+    "to_node": {
+     "$component_ref": "read_site"
+    }
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "read_site>use_child",
+    "from_node": {
+     "$component_ref": "read_site"
+    },
+    "to_node": {
+     "$component_ref": "use_child"
+    }
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "use_child>end",
+    "from_node": {
+     "$component_ref": "use_child"
+    },
+    "to_node": {
+     "$component_ref": "end"
+    }
+   }
+  ],
+  "data_flow_connections": [
+   {
+    "component_type": "DataFlowEdge",
+    "name": "start.site>read_site.site",
+    "source_node": {
+     "$component_ref": "start"
+    },
+    "source_output": "site",
+    "destination_node": {
+     "$component_ref": "read_site"
+    },
+    "destination_input": "site"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "start.site>use_child.site",
+    "source_node": {
+     "$component_ref": "start"
+    },
+    "source_output": "site",
+    "destination_node": {
+     "$component_ref": "use_child"
+    },
+    "destination_input": "site"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "use_child.cues>end.cues",
+    "source_node": {
+     "$component_ref": "use_child"
+    },
+    "source_output": "cues",
+    "destination_node": {
+     "$component_ref": "end"
+    },
+    "destination_input": "cues"
+   }
+  ],
+  "$referenced_components": {
+   "start": {
+    "component_type": "StartNode",
+    "id": "start",
+    "name": "start",
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ]
+   },
+   "read_site": {
+    "component_type": "ApiNode",
+    "id": "read_site",
+    "name": "read_site",
+    "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+    "http_method": "POST",
+    "data": {
+     "system": "Read the page for style cues.",
+     "user": "{{ site }}"
+    },
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "metadata": {
+     "cinatra": {
+      "riskClass": "read_only",
+      "tools": [],
+      "optional": {
+       "tolerates": [
+        "could_not_run"
+       ],
+       "defaults": {
+        "cues": "no cues"
+       },
+       "reason": "The picture can do without the site's look."
+      }
+     }
+    }
+   },
+   "use_child": {
+    "component_type": "FlowNode",
+    "id": "use_child",
+    "name": "use_child",
+    "subflow": {
+     "$component_ref": "child-6415"
+    },
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "metadata": {
+     "cinatra": {
+      "riskClass": "read_only",
+      "optional": {
+       "tolerates": [
+        "could_not_run",
+        "reported_failure"
+       ],
+       "defaults": {
+        "cues": "parent default"
+       },
+       "reason": "The picture can do without the site's look."
+      }
+     }
+    }
+   },
+   "end": {
+    "component_type": "EndNode",
+    "id": "end",
+    "name": "end",
+    "inputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ]
+   },
+   "child-6415": {
+    "component_type": "Flow",
+    "id": "child-6415",
+    "name": "child-6415",
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "start_node": {
+     "$component_ref": "child_start"
+    },
+    "nodes": [
+     {
+      "$component_ref": "child_start"
+     },
+     {
+      "$component_ref": "child_read"
+     },
+     {
+      "$component_ref": "child_end"
+     }
+    ],
+    "control_flow_connections": [
+     {
+      "component_type": "ControlFlowEdge",
+      "name": "child_start>child_read",
+      "from_node": {
+       "$component_ref": "child_start"
+      },
+      "to_node": {
+       "$component_ref": "child_read"
+      }
+     },
+     {
+      "component_type": "ControlFlowEdge",
+      "name": "child_read>child_end",
+      "from_node": {
+       "$component_ref": "child_read"
+      },
+      "to_node": {
+       "$component_ref": "child_end"
+      }
+     }
+    ],
+    "data_flow_connections": [
+     {
+      "component_type": "DataFlowEdge",
+      "name": "child_start.site>child_read.site",
+      "source_node": {
+       "$component_ref": "child_start"
+      },
+      "source_output": "site",
+      "destination_node": {
+       "$component_ref": "child_read"
+      },
+      "destination_input": "site"
+     },
+     {
+      "component_type": "DataFlowEdge",
+      "name": "child_read.cues>child_end.cues",
+      "source_node": {
+       "$component_ref": "child_read"
+      },
+      "source_output": "cues",
+      "destination_node": {
+       "$component_ref": "child_end"
+      },
+      "destination_input": "cues"
+     }
+    ],
+    "$referenced_components": {
+     "child_start": {
+      "component_type": "StartNode",
+      "id": "child_start",
+      "name": "child_start",
+      "inputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ]
+     },
+     "child_read": {
+      "component_type": "ApiNode",
+      "id": "child_read",
+      "name": "child_read",
+      "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+      "http_method": "POST",
+      "data": {
+       "system": "Read the page for style cues.",
+       "user": "{{ site }}"
+      },
+      "inputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "cues",
+        "type": "string"
+       }
+      ],
+      "metadata": {
+       "cinatra": {
+        "riskClass": "read_only",
+        "tools": [],
+        "optional": {
+         "tolerates": [
+          "could_not_run"
+         ],
+         "defaults": {
+          "cues": "child default"
+         },
+         "reason": "The picture can do without the site's look."
+        }
+       }
+      }
+     },
+     "child_end": {
+      "component_type": "EndNode",
+      "id": "child_end",
+      "name": "child_end",
+      "inputs": [
+       {
+        "title": "cues",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "cues",
+        "type": "string"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "agentspec_version": "26.1.2"
+ },
+ "wrapped": {
+  "component_type": "Flow",
+  "id": "made-up-6415",
+  "name": "made-up-6415",
+  "metadata": {
+   "madeUpFlow": true
+  },
+  "inputs": [
+   {
+    "title": "site",
+    "type": "string"
+   }
+  ],
+  "outputs": [
+   {
+    "title": "cues",
+    "type": "string"
+   }
+  ],
+  "start_node": {
+   "$component_ref": "start"
+  },
+  "nodes": [
+   {
+    "$component_ref": "start"
+   },
+   {
+    "$component_ref": "cinatra_optional_read_site"
+   },
+   {
+    "$component_ref": "cinatra_optional_use_child"
+   },
+   {
+    "$component_ref": "end"
+   }
+  ],
+  "control_flow_connections": [
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "start>read_site",
+    "from_node": {
+     "$component_ref": "start"
+    },
+    "to_node": {
+     "$component_ref": "cinatra_optional_read_site"
+    }
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "read_site>use_child",
+    "from_node": {
+     "$component_ref": "cinatra_optional_read_site"
+    },
+    "to_node": {
+     "$component_ref": "cinatra_optional_use_child"
+    },
+    "from_branch": null
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "use_child>end",
+    "from_node": {
+     "$component_ref": "cinatra_optional_use_child"
+    },
+    "to_node": {
+     "$component_ref": "end"
+    },
+    "from_branch": null
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "cinatra_optional_read_site__tolerated",
+    "from_node": {
+     "$component_ref": "cinatra_optional_read_site"
+    },
+    "from_branch": "cinatra_optional_tolerated",
+    "to_node": {
+     "$component_ref": "cinatra_optional_use_child"
+    }
+   },
+   {
+    "component_type": "ControlFlowEdge",
+    "name": "cinatra_optional_use_child__tolerated",
+    "from_node": {
+     "$component_ref": "cinatra_optional_use_child"
+    },
+    "from_branch": "cinatra_optional_tolerated",
+    "to_node": {
+     "$component_ref": "end"
+    }
+   }
+  ],
+  "data_flow_connections": [
+   {
+    "component_type": "DataFlowEdge",
+    "name": "start.site>read_site.site",
+    "source_node": {
+     "$component_ref": "start"
+    },
+    "source_output": "site",
+    "destination_node": {
+     "$component_ref": "cinatra_optional_read_site"
+    },
+    "destination_input": "site"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "start.site>use_child.site",
+    "source_node": {
+     "$component_ref": "start"
+    },
+    "source_output": "site",
+    "destination_node": {
+     "$component_ref": "cinatra_optional_use_child"
+    },
+    "destination_input": "site"
+   },
+   {
+    "component_type": "DataFlowEdge",
+    "name": "use_child.cues>end.cues",
+    "source_node": {
+     "$component_ref": "cinatra_optional_use_child"
+    },
+    "source_output": "cues",
+    "destination_node": {
+     "$component_ref": "end"
+    },
+    "destination_input": "cues"
+   }
+  ],
+  "$referenced_components": {
+   "start": {
+    "component_type": "StartNode",
+    "id": "start",
+    "name": "start",
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ]
+   },
+   "read_site": {
+    "component_type": "ApiNode",
+    "id": "read_site",
+    "name": "read_site",
+    "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+    "http_method": "POST",
+    "data": {
+     "system": "Read the page for style cues.",
+     "user": "{{ site }}"
+    },
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "metadata": {
+     "cinatra": {
+      "riskClass": "read_only",
+      "tools": [],
+      "optional": {
+       "tolerates": [
+        "could_not_run"
+       ],
+       "defaults": {
+        "cues": "no cues"
+       },
+       "reason": "The picture can do without the site's look."
+      }
+     }
+    }
+   },
+   "use_child": {
+    "component_type": "FlowNode",
+    "id": "use_child",
+    "name": "use_child",
+    "subflow": {
+     "$component_ref": "child-6415"
+    },
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "metadata": {
+     "cinatra": {
+      "riskClass": "read_only",
+      "optional": {
+       "tolerates": [
+        "could_not_run",
+        "reported_failure"
+       ],
+       "defaults": {
+        "cues": "parent default"
+       },
+       "reason": "The picture can do without the site's look."
+      }
+     }
+    }
+   },
+   "end": {
+    "component_type": "EndNode",
+    "id": "end",
+    "name": "end",
+    "inputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ]
+   },
+   "child-6415": {
+    "component_type": "Flow",
+    "id": "child-6415",
+    "name": "child-6415",
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string"
+     }
+    ],
+    "start_node": {
+     "$component_ref": "child_start"
+    },
+    "nodes": [
+     {
+      "$component_ref": "child_start"
+     },
+     {
+      "$component_ref": "cinatra_optional_child_read"
+     },
+     {
+      "$component_ref": "child_end"
+     }
+    ],
+    "control_flow_connections": [
+     {
+      "component_type": "ControlFlowEdge",
+      "name": "child_start>child_read",
+      "from_node": {
+       "$component_ref": "child_start"
+      },
+      "to_node": {
+       "$component_ref": "cinatra_optional_child_read"
+      }
+     },
+     {
+      "component_type": "ControlFlowEdge",
+      "name": "child_read>child_end",
+      "from_node": {
+       "$component_ref": "cinatra_optional_child_read"
+      },
+      "to_node": {
+       "$component_ref": "child_end"
+      },
+      "from_branch": null
+     },
+     {
+      "component_type": "ControlFlowEdge",
+      "name": "cinatra_optional_child_read__tolerated",
+      "from_node": {
+       "$component_ref": "cinatra_optional_child_read"
+      },
+      "from_branch": "cinatra_optional_tolerated",
+      "to_node": {
+       "$component_ref": "child_end"
+      }
+     }
+    ],
+    "data_flow_connections": [
+     {
+      "component_type": "DataFlowEdge",
+      "name": "child_start.site>child_read.site",
+      "source_node": {
+       "$component_ref": "child_start"
+      },
+      "source_output": "site",
+      "destination_node": {
+       "$component_ref": "cinatra_optional_child_read"
+      },
+      "destination_input": "site"
+     },
+     {
+      "component_type": "DataFlowEdge",
+      "name": "child_read.cues>child_end.cues",
+      "source_node": {
+       "$component_ref": "cinatra_optional_child_read"
+      },
+      "source_output": "cues",
+      "destination_node": {
+       "$component_ref": "child_end"
+      },
+      "destination_input": "cues"
+     }
+    ],
+    "$referenced_components": {
+     "child_start": {
+      "component_type": "StartNode",
+      "id": "child_start",
+      "name": "child_start",
+      "inputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ]
+     },
+     "child_read": {
+      "component_type": "ApiNode",
+      "id": "child_read",
+      "name": "child_read",
+      "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+      "http_method": "POST",
+      "data": {
+       "system": "Read the page for style cues.",
+       "user": "{{ site }}"
+      },
+      "inputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "cues",
+        "type": "string"
+       }
+      ],
+      "metadata": {
+       "cinatra": {
+        "riskClass": "read_only",
+        "tools": [],
+        "optional": {
+         "tolerates": [
+          "could_not_run"
+         ],
+         "defaults": {
+          "cues": "child default"
+         },
+         "reason": "The picture can do without the site's look."
+        }
+       }
+      }
+     },
+     "child_end": {
+      "component_type": "EndNode",
+      "id": "child_end",
+      "name": "child_end",
+      "inputs": [
+       {
+        "title": "cues",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "cues",
+        "type": "string"
+       }
+      ]
+     },
+     "cinatra_optional_child_read": {
+      "component_type": "PluginCatchExceptionNode",
+      "id": "cinatra_optional_child_read",
+      "name": "cinatra_optional_child_read",
+      "description": "Host-owned catch of a step its agent declared optional (cinatra#6415).",
+      "inputs": [
+       {
+        "title": "site",
+        "type": "string"
+       }
+      ],
+      "outputs": [
+       {
+        "title": "cues",
+        "type": "string",
+        "default": "child default"
+       },
+       {
+        "title": "exception_name",
+        "default": ""
+       },
+       {
+        "title": "exception_payload_name",
+        "default": ""
+       }
+      ],
+      "branches": [
+       "next",
+       "cinatra_optional_tolerated"
+      ],
+      "input_mapping": {},
+      "output_mapping": {},
+      "flow": {
+       "component_type": "Flow",
+       "id": "cinatra_optional_child_read__flow",
+       "name": "cinatra_optional_child_read__flow",
+       "description": "Host-owned run of a step its agent declared optional (cinatra#6415).",
+       "inputs": [
+        {
+         "title": "site",
+         "type": "string"
+        }
+       ],
+       "outputs": [
+        {
+         "title": "cues",
+         "type": "string",
+         "default": "child default"
+        }
+       ],
+       "start_node": {
+        "$component_ref": "cinatra_optional_child_read__start"
+       },
+       "nodes": [
+        {
+         "$component_ref": "cinatra_optional_child_read__start"
+        },
+        {
+         "$component_ref": "child_read"
+        },
+        {
+         "$component_ref": "cinatra_optional_child_read__end"
+        }
+       ],
+       "control_flow_connections": [
+        {
+         "component_type": "ControlFlowEdge",
+         "name": "cinatra_optional_child_read__start__to__child_read",
+         "from_node": {
+          "$component_ref": "cinatra_optional_child_read__start"
+         },
+         "from_branch": null,
+         "to_node": {
+          "$component_ref": "child_read"
+         }
+        },
+        {
+         "component_type": "ControlFlowEdge",
+         "name": "child_read__to__cinatra_optional_child_read__end",
+         "from_node": {
+          "$component_ref": "child_read"
+         },
+         "from_branch": null,
+         "to_node": {
+          "$component_ref": "cinatra_optional_child_read__end"
+         }
+        }
+       ],
+       "data_flow_connections": [
+        {
+         "component_type": "DataFlowEdge",
+         "name": "cinatra_optional_child_read__start__site",
+         "source_node": {
+          "$component_ref": "cinatra_optional_child_read__start"
+         },
+         "source_output": "site",
+         "destination_node": {
+          "$component_ref": "child_read"
+         },
+         "destination_input": "site"
+        },
+        {
+         "component_type": "DataFlowEdge",
+         "name": "cinatra_optional_child_read__end__cues",
+         "source_node": {
+          "$component_ref": "child_read"
+         },
+         "source_output": "cues",
+         "destination_node": {
+          "$component_ref": "cinatra_optional_child_read__end"
+         },
+         "destination_input": "cues"
+        }
+       ],
+       "$referenced_components": {
+        "cinatra_optional_child_read__start": {
+         "component_type": "StartNode",
+         "id": "cinatra_optional_child_read__start",
+         "name": "cinatra_optional_child_read__start",
+         "inputs": [
+          {
+           "title": "site",
+           "type": "string"
+          }
+         ],
+         "outputs": [
+          {
+           "title": "site",
+           "type": "string"
+          }
+         ]
+        },
+        "cinatra_optional_child_read__end": {
+         "component_type": "EndNode",
+         "id": "cinatra_optional_child_read__end",
+         "name": "cinatra_optional_child_read__end",
+         "branch_name": "next",
+         "inputs": [
+          {
+           "title": "cues",
+           "type": "string",
+           "default": "child default"
+          }
+         ],
+         "outputs": [
+          {
+           "title": "cues",
+           "type": "string",
+           "default": "child default"
+          }
+         ]
+        }
+       }
+      },
+      "except_on": {
+       "OptionalStepCouldNotRun": "cinatra_optional_tolerated"
+      },
+      "catch_all_exceptions": false,
+      "component_plugin_name": "NodesPlugin",
+      "component_plugin_version": "26.1.2"
+     }
+    }
+   },
+   "cinatra_optional_read_site": {
+    "component_type": "PluginCatchExceptionNode",
+    "id": "cinatra_optional_read_site",
+    "name": "cinatra_optional_read_site",
+    "description": "Host-owned catch of a step its agent declared optional (cinatra#6415).",
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "exception_name",
+      "default": ""
+     },
+     {
+      "title": "exception_payload_name",
+      "default": ""
+     }
+    ],
+    "branches": [
+     "next",
+     "cinatra_optional_tolerated"
+    ],
+    "input_mapping": {},
+    "output_mapping": {},
+    "flow": {
+     "component_type": "Flow",
+     "id": "cinatra_optional_read_site__flow",
+     "name": "cinatra_optional_read_site__flow",
+     "description": "Host-owned run of a step its agent declared optional (cinatra#6415).",
+     "inputs": [
+      {
+       "title": "site",
+       "type": "string"
+      }
+     ],
+     "outputs": [],
+     "start_node": {
+      "$component_ref": "cinatra_optional_read_site__start"
+     },
+     "nodes": [
+      {
+       "$component_ref": "cinatra_optional_read_site__start"
+      },
+      {
+       "$component_ref": "read_site"
+      },
+      {
+       "$component_ref": "cinatra_optional_read_site__end"
+      }
+     ],
+     "control_flow_connections": [
+      {
+       "component_type": "ControlFlowEdge",
+       "name": "cinatra_optional_read_site__start__to__read_site",
+       "from_node": {
+        "$component_ref": "cinatra_optional_read_site__start"
+       },
+       "from_branch": null,
+       "to_node": {
+        "$component_ref": "read_site"
+       }
+      },
+      {
+       "component_type": "ControlFlowEdge",
+       "name": "read_site__to__cinatra_optional_read_site__end",
+       "from_node": {
+        "$component_ref": "read_site"
+       },
+       "from_branch": null,
+       "to_node": {
+        "$component_ref": "cinatra_optional_read_site__end"
+       }
+      }
+     ],
+     "data_flow_connections": [
+      {
+       "component_type": "DataFlowEdge",
+       "name": "cinatra_optional_read_site__start__site",
+       "source_node": {
+        "$component_ref": "cinatra_optional_read_site__start"
+       },
+       "source_output": "site",
+       "destination_node": {
+        "$component_ref": "read_site"
+       },
+       "destination_input": "site"
+      }
+     ],
+     "$referenced_components": {
+      "cinatra_optional_read_site__start": {
+       "component_type": "StartNode",
+       "id": "cinatra_optional_read_site__start",
+       "name": "cinatra_optional_read_site__start",
+       "inputs": [
+        {
+         "title": "site",
+         "type": "string"
+        }
+       ],
+       "outputs": [
+        {
+         "title": "site",
+         "type": "string"
+        }
+       ]
+      },
+      "cinatra_optional_read_site__end": {
+       "component_type": "EndNode",
+       "id": "cinatra_optional_read_site__end",
+       "name": "cinatra_optional_read_site__end",
+       "branch_name": "next",
+       "inputs": [],
+       "outputs": []
+      }
+     }
+    },
+    "except_on": {
+     "OptionalStepCouldNotRun": "cinatra_optional_tolerated"
+    },
+    "catch_all_exceptions": false,
+    "component_plugin_name": "NodesPlugin",
+    "component_plugin_version": "26.1.2"
+   },
+   "cinatra_optional_use_child": {
+    "component_type": "PluginCatchExceptionNode",
+    "id": "cinatra_optional_use_child",
+    "name": "cinatra_optional_use_child",
+    "description": "Host-owned catch of a step its agent declared optional (cinatra#6415).",
+    "inputs": [
+     {
+      "title": "site",
+      "type": "string"
+     }
+    ],
+    "outputs": [
+     {
+      "title": "cues",
+      "type": "string",
+      "default": "parent default"
+     },
+     {
+      "title": "exception_name",
+      "default": ""
+     },
+     {
+      "title": "exception_payload_name",
+      "default": ""
+     }
+    ],
+    "branches": [
+     "next",
+     "cinatra_optional_tolerated"
+    ],
+    "input_mapping": {},
+    "output_mapping": {},
+    "flow": {
+     "component_type": "Flow",
+     "id": "cinatra_optional_use_child__flow",
+     "name": "cinatra_optional_use_child__flow",
+     "description": "Host-owned run of a step its agent declared optional (cinatra#6415).",
+     "inputs": [
+      {
+       "title": "site",
+       "type": "string"
+      }
+     ],
+     "outputs": [
+      {
+       "title": "cues",
+       "type": "string",
+       "default": "parent default"
+      }
+     ],
+     "start_node": {
+      "$component_ref": "cinatra_optional_use_child__start"
+     },
+     "nodes": [
+      {
+       "$component_ref": "cinatra_optional_use_child__start"
+      },
+      {
+       "$component_ref": "use_child"
+      },
+      {
+       "$component_ref": "cinatra_optional_use_child__end"
+      }
+     ],
+     "control_flow_connections": [
+      {
+       "component_type": "ControlFlowEdge",
+       "name": "cinatra_optional_use_child__start__to__use_child",
+       "from_node": {
+        "$component_ref": "cinatra_optional_use_child__start"
+       },
+       "from_branch": null,
+       "to_node": {
+        "$component_ref": "use_child"
+       }
+      },
+      {
+       "component_type": "ControlFlowEdge",
+       "name": "use_child__to__cinatra_optional_use_child__end",
+       "from_node": {
+        "$component_ref": "use_child"
+       },
+       "from_branch": null,
+       "to_node": {
+        "$component_ref": "cinatra_optional_use_child__end"
+       }
+      }
+     ],
+     "data_flow_connections": [
+      {
+       "component_type": "DataFlowEdge",
+       "name": "cinatra_optional_use_child__start__site",
+       "source_node": {
+        "$component_ref": "cinatra_optional_use_child__start"
+       },
+       "source_output": "site",
+       "destination_node": {
+        "$component_ref": "use_child"
+       },
+       "destination_input": "site"
+      },
+      {
+       "component_type": "DataFlowEdge",
+       "name": "cinatra_optional_use_child__end__cues",
+       "source_node": {
+        "$component_ref": "use_child"
+       },
+       "source_output": "cues",
+       "destination_node": {
+        "$component_ref": "cinatra_optional_use_child__end"
+       },
+       "destination_input": "cues"
+      }
+     ],
+     "$referenced_components": {
+      "cinatra_optional_use_child__start": {
+       "component_type": "StartNode",
+       "id": "cinatra_optional_use_child__start",
+       "name": "cinatra_optional_use_child__start",
+       "inputs": [
+        {
+         "title": "site",
+         "type": "string"
+        }
+       ],
+       "outputs": [
+        {
+         "title": "site",
+         "type": "string"
+        }
+       ]
+      },
+      "cinatra_optional_use_child__end": {
+       "component_type": "EndNode",
+       "id": "cinatra_optional_use_child__end",
+       "name": "cinatra_optional_use_child__end",
+       "branch_name": "next",
+       "inputs": [
+        {
+         "title": "cues",
+         "type": "string",
+         "default": "parent default"
+        }
+       ],
+       "outputs": [
+        {
+         "title": "cues",
+         "type": "string",
+         "default": "parent default"
+        }
+       ]
+      }
+     }
+    },
+    "except_on": {
+     "OptionalStepCouldNotRun": "cinatra_optional_tolerated",
+     "StepDeclaredFailureError": "cinatra_optional_tolerated"
+    },
+    "catch_all_exceptions": false,
+    "component_plugin_name": "NodesPlugin",
+    "component_plugin_version": "26.1.2"
+   }
+  },
+  "agentspec_version": "26.1.2"
+ }
+}

@@ -196,6 +196,12 @@ const triggerStoreMock = vi.hoisted(() => ({
   readRunTriggerByRunId: vi.fn(async (): Promise<{ triggerType: string } | null> => null),
 }));
 vi.mock("../trigger-store", () => triggerStoreMock);
+// The setup hand-off decides under the trigger claim (cinatra#6940); here nobody else asks for it.
+vi.mock("../trigger-claim", async (orig) => ({
+  ...(await orig<typeof import("../trigger-claim")>()),
+  withTriggerClaim: async (_runId: string, body: (live: unknown) => Promise<unknown>) =>
+    body(await triggerStoreMock.readRunTriggerByRunId()),
+}));
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
@@ -236,11 +242,11 @@ type Declaration = {
 
 const THREE_REQUIRED: Declaration = {
   label: "three required start fields",
-  required: ["postArtifactId", "postRepresentationRevisionId", "wordpressInstanceId"],
+  required: ["postArtifactId", "postRepresentationRevisionId", "instanceId"],
   properties: {
     postArtifactId: { type: "string", title: "postArtifactId" },
     postRepresentationRevisionId: { type: "string", title: "postRepresentationRevisionId" },
-    wordpressInstanceId: { type: "string", title: "wordpressInstanceId" },
+    instanceId: { type: "string", title: "instanceId" },
     cinatra_run_id: { type: "string", title: "cinatra_run_id", "x-hidden": true, default: "" },
   },
 };
