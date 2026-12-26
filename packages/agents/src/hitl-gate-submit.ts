@@ -1398,6 +1398,19 @@ export function readSchemaFieldGateForm(gate: {
   };
 }
 
+function answeredFields(asked: string[], answer: Record<string, unknown>) {
+  const answered = Object.create(null) as Record<string, unknown>;
+  for (const name of asked) {
+    const value = ownValue(answer, name);
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && value.trim() === "") continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    if (holdsNonFiniteNumber(value)) throw new NonFiniteAnswerError(name);
+    setOwn(answered, name, value);
+  }
+  return answered;
+}
+
 /**
  * The approval payload for a non-setup gate whose fields the schema-field
  * fallback draws (cinatra#4244).
@@ -1433,29 +1446,26 @@ export function buildSchemaFieldGatePayload(args: {
   schema: unknown;
   next: unknown;
   now?: string;
+  /** A screen snapshot can also contain facts and unrelated values. */
+  answeredOnly?: boolean;
 }): Record<string, unknown> {
   const answer = isPlainSchemaObject(args.next) ? args.next : {};
   const payload: Record<string, unknown> = {
-    ...answer,
+    ...(args.answeredOnly ? {} : answer),
     approved: true,
     approvedAt: args.now ?? new Date().toISOString(),
   };
-  if (typeof answer.userResponse === "string") return payload;
+  if (typeof payload.userResponse === "string") return payload;
   const reading = readSchemaFieldGate(args.schema);
   if (reading.kind !== "fields") return payload;
   // A read-only fact is shown, never asked: it is no answer and does not count as a field the gate asks for.
   const asked = reading.fields.filter((name) => !isFactProperty(reading.renderSchema.properties, name));
-  const answered = Object.create(null) as Record<string, unknown>;
-  for (const name of asked) {
-    const value = ownValue(answer, name);
-    if (value === undefined || value === null) continue;
-    if (typeof value === "string" && value.trim() === "") continue;
-    if (Array.isArray(value) && value.length === 0) continue;
-    if (holdsNonFiniteNumber(value)) throw new NonFiniteAnswerError(name);
-    setOwn(answered, name, value);
-  }
+  const answered = answeredFields(asked, answer);
   const names = Object.keys(answered);
   if (names.length === 0) return payload;
+  if (args.answeredOnly) {
+    for (const name of names) setOwn(payload, name, answered[name]);
+  }
   if (asked.length === 1) {
     const only = asked[0]!;
     const declared = ownValue(reading.renderSchema.properties as Record<string, unknown>, only) as
@@ -1470,6 +1480,39 @@ export function buildSchemaFieldGatePayload(args: {
   }
   payload.userResponse = JSON.stringify(answered);
   return payload;
+}
+
+/** Leave other screens and unanswered forms to the caller's existing submit path. */
+export function buildGateFormPayload(args: {
+  reviewTaskId: string;
+  xRenderer: string;
+  schema: unknown;
+  values: unknown;
+  next: unknown;
+  attachments: readonly LlmAttachmentRef[];
+  now?: string;
+  /** A button already knows which form was drawn. Null means the generic form. */
+  form?: FormStep | null;
+}): Record<string, unknown> | null {
+  if (isSetupGateTaskId(args.reviewTaskId) || namesItsComponent(args.schema, args.xRenderer)) return null;
+  if (!isPlainSchemaObject(args.next)) return null;
+  const form = args.form === undefined ? readSchemaFieldGateForm(args) : args.form;
+  if (form?.fields.some((field) => field.kind === "decision")) {
+    const asked = form.fields.filter((field) => field.kind !== "fact").map((field) => field.name);
+    const answer = answeredFields(asked, args.next);
+    if (Object.keys(answer).length === 0) return null;
+    return buildChatGateSubmitPayload({
+      reviewTaskId: args.reviewTaskId,
+      value: answer,
+      buffered: {},
+      pendingAttachments: asked.length === 1 ? [] : args.attachments,
+      now: args.now,
+    }).payload;
+  }
+  const payload = buildSchemaFieldGatePayload({
+    schema: args.schema, next: args.next, now: args.now, answeredOnly: true,
+  });
+  return isText(payload.userResponse) ? applyAttachmentEnvelopeUserResponseOnly(payload, args.attachments) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1757,6 +1800,15 @@ export function carryGateAnswer(args: {
   void _blank;
   let built: Record<string, unknown>;
   try {
+    const formPayload = buildGateFormPayload({
+      reviewTaskId, xRenderer, schema, values: {}, next: answer, attachments, now: args.now, form: null,
+    });
+    if (formPayload) {
+      for (const key of APPROVAL_BOOKKEEPING_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(answer, key)) formPayload[key] = answer[key];
+      }
+      return formPayload;
+    }
     built = buildSchemaFieldGatePayload({ schema, next: answer, now: args.now });
   } catch {
     return payload;

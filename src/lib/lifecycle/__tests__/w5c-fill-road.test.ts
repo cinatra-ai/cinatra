@@ -414,6 +414,8 @@ describe("the submit sends what the screen was shown holding", () => {
     expect(
       await buildScreenSubmitValues({
         reviewTaskId: SCREEN,
+        schema: SCREEN_FORM,
+        xRenderer: screenResolution.xRenderer,
         fieldName: undefined,
         current: {},
         fills: [],
@@ -425,6 +427,8 @@ describe("the submit sends what the screen was shown holding", () => {
   it("the files attached beside the message are NOT left behind by the press", async () => {
     const built = await buildScreenSubmitValues({
       reviewTaskId: SCREEN,
+      schema: SCREEN_FORM,
+      xRenderer: screenResolution.xRenderer,
       fieldName: undefined,
       current: {},
       fills: [{ subject: "Hello" }],

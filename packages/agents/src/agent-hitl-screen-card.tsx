@@ -156,6 +156,7 @@ import { ReviewGateBlocked } from "./review-gate-states";
 import {
   applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
+  buildGateFormPayload,
   carryGateAnswer,
   GATE_ANSWER_MISSING_TEXT,
   withGateBoxAnswer,
@@ -1768,6 +1769,7 @@ export function gateSurfaceAnswer(args: {
   gate: GateSurfaceGate;
   action: A2UiSurfaceAction;
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
+  now?: string;
 }): GateSurfaceSend | "refused" | null {
   const { action, gate } = args;
   let answer: Record<string, unknown> | null;
@@ -1780,6 +1782,17 @@ export function gateSurfaceAnswer(args: {
       fields: Object.entries(action.fields ?? {}).map(([path, value]) => ({ path, value })),
     });
     if (!read.ok) return "refused";
+    const payload = buildGateFormPayload({
+      reviewTaskId: gate.reviewTaskId,
+      xRenderer: gate.xRenderer,
+      schema: gate.schema ?? gate.inputSchema,
+      values: gate.values ?? gate.currentValues,
+      form: args.form,
+      next: read.answer,
+      attachments: args.pendingAttachments,
+      now: args.now,
+    });
+    if (payload) return { payload, clearAttachmentsOnSuccess: true };
     answer = read.answer;
   } else {
     if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {

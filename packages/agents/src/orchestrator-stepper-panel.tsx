@@ -129,6 +129,7 @@ import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 import {
   applyRendererApprovalNote,
   createGateValidityStore,
+  buildGateFormPayload,
   buildSchemaFieldGatePayload,
   carryGateAnswer,
   GATE_ANSWER_MISSING_TEXT,
@@ -1422,7 +1423,15 @@ function HitlApprovalCard({
       // that is not finite) is refused here, the card stays, nothing is sent.
       let gatePayload: Record<string, unknown>;
       try {
-        gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+        gatePayload = buildGateFormPayload({
+          reviewTaskId: gateKey,
+          xRenderer: interruptContext.xRenderer,
+          schema: interruptContext.schema,
+          values: interruptContext.values,
+          form: null,
+          next,
+          attachments: [],
+        }) ?? buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
       } catch (err) {
         toast.error(gateSubmitFailureText(err));
         return;
