@@ -62,7 +62,6 @@
     "packages/agents/src/__tests__/context-restoration-oas.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/context-selector-renderer-id-resolution.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/context-selector-renderer.test.tsx": "cinatra#4853",
-    "packages/agents/src/__tests__/drafts-review-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/email-drafting-auditor-wiring.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/email-outreach-explicit-context-selection-agent-runtime-invariant.test.ts": "cinatra#4853",

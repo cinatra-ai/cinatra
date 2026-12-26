@@ -1853,16 +1853,6 @@
       "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
-      "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
-      "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
-    },
-    {
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::jobs.enqueue",
       "reason": "The jobs port takes any host job name as a free string with an untyped payload; the host casts the name to its job-name type and enqueues it. It stood in the SDK when this rule landed. cinatra#5346 removes it."
