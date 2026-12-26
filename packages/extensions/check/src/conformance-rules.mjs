@@ -1134,7 +1134,7 @@ export function loadTypeScriptParser(load = parserLoader) {
     ts = load();
   } catch (err) {
     throw new ScannerError(
-      `the UI imports rule cannot load the TypeScript parser (the package "${PARSER_PACKAGE}": ${err?.code ?? err?.message ?? err}); ` +
+      `the check cannot load the TypeScript parser (the package "${PARSER_PACKAGE}": ${err?.code ?? err?.message ?? err}); ` +
         "the workflow that runs this check installs it at a pinned version. The check fails closed.",
     );
   }
@@ -1152,7 +1152,7 @@ function scriptKindOf(ts, rel) {
 }
 
 /** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
-function parseCodeFile(ts, rel, text, label) {
+export function parseCodeFile(ts, rel, text, label = rel) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
   const diag = sf.parseDiagnostics ?? [];
   if (diag.length) {
@@ -3060,6 +3060,8 @@ export function isFileAt(tree, rel) {
 // but outside the extension→host boundary #979 polices; the actual shipped
 // runtime tree is what the manifest generator, the install pipeline, and
 // npm's own `pack` all agree on.
+// Entries are compared as path beginnings. The import rules and the two bans
+// also read npm's own list, so a pattern in `files` hides nothing from them.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {

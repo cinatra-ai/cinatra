@@ -1,0 +1,139 @@
+import { expect, it } from "vitest";
+import { ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { checkCtxPorts, checkFsAndEnvBans, checkImports } from "../../../packages/extensions/check/src/source-rules.mjs";
+
+const pkg = { name: "@example/widget", cinatra: { serverEntry: "./src/entry" } };
+const rules = { hostPortNames: new Set(["logger"]), sdkExtensionsExports: ["."] };
+const file = "src/entry.ts";
+const imports = (text) => checkImports(() => text, pkg, rules, [file]);
+const bans = (text) => checkFsAndEnvBans(pkg, [file], () => text, new Set(), new Set());
+
+function ports(entry, siblings = {}, target) {
+  const files = { [file]: entry, ...siblings };
+  return checkCtxPorts({
+    isFile: (rel) => Object.hasOwn(files, rel),
+    readText: (rel) => files[rel],
+  }, rules, target ? { ...pkg, exports: { "./src/entry": target } } : pkg);
+}
+
+const unknownPort = (file) => [{
+  rule: "ctx-ports.undocumented-access",
+  file,
+  detail: "ctx.unknown is not one of the documented host ports (logger) — register(ctx) may only use documented ports.",
+}];
+
+it.each([
+  'import{x}from "MOD"',
+  'import type {x} from "MOD"',
+  'import "MOD"',
+  'export{x}from"MOD"',
+  'export * from "MOD"',
+  'export * as ns from "MOD"',
+  'export type {x} from "MOD"',
+  'import x = require("MOD")',
+  'require("MOD")',
+  'module.require("MOD")',
+  'import("MOD")',
+  'type X = import("MOD").X',
+])("checks module references in %s", (source) => {
+  const code = (name) => source.replace("MOD", name);
+  expect(imports(code("@cinatra-ai/agents"))).toMatchObject([{ file, rule: "imports.non-sdk-first-party" }]);
+  expect(imports(code("@cinatra-ai/sdk-extensions"))).toEqual([]);
+  expect(bans(code("fs"))).toMatchObject([{ file, rule: "fs-ban.direct-filesystem-access" }]);
+  expect(bans(code("fs-extra"))).toEqual([]);
+});
+
+it.each([
+  'import{readFile}from"node:fs"',
+  'import "fs/promises"',
+  'import "node:fs/promises"',
+])("refuses %s", (source) => {
+  expect(bans(source)).toMatchObject([{ file, rule: "fs-ban.direct-filesystem-access" }]);
+});
+
+it.each([
+  "process.env",
+  "config.process.env",
+  'var process = require("node:process"); process.env',
+  "const sample = 'process.env';",
+])("reads process.env as the text shows it: %s", (source) => {
+  expect(bans(source)).toEqual([{
+    file,
+    rule: "env-ban.direct-process-env-access",
+    detail: "reads process.env directly — the manifest-declared env-override mapping on the settings/secrets ports is the only channel (cinatra#982).",
+  }]);
+});
+
+it.each(["// process.env", "const processEnv = 1;"])("has no environment finding for %s", (source) => {
+  expect(bans(source)).toEqual([]);
+});
+
+it("reports each ban once per file", () => {
+  expect(bans('import "fs"; require("node:fs"); process.env; global.process.env;')).toMatchObject([
+    { file, rule: "fs-ban.direct-filesystem-access" },
+    { file, rule: "env-ban.direct-process-env-access" },
+  ]);
+});
+
+it("keeps what the text patterns find and the syntax tree does not", () => {
+  const sample = `const sample = 'import "@cinatra-ai/agents"; require("fs")';`;
+  expect(imports(sample)).toMatchObject([{ file, rule: "imports.non-sdk-first-party" }]);
+  expect(bans(sample)).toMatchObject([{ file, rule: "fs-ban.direct-filesystem-access" }]);
+  expect(imports('// import "@cinatra-ai/agents"')).toEqual([]);
+  expect(bans('// require("fs")')).toEqual([]);
+});
+
+it.each([
+  ['export{register}from "./register.js"', "src/register.ts"],
+  ['export * from "../register"', "register.ts"],
+  ['export * as ns from "./register"', "src/register/index.ts"],
+  ['export {type T, register} from "./register"', "src/register.ts"],
+  ['export {} from "./register"', "src/register.ts"],
+  ['export * from "./register.mjs"', "src/register.mts"],
+  ['export * from "./register.cjs"', "src/register.cts"],
+  ['export * from "./register.jsx"', "src/register.tsx"],
+  ['export * from "./register.js"', "src/register.js.ts"],
+])("checks the local target of %s in %s", (entry, target) => {
+  expect(ports(entry, { [target]: "ctx.unknown()" })).toEqual(unknownPort(target));
+});
+
+it("does not parse a JSON file a re-export names, and still reads a JSON entry", () => {
+  const files = { "src/metadata.json": '{"value":"ctx.unknown()"}' };
+  expect(ports('export { default as x } from "./metadata.json" with { type: "json" }', files)).toEqual([]);
+  expect(ports("", files, "./src/metadata.json")).toEqual(unknownPort("src/metadata.json"));
+});
+
+it("reads the entry the loader takes and the default entry", () => {
+  const files = { "src/main.ts": "ctx.unknown()", "src/fallback.js": "ctx.logger.info()" };
+  const target = { default: "./src/fallback.js", require: "./src/main.ts" };
+  expect(ports("", files, { ...target, import: "./src/main.js" })).toEqual(unknownPort("src/main.ts"));
+  expect(ports("", files, target)).toEqual([]);
+  expect(ports("", files, { require: "./src/main.ts" })).toEqual(unknownPort("src/main.ts"));
+  expect(ports("", files, { import: "./src/fallback.js", default: "./src/main.ts" })).toEqual(unknownPort("src/main.ts"));
+});
+
+it.each(["src/register.js", "src/register.ts"])("reads both files a JavaScript path can stand for: %s", (bad) => {
+  const files = { "src/register.js": "ctx.logger.info()", "src/register.ts": "ctx.logger.info()", [bad]: "ctx.unknown()" };
+  expect(ports('export { register } from "./register.js"', files)).toEqual(unknownPort(bad));
+});
+
+it("follows only direct local value re-exports", () => {
+  expect(ports(`
+    export type {T} from "./hidden";
+    export * from "hidden";
+    import "./hidden";
+    // export * from "./hidden";
+    export * from "./first";
+    ctx.logger.info();
+  `, {
+    "src/first.ts": 'export * from "./hidden"; // ctx.unknown()',
+    "src/hidden.ts": "ctx.unknown()",
+  })).toEqual([]);
+});
+
+it("fails closed on malformed source", () => {
+  const broken = "const = ;";
+  expect(() => imports(broken)).toThrow(ScannerError);
+  expect(() => bans(broken)).toThrow(ScannerError);
+  expect(() => ports(broken)).toThrow(ScannerError);
+});

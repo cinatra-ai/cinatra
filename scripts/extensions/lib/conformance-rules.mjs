@@ -1,5 +1,5 @@
 // The shared extension rules live in packages/extensions/check/ and judge a list
-// of files (src/conformance-rules.mjs there). This file is what stays at the old path: the
+// of files. This file is what stays at the old path: the
 // same names as before, over a package FOLDER. It reads the folder from disk,
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
@@ -18,6 +18,10 @@ import {
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 export * from "../../../packages/extensions/check/src/conformance-rules.mjs";
+export * from "../../../packages/extensions/check/src/source-rules.mjs";
+export * from "../../../packages/extensions/check/src/publication-rules.mjs";
+export * from "../../../packages/extensions/check/src/connector-border.mjs";
+export * from "../../../packages/extensions/check/src/recorded-findings.mjs";
 
 // The workflows install the parser next to this check, not inside the package.
 setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
