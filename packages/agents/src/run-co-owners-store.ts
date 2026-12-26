@@ -86,14 +86,19 @@ export async function clearRunOwner(
       .from(agentRuns)
       .where(run)
       .toSQL(),
-    db.update(agentRuns).set({ runBy: null }).where(and(run, allowed, coOwner())).toSQL(),
+    db.update(agentRuns)
+      .set({ runBy: null })
+      .where(and(run, allowed, coOwner()))
+      .returning({ id: agentRuns.id })
+      .toSQL(),
   ];
-  const [[found] = []] = changeAccess(
+  const [[found] = [], updated = []] = changeAccess(
     "agent_run",
     runId,
     statements.map((statement) => ({ text: statement.sql, values: statement.params })),
   );
   if (!found) return "not_found";
   if (!found.allowed) return "forbidden";
-  return found.co_owner_left ? "cleared" : "last_owner";
+  if (!found.co_owner_left) return "last_owner";
+  return updated.length ? "cleared" : "not_found";
 }

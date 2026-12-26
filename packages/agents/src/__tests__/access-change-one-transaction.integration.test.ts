@@ -21,8 +21,9 @@ import { Client } from "pg";
 import type { AgentAuthPolicy } from "../auth-policy";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
+type Results = Awaited<ReturnType<typeof import("@/lib/postgres-async").runPostgresQueriesAsync>>;
 /** While set, the store's locked changes are collected here instead of run in turn. */
-const overlap = vi.hoisted(() => ({ writes: null as Promise<unknown>[] | null }));
+const overlap = vi.hoisted(() => ({ writes: null as Promise<Results>[] | null, missedUpdate: false }));
 
 vi.mock("@/lib/postgres-sync", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/postgres-sync")>();
@@ -30,7 +31,12 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => {
     ...real,
     runPostgresQueriesSync: (input: Parameters<typeof real.runPostgresQueriesSync>[0]) => {
       const isChange = input.queries.some((q) => q.text.includes("pg_advisory_xact_lock"));
-      if (!overlap.writes || !isChange) return real.runPostgresQueriesSync(input);
+      if (isChange && overlap.missedUpdate) {
+        return [{ rows: [] }, { rows: [] }, { rows: [{ allowed: true, co_owner_left: true }] }, { rows: [] }];
+      }
+      // Also send a plain grant if it ever loses its lock.
+      const grant = input.queries.some((q) => q.text.startsWith("INSERT INTO") && q.text.includes('"extension_co_owners"'));
+      if (!overlap.writes || !(isChange || grant)) return real.runPostgresQueriesSync(input);
       overlap.writes.push(
         import("@/lib/postgres-async").then((m) => m.runPostgresQueriesAsync(input)),
       );
@@ -49,6 +55,8 @@ const USERS = Array.from({ length: 6 }, (_, i) => `user-access-change-${i}`);
 const [GRANTER, ANNA, BEN, CARA] = USERS;
 const RUN_TABLE = { legacyTable: "run_co_owners", legacyIdColumn: "run_id" } as const;
 
+const BAD_TABLE = { ...RUN_TABLE, legacyIdColumn: "skill_id" } as const;
+const templateIds: string[] = [];
 let db: Client;
 
 beforeAll(async () => {
@@ -73,6 +81,9 @@ afterAll(async () => {
   await db.query(`DELETE FROM ${table("extension_co_owners")} WHERE granted_by = $1`, [GRANTER]);
   await db.query(`DELETE FROM ${table("run_co_owners")} WHERE granted_by = $1`, [GRANTER]);
   await db.query(`DELETE FROM ${table("extension_access_policy")} WHERE resource_id = ANY($1)`, [policyIds]);
+  await db.query(`DELETE FROM ${table("agent_runs")} WHERE template_id = ANY($1)`, [templateIds]);
+  await db.query(`DELETE FROM ${table("agent_templates")} WHERE id = ANY($1)`, [templateIds]);
+  await db.query(`DELETE FROM ${table("objects")} WHERE id = ANY($1)`, [templateIds]);
   await db.query(`DELETE FROM public."user" WHERE id = ANY($1)`, [USERS]);
   await db.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
   await db.end();
@@ -82,6 +93,7 @@ afterAll(async () => {
 async function createRun(id: string, runBy?: string): Promise<string> {
   const { createAgentRun, createAgentTemplate } = await import("../store");
   const templateId = `t_${randomUUID()}`;
+  templateIds.push(templateId);
   await createAgentTemplate({
     id: templateId,
     name: `hand-over-${randomUUID().slice(0, 8)}`,
@@ -107,8 +119,8 @@ async function remove(runId: string, userId: string) {
 }
 
 /** Send the change without waiting for it; the answer settles with the database. */
-async function send(change: () => Promise<void>): Promise<{ answer: Promise<unknown> }> {
-  const writes: Promise<unknown>[] = [];
+async function send(change: () => Promise<void>): Promise<{ answer: Promise<Results> }> {
+  const writes: Promise<Results>[] = [];
   overlap.writes = writes;
   try {
     await change();
@@ -199,14 +211,13 @@ describe.skipIf(!hasDb)("co-owner change with its hand-over, on a real database 
   // Red when the change and its hand-over stop being one transaction: the
   // person would stay in the shared table without having access to the run.
   it("a failed hand-over leaves no co-owner behind, and the same change works afterwards", async () => {
-    const runId = newRunId(); // no such run yet: the run's own table refuses the row
-    let failure: unknown = null;
-    await add(runId, ANNA).catch((error) => (failure = error));
-    expect(String(failure)).toContain("run_co_owners_run_id_fkey");
+    const store = await import("@cinatra-ai/extensions/permissions-store");
+    const runId = await createRun(newRunId());
+    await expect(store.addExtensionCoOwner("agent_run", runId, ANNA, GRANTER, BAD_TABLE))
+      .rejects.toThrow("skill_id");
     expect(await stored(runId)).toEqual({ shared: [], own: [] });
     expect(await sessionsOnLock(runId, true)).toBe(0);
 
-    await createRun(runId);
     await add(runId, ANNA);
     expect(await stored(runId)).toEqual({ shared: [ANNA], own: [ANNA] });
   });
@@ -214,16 +225,13 @@ describe.skipIf(!hasDb)("co-owner change with its hand-over, on a real database 
   // Red when a removal is kept although its hand-over failed: the person would
   // be gone from the shared table and could not be removed again.
   it("a failed hand-over leaves a removed co-owner in place", async () => {
-    const runId = newRunId();
-    await db.query(
-      `INSERT INTO ${table("extension_co_owners")} (resource_kind, resource_id, user_id, granted_by)
-       VALUES ('agent_run', $1, $2, $4), ('agent_run', $1, $3, $4)`,
-      [runId, ANNA, BEN, GRANTER],
-    );
-    let failure: unknown = null;
-    await remove(runId, ANNA).catch((error) => (failure = error));
-    expect(String(failure)).toContain("run_co_owners_run_id_fkey");
-    expect((await stored(runId)).shared).toEqual([ANNA, BEN]);
+    const store = await import("@cinatra-ai/extensions/permissions-store");
+    const runId = await createRun(newRunId());
+    await add(runId, ANNA);
+    await add(runId, BEN);
+    await expect(store.removeExtensionCoOwner("agent_run", runId, ANNA, BAD_TABLE))
+      .rejects.toThrow("skill_id");
+    expect(await stored(runId)).toEqual({ shared: [ANNA, BEN], own: [ANNA, BEN] });
   });
 
   // Red when the lock goes away or covers more than one resource: the two
@@ -424,7 +432,7 @@ describe.skipIf(!hasDb)("a run's owner and its only co-owner, on a real database
     const runId = await createRun(newRunId(), ANNA);
     await add(runId, BEN);
     const release = await holdLock(lockKey(runId));
-    const answers: Promise<unknown>[] = [];
+    const answers: Promise<Results>[] = [];
     try {
       for (const change of changes(runId)) {
         answers.push((await send(async () => void (await change()))).answer);
@@ -433,10 +441,17 @@ describe.skipIf(!hasDb)("a run's owner and its only co-owner, on a real database
     } finally {
       await release();
     }
-    await Promise.allSettled(answers);
+    const results = (await Promise.allSettled(answers)).map((answer) => {
+      if (answer.status === "rejected") return String(answer.reason);
+      const statements = answer.value;
+      // Only clearRunOwner reads allowed before its UPDATE.
+      return statements[2].rows[0]?.allowed === undefined
+        ? "fulfilled"
+        : statements[3].rows.length;
+    });
     const { shared, own } = await stored(runId);
     expect(own).toEqual(shared);
-    return { owner: await ownerOf(runId), coOwners: shared };
+    return { owner: await ownerOf(runId), coOwners: shared, results };
   }
   const removesBen = (id: string): Change => async () =>
     (await store()).removeExtensionCoOwner("agent_run", id, BEN, RUN_TABLE, ANNA);
@@ -448,15 +463,33 @@ describe.skipIf(!hasDb)("a run's owner and its only co-owner, on a real database
   // Red when either side does not look again behind the lock, or when taking the
   // owner off takes no lock: both would count and nobody would be left.
   it("who remove each other: the first removal counts, the second does not", async () => {
-    expect(await together((id) => [removesBen(id), removesAnna(id)])).toEqual({ owner: ANNA, coOwners: [] });
-    expect(await together((id) => [removesAnna(id), removesBen(id)])).toEqual({ owner: null, coOwners: [BEN] });
+    expect(await together((id) => [removesBen(id), removesAnna(id)])).toEqual({
+      owner: ANNA, coOwners: [], results: ["fulfilled", 0],
+    });
+    expect(await together((id) => [removesAnna(id), removesBen(id)])).toEqual({
+      owner: null, coOwners: [BEN], results: [1, expect.stringContaining("cinatra.may_not_change_the_access_any_more")],
+    });
   }, 30_000);
 
   // Red when a run can lose its last person because both leave it at once.
   it("who both leave: the second stays", async () => {
-    expect(await together((id) => [benLeaves(id), annaLeaves(id)])).toEqual({ owner: ANNA, coOwners: [] });
-    expect(await together((id) => [annaLeaves(id), benLeaves(id)])).toEqual({ owner: null, coOwners: [BEN] });
+    expect(await together((id) => [benLeaves(id), annaLeaves(id)])).toEqual({
+      owner: ANNA, coOwners: [], results: ["fulfilled", 0],
+    });
+    expect(await together((id) => [annaLeaves(id), benLeaves(id)])).toEqual({
+      owner: null, coOwners: [BEN], results: [1, expect.stringContaining("cinatra.nobody_would_keep_the_run")],
+    });
   }, 30_000);
+
+  it("reports a missing run when the read allowed the change but the update missed", async () => {
+    const { clearRunOwner } = await runs();
+    overlap.missedUpdate = true;
+    try {
+      expect(await clearRunOwner(newRunId(), ANNA)).toBe("not_found");
+    } finally {
+      overlap.missedUpdate = false;
+    }
+  });
 
   it("taking the owner off names why it did not happen", async () => {
     const { clearRunOwner } = await runs();
@@ -486,4 +519,139 @@ describe.skipIf(!hasDb)("a run's owner and its only co-owner, on a real database
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(await stored(runId)).toEqual({ shared: [], own: [] });
   }, 40_000);
+});
+
+type Kind = "agent_run" | "agent_template";
+
+async function accessChanges(kind: Kind, id: string) {
+  const store = await import("@cinatra-ai/extensions/permissions-store");
+  const own = kind === "agent_run" ? RUN_TABLE : undefined;
+  policyIds.push(id);
+  const changes = [
+    () => store.addExtensionCoOwner(kind, id, BEN, GRANTER, own),
+    () => store.removeExtensionCoOwner(kind, id, BEN, own),
+    () => store.setExtensionInstalledBy(kind, id, GRANTER),
+    () => store.writeExtensionInstallAccessAtomic({
+      resourceKind: kind, resourceId: id, installedByUserId: GRANTER,
+      policy: policy("owner"), coOwners: [{ userId: BEN, grantedBy: GRANTER }],
+    }),
+  ];
+  if (own) changes.push(() => store.handOverStoredCoOwners(kind, id, own));
+  return changes;
+}
+
+async function expectNoAccess(kind: Kind, id: string) {
+  const store = await import("@cinatra-ai/extensions/permissions-store");
+  expect(await store.readExtensionCoOwners(kind, id)).toEqual([]);
+  expect(await storedPolicy(kind, id)).toBeNull();
+  if (kind === "agent_run") expect((await stored(id)).own).toEqual([]);
+}
+
+describe.skipIf(!hasDb)("access while a resource is unavailable", () => {
+  it.each(["agent_run", "agent_template"] as const)("%s is already gone", async (kind) => {
+    const id = randomUUID();
+    for (const change of await accessChanges(kind, id)) {
+      await expect(change()).rejects.toThrow("cinatra.access_resource_is_gone");
+      await expectNoAccess(kind, id);
+    }
+  });
+
+  it("all changes time out together and leave no access", async () => {
+    const releases: Array<() => Promise<void>> = [];
+    const answers: Promise<Results>[] = [];
+    const resources = [
+      ["agent_run", await createResource("agent_run")],
+      ["agent_template", await createResource("agent_template")],
+    ] as const;
+    try {
+      for (const [kind, id] of resources) {
+        releases.push(await holdLock(lockKey(id, kind)));
+        for (const change of await accessChanges(kind, id)) answers.push((await send(change)).answer);
+      }
+      const ended = await Promise.allSettled(answers);
+      for (const answer of ended) {
+        expect(answer.status).toBe("rejected");
+        if (answer.status === "rejected") expect(String(answer.reason)).toContain("lock timeout");
+      }
+    } finally {
+      await Promise.all(releases.map((release) => release()));
+    }
+    for (const [kind, id] of resources) await expectNoAccess(kind, id);
+  }, 30_000);
+
+  it("a refused template deletion keeps its access", async () => {
+    const { deleteAgentTemplate } = await import("../store");
+    const store = await import("@cinatra-ai/extensions/permissions-store");
+    const id = await createResource("agent_template");
+    await savePolicy("agent_template", id, policy("owner"));
+    await store.addExtensionCoOwner("agent_template", id, BEN, GRANTER);
+    await expect(deleteAgentTemplate(id)).rejects.toThrow();
+    expect(await inForce("agent_template", id)).toEqual(policy("owner"));
+    expect(await storedPolicy("agent_template", id)).toEqual(policy("owner"));
+    expect((await store.readExtensionCoOwners("agent_template", id)).map((row) => row.userId)).toEqual([BEN]);
+  });
+
+  it.each([
+    ["delete", "agent_template"],
+    ["purge", "agent_template"],
+    ["purge", "agent_run"],
+    ["force", "agent_run"],
+  ] as const)("%s leaves no access for a deleted %s", async (road, kind) => {
+    const agents = await import("../store");
+    const { removeReferencingRunRows } = await import("../store-force-delete-runs");
+    const store = await import("@cinatra-ai/extensions/permissions-store");
+    const runId = await createRun(newRunId());
+    const templateId = (await agents.readAgentRunById(runId))!.templateId;
+    const id = kind === "agent_run" ? runId : templateId;
+    const packageName = `access-${randomUUID()}`;
+    if (road === "purge") await agents.setAgentTemplatePackageName(templateId, packageName);
+    if (road === "delete") await db.query(`DELETE FROM ${table("agent_runs")} WHERE id = $1`, [runId]);
+    await savePolicy(kind, id, policy("owner"));
+
+    // The old plain delete waited at DELETE after cleanup. Purge and force
+    // wait on the policy after clearing co-owners. A new grant could survive both.
+    await db.query("BEGIN");
+    let deletion: Promise<unknown> | undefined;
+    let addition: Promise<Results>;
+    try {
+      const lock = road === "delete"
+        ? `SELECT id FROM ${table("agent_templates")} WHERE id = $1 FOR UPDATE`
+        : `SELECT resource_id FROM ${table("extension_access_policy")} WHERE resource_id = $1 FOR UPDATE`;
+      expect((await db.query(lock, [id])).rowCount).toBe(1);
+      deletion = road === "delete" ? agents.deleteAgentTemplate(templateId)
+        : road === "purge" ? agents.purgeAgentTemplateAtomic(packageName)
+        : removeReferencingRunRows(templateId);
+      deletion.catch(() => {});
+      const blocked = async (pid?: number) => {
+        const res = await db.query(
+          `SELECT pid FROM pg_locks WHERE NOT granted
+             AND COALESCE($1::int, pg_backend_pid()) = ANY(pg_blocking_pids(pid))`,
+          [pid ?? null],
+        );
+        return res.rows[0]?.pid as number | undefined;
+      };
+      const deleting = await vi.waitFor(async () => {
+        const pid = await blocked();
+        expect(pid).toBeDefined();
+        return pid;
+      }, 4_000);
+      addition = (await send(() => store.addExtensionCoOwner(
+        kind, id, BEN, GRANTER, kind === "agent_run" ? RUN_TABLE : undefined,
+      ))).answer;
+      // Let the addition either finish or reach the row held by the deletion.
+      let finished = false;
+      const done = () => { finished = true; };
+      void addition.then(done, done);
+      await vi.waitFor(async () => {
+        if (!finished) expect(await blocked(deleting)).toBeDefined();
+      }, 4_000);
+    } finally {
+      await db.query("ROLLBACK");
+      await deletion;
+    }
+    await addition.catch((error) => expect(String(error)).toContain("cinatra.access_resource_is_gone"));
+    const resource = kind === "agent_run" ? "agent_runs" : "agent_templates";
+    expect((await db.query(`SELECT id FROM ${table(resource)} WHERE id = $1`, [id])).rows).toEqual([]);
+    await expectNoAccess(kind, id);
+  }, 30_000);
 });

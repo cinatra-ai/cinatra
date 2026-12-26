@@ -165,6 +165,20 @@ function notInForce(
   return { ok: false, error: "not_in_force" };
 }
 
+async function tryAccessChange(
+  action: string,
+  kind: ExtensionKind,
+  resourceId: string,
+  write: () => Promise<void>,
+): Promise<ExtensionPermissionsResult | null> {
+  try {
+    await write();
+    return null;
+  } catch (err) {
+    return notInForce(action, kind, resourceId, err);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Revalidation — single owner so per-call-site mount paths can't drift.
 // ---------------------------------------------------------------------------
@@ -472,11 +486,10 @@ export async function saveExtensionAccessPolicy(
   // decide access from are written in one transaction. A failure leaves the old
   // access stored AND in force, so saving again is simply the same save.
   if (hooks.savePolicy) {
-    try {
-      await hooks.savePolicy(resourceId, validatedPolicy);
-    } catch (err) {
-      return notInForce("saveExtensionAccessPolicy", kind, resourceId, err);
-    }
+    const failure = await tryAccessChange("saveExtensionAccessPolicy", kind, resourceId, () =>
+      hooks.savePolicy!(resourceId, validatedPolicy),
+    );
+    if (failure) return failure;
     revalidateForKind(kind);
     return { ok: true };
   }
@@ -587,7 +600,10 @@ export async function setExtensionInstaller(
   }
 
   const { setExtensionInstalledBy } = await import("./permissions-store");
-  await setExtensionInstalledBy(kind, resourceId, installedByUserId);
+  const failure = await tryAccessChange("setExtensionInstaller", kind, resourceId, () =>
+    setExtensionInstalledBy(kind, resourceId, installedByUserId),
+  );
+  if (failure) return failure;
 
   // Mirror to the kind-specific installer projection (e.g.
   // skill_packages.payload.installedByUserId) so readers of that projection
@@ -782,18 +798,17 @@ export async function addExtensionCoOwner(
   // the candidate search while the screen does not list them, so nobody could add
   // them again.
   if (hooks.savePolicy) {
-    try {
-      await addExtensionCoOwnerStore(
+    const failure = await tryAccessChange("addExtensionCoOwner", kind, resourceId, () =>
+      addExtensionCoOwnerStore(
         kind,
         resourceId,
         targetUserId,
         userId,
         hooks.ownCoOwnerTable,
         standsBehindTheLock(actor, userId),
-      );
-    } catch (err) {
-      return notInForce("addExtensionCoOwner", kind, resourceId, err);
-    }
+      ),
+    );
+    if (failure) return failure;
     revalidateForKind(kind);
     return { ok: true };
   }
@@ -838,17 +853,16 @@ export async function removeExtensionCoOwner(
   // Together or not at all, as above: a co-owner who removes themselves would
   // otherwise lose the right to try again while still being let in.
   if (hooks.savePolicy) {
-    try {
-      await removeExtensionCoOwnerStore(
+    const failure = await tryAccessChange("removeExtensionCoOwner", kind, resourceId, () =>
+      removeExtensionCoOwnerStore(
         kind,
         resourceId,
         targetUserId,
         hooks.ownCoOwnerTable,
         standsBehindTheLock(actor, userId),
-      );
-    } catch (err) {
-      return notInForce("removeExtensionCoOwner", kind, resourceId, err);
-    }
+      ),
+    );
+    if (failure) return failure;
     revalidateForKind(kind);
     return { ok: true };
   }

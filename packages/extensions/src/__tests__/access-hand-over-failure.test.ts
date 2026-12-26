@@ -22,12 +22,12 @@ const INTERNAL = "the database refused the connection";
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-const session = { userId: OWNER };
+const session = { userId: OWNER, platformRole: "member" };
 vi.mock("@/lib/auth-session", () => ({
   getActorContext: vi.fn(async () => ({
     principalType: "HumanUser",
     principalId: session.userId,
-    platformRole: "member",
+    platformRole: session.platformRole,
     organizationId: null,
   })),
   requireAuthSession: vi.fn(),
@@ -56,6 +56,9 @@ type Tables = {
   own: Record<string, string[]>;
 };
 let tables: Tables;
+const GONE = "cinatra.access_resource_is_gone";
+const TIMEOUT = "canceling statement due to lock timeout";
+let fault: { transaction: number; cause: string } | undefined;
 const failing = { handOver: false, sharedTable: false };
 /** The person the run or the template belongs to, when the change is written. */
 let ownerNow: string | null = null;
@@ -69,7 +72,14 @@ vi.mock("@/lib/postgres-sync", () => ({
 }));
 runQueries.now = (input) => {
   const before = structuredClone(tables);
-  const run = ({ text, values }: Query) => {
+  const cause = input.transaction && fault && --fault.transaction === 0 ? fault.cause : undefined;
+  const run = ({ text, values }: Query, index: number) => {
+    if (cause === TIMEOUT && text.includes("pg_advisory_xact_lock")) throw new Error(cause);
+    if (cause === INTERNAL && index === input.queries.length - 1) throw new Error(cause);
+    if (text.includes("FOR KEY SHARE")) {
+      if (cause === GONE) throw new Error(cause);
+      return { rows: [{ present: 1 }] };
+    }
     const key = `${values[0]}:${values[1]}`;
     const ownTable = /(?:DELETE FROM|INSERT INTO) "cinatra"\."((?:run|skill|skill_package)_co_owners)"/.exec(text)?.[1];
     if (ownTable) {
@@ -83,6 +93,7 @@ runQueries.now = (input) => {
     }
     if (text.includes("pg_advisory_xact_lock") || text.startsWith("SET LOCAL")) return { rows: [] };
     if (/UPDATE "cinatra"\."agent_(runs|templates)"/.test(text)) {
+      if (cause === GONE) throw new Error(cause);
       if (handOver !== "works") throw new Error(INTERNAL); // the write fails, or finds no row
       inForce = JSON.parse(values[1] as string);
       return { rows: [{ written: 1 }] };
@@ -192,6 +203,7 @@ import {
   addExtensionCoOwner,
   removeExtensionCoOwner,
   saveExtensionAccessPolicy,
+  setExtensionInstaller,
 } from "../permissions-actions";
 import { setExtensionInstallAccess } from "../install-access-contract";
 
@@ -200,6 +212,8 @@ const FAILURE = { ok: false, error: "not_in_force" };
 
 beforeEach(() => {
   session.userId = OWNER;
+  session.platformRole = "member";
+  fault = undefined;
   ownerNow = OWNER;
   failing.handOver = false;
   failing.sharedTable = false;
@@ -210,6 +224,54 @@ beforeEach(() => {
   tables = { policies: {}, coOwners: {}, own: {} };
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+const operations = ["save", "add", "remove", "installer", "install", "policy hand-over", "co-owner hand-over"] as const;
+const cases = (["agent_run", "agent_template"] as const).flatMap((kind) =>
+  operations
+    .filter((operation) => kind === "agent_run" || operation !== "co-owner hand-over")
+    .flatMap((operation) => [GONE, TIMEOUT, INTERNAL].map((cause) => ({ kind, operation, cause }))),
+);
+
+it.each(cases)("$kind $operation when $cause", async ({ kind, operation, cause }) => {
+  const key = `${kind}:${ID}`;
+  if (operation === "remove") {
+    tables.coOwners[key] = [FRIEND];
+    if (kind === "agent_run") tables.own.run_co_owners = [FRIEND];
+  }
+  if (operation === "installer") session.platformRole = "platform_admin";
+  const before = structuredClone(tables);
+  const actions = {
+    save: () => saveExtensionAccessPolicy(kind, ID, NARROW),
+    add: () => addExtensionCoOwner(kind, ID, FRIEND),
+    remove: () => removeExtensionCoOwner(kind, ID, FRIEND),
+    installer: () => setExtensionInstaller(kind, ID, FRIEND),
+  };
+  const install = () => setExtensionInstallAccess({
+    kind, resourceId: ID, policy: NARROW, installedByUserId: OWNER, coOwnerUserIds: [FRIEND],
+  });
+
+  // An installation stores first, then hands over its policy, then its run co-owners.
+  const coOwners = operation === "co-owner hand-over";
+  fault = { cause, transaction: coOwners ? 3 : operation === "policy hand-over" ? 2 : 1 };
+  if (operation === "policy hand-over" || operation === "co-owner hand-over") {
+    await expect(install()).resolves.toBeUndefined();
+    const hook = coOwners ? "co-owner hand-over" : "savePolicy";
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(hook), cause);
+    expect(tables.policies[key]).toEqual(NARROW);
+    expect(tables.coOwners[key]).toEqual([FRIEND]);
+    expect(inForce).toEqual(coOwners ? NARROW : policy("workspace"));
+    expect(tables.own).toEqual(kind === "agent_run" && !coOwners ? { run_co_owners: [FRIEND] } : {});
+    return;
+  }
+  if (operation === "install") {
+    await expect(install()).rejects.toThrow(cause);
+  } else {
+    expect(await actions[operation]()).toEqual(FAILURE);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), expect.any(String), kind, ID, cause);
+  }
+  expect(tables).toEqual(before);
+  expect(inForce).toEqual(policy("workspace"));
 });
 
 // Red when the action answers success after a failed hand-over, when it leaves a

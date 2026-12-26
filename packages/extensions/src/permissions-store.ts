@@ -348,6 +348,7 @@ export async function writeExtensionInstallAccessAtomic(args: {
   const schema = postgresSchema;
   const schemaQ = schema.replaceAll('"', '""');
   const queries: Query[] = [
+    ...lockResource(resourceKind, resourceId),
     {
       text: `INSERT INTO "${schemaQ}"."extension_access_policy"
                (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
@@ -390,6 +391,7 @@ export async function setExtensionInstalledBy(
     allowRunSharing: true,
   });
   changeAccess(resourceKind, resourceId, [
+    ...lockResource(resourceKind, resourceId),
     {
       text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
                (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
@@ -453,9 +455,8 @@ function writeCoOwners(
   change: readonly Query[],
   ownTable: KindCoOwnerTable | undefined,
 ): void {
-  const queries = ownTable
-    ? [...change, ...coOwnerHandOver(resourceKind, resourceId, ownTable)]
-    : [...change];
+  const queries = [...lockResource(resourceKind, resourceId), ...change];
+  if (ownTable) queries.push(...coOwnerHandOver(resourceKind, resourceId, ownTable));
   if (queries.length > 1) changeAccess(resourceKind, resourceId, queries);
   else runPostgresQueriesSync({ connectionString: getPostgresConnectionString(), queries });
 }
@@ -465,6 +466,21 @@ const OWNER_COLUMN: Partial<Record<ExtensionKind, { table: string; column: strin
   agent_run: { table: "agent_runs", column: "run_by" },
   agent_template: { table: "agent_templates", column: "creator_id" },
 };
+
+/** Keep a deletion from passing us until the access change commits. */
+function lockResource(kind: ExtensionKind, id: string): Query[] {
+  const owner = OWNER_COLUMN[kind];
+  if (!owner) return [];
+  return [{
+    text: `SELECT CASE WHEN count(*) = 1 THEN 1
+             ELSE current_setting('cinatra.access_resource_is_gone')::int END AS present
+           FROM (
+             SELECT id FROM "${postgresSchema.replaceAll('"', '""')}"."${owner.table}"
+             WHERE id = $1 FOR KEY SHARE
+           ) AS locked`,
+    values: [id],
+  }];
+}
 
 /**
  * Behind the lock: may `userId` still change who has access, as the installer, a

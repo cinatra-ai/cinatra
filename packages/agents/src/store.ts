@@ -1051,22 +1051,6 @@ export async function _runAgentTemplateUpdate(
 }
 
 export async function deleteAgentTemplate(id: string): Promise<boolean> {
-  // Clean up the polymorphic
-  // `extension_co_owners` + `extension_access_policy` rows for this
-  // agent_template BEFORE removing the template row. The polymorphic
-  // tables have no FK to agent_templates(id) (one FK can't span multiple
-  // kind-specific resource tables), so the app layer must do the cleanup.
-  // Best-effort but explicit: any orphan rows that survive can re-apply
-  // grants if the same template id is later reused.
-  try {
-    const { deleteExtensionPermissions } = await import("@cinatra-ai/extensions/permissions-store");
-    await deleteExtensionPermissions("agent_template", id);
-  } catch (err) {
-    console.warn(
-      "[agents/store] deleteExtensionPermissions(agent_template) failed:",
-      err instanceof Error ? err.message : err,
-    );
-  }
   // Delete the template's SUBORDINATE version rows + the template in ONE
   // TRANSACTION — agent_versions.template_id carries a plain FK (no cascade),
   // so removing a registry-installed agent (whose install always writes a
@@ -1079,6 +1063,22 @@ export async function deleteAgentTemplate(id: string): Promise<boolean> {
     await tx.delete(agentVersions).where(eq(agentVersions.templateId, id));
     return tx.delete(agentTemplates).where(eq(agentTemplates.id, id));
   });
+  // Clean up the polymorphic
+  // `extension_co_owners` + `extension_access_policy` rows for this
+  // agent_template after commit, so a refused delete keeps access.
+  // The polymorphic tables have no FK to agent_templates(id) (one FK can't span multiple
+  // kind-specific resource tables), so the app layer must do the cleanup.
+  // Best-effort but explicit: any orphan rows that survive can re-apply
+  // grants if the same template id is later reused.
+  try {
+    const { deleteExtensionPermissions } = await import("@cinatra-ai/extensions/permissions-store");
+    await deleteExtensionPermissions("agent_template", id);
+  } catch (err) {
+    console.warn(
+      "[agents/store] deleteExtensionPermissions(agent_template) failed:",
+      err instanceof Error ? err.message : err,
+    );
+  }
   const deleted = (result.rowCount ?? 0) > 0;
   if (deleted) shadowDeleteObject(id);
   return deleted;
@@ -3868,7 +3868,7 @@ export async function purgeAgentTemplateAtomic(
       .select()
       .from(agentTemplates)
       .where(eq(agentTemplates.packageName, packageName))
-      .limit(1);
+      .limit(1).for("update");
     const row = rows[0];
     if (!row) {
       return {
@@ -3888,6 +3888,10 @@ export async function purgeAgentTemplateAtomic(
     const snapshot = deserializeTemplate(row);
     const templateId = row.id;
 
+    // Lock before cleanup or a co-owner added before deletion could be left behind.
+    await tx.execute(sql`SELECT count(*) FROM (
+      SELECT 1 FROM ${agentRuns} WHERE ${agentRuns.templateId} = ${templateId} FOR UPDATE
+    ) AS locked_runs`);
     // Polymorphic cleanup for the agent_runs we're about to drop + the
     // agent_template itself (no FK can span kind-specific resource tables).
     for (const polyTable of ["extension_co_owners", "extension_access_policy"]) {

@@ -97,6 +97,10 @@ export async function removeReferencingRunRows(
   // sources to agent_templates here. agent_runs deletion will cascade-delete
   // its own children (run_messages, hitl_prompts, run_co_owners, etc.).
   return await db.transaction(async (tx) => {
+    // Lock before cleanup or a co-owner added before deletion could be left behind.
+    await tx.execute(sql`SELECT count(*) FROM (
+      SELECT 1 FROM ${agentRuns} WHERE ${agentRuns.templateId} = ${templateId} FOR UPDATE
+    ) AS locked_runs`);
     // Clean up polymorphic
     // `extension_co_owners` + `extension_access_policy` rows for every
     // agent_run we're about to drop. The polymorphic tables have no FK

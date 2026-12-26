@@ -43,14 +43,20 @@ describe("removing the owner of a run", () => {
   });
 
   it("answers what was found behind the lock", async () => {
+    h.clearRunOwner.mockResolvedValue("not_found");
+    expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "not_found" });
     h.clearRunOwner.mockResolvedValue("last_owner");
     expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "last_owner" });
     h.clearRunOwner.mockResolvedValue("forbidden");
     expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "forbidden" });
   });
 
-  it("answers with a failure when it cannot be written, without the cause", async () => {
-    h.clearRunOwner.mockRejectedValue(new Error("the database refused the connection"));
-    expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "not_in_force" });
-  });
+  it.each(["canceling statement due to lock timeout", "the database refused the connection"])(
+    "logs %s and answers without the cause",
+    async (cause) => {
+      h.clearRunOwner.mockRejectedValue(new Error(cause));
+      expect(await removeRunOwner("run-1")).toEqual({ ok: false, error: "not_in_force" });
+      expect(console.error).toHaveBeenCalledWith(expect.any(String), "run-1", cause);
+    },
+  );
 });
