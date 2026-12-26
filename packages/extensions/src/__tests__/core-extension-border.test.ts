@@ -8799,6 +8799,8 @@ describe("core/extension border — four more vendor name positions", () => {
     expect(scan(MEMBER, { [memberFile]: source })).toEqual(
       expected.map((name) => `${memberFile}::member ${name} carries quill`).sort(),
     );
+    const neutral = source.replaceAll("quill", "local").replaceAll("Quill", "Local");
+    expect(scan(MEMBER, { [memberFile]: neutral })).toEqual([]);
   });
 
   it.each([
