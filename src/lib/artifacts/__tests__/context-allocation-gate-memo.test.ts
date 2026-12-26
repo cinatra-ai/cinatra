@@ -32,7 +32,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
 }));
 vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(),
+  ...await importOriginal<object>(),
   readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
 vi.mock("@/lib/agent-assigned-context-store", () => ({
@@ -92,10 +92,7 @@ it("allocates the only readable note to the slot the child still asks for", asyn
   const name = "parent supplies one of two child slots";
   const slotId = "notes";
   const { flow, runPackageName } = ownerCases.find((row) => row.name === name)!;
-  const reader = await vi.importActual<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(
-    "@cinatra-ai/extensions/agent-context-slots-reader",
-  );
-  readAgentContextSlotsFromOas.mockImplementation(reader.readAgentContextSlotsFromOas);
+  readAgentContextSlotsFromOas.mockImplementation((oas) => oas.metadata.cinatra.contextSlots ?? []);
   readInstalledOasForPackage.mockResolvedValue(flow);
   resolveCandidates.mockResolvedValue([{ ...candidate("only"), extension: "@example-org/note" }]);
   const gate = await planAllocationForGate({

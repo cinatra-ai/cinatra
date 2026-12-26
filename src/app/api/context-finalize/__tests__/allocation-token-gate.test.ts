@@ -143,7 +143,7 @@ describe("cinatra#2815 S3 part 3 — the allocation token across resolve and fin
     await FINALIZE(finalizeRequest(token));
     for (const index of [0, 1]) {
       expect(loadTrustedSlot.mock.calls[index]).toEqual([runPackageName, SLOT_ID, trustedSlotPackageName]);
-      expect(planAllocationForGate.mock.calls[index][0]).toMatchObject({ runPackageName, trustedSlotPackageName });
+      expect(planAllocationForGate.mock.calls[index][0]).toMatchObject({ runPackageName, trustedSlotPackageName, slotId: SLOT_ID });
     }
   });
 

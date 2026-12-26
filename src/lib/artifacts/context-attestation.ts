@@ -377,8 +377,6 @@ function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
   );
 }
 
-const payloadKeys = new Set(["metadata", "data", "inputs", "outputs"]);
-
 type DeclarationScan = {
   /** slotId → number of well-formed declaring occurrences across carriers. */
   countBySlot: Map<string, number>;
@@ -441,9 +439,7 @@ function scanContextSlotDeclarations(oas: Record<string, unknown>): DeclarationS
       const cin = metadataCinatra(rec);
       if (cin && "contextSlots" in cin) consumeCarrier(cin["contextSlots"]);
     }
-    for (const [key, value] of Object.entries(rec)) {
-      if (!payloadKeys.has(key)) walk(value);
-    }
+    for (const value of Object.values(rec)) walk(value);
   };
 
   walk(oas);
@@ -519,7 +515,7 @@ export function resolveContextNodeProvenance(
     Array<{ defId: string | null; kind: ContextNodeKind }>
   >();
   // Every slot named by ANY marker family (blocks the declaration anchor).
-  const markerSlots = new Set<string>();
+  const markerSlots = new Set(readContextMarkers(oas).map((m) => m.slotId));
   // Every id / $referenced_components key in the installed bytes (the
   // injector's collision surface — see injectedComponentIds).
   const allIds = new Set<string>();
@@ -534,7 +530,6 @@ export function resolveContextNodeProvenance(
 
     // Owner marker → the context-resolution subflow def it references.
     const marker = readContextMarker(rec);
-    if (marker) markerSlots.add(marker.slotId);
     if (marker?.family === "author-placed" && marker.flowId !== null) {
       const set = slotByContextDef.get(marker.flowId) ?? new Set<string>();
       set.add(marker.slotId);
@@ -560,9 +555,7 @@ export function resolveContextNodeProvenance(
     const nextDefinitionId = isFlowDefinition(rec)
       ? (rec["id"] as string)
       : enclosingDefinitionId;
-    for (const [key, value] of Object.entries(rec)) {
-      if (!payloadKeys.has(key)) walk(value, nextDefinitionId);
-    }
+    for (const value of Object.values(rec)) walk(value, nextDefinitionId);
   };
 
   walk(oas, null);

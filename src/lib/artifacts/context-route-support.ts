@@ -10,7 +10,9 @@ import type { ResolvedContextRef } from "./context-resolver";
 // ---------------------------------------------------------------------------
 // Pure support logic for /api/context-resolve and /api/context-finalize.
 //
-// The heavy IO (auth, run, actor, resolver,
+// This module is intentionally dependency-light (the context slot readers and the
+// flow grammar of @cinatra-ai/agents/artifact-binding) so it can
+// be unit-tested in isolation. The heavy IO (auth, run, actor, resolver,
 // installed-extension discovery, OAS load) lives in `context-route-io.ts`.
 //
 // Per the frozen contract:
@@ -421,46 +423,6 @@ function isStrictFlowCarrier(rec: Record<string, unknown>): boolean {
   );
 }
 
-const payloadKeys = new Set(["metadata", "data", "inputs", "outputs"]);
-
-export function readContextSlotsOfRunFlow(
-  oas: Record<string, unknown>,
-  { runPackageName, slotPackageName, slotId }: {
-    runPackageName: string;
-    slotPackageName: string;
-    slotId: string;
-  },
-): AgentContextSlot[] {
-  if (runPackageName === slotPackageName) return readAgentContextSlotsFromOas(oas);
-
-  const matches: AgentContextSlot[][] = [];
-  const supplied = new Set<string>();
-  function walk(value: unknown): void {
-    if (Array.isArray(value)) return value.forEach(walk);
-    if (!isPlainObject(value)) return;
-    if (value === oas || isStrictFlowCarrier(value)) {
-      const cinatra = metadataCinatra(value);
-      const owner = cinatra?.packageName;
-      if (typeof owner === "string" && owner && cinatra?.contextSlots) {
-        const slots = readAgentContextSlotsFromOas(value);
-        if (value !== oas && owner === slotPackageName && slots.some((s) => s.slotId === slotId)) {
-          matches.push(slots);
-        }
-        if (slots.length && cinatra.parentSatisfiedContextSlots) {
-          for (const line of readParentSatisfiedContextSlotsFromOas(value)) {
-            if (line.childPackage === slotPackageName) supplied.add(line.childSlotId);
-          }
-        }
-      }
-    }
-    for (const [key, child] of Object.entries(value)) {
-      if (!payloadKeys.has(key)) walk(child);
-    }
-  }
-  walk(oas);
-  return matches.length === 1 ? matches[0].filter((s) => !supplied.has(s.slotId)) : [];
-}
-
 /** Which child package does an ORCHESTRATOR'S OWN installed OAS bind to a
  *  context slot?
  *
@@ -489,6 +451,43 @@ export function findBoundChildPackageForSlot(
     allowDeclarationBinding?: boolean;
   },
 ): string | null {
+  return childBinding(oas, slotId, opts?.allowDeclarationBinding)?.packageName ?? null;
+}
+
+export function embeddedContextSlots(
+  oas: Record<string, unknown>,
+  slotId: string,
+  childPackage: string,
+): AgentContextSlot[] | null {
+  const binding = childBinding(oas, slotId, true);
+  if (!binding?.definition || binding.packageName !== childPackage) return null;
+  const supplied = new Set<string>();
+  for (const flow of binding.flows) {
+    if (flow === binding.definition) continue;
+    for (const line of readParentSatisfiedContextSlotsFromOas(flow)) {
+      if (line.childPackage === childPackage) supplied.add(line.childSlotId);
+    }
+  }
+  return readAgentContextSlotsFromOas(binding.definition).filter((s) => !supplied.has(s.slotId));
+}
+
+export async function readTrustedContextSlots(
+  readInstalled: (name: string) => Promise<Record<string, unknown> | null>,
+  runPackageName: string,
+  slotId: string,
+  slotPackageName: string,
+): Promise<AgentContextSlot[] | null> {
+  if (slotPackageName !== runPackageName) {
+    const run = await readInstalled(runPackageName);
+    const slots = run && embeddedContextSlots(run, slotId, slotPackageName);
+    if (slots) return slots;
+  }
+  const installed = await readInstalled(slotPackageName);
+  return installed && readAgentContextSlotsFromOas(installed);
+}
+
+function childBinding(oas: Record<string, unknown>, slotId: string, allowDeclarationBinding = false) {
+  const flows: Record<string, unknown>[] = [];
   const markedDefinitionIds = new Set<string>();
   const packageByDefinitionId = new Map<string, Set<string>>();
   // cinatra#1194 — definition ids whose OWN metadata declares `slotId`
@@ -497,7 +496,7 @@ export function findBoundChildPackageForSlot(
   // document carries no referencing FlowNode, so a root declaration
   // correctly contributes no owner here (a top-level slot belongs to the
   // run package itself; this function serves the composed path only).
-  const declaringDefinitionIds = new Set<string>();
+  const declarations = new Map<string, Record<string, unknown>>();
   const declaredCountByDefinition = new Map<string, number>();
   let markerSeenAnyFamily = false;
 
@@ -537,7 +536,9 @@ export function findBoundChildPackageForSlot(
     const isDefinition = isFlowDefinition(rec);
     // Declaration recognition uses the STRICT (loader-parity) predicate;
     // boundary attribution below keeps the legacy predicate.
-    if (isStrictFlowCarrier(rec) && cin) {
+    const carrier = isStrictFlowCarrier(rec);
+    if ((rec === oas || carrier) && cin?.parentSatisfiedContextSlots) flows.push(rec);
+    if (carrier && cin) {
       const rawSlots = cin["contextSlots"];
       if (Array.isArray(rawSlots)) {
         const defId = rec["id"] as string;
@@ -550,7 +551,7 @@ export function findBoundChildPackageForSlot(
           if (entrySlot === slotId) declaredHere += 1;
         }
         if (declaredHere > 0) {
-          declaringDefinitionIds.add(defId);
+          declarations.set(defId, rec);
           // ACCUMULATE across same-id definitions: two definitions sharing
           // one id that both declare the slot must read as ambiguous.
           declaredCountByDefinition.set(
@@ -564,9 +565,7 @@ export function findBoundChildPackageForSlot(
     const nextDefinitionId = isDefinition
       ? (rec["id"] as string)
       : enclosingDefinitionId;
-    for (const [key, value] of Object.entries(rec)) {
-      if (!payloadKeys.has(key)) walk(value, nextDefinitionId);
-    }
+    for (const value of Object.values(rec)) walk(value, nextDefinitionId);
   };
 
   walk(oas, null);
@@ -579,17 +578,17 @@ export function findBoundChildPackageForSlot(
       for (const pkg of packageByDefinitionId.get(defId) ?? []) owners.add(pkg);
     }
     if (owners.size !== 1) return null;
-    return [...owners][0] ?? null;
+    return { packageName: [...owners][0], definition: null, flows };
   }
 
   // cinatra#1194 — declaration join (run-token path only).
-  if (!opts?.allowDeclarationBinding) return null;
+  if (!allowDeclarationBinding) return null;
   // Exactly ONE definition declares the slot, exactly ONCE (a duplicate
   // in-carrier declaration or a multi-carrier slot is ambiguous → null).
-  if (declaringDefinitionIds.size !== 1) return null;
-  const declaringDefId = [...declaringDefinitionIds][0];
+  if (declarations.size !== 1) return null;
+  const [declaringDefId, definition] = [...declarations][0];
   if (declaredCountByDefinition.get(declaringDefId) !== 1) return null;
   const owners = packageByDefinitionId.get(declaringDefId);
   if (!owners || owners.size !== 1) return null;
-  return [...owners][0] ?? null;
+  return { packageName: [...owners][0], definition, flows };
 }

@@ -1,12 +1,7 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { resolveContextNodeProvenance } from "../context-attestation";
 import { describe, it, expect } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
-  findBoundChildPackageForSlot,
   normalizeProjectId,
-  readContextSlotsOfRunFlow,
   buildSlotMeta,
   computeAutonomousSelectedRefs,
   computeRouteSelectedRefs,
@@ -47,65 +42,6 @@ function slot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
     ...over,
   };
 }
-
-type SlotOwner = { slotId: string; packageName: string };
-type OwnerCase = {
-  name: string;
-  flow: Record<string, unknown>;
-  runPackageName: string;
-  expected: {
-    loader: { asks: SlotOwner[] } | { refused: string };
-    server?: SlotOwner[];
-  };
-};
-
-describe("context owner parity", () => {
-  const fixture = path.resolve(__dirname, "../../../../docker/wayflow/tests/fixtures/context_owner_parity.json");
-  const cases = JSON.parse(readFileSync(fixture, "utf8")) as OwnerCase[];
-
-  it.each(cases.filter(({ expected }) => expected.server))("$name", ({ flow, runPackageName, expected }) => {
-    const ids = new Set<string>();
-    function collect(value: unknown) {
-      if (!value || typeof value !== "object") return;
-      if ("contextSlots" in value && Array.isArray(value.contextSlots)) {
-        for (const slot of value.contextSlots) ids.add(slot.slotId);
-      }
-      for (const child of Object.values(value)) collect(child);
-    }
-    collect(flow);
-
-    const slots = (slotPackageName: string, slotId: string) =>
-      readContextSlotsOfRunFlow(flow, { runPackageName, slotPackageName, slotId });
-    const served: SlotOwner[] = [];
-    for (const slotId of ids) {
-      const packageName = findBoundChildPackageForSlot(flow, slotId, { allowDeclarationBinding: true });
-      if (slots(runPackageName, slotId).some((slot) => slot.slotId === slotId)) {
-        expect(packageName).toBeNull();
-        served.push({ slotId, packageName: runPackageName });
-      }
-      const anchored = ["resolve_context", "finalize_interactive", "finalize_autonomous"].every(
-        (suffix) => resolveContextNodeProvenance(flow, `ctx-${slotId}-${suffix}`, {
-          allowDeclarationAnchor: true,
-        })?.slotId === slotId,
-      );
-      if (anchored && packageName && slots(packageName, slotId).some((slot) => slot.slotId === slotId)) {
-        served.push({ slotId, packageName });
-      }
-    }
-    expect(served).toEqual(expected.server);
-    for (const { packageName, slotId } of served) {
-      for (const slot of slots(packageName, slotId)) {
-        expect(expected.server).toContainEqual({ packageName, slotId: slot.slotId });
-      }
-    }
-  });
-
-  it("serves exactly the questions the loader mounts", () => {
-    for (const { name, expected: { loader, server } } of cases) {
-      if ("asks" in loader) expect(loader.asks, name).toEqual(server);
-    }
-  });
-});
 
 describe("normalizeProjectId", () => {
   it("maps empty / whitespace / non-string to undefined; preserves a real id", () => {

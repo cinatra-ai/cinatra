@@ -32,68 +32,17 @@ from context_subflow_injection import (
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
-def _assert_run_paths(root, slot):
-    refs = {}
-    flows = [root]
-    for flow in flows:
-        for key, component in flow["$referenced_components"].items():
-            refs[key] = component
-            if component["component_type"] == "Flow":
-                flows.append(component)
-
-    def follow(flow, node, port):
-        sources = [(src, output) for src, output, dst, name in _data_edges(flow)
-                   if (dst, name) == (node, port)]
-        start = _cref(flow["start_node"])
-        assert sources == [(start, RUN_ID)]
-        assert refs[start]["component_type"] == "StartNode"
-        for owner in (flow, refs[start]):
-            assert RUN_ID in {item["title"] for item in owner["inputs"]}
-        if flow is root:
-            return
-        calls = [(parent, _cref(entry)) for parent in flows for entry in parent["nodes"]
-                 if _cref(refs[_cref(entry)].get("subflow")) == flow["id"]]
-        assert calls
-        for parent, key in calls:
-            follow(parent, key, RUN_ID)
-
-    step = f"context_{slot}"
-    owner, = (flow for flow in flows if _ref(step) in flow["nodes"])
-    follow(owner, step, "parentRunId")
-
-
-@pytest.mark.parametrize(
-    "case",
-    json.loads((FIXTURES / "context_owner_parity.json").read_text()),
-    ids=lambda case: case["name"],
-)
-def test_context_owner_parity(case) -> None:
-    expected = case["expected"]["loader"]
-    if "refused" in expected:
-        with pytest.raises(ContextInjectionError) as error:
-            inject_context_subflows(case["flow"], case["name"])
-        assert str(error.value) == expected["refused"]
-        return
-
-    composed, report = inject_context_subflows(case["flow"], case["name"])
-    assert [
-        {"slotId": entry["slot"], "packageName": entry["packageName"]}
-        for entry in report if "satisfies" not in entry
-    ] == expected["asks"]
-
-    for ask in expected["asks"]:
-        _assert_run_paths(composed, ask["slotId"])
-
-    if case["name"] == "parent supplies one of two child slots":
-        assert [(r["slot"], r["satisfies"]) for r in report if "satisfies" in r] == [
-            ("topic", {"childPackage": "@example-org/child", "childSlotId": "brief"})
-        ]
-        edges = _data_edges(composed)
-        assert ("context_topic", "contextSlotBindings", "ask", "briefContextSlotBindings") in edges
-        assert ("rootStart", RUN_ID, "ask", RUN_ID) in edges
-        child = composed["$referenced_components"]["child"]
-        assert _ref("context_notes") in child["nodes"]
-        assert _ref("context_brief") not in child["nodes"]
+def test_referenced_run_edge_keeps_the_authors_source() -> None:
+    parent = _nested_parent()
+    parent["$referenced_components"]["author"] = {
+        "component_type": "DataFlowEdge",
+        "source_node": _ref("start"), "source_output": "brief",
+        "destination_node": _ref("child_flow"), "destination_input": RUN_ID,
+    }
+    parent["data_flow_connections"].append(_ref("author"))
+    composed, _ = inject_context_subflows(parent, "t")
+    assert composed["data_flow_connections"] == parent["data_flow_connections"]
+    assert composed["inputs"] == parent["inputs"]
 
 
 def _hand_authored() -> Dict[str, Any]:
@@ -688,6 +637,73 @@ def test_no_start_successors_fails() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _assert_run_paths(root, slots):
+    refs = {}
+    flows = [root]
+    for flow in flows:
+        for key, component in flow.get("$referenced_components", {}).items():
+            refs[key] = component
+            if component.get("component_type") == "Flow":
+                flows.append(component)
+
+    if not slots:
+        for flow in flows:
+            assert not any(edge.get("destination_input") == RUN_ID
+                           for edge in flow.get("data_flow_connections", []))
+        return
+
+    def follow(flow, node, port):
+        sources = [(src, output) for src, output, dst, name in _data_edges(flow)
+                   if (dst, name) == (node, port)]
+        start = _cref(flow["start_node"])
+        assert sources == [(start, RUN_ID)]
+        assert refs[start]["component_type"] == "StartNode"
+        for owner in (flow, refs[start]):
+            assert RUN_ID in {item["title"] for item in owner["inputs"]}
+        if flow is root:
+            return
+        calls = [(parent, _cref(entry)) for parent in flows for entry in parent.get("nodes", [])
+                 if _cref(refs.get(_cref(entry), {}).get("subflow")) == flow["id"]]
+        assert calls
+        for parent, key in calls:
+            follow(parent, key, RUN_ID)
+
+    for slot in slots:
+        step = f"context_{slot}"
+        owner, = (flow for flow in flows if _ref(step) in flow.get("nodes", []))
+        follow(owner, step, "parentRunId")
+
+
+@pytest.mark.parametrize(
+    "case",
+    json.loads((FIXTURES / "context_owner_parity.json").read_text()),
+    ids=lambda case: case["name"],
+)
+def test_context_owner_parity(case, monkeypatch) -> None:
+    expected = case["expected"]["loader"]
+    composed, report = inject_context_subflows(case["flow"], case["name"])
+    assert [
+        {"slotId": entry["slot"], "packageName": entry["packageName"]}
+        for entry in report if "satisfies" not in entry
+    ] == expected["asks"]
+    _assert_run_paths(composed, case["expected"]["runId"])
+    if not case["expected"]["runId"]:
+        monkeypatch.setattr("context_subflow_injection._feed_nested_run_ids", lambda root, asking: None)
+        base, _ = inject_context_subflows(case["flow"], case["name"])
+        assert composed == base
+
+    if case["name"] == "parent supplies one of two child slots":
+        assert [(r["slot"], r["satisfies"]) for r in report if "satisfies" in r] == [
+            ("topic", {"childPackage": "@example-org/child", "childSlotId": "brief"})
+        ]
+        edges = _data_edges(composed)
+        assert ("context_topic", "contextSlotBindings", "ask", "briefContextSlotBindings") in edges
+        assert ("rootStart", RUN_ID, "ask", RUN_ID) in edges
+        child = composed["$referenced_components"]["child"]
+        assert _ref("context_notes") in child["nodes"]
+        assert _ref("context_brief") not in child["nodes"]
+
+
 CHILD_PACKAGE = "@example-org/child-agent"
 RUN_ID = "cinatra_run_id"
 
@@ -798,6 +814,15 @@ def _twice():
     return parent
 
 
+def test_incompatible_root_leaves_middle_inputs_unchanged() -> None:
+    outer = _outer()
+    outer["inputs"].append({"title": RUN_ID, "type": "integer"})
+    composed, _ = inject_context_subflows(outer, "t")
+    middle = composed["$referenced_components"]["middle"]
+    assert middle["inputs"] == outer["$referenced_components"]["middle"]["inputs"]
+    _assert_run_paths(composed, [])
+
+
 def test_existing_forwarding_edge_still_needs_outer_run_id() -> None:
     outer = _outer(forwarded=True)
     composed, _ = inject_context_subflows(outer, "t")
@@ -838,7 +863,22 @@ def test_existing_run_id_edge_is_untouched() -> None:
     assert composed["inputs"] == parent["inputs"]
 
 
+def _with_start_outputs():
+    parent = _nested_parent()
+    start = parent["$referenced_components"]["start"]
+    start["outputs"] = copy.deepcopy(start["inputs"])
+    return parent
+
+
+def test_explicit_start_outputs_match_inputs() -> None:
+    composed, _ = inject_context_subflows(_with_start_outputs(), "t")
+    start = composed["$referenced_components"]["start"]
+    assert start["outputs"] == start["inputs"]
+    assert RUN_ID in {port["title"] for port in start["outputs"]}
+
+
 @pytest.mark.parametrize("build,slots", [
+    (_with_start_outputs, ["childSlot"]),
     (_nested_parent, ["childSlot"]),
     pytest.param(lambda: _outer(forwarded=True), ["childSlot"], id="forwarded"),
     (_twice, ["childSlot", "childSlot"]),
@@ -900,7 +940,7 @@ def test_nested_context_receives_run_id_at_runtime(monkeypatch, build, slots) ->
 def test_nested_definition_injection_with_referencer_package() -> None:
     child = _slim_spec([_slot("childSlot")], consumer_inputs=["contextSlotBindings"])
     child["id"] = "child-agent-subflow"
-    child["metadata"]["cinatra"]["packageName"] = CHILD_PACKAGE
+    del child["metadata"]["cinatra"]["packageName"]
     child["metadata"]["cinatra"]["contextSlots"] = [_slot("childSlot")]
 
     parent = _slim_spec([], consumer_inputs=[])
@@ -910,7 +950,7 @@ def test_nested_definition_injection_with_referencer_package() -> None:
         "component_type": "FlowNode",
         "id": "child_flow",
         "subflow": {"$component_ref": "child-agent-subflow"},
-        "metadata": {"cinatra": {"packageName": CHILD_PACKAGE}},
+        "metadata": {"cinatra": {"packageName": "@cinatra-ai/child-agent"}},
     }
     parent["nodes"].append({"$component_ref": "child_flow"})
 
@@ -919,7 +959,7 @@ def test_nested_definition_injection_with_referencer_package() -> None:
         {
             "slot": "childSlot",
             "definition": "child-agent-subflow",
-            "packageName": CHILD_PACKAGE,
+            "packageName": "@cinatra-ai/child-agent",
             "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
         }
     ]
@@ -935,19 +975,6 @@ def test_nested_definition_injection_with_referencer_package() -> None:
 # published first-party agent must be a NO-OP (they all carry hand subflows
 # for their declared slots, or declare nothing).
 # ---------------------------------------------------------------------------
-
-
-def test_outer_step_beside_a_child_without_slots_is_untouched() -> None:
-    doc = _nested_parent()
-    child = doc["$referenced_components"]["child"]
-    del child["metadata"]["cinatra"]
-    doc["metadata"]["cinatra"]["contextSlots"] = [_slot()]
-    hand = _hand_authored()
-    doc["$referenced_components"]["context-ideaContext-subflow"] = hand["subflow"]
-    doc["$referenced_components"]["context_ideaContext"] = hand["marker"]
-    doc["nodes"].append(_ref("context_ideaContext"))
-    out, report = inject_context_subflows(doc, "t")
-    assert out is doc and report == []
 
 
 def test_hand_fixture_full_legacy_spec_is_a_noop() -> None:

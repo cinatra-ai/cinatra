@@ -8,9 +8,6 @@ together with the server routes it calls (/api/context-resolve,
 (src/lib/artifacts/context-attestation.ts — the declaration re-anchor keys
 off the SAME deterministic id grammar rendered here).
 
-For nested context steps, each enclosing FlowNode receives the run id
-from its parent flow's StartNode.
-
 Replaces the hand-copied per-agent subflow (``context-<slotId>-subflow`` +
 the ``author-placed-context-resolution-for-<slotId>`` marker FlowNode) whose
 copied grammar had no generator, validator, or lint — an authoring error
@@ -344,8 +341,9 @@ def _validate_parent_satisfied_slots(raw: Any, where: str) -> List[Dict[str, Any
         key = (entry["childPackage"], entry["childSlotId"])
         if key in seen:
             raise ContextInjectionError(
-                f"Slot {entry['childSlotId']} is satisfied twice, so keep only one "
-                f"line for it on {entry['childPackage']}."
+                f"{loc}: {entry['childPackage']} slot "
+                f"{entry['childSlotId']!r} is satisfied twice — one line per "
+                "child slot"
             )
         seen.add(key)
         lines.append(entry)
@@ -368,23 +366,6 @@ def _read_parent_satisfied_lines(
 # ---------------------------------------------------------------------------
 # Document scanning.
 # ---------------------------------------------------------------------------
-
-
-_PAYLOAD = {"metadata", "data", "inputs", "outputs"}
-
-
-def _walk(value, owner=None):
-    """Visit structural objects with the component that holds each reference."""
-    if isinstance(value, list):
-        for item in value:
-            yield from _walk(item, owner)
-    elif isinstance(value, dict):
-        yield value, owner
-        if owner is None or "component_type" in value or "id" in value:
-            owner = value
-        for key, child in value.items():
-            if key not in _PAYLOAD:
-                yield from _walk(child, owner)
 
 
 def _collect_all_ids(doc: Any) -> set:
@@ -411,7 +392,7 @@ def _collect_all_ids(doc: Any) -> set:
     return ids
 
 
-def _definition_local_marker_slots(definition: Dict[str, Any], *, structural=False) -> set:
+def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
     """Slot ids carrying a context-resolution marker DIRECTLY owned by this
     definition.
 
@@ -442,9 +423,8 @@ def _definition_local_marker_slots(definition: Dict[str, Any], *, structural=Fal
                     slot = purpose[len(prefix):]
                     if slot:
                         slots.add(slot)
-        for key, value in node.items():
-            if not structural or key not in _PAYLOAD:
-                scan(value, False)
+        for value in node.values():
+            scan(value, False)
 
     scan(definition, True)
     return slots
@@ -621,7 +601,6 @@ def _consumer_edges_for_slot(
     source_node_id: Optional[str] = None,
     source_output: Optional[str] = None,
     edge_prefix: str = "context",
-    registry: Optional[dict] = None,
 ) -> List[Dict[str, Any]]:
     """DataFlowEdges wiring the injected FlowNode's contextSlotBindings output
     into consumer inputs.
@@ -657,7 +636,7 @@ def _consumer_edges_for_slot(
                     existing_targets.add((dst, dst_input))
 
     edges: List[Dict[str, Any]] = []
-    for comp_id, comp in ((registry or {}) | refs).items():
+    for comp_id, comp in refs.items():
         if comp_id in injected_ids or comp_id not in node_ids:
             continue
         if not isinstance(comp, dict):
@@ -728,50 +707,93 @@ def _consumer_edges_for_slot(
     return edges
 
 
-def _satisfied_child_slots(carriers, callers, label):
-    """Match each supply line to exactly one call, and cover every call."""
-    children = {}
-    for child, slots in carriers:
-        if id(child) in callers:
-            package = _metadata_cinatra(child)["packageName"]
-            for slot in slots:
-                children[package, slot["slotId"]] = child
-    satisfied, hand_down, suppliers = {}, {}, {}
-    for flow, slots in carriers:
-        name = flow.get("id", label)
-        for line in _read_parent_satisfied_lines(flow, name):
-            source = line["parentSlotId"]
-            slot = line["childSlotId"]
-            if not any(s["slotId"] == source for s in slots):
-                raise ContextInjectionError(
-                    f"Flow {name} does not declare slot {source}, so choose a parent slot it declares."
-                )
-            child = children.get((line["childPackage"], slot))
-            if child is None or child is flow:
-                raise ContextInjectionError(
-                    f"Flow {name} names no embedded agent that declares slot {slot}, "
-                    "so correct the child package and slot."
-                )
-            satisfied.setdefault(id(child), set()).add(slot)
-            suppliers.setdefault((line["childPackage"], slot), {})[id(flow)] = line
+def _satisfied_child_slots(
+    doc: Dict[str, Any], label: str
+) -> Dict[int, set]:
+    """Which slots of which definitions a parent already answers.
 
-    for (package, slot), lines in suppliers.items():
-        child = children[package, slot]
-        calls = callers[id(child)]
-        if Counter(id(parent) for parent, _ in calls) != Counter(lines.keys()):
-            raise ContextInjectionError(
-                f"Slot {slot} needs one value per call, so call flow {child['id']} "
-                "once in each supplying flow and supply it from every caller."
+    Keyed by ``id(definition)`` of the CHILD definition, holding the child slot
+    ids some parent's line satisfies. A child slot in here gets NO injected
+    subflow — that is the whole point of item 0.29: "the runtime resolves the
+    parent's pick once and hands it down, and the child's pause never fires".
+
+    A line that names a package no embedded definition owns, or a slot that
+    package does not declare, is a MOUNT ERROR rather than a silent no-op: the
+    declaration exists to remove a pause, and a line that removes nothing is a
+    promise the composite makes and does not keep. (The same conflicts refuse
+    the install; this is the loader's own fail-closed backstop for a document
+    that reached a mount anyway.)
+    """
+    satisfied: Dict[int, set] = {}
+    carriers = _find_declaration_carriers(doc)
+    # Every carrier's own package + slots, so a line can be resolved to one.
+    owned: List[Tuple[Dict[str, Any], str, set]] = []
+    for definition, raw in carriers:
+        def_id = definition.get("id")
+        def_label = (
+            f"{label}: definition '{def_id}'"
+            if isinstance(def_id, str)
+            else f"{label}: root flow"
+        )
+        slots = _validate_declared_slots(raw, def_label)
+        if not slots:
+            continue
+        cin = _metadata_cinatra(definition) or {}
+        pkg = cin.get("packageName")
+        owned.append(
+            (
+                definition,
+                pkg if isinstance(pkg, str) and pkg else "",
+                {s["slotId"] for s in slots},
             )
-        for parent, key in calls:
-            hand_down.setdefault(id(parent), []).append((lines[id(parent)], key))
-    return satisfied, hand_down
+        )
+
+    own_slot_ids = {id(definition): slot_ids for definition, _pkg, slot_ids in owned}
+
+    for definition, _raw in carriers:
+        def_id = definition.get("id")
+        def_label = (
+            f"{label}: definition '{def_id}'"
+            if isinstance(def_id, str)
+            else f"{label}: root flow"
+        )
+        for line in _read_parent_satisfied_lines(definition, def_label):
+            child_pkg = line["childPackage"]
+            child_slot = line["childSlotId"]
+            # THE PARENT MUST OWN THE SLOT IT SATISFIES WITH. Without this the
+            # line removes the child's pause and then hands down from a node
+            # that was never injected — a child left silently without the value
+            # it declares. A line naming a slot the parent does not declare is
+            # therefore a mount error, exactly as an unresolvable child is.
+            parent_slot = line["parentSlotId"]
+            if parent_slot not in own_slot_ids.get(id(definition), set()):
+                raise ContextInjectionError(
+                    f"{def_label}: parent-satisfied line names parent slot "
+                    f"{parent_slot!r}, which this agent does not declare in "
+                    "its own contextSlots"
+                )
+            target = None
+            for candidate, pkg, slot_ids in owned:
+                if candidate is definition or pkg != child_pkg:
+                    continue
+                if child_slot in slot_ids:
+                    target = candidate
+                    break
+            if target is None:
+                raise ContextInjectionError(
+                    f"{def_label}: parent-satisfied line for {child_pkg} slot "
+                    f"{child_slot!r} names no embedded agent in this document "
+                    "that declares it"
+                )
+            satisfied.setdefault(id(target), set()).add(child_slot)
+    return satisfied
 
 
 def _hand_down_to_child(
     definition: Dict[str, Any],
-    node_id: str,
+    child_definition: Dict[str, Any],
     line: Dict[str, Any],
+    def_label: str,
 ) -> Dict[str, Any]:
     """Wire the parent's resolved pick into ONE embedded agent's slot.
 
@@ -784,8 +806,32 @@ def _hand_down_to_child(
     it.
     """
     child_slot = line["childSlotId"]
+    child_id = child_definition.get("id")
+    refs = definition.get("$referenced_components")
+    nodes = definition.get("nodes")
+    if not isinstance(refs, dict) or not isinstance(nodes, list):
+        raise ContextInjectionError(
+            f"{def_label}: unsupported definition shape (expected "
+            "$referenced_components object + nodes array)"
+        )
+    node_ids = {
+        r for r in (_component_ref(entry) for entry in nodes) if r is not None
+    }
+    holders = [
+        comp_id
+        for comp_id, comp in refs.items()
+        if comp_id in node_ids
+        and isinstance(comp, dict)
+        and _component_ref(comp.get("subflow")) == child_id
+    ]
+    if len(holders) != 1:
+        raise ContextInjectionError(
+            f"{def_label}: parent-satisfied line for {line['childPackage']} "
+            f"slot {child_slot!r} resolves {len(holders)} nodes running that "
+            "agent — exactly one is required to hand a pick down"
+        )
     destination_input = f"{child_slot}ContextSlotBindings"
-    edge_name = f"parent_satisfied_{child_slot}_to_{node_id}"
+    edge_name = f"parent_satisfied_{child_slot}_to_{holders[0]}"
     # THE SAME REFUSAL THE CONSUMER EDGES TAKE: an input that already has a
     # source would end up fed by both the author's own wiring and the finalized
     # selection, and which one the runtime keeps is not something a mount may
@@ -796,23 +842,25 @@ def _hand_down_to_child(
             if not isinstance(edge, dict):
                 continue
             if (
-                _component_ref(edge.get("destination_node")) == node_id
+                _component_ref(edge.get("destination_node")) == holders[0]
                 and edge.get("destination_input") == destination_input
             ):
                 raise ContextInjectionError(
-                    f"Node {node_id} already has a data-flow edge for slot {child_slot}, "
-                    "so remove that connection."
+                    f"{def_label}: input '{destination_input}' on component "
+                    f"'{holders[0]}' already has a data-flow edge — refusing to "
+                    "hand the parent's pick down over existing wiring"
                 )
             if edge.get("name") == edge_name:
                 raise ContextInjectionError(
-                    f"Node {node_id} already uses edge name {edge_name}, so rename that edge."
+                    f"{def_label}: data-flow edge '{edge_name}' already exists "
+                    "— refusing to hand the same pick down twice"
                 )
     return {
         "component_type": "DataFlowEdge",
         "name": edge_name,
         "source_node": {"$component_ref": f"context_{line['parentSlotId']}"},
         "source_output": "contextSlotBindings",
-        "destination_node": {"$component_ref": node_id},
+        "destination_node": {"$component_ref": holders[0]},
         "destination_input": destination_input,
     }
 
@@ -822,7 +870,6 @@ def _receive_in_child(
     child_slot: str,
     single_slot: bool,
     def_label: str,
-    registry: dict,
 ) -> None:
     """Give the embedded agent an input for the pick, and feed its consumers.
 
@@ -831,14 +878,14 @@ def _receive_in_child(
     injected subflow would have drawn are drawn from the StartNode instead —
     the consumers are unchanged and never learn where the pick came from.
     """
-    refs = child_definition.setdefault("$referenced_components", {})
+    refs = child_definition.get("$referenced_components")
     start_ref = _component_ref(child_definition.get("start_node"))
     if not isinstance(refs, dict) or not isinstance(start_ref, str):
         raise ContextInjectionError(
             f"{def_label}: unsupported definition shape for a parent-satisfied "
             "slot (need $referenced_components/start_node)"
         )
-    start_def = refs.get(start_ref, registry.get(start_ref))
+    start_def = refs.get(start_ref)
     if not isinstance(start_def, dict):
         raise ContextInjectionError(
             f"{def_label}: start node '{start_ref}' is not defined in "
@@ -865,189 +912,8 @@ def _receive_in_child(
             source_node_id=start_ref,
             source_output=title,
             edge_prefix="parent_satisfied",
-            registry=registry,
         )
     )
-
-
-def _validate_embedded_flows(doc, carriers):
-    """Check all paths before adding any context steps or connections."""
-    registry, keys, uses, listed = {}, {}, {}, {}
-    duplicates, names, ids, marked = set(), set(), set(), set()
-    for node, owner in _walk(doc):
-        slot = _marker_slot(node)
-        if slot:
-            marked.add(slot)
-        refs = node.get("$referenced_components")
-        if isinstance(refs, dict):
-            duplicates.update(registry.keys() & refs.keys())
-            registry.update(refs)
-            keys.update((id(value), key) for key, value in refs.items())
-        if isinstance(node.get("id"), str):
-            ids.add(node["id"])
-        if isinstance(node.get("name"), str) and ("from_node" in node or "destination_node" in node):
-            names.add(node["name"])
-        ref = node.get("$component_ref")
-        if isinstance(ref, str):
-            uses.setdefault(ref, []).append((owner, node))
-        if isinstance(node.get("subflow"), str):
-            uses.setdefault(node["subflow"], []).append((node, None))
-        if isinstance(node.get("nodes"), list):
-            for entry in node["nodes"]:
-                if isinstance(entry, dict) and isinstance(entry.get("$component_ref"), str):
-                    listed.setdefault(entry["$component_ref"], []).append(node)
-
-    def unique(key):
-        if key in duplicates:
-            raise ContextInjectionError(
-                f"Component {key} appears in two $referenced_components lists, so give each a different name."
-            )
-
-    callers = {}
-    active = set()
-
-    def check_path(flow):
-        if flow is doc:
-            return
-        key = keys.get(id(flow))
-        name = flow.get("id") or key or "without an id"
-        unique(key)
-        if not key or flow.get("component_type") != "Flow" or flow.get("id") != key:
-            raise ContextInjectionError(
-                f"Flow {name} needs a name in $referenced_components, so put it there "
-                "with component_type Flow and a matching id."
-            )
-        if key in active:
-            raise ContextInjectionError(
-                f"Flow {key} calls itself, so remove the call that leads back to it."
-            )
-        if id(flow) in callers:
-            return
-        active.add(key)
-        callers[id(flow)] = []
-        if not uses.get(key):
-            raise ContextInjectionError(
-                f"Flow {key} has no caller, so call it from a FlowNode or remove it."
-            )
-        for node, ref in uses[key]:
-            node_key = keys.get(id(node))
-            unique(node_key)
-            if (
-                not node_key or ref is None or node.get("component_type") != "FlowNode"
-                or node.get("subflow") is not ref or not listed.get(node_key)
-            ):
-                raise ContextInjectionError(
-                    f"Node {node.get('id') or node_key or 'without an id'} cannot call flow {key} this way, "
-                    "so use a FlowNode in $referenced_components, list it by reference in nodes "
-                    "and name the flow with subflow.$component_ref."
-                )
-            for parent in listed[node_key]:
-                check_path(parent)
-                callers[id(flow)].append((parent, node_key))
-        active.remove(key)
-
-    children = [(flow, slots) for flow, slots in carriers if flow is not doc and slots]
-    for flow, _ in children:
-        check_path(flow)
-
-    def package(flow):
-        value = (_metadata_cinatra(flow) or {}).get("packageName")
-        return value if isinstance(value, str) and value.strip() else None
-
-    packages = set()
-    for flow, _ in children:
-        key = flow["id"]
-        pkg = package(flow)
-        if not pkg:
-            raise ContextInjectionError(
-                f"Flow {key} asks for context but does not name its package, "
-                "so add metadata.cinatra.packageName to this flow."
-            )
-        for _, node_key in callers[id(flow)]:
-            if package(registry[node_key]) != pkg:
-                raise ContextInjectionError(
-                    f"Node {node_key} calls flow {key}, so set metadata.cinatra.packageName to {pkg} on this node."
-                )
-        if not package(doc):
-            raise ContextInjectionError(
-                f"Flow {key} needs the outer package name, so add metadata.cinatra.packageName to the outer flow."
-            )
-        if pkg == package(doc) or pkg in packages:
-            raise ContextInjectionError(
-                f"Flow {key} shares package {pkg} with another flow, so give it a separate package."
-            )
-        packages.add(pkg)
-        local = _definition_local_marker_slots(flow, structural=True)
-        for entry in flow.get("nodes") or []:
-            node = registry.get(_component_ref(entry))
-            if isinstance(node, dict) and (slot := _marker_slot(node)):
-                local.add(slot)
-        if local:
-            raise ContextInjectionError(
-                f"Flow {key} carries its own context step for slot {min(local)}, "
-                "so remove that step and keep only the slot in metadata.cinatra.contextSlots."
-            )
-
-    satisfied, hand_down = _satisfied_child_slots(carriers, callers, "outer flow")
-    counts = Counter(s["slotId"] for _, slots in carriers for s in slots)
-    for flow, slots in children:
-        for entry in slots:
-            slot = entry["slotId"]
-            if slot in satisfied.get(id(flow), set()):
-                continue
-            if counts[slot] > 1 or slot in marked:
-                raise ContextInjectionError(
-                    f"Slot {slot} is already used elsewhere, so give it a unique name in flow {flow['id']}."
-                )
-    return registry, callers, names, ids | registry.keys(), satisfied, hand_down
-
-
-def _feed_nested_run_id(flow, registry, callers, names):
-    title = "cinatra_run_id"
-    # Several paths can share the same parent. Connect its callers once.
-    for parent, node_id in callers.pop(id(flow), []):
-        node = registry[node_id]
-        start_id = _component_ref(parent.get("start_node"))
-        start = registry.get(start_id)
-        edges = parent.setdefault("data_flow_connections", [])
-        if not isinstance(edges, list):
-            raise ContextInjectionError(
-                f"Node {node_id} needs connections, so set data_flow_connections to a list."
-            )
-        resolved = (registry.get(_component_ref(item), item) for item in edges)
-        existing = next((
-            edge for edge in resolved
-            if isinstance(edge, dict) and _component_ref(edge.get("destination_node")) == node_id
-            and edge.get("destination_input") == title
-        ), None)
-        if existing is not None and (
-            _component_ref(existing.get("source_node")) != start_id
-            or existing.get("source_output") != title
-        ):
-            continue
-        if not isinstance(start, dict) or start.get("component_type") != "StartNode":
-            raise ContextInjectionError(f"Node {node_id} needs the run id, so add a StartNode to its flow.")
-        _feed_nested_run_id(parent, registry, callers, names)
-        _ensure_input(parent, start, title, None, f"parent of {node_id}")
-        inputs = node.get("inputs")
-        if isinstance(inputs, list) and not any(
-            isinstance(i, dict) and i.get("title") == title for i in inputs
-        ):
-            inputs.append({"title": title, "type": "string", "default": ""})
-        if existing is not None:
-            continue
-        name = f"{node_id}_dfe_{title}"
-        while name in names:
-            name += "_"
-        names.add(name)
-        edges.append({
-            "component_type": "DataFlowEdge",
-            "name": name,
-            "source_node": {"$component_ref": start_id},
-            "source_output": title,
-            "destination_node": {"$component_ref": node_id},
-            "destination_input": title,
-        })
 
 
 def _inject_into_definition(
@@ -1055,19 +921,16 @@ def _inject_into_definition(
     definition: Dict[str, Any],
     slots: List[Dict[str, Any]],
     all_ids: set,
-    registry: dict,
-    callers: dict,
-    edge_names: set,
     satisfied_slots: Optional[set] = None,
-    hand_down: Optional[List[Tuple[Dict[str, Any], str]]] = None,
+    hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
     """Inject every not-yet-carried declared slot into one Flow definition.
 
     ``satisfied_slots`` are this definition's OWN slots a parent already answers
     (item 0.29): they are skipped here — no subflow, and therefore no pause —
     and are fed from this definition's StartNode instead, which the parent
-    fills. ``hand_down`` are this definition's own lines, as (line, calling
-    node name) pairs, wired from the injected parent node into the node that
+    fills. ``hand_down`` are this definition's own lines, as (line, child
+    definition) pairs, wired from the injected parent node into the node that
     runs the child.
 
     Returns report entries. Mutates ``definition`` (a deep copy owned by the
@@ -1077,13 +940,13 @@ def _inject_into_definition(
     def_label = f"definition '{def_id}'" if isinstance(def_id, str) else "root flow"
 
     satisfied = satisfied_slots or set()
-    marker_slots = _definition_local_marker_slots(definition, structural=bool(registry))
+    marker_slots = _definition_local_marker_slots(definition)
     single_slot = len(slots) == 1
     # THE CHILD'S PAUSE NEVER FIRES: a slot a parent satisfies is received, not
     # resolved, so nothing pausing is put in front of it.
     for slot in slots:
-        if slot["slotId"] in satisfied:
-            _receive_in_child(definition, slot["slotId"], single_slot, def_label, registry)
+        if slot["slotId"] in satisfied and slot["slotId"] not in marker_slots:
+            _receive_in_child(definition, slot["slotId"], single_slot, def_label)
     pending = [
         s
         for s in slots
@@ -1096,23 +959,24 @@ def _inject_into_definition(
     # this document does not contain, and the child would lose its pause and
     # receive nothing. Fail closed instead: the declaration promised the child a
     # value and this document cannot deliver it.
-    pending_ids = {s["slotId"] for s in pending}
-    for line, _ in hand_down or []:
+    pending_ids = {
+        s["slotId"]
+        for s in slots
+        if s["slotId"] not in marker_slots and s["slotId"] not in satisfied
+    }
+    for line, _child_definition in hand_down or []:
         if line["parentSlotId"] not in pending_ids:
             raise ContextInjectionError(
-                f"This flow does not ask for slot {line['parentSlotId']} through the added context step, "
-                "so supply the embedded agent from a slot without an own step."
+                f"{def_label}: parent-satisfied line hands down from slot "
+                f"{line['parentSlotId']!r}, which this agent does not resolve "
+                "itself (it is already carried, or is itself satisfied by a "
+                "parent) — there is no resolved pick to hand down"
             )
 
     if not pending:
         return []
 
-    if registry:
-        _feed_nested_run_id(definition, registry, callers, edge_names)
-        owner_package = _metadata_cinatra(definition)["packageName"]
-        definition.setdefault("$referenced_components", {})
-    else:
-        owner_package = _resolve_owner_package(doc, definition, def_label)
+    owner_package = _resolve_owner_package(doc, definition, def_label)
 
     refs = definition.get("$referenced_components")
     nodes = definition.get("nodes")
@@ -1129,7 +993,7 @@ def _inject_into_definition(
             "injection (need $referenced_components/nodes/"
             "control_flow_connections/start_node)"
         )
-    start_def = refs.get(start_ref, registry.get(start_ref))
+    start_def = refs.get(start_ref)
     if not isinstance(start_def, dict):
         raise ContextInjectionError(
             f"{def_label}: start node '{start_ref}' is not defined in "
@@ -1218,7 +1082,7 @@ def _inject_into_definition(
 
         consumer_edges.extend(
             _consumer_edges_for_slot(
-                definition, slot_id, single_slot, injected_ids, def_label, registry=registry
+                definition, slot_id, single_slot, injected_ids, def_label
             )
         )
         report.append(
@@ -1238,8 +1102,8 @@ def _inject_into_definition(
     dfc.extend(consumer_edges)
     # THE PARENT HANDS ITS PICK DOWN (item 0.29). Drawn after the injection, so
     # the source node it names exists.
-    for line, node_id in hand_down or []:
-        dfc.append(_hand_down_to_child(definition, node_id, line))
+    for line, child_definition in hand_down or []:
+        dfc.append(_hand_down_to_child(definition, child_definition, line, def_label))
         report.append(
             {
                 "slot": line["parentSlotId"],
@@ -1294,7 +1158,7 @@ def _template_token_plumbing() -> Dict[str, Any]:
 def _marker_slot(node: Dict[str, Any]) -> Optional[str]:
     cin = _metadata_cinatra(node)
     purpose = cin.get("purpose") if cin else None
-    if not isinstance(purpose, str):
+    if node.get("component_type") != "FlowNode" or not isinstance(purpose, str):
         return None
     for prefix in (AUTHOR_PLACED_PURPOSE_PREFIX, LOADER_INJECTED_PURPOSE_PREFIX):
         if purpose.startswith(prefix) and purpose[len(prefix):]:
@@ -1303,7 +1167,7 @@ def _marker_slot(node: Dict[str, Any]) -> Optional[str]:
 
 
 def _markers_with_definitions(
-    doc: Dict[str, Any], structural=False,
+    doc: Dict[str, Any],
 ) -> List[Tuple[Dict[str, Any], str, str]]:
     """(marker FlowNode, slot id, enclosing definition label), document order."""
     found: List[Tuple[Dict[str, Any], str, str]] = []
@@ -1318,18 +1182,17 @@ def _markers_with_definitions(
         if node is not doc and _is_flow_definition(node):
             owner = node["id"]
         slot = _marker_slot(node)
-        if slot is not None and node.get("component_type") == "FlowNode":
+        if slot is not None:
             found.append((node, slot, owner))
-        for key, value in node.items():
-            if not structural or key not in _PAYLOAD:
-                walk(value, owner)
+        for value in node.values():
+            walk(value, owner)
 
     root_id = doc.get("id")
     walk(doc, root_id if isinstance(root_id, str) else "<root>")
     return found
 
 
-def _referenced_flow_definitions(doc: Dict[str, Any], key: str, structural=False) -> List[Any]:
+def _referenced_flow_definitions(doc: Dict[str, Any], key: str) -> List[Any]:
     """Every Flow definition keyed ``key`` in any $referenced_components."""
     hits: List[Any] = []
 
@@ -1345,16 +1208,15 @@ def _referenced_flow_definitions(doc: Dict[str, Any], key: str, structural=False
             target = refs[key]
             if isinstance(target, dict) and target.get("component_type") == "Flow":
                 hits.append(target)
-        for field, value in node.items():
-            if not structural or field not in _PAYLOAD:
-                walk(value)
+        for value in node.values():
+            walk(value)
 
     walk(doc)
     return hits
 
 
 def _plan_token_fill(
-    doc: Dict[str, Any], structural=False,
+    doc: Dict[str, Any],
 ) -> List[Tuple[str, str, Dict[str, Any], List[Tuple[str, str]]]]:
     """What each marked subflow lacks: (slot, definition, subflow, gaps).
 
@@ -1365,11 +1227,11 @@ def _plan_token_fill(
     """
     plans: List[Tuple[str, str, Dict[str, Any], List[Tuple[str, str]]]] = []
     seen: set = set()
-    for marker, slot, owner in _markers_with_definitions(doc, structural):
+    for marker, slot, owner in _markers_with_definitions(doc):
         subflow = marker.get("subflow")
         ref = _component_ref(subflow)
         if ref is not None:
-            candidates = _referenced_flow_definitions(doc, ref, structural)
+            candidates = _referenced_flow_definitions(doc, ref)
             if len(candidates) != 1:
                 continue
             subflow = candidates[0]
@@ -1427,7 +1289,7 @@ def _plan_token_fill(
 
 
 def _fill_allocation_token_plumbing(
-    doc: Dict[str, Any], *, copied=False,
+    doc: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Fill the token plumbing a marked context subflow lacks.
 
@@ -1441,13 +1303,12 @@ def _fill_allocation_token_plumbing(
     missing. Nothing else of the subflow moves. When nothing is missing the
     ORIGINAL ``doc`` is returned with an empty report; otherwise a deep copy.
     """
-    plans = _plan_token_fill(doc, structural=copied)
-    if not plans:
+    if not _plan_token_fill(doc):
         return doc, []
-    filled = doc if copied else copy.deepcopy(doc)
+    filled = copy.deepcopy(doc)
     parts = _template_token_plumbing()
     report: List[Dict[str, Any]] = []
-    for slot, owner, subflow, gaps in (plans if copied else _plan_token_fill(filled)):
+    for slot, owner, subflow, gaps in _plan_token_fill(filled):
         components = subflow.get("$referenced_components") or {}
         by_id = {
             n["id"]: n
@@ -1496,6 +1357,185 @@ def _fill_allocation_token_plumbing(
 # ---------------------------------------------------------------------------
 
 
+def _run_id_source(parent, node_id, registry):
+    """Classify a calling place without changing its ports or edges."""
+    title = "cinatra_run_id"
+    node = registry[node_id]
+    start_id = _component_ref(parent.get("start_node"))
+    start = registry.get(start_id)
+    if not start or start.get("component_type") != "StartNode":
+        return False
+    if not any(_component_ref(entry) == start_id for entry in parent["nodes"]):
+        return False
+
+    # Check every port before changing either end of the edge.
+    for owner, field in ((parent, "inputs"), (start, "inputs"),
+                         (start, "outputs"), (node, "inputs")):
+        ports = owner.get(field, [])
+        if not isinstance(ports, list):
+            return False
+        for port in ports:
+            if not isinstance(port, dict):
+                return False
+            if port.get("title") == title and port.get("type") != "string":
+                return False
+
+    edges = parent.get("data_flow_connections", [])
+    if not isinstance(edges, list):
+        return False
+    source = "missing"
+    for item in edges:
+        ref = _component_ref(item)
+        edge = registry.get(ref) if ref is not None else item
+        if not isinstance(edge, dict):
+            return False
+        if (_component_ref(edge.get("destination_node")) == node_id
+                and edge.get("destination_input") == title):
+            if (_component_ref(edge.get("source_node")) != start_id
+                    or edge.get("source_output") != title):
+                source = "author"
+            elif source == "missing":
+                source = "start"
+
+    meta = start.get("metadata", {})
+    if not isinstance(meta, dict):
+        return False
+    cin = meta.get("cinatra", {})
+    if not isinstance(cin, dict) or not isinstance(cin.get("hidden", []), list):
+        return False
+    return source
+
+
+def _forward_run_id(parent, node_id, registry, names):
+    """Add the missing run id edge and ports at a checked calling place."""
+    title = "cinatra_run_id"
+    node = registry[node_id]
+    start_id = _component_ref(parent["start_node"])
+    start = registry[start_id]
+    _ensure_input(parent, start, title, None, node_id)
+    for ports in (start.get("outputs"), node.get("inputs")):
+        if ports is not None and not any(port.get("title") == title for port in ports):
+            ports.append({"title": title, "type": "string", "default": ""})
+    name = f"{node_id}_dfe_{title}"
+    while name in names:
+        name += "_"
+    names.add(name)
+    parent.setdefault("data_flow_connections", []).append({
+        "component_type": "DataFlowEdge",
+        "name": name,
+        "source_node": {"$component_ref": start_id},
+        "source_output": title,
+        "destination_node": {"$component_ref": node_id},
+        "destination_input": title,
+    })
+
+
+def _feed_nested_run_ids(root, asking):
+    """Forward the run id only along complete paths to each asking flow."""
+    flows = [root]
+    flow_keys = {id(root): _component_ref(root.get("id"))}
+    users = {}
+    owners = {}
+    registry = {}
+    names = set()
+
+    def reserve(component):
+        if isinstance(component, dict):
+            for field in ("name", "id"):
+                if isinstance(component.get(field), str):
+                    names.add(component[field])
+
+    reserve(root)
+    for flow in flows:
+        refs = flow.get("$referenced_components")
+        if not isinstance(refs, dict):
+            continue
+        for key, component in refs.items():
+            if not isinstance(key, str):
+                continue
+            names.add(key)
+            reserve(component)
+            if not isinstance(component, dict):
+                registry[key] = None
+                continue
+            if component.get("component_type") == "Flow":
+                flows.append(component)
+                flow_keys[id(component)] = key
+            elif component.get("component_type") == "FlowNode":
+                target = _component_ref(component.get("subflow"))
+                if target is not None:
+                    users.setdefault(target, []).append((key, component))
+            if key in registry or component.get("id", key) != key:
+                registry[key] = None
+            else:
+                registry[key] = component
+
+    for flow in flows:
+        for field in ("control_flow_connections", "data_flow_connections", "nodes"):
+            entries = flow.get(field)
+            if isinstance(entries, list):
+                for entry in entries:
+                    reserve(entry)
+                    if field == "nodes":
+                        owners.setdefault(_component_ref(entry), {})[id(flow)] = flow
+
+    # Every mention of a component, so a user of another kind is noticed too.
+    mentions = Counter()
+    todo = [root]
+    for value in todo:
+        if isinstance(value, dict):
+            if isinstance(value.get("$component_ref"), str):
+                mentions[value["$component_ref"]] += 1
+            todo.extend(value.values())
+        elif isinstance(value, list):
+            todo.extend(value)
+
+    def collect(leaf):
+        pending = []
+        active = set()
+        done = set()
+        stack = [(leaf, False)]
+        while stack:
+            flow, leaving = stack.pop()
+            if leaving:
+                active.remove(id(flow))
+                done.add(id(flow))
+                continue
+            if id(flow) in done:
+                continue
+            if id(flow) in active:
+                return []
+            active.add(id(flow))
+            stack.append((flow, True))
+            flow_id = flow_keys.get(id(flow))
+            callers = users.get(flow_id, [])
+            if flow is not root and (
+                registry.get(flow_id) is not flow
+                or not callers
+                or len(callers) != mentions[flow_id]
+            ):
+                return []
+            for key, node in callers:
+                parents = owners.get(key, {})
+                if registry.get(key) is not node or len(parents) != 1:
+                    return []
+                parent, = parents.values()
+                source = _run_id_source(parent, key, registry)
+                if not source:
+                    return []
+                if source == "author":
+                    continue
+                if source == "missing":
+                    pending.append((parent, key))
+                stack.append((parent, False))
+        return pending
+
+    # A new flow input must be supplied by every caller or loading can fail.
+    for leaf in asking:
+        for parent, key in collect(leaf):
+            _forward_run_id(parent, key, registry, names)
+
+
 def inject_context_subflows(
     doc: Dict[str, Any], label: str
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -1515,22 +1555,12 @@ def inject_context_subflows(
     if not isinstance(doc, dict):
         return doc, []
 
-    # Keep the original loader path unless a structural child declares slots.
-    fill_report = []
-    carriers = []
-    for node, _ in _walk(doc):
-        if (
-            node is doc or _is_flow_definition(node)
-            or node.get("component_type") == "Flow" or isinstance(node.get("nodes"), list)
-        ):
-            raw = (_metadata_cinatra(node) or {}).get("contextSlots")
-            if raw is not None:
-                carriers.append((node, raw))
-    embedded = any(flow is not doc and raw != [] for flow, raw in carriers)
-    if not embedded:
-        doc, fill_report = _fill_allocation_token_plumbing(doc)
-        carriers = _find_declaration_carriers(doc)
+    # cinatra#3685 — fill the allocation token into marked subflows first;
+    # the same object comes back when nothing was missing.
+    source = doc
+    doc, fill_report = _fill_allocation_token_plumbing(source)
 
+    carriers = _find_declaration_carriers(doc)
     validated: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
     for definition, raw in carriers:
         def_id = definition.get("id")
@@ -1540,33 +1570,95 @@ def inject_context_subflows(
             else f"{label}: root flow"
         )
         slots = _validate_declared_slots(raw, def_label)
-        validated.append((definition, slots))
-    if not any(slots for _, slots in validated):
-        return doc, fill_report
-
-    if not embedded and all(
-        not _read_parent_satisfied_lines(flow, label)
-        and {slot["slotId"] for slot in slots} <= _definition_local_marker_slots(flow)
-        for flow, slots in validated
-    ):
-        return doc, fill_report
-
-    composed, carriers = copy.deepcopy((doc, validated))
-    if embedded:
-        registry, callers, names, all_ids, satisfied, hand_down = _validate_embedded_flows(composed, carriers)
-        composed, fill_report = _fill_allocation_token_plumbing(composed, copied=True)
-    else:
-        registry, callers, names = {}, {}, set()
-        satisfied, hand_down = _satisfied_child_slots(carriers, callers, label)
-        all_ids = _collect_all_ids(composed)
-
-    report = []
-    for definition, slots in carriers:
         if slots:
-            report.extend(
-                _inject_into_definition(
-                    composed, definition, slots, all_ids, registry, callers, names,
-                    satisfied.get(id(definition)), hand_down.get(id(definition)),
-                )
+            validated.append((definition, slots))
+    if not validated:
+        return doc, fill_report
+
+    # THE SATISFACTION MAP (item 0.29), resolved on the ORIGINAL document and
+    # validated there, so a malformed or unkeepable declaration fails the mount
+    # before anything is copied.
+    satisfied_by_definition = _satisfied_child_slots(doc, label)
+    declares_hand_down = any(
+        _read_parent_satisfied_lines(definition, label) for definition, _ in carriers
+    )
+
+    # Anything to actually inject? (Definition-local marker check on the
+    # ORIGINAL doc so a fully-legacy spec never pays the deepcopy.)
+    needs_injection = any(
+        any(
+            s["slotId"] not in _definition_local_marker_slots(definition)
+            for s in slots
+        )
+        for definition, slots in validated
+    )
+    if not needs_injection and not declares_hand_down:
+        return doc, fill_report
+
+    composed = copy.deepcopy(doc) if doc is source else doc
+    # Re-find carriers on the copy (same traversal order — deterministic).
+    copy_carriers = _find_declaration_carriers(composed)
+    # The satisfaction map is keyed by identity, so it is re-resolved on the
+    # copy the surgery mutates.
+    copy_satisfied = _satisfied_child_slots(composed, label)
+    all_ids = _collect_all_ids(composed)
+    # Which definition each line's child IS, on the copy — resolved once, by the
+    # same rule the map above used.
+    copy_owned = []
+    for definition, raw in copy_carriers:
+        def_id = definition.get("id")
+        def_label = (
+            f"{label}: definition '{def_id}'"
+            if isinstance(def_id, str)
+            else f"{label}: root flow"
+        )
+        slots = _validate_declared_slots(raw, def_label)
+        if not slots:
+            continue
+        cin = _metadata_cinatra(definition) or {}
+        pkg = cin.get("packageName")
+        copy_owned.append(
+            (
+                definition,
+                pkg if isinstance(pkg, str) and pkg else "",
+                {s["slotId"] for s in slots},
             )
-    return (composed if report else doc), fill_report + report
+        )
+
+    report: List[Dict[str, Any]] = []
+    asking = []
+    for definition, raw in copy_carriers:
+        def_id = definition.get("id")
+        def_label = (
+            f"{label}: definition '{def_id}'"
+            if isinstance(def_id, str)
+            else f"{label}: root flow"
+        )
+        slots = _validate_declared_slots(raw, def_label)
+        if not slots:
+            continue
+        hand_down: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        for line in _read_parent_satisfied_lines(definition, def_label):
+            for candidate, pkg, slot_ids in copy_owned:
+                if candidate is definition or pkg != line["childPackage"]:
+                    continue
+                if line["childSlotId"] in slot_ids:
+                    hand_down.append((line, candidate))
+                    break
+        before = len(report)
+        report.extend(
+            _inject_into_definition(
+                composed,
+                definition,
+                slots,
+                all_ids,
+                copy_satisfied.get(id(definition), set()),
+                hand_down,
+            )
+        )
+        added = report[before:]
+        if definition is not composed and any("satisfies" not in r for r in added):
+            asking.append(definition)
+    if asking:
+        _feed_nested_run_ids(composed, asking)
+    return composed, fill_report + report

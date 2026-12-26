@@ -39,6 +39,7 @@ vi.mock("@/lib/artifacts/context-route-io", () => ({
   resolveCandidates: (...a: unknown[]) => resolveCandidates(...a),
 }));
 vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
+  readParentSatisfiedContextSlotsFromOas: () => [],
   readAgentContextSlotsFromOas: (...a: unknown[]) => readAgentContextSlotsFromOas(...a),
 }));
 // The store, as an in-memory table read at ONE exact scope and ordered by
@@ -169,10 +170,6 @@ describe("an assigned context reaches the runs of that agent in that scope", () 
         },
       },
     });
-    const reader = await vi.importActual<typeof import("@cinatra-ai/extensions/agent-context-slots-reader")>(
-      "@cinatra-ai/extensions/agent-context-slots-reader",
-    );
-    readAgentContextSlotsFromOas.mockImplementationOnce(reader.readAgentContextSlotsFromOas);
     const gate = await planAllocationForGate({ ...gateFor("run-p", "project-p"), runPackageName });
     expect(readInstalledOasForPackage).toHaveBeenCalledWith(runPackageName);
     expect(readAgentContextSlotsFromOas).toHaveBeenCalledWith(child);
