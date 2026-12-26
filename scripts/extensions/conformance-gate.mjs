@@ -59,9 +59,9 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
@@ -71,11 +71,17 @@ import {
   PRIVATE_ORG_REPO_SLUGS,
   INTERNAL_HOSTNAME_PATTERNS,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
+  CONNECTOR_OBJECT_WRITE_FLOOR,
+  OBJECTS_INTEGRATION_ROAD,
+  namesObjectsProvider,
+  objectWriteLines,
+  episodeWriteLines,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   SETUP_PAGE_FILES,
   setupPageExportFindings,
   loadTypeScriptParser,
+  moduleSpecifiers,
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
@@ -615,12 +621,23 @@ function checkFsAndEnvBans(pkg, relFiles) {
 //     pinned floor still holds it), and the FLEET reading over the materialized
 //     tree (connector-artifact-border-fleet.test.mjs) FAILS on it, so the
 //     application drops the entry in the change that moves its pin.
-// Both run for `cinatra.kind === "connector"` only.
+//   class 5 (source, cinatra#4529): `border.connector-writes-object`, one
+//     finding per use of the objects provider's `saveObject` (the provider the
+//     host serves as OBJECTS_INTEGRATION_ROAD) in a package whose source names
+//     that provider. The road is no member of ARTIFACT_CREATING_ROADS: a
+//     connector may name it to register an object type or a sync adapter. Uses
+//     up to the number CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to
+//     `known`; a recorded number above the live one is stale, as above.
+//     A call written as `<value>.addGraphitiEpisodeForObject(...)` or with `?.`,
+//     not on `this` or `super`, is a finding of the same rule and is never
+//     recorded. NEXT STAGE for this method: the name in quotes, the method cast,
+//     assigned or destructured.
+// All run for `cinatra.kind === "connector"` only.
 //
 // WHAT THESE RULES CANNOT SEE: a road id assembled at run time or passed in a
 // variable; a road reached through another package the connector depends on;
 // a creating road the application adds without declaring it in
-// ARTIFACT_CREATING_ROADS; and a writing port the SDK adds without declaring it
+// ARTIFACT_CREATING_ROADS; `saveObject` spelled at run time; and a writing port the SDK adds without declaring it
 // in ARTIFACT_WRITING_HOST_PORTS.
 // ---------------------------------------------------------------------------
 
@@ -637,7 +654,8 @@ function inScopeSourceFiles(pkgDir, pkg) {
  * Class 5 — the connector's source, with the floor. `relFiles` defaults to the
  * package's in-scope source files (the published scope every other source rule
  * reads). Returns `{ findings, floored, stale }`: `findings` are the failing
- * `border.connector-creates-artifact` findings outside the floor, `floored` the
+ * `border.connector-creates-artifact` and `border.connector-writes-object`
+ * findings outside the floors, `floored` the
  * ones on the floor (each carries its `floorKey`), and `stale` one
  * `border.connector-floor-stale` entry (with its `floorKey`) per floor entry of
  * this package that no finding matches. All three are empty for a package of
@@ -656,13 +674,17 @@ export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
     re: new RegExp(`(?<![${boundary}])${escapeRegExp(road)}(?![${boundary}])`),
   }));
   const seenKeys = new Set();
+  const sources = [];
   for (const rel of files) {
+    let raw;
     let text;
     try {
-      text = stripComments(readFileSync(join(pkgDir, rel), "utf8"));
+      raw = readFileSync(join(pkgDir, rel), "utf8");
+      text = stripComments(raw);
     } catch {
       continue;
     }
+    sources.push({ rel, raw, text });
     for (const { road, re } of matchers) {
       const m = re.exec(text);
       if (!m) continue;
@@ -691,7 +713,51 @@ export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
       detail: `the floor entry "${key}" matches no finding — remove it from CONNECTOR_ARTIFACT_BORDER_FLOOR (the floor only shrinks).`,
     });
   }
+  addObjectWrites(pkg, sources, out);
   return out;
+}
+
+/** cinatra#4529: the object writes of a connector through the objects provider, added to `out`. */
+function addObjectWrites(pkg, sources, out) {
+  const live = new Map();
+  if (sources.some(({ text }) => namesObjectsProvider(text))) {
+    for (const { rel, raw } of sources) live.set(rel, objectWriteLines(rel, raw, `${pkg.name}: ${rel}`));
+  }
+  for (const [rel, lines] of live) {
+    const floorKey = `${pkg.name}:${rel}`;
+    const recorded = Object.prototype.hasOwnProperty.call(CONNECTOR_OBJECT_WRITE_FLOOR, floorKey) ? CONNECTOR_OBJECT_WRITE_FLOOR[floorKey] : 0;
+    lines.forEach((line, i) => {
+      const finding = {
+        rule: "border.connector-writes-object",
+        file: rel,
+        detail: `writes an object through "${OBJECTS_INTEGRATION_ROAD}" (saveObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced. Registering an object type or a sync adapter there is no write.`,
+      };
+      if (i < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
+      else out.findings.push(finding);
+    });
+  }
+  for (const { rel, raw } of sources) {
+    if (!live.has(rel)) continue;
+    for (const line of episodeWriteLines(rel, raw, `${pkg.name}: ${rel}`)) {
+      out.findings.push({
+        rule: "border.connector-writes-object",
+        file: rel,
+        detail: `writes a text into the knowledge graph through "${OBJECTS_INTEGRATION_ROAD}" (addGraphitiEpisodeForObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced.`,
+      });
+    }
+  }
+  for (const [floorKey, recorded] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
+    if (!floorKey.startsWith(`${pkg.name}:`)) continue;
+    const file = floorKey.slice(pkg.name.length + 1);
+    const count = live.get(file)?.length ?? 0;
+    if (count >= recorded) continue;
+    out.stale.push({
+      rule: "border.connector-floor-stale",
+      file,
+      floorKey,
+      detail: `CONNECTOR_OBJECT_WRITE_FLOOR records ${recorded} object write(s) for "${floorKey}" and the file has ${count} — lower or remove the entry (the list only shrinks).`,
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -920,7 +986,45 @@ export function baselineGrowth(base, head) {
 
 /** The lock files that pin the extension packages. */
 export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]);
-const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
+// Where the rules file of a commit lies: in the package folder, or, at a commit
+// from before the move, at the old path.
+const MANIFEST_RULES_RELS = Object.freeze(["packages/extensions/check/src/conformance-rules.mjs", "scripts/extensions/lib/conformance-rules.mjs"]);
+
+/** The rules file at the base `ref`, as `readFileAtBase` answers, with the path it was read from. */
+function rulesFileAtBase(repoRoot, ref, readFileAtBase) {
+  const [moved, old] = MANIFEST_RULES_RELS;
+  const first = readFileAtBase(repoRoot, ref, moved);
+  return first.ok ? { ...first, rel: moved } : { ...readFileAtBase(repoRoot, ref, old), rel: old };
+}
+
+/**
+ * The module `rel` of the base `ref` and every module it names by a relative path, as a map of the
+ * repository path to the text; null when one of them cannot be read.
+ */
+function readModulesAtBase({ repoRoot, ref, rel, readFileAtBase }) {
+  const wanted = [rel];
+  const modules = new Map();
+  while (wanted.length > 0) {
+    const next = wanted.pop();
+    if (modules.has(next)) continue;
+    const read = next.startsWith("../") ? { ok: false } : readFileAtBase(repoRoot, ref, next);
+    if (!read.ok) return null;
+    modules.set(next, read.text);
+    for (const specifier of moduleSpecifiers(next, read.text)) {
+      if (specifier.startsWith(".")) wanted.push(posix.join(posix.dirname(next), specifier));
+    }
+  }
+  return modules;
+}
+
+/** Writes the modules of the base (`readModulesAtBase`) into `dir` at their repository paths. */
+function writeModules(dir, modules) {
+  for (const [rel, text] of modules) {
+    const to = join(dir, ...rel.split("/"));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, text);
+  }
+}
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
 const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -1018,14 +1122,15 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
 }
 
 /**
- * The head entries the base could not have recorded: their rule id, as an exact
- * string literal (`"<id>"`), is nowhere in the base's copy of the rules
- * (`baseRulesText`), as `{ pkg, key }`.
+ * Return the head entries whose rule id appears nowhere in single or double
+ * quotes in the base rules text or its imports, as `{ pkg, key }`.
  * Nothing is admitted when the lock files differ or the base's rules cannot be
- * read (`baseRulesText` is not a string).
+ * read.
  */
 export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
-  if (locksEqual !== true || typeof baseRulesText !== "string") return [];
+  if (locksEqual !== true) return [];
+  const texts = typeof baseRulesText === "string" ? [baseRulesText] : baseRulesText;
+  if (!Array.isArray(texts) || !texts.every((text) => typeof text === "string")) return [];
   const out = [];
   for (const pkg of Object.keys(head).sort()) {
     const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
@@ -1033,10 +1138,26 @@ export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
       const rule = key.split("::")[0];
       // The exact rule id as a string literal of the base's rules: a rule whose id merely begins
       // like another rule's (`roles.ui-import-in-agent` beside `roles.ui-import-in-agent-skill-or-workflow`) is new.
-      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(`"${rule}"`)) out.push({ pkg, key });
+      if (
+        !Object.prototype.hasOwnProperty.call(had, key) &&
+        rule.startsWith("roles.") &&
+        !texts.some((text) => text.includes(`"${rule}"`) || text.includes(`'${rule}'`))
+      ) out.push({ pkg, key });
     }
   }
   return out;
+}
+
+/** The texts of the rules file of the base and of the files it imports; null when one cannot be read. */
+function ruleTextsAtBase(repoRoot, ref, readFileAtBase) {
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
+  if (!rulesAtBase.ok) return null;
+  try {
+    const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+    return modules === null ? null : [...modules.values()];
+  } catch {
+    return null;
+  }
 }
 
 /** True when both lock files hold the same text at the base `ref` and at the head. */
@@ -1075,15 +1196,16 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   const { readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const locksEqual = pinLocksEqual(repoRoot, ref, readFileAtBase);
   if (!locksEqual) return [];
-  const rulesAtBase = readFileAtBase(repoRoot, ref, MANIFEST_RULES_REL);
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
   if (!rulesAtBase.ok) return [];
   const tmp = mkdtempSync(join(tmpdir(), "conformance-base-rules-"));
   try {
-    const at = join(tmp, "conformance-rules.mjs");
-    writeFileSync(at, rulesAtBase.text);
     let baseRules;
     try {
-      baseRules = await import(pathToFileURL(at).href);
+      const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+      if (modules === null) return [];
+      writeModules(tmp, modules);
+      baseRules = await import(pathToFileURL(join(tmp, ...rulesAtBase.rel.split("/"))).href);
     } catch {
       return [];
     }
@@ -1141,12 +1263,11 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
   if (result.status === "grew" && result.ref && result.baseFloor) {
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
     const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
-    const rulesAtBase = readFileAtBase(repoRoot, result.ref, MANIFEST_RULES_REL);
     const seeded = newRuleKeys({
       base: result.baseFloor,
       head,
       locksEqual: pinLocksEqual(repoRoot, result.ref, readFileAtBase),
-      baseRulesText: rulesAtBase.ok ? rulesAtBase.text : null,
+      baseRulesText: ruleTextsAtBase(repoRoot, result.ref, readFileAtBase),
     });
     if (proven.length + seeded.length > 0) {
       const admitted = new Set([...proven, ...seeded].map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
@@ -1285,13 +1406,19 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
   // failure (also under strict); the fleet reading fails it.
-  const border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource);
+  let border;
+  try {
+    border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource);
+  } catch (err) {
+    if (err instanceof ScannerError) return { infra: true, message: err.message };
+    throw err;
+  }
   findings.push(...border.findings);
   const borderNotes = border.stale.map((s) => ({
     rule: s.rule,
     file: s.file,
     floorKey: s.floorKey,
-    detail: `no use here; the application's floor drops the entry "${s.floorKey}" at its next pin of this connector (CONNECTOR_ARTIFACT_BORDER_FLOOR only shrinks).`,
+    detail: `no use here; the application's floor drops the entry "${s.floorKey}" at its next pin of this connector (the floor only shrinks).`,
   }));
 
   // cinatra#3867: the known older findings of connectors on their floor go to

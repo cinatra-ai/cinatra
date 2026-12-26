@@ -108,12 +108,16 @@ describe("every other job of a one-off schedule", () => {
   // Unchanged by this change, so each passes without it too.
   // red-first-pin: is let through when the row names it
   // red-first-pin: is let through when the row names no job
-  // red-first-pin: is let through when the row names a later start
   it.each([
     ["the row names it", naming(ORDINARY)],
     ["the row names no job, as the installer leaves it when its last write fails", naming(null)],
-    ["the row names a later start", naming(LATER)],
   ])("is let through when %s", async (_when, row) => {
     expect(await letsGo(ORDINARY, row)).toBe(true);
+  });
+
+  it("starts nothing when the row names another job -6981", async () => {
+    expect(await letsGo(ORDINARY, naming(LATER))).toBe(false);
+    expect(await letsGo(ORDINARY, naming(ORDINARY), naming(`${ORDINARY}-another`))).toBe(false);
+    expect(h.status).toBe("armed");
   });
 });
