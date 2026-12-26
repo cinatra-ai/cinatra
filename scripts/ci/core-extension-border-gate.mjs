@@ -4899,11 +4899,10 @@ export function routeEntryFiles(repoRoot) {
  *  `import … from` (type-only and side-effect imports included), `export … from` (type-only
  *  included), the import-equals declaration `import x = require("…")`, a dynamic `import(…)` (a
  *  keyword) whose first argument is a string literal or a template without a substitution, and an
- *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
- *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
- *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
- *  closed. */
-export function moduleSpecifiersOf({ file, text }) {
+ *  `import("…")` type node. With includeNamedPaths, mark two extra forms as namedPathsOnly:
+ *  calls of the identifier `require` with the same literal forms as dynamic imports, regardless
+ *  of binding, and string-named module declarations. Skip JSDoc and fail closed on parse errors. */
+export function moduleSpecifiersOf({ file, text, includeNamedPaths = false }) {
   const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
@@ -4913,9 +4912,9 @@ export function moduleSpecifiersOf({ file, text }) {
     );
   }
   const out = [];
-  const add = (lit) => {
+  const add = (lit, flags) => {
     if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
-      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1, ...flags });
     }
   };
   const visit = (n) => {
@@ -4923,6 +4922,11 @@ export function moduleSpecifiersOf({ file, text }) {
     else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) add(n.moduleReference.expression);
     else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) add(n.arguments[0]);
     else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
+    else if (includeNamedPaths && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "require") {
+      add(n.arguments[0], { namedPathsOnly: true });
+    } else if (includeNamedPaths && ts.isModuleDeclaration(n) && ts.isStringLiteral(n.name)) {
+      add(n.name, { namedPathsOnly: true });
+    }
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -4968,7 +4972,8 @@ export function exportEntryTargets(exportsValue, subpath) {
  *  rule when it is vendor-named. An import through any other form is not judged. Each specifier
  *  takes exactly one of the two roads, so one import is reported once. A folder the page itself
  *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
- *  the imported module imports in turn is not read. */
+ *  the imported module imports in turn is not read. Only namedPaths includes plain `require`
+ *  calls and string-named module declarations. */
 export function pageVendorImportFindings({
   repoRoot,
   vendorFindings = [],
@@ -5016,10 +5021,13 @@ export function pageVendorImportFindings({
   for (const file of files) {
     const own = posix.dirname(file);
     const counts = new Map();
-    const imports = specifiers.get(file) ?? moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") });
+    const imports = specifiers.get(file) ?? moduleSpecifiersOf({
+      file, text: readFileSync(join(repoRoot, file), "utf8"), includeNamedPaths: !!namedPaths,
+    });
     const ownParts = namedPaths && nameWordParts(file);
     const seen = namedPaths && new Set();
-    for (const { specifier, line } of imports) {
+    for (const { specifier, line, namedPathsOnly } of imports) {
+      if (namedPathsOnly && !namedPaths) continue;
       // A path no file completes is compared as written. Any other bare specifier is not read.
       const r = reached(specifier, file);
       if (!r) continue;
@@ -5465,6 +5473,7 @@ function positionFinding({ rule, file, line, label, suffix = "", message }, name
   return candidates[0].f;
 }
 
+/** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -5539,7 +5548,9 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
     }
   };
   const readValue = (value, owner) => {
-    while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) {
+    while (ts.isParenthesizedExpression(value) || ts.isNonNullExpression(value) ||
+      ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isTypeAssertionExpression(value)) {
+      if (value.type) readMembers(value.type, owner);
       value = value.expression;
     }
     if (ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isClassExpression(value)) {
@@ -5561,6 +5572,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   return out;
 }
 
+/** Check package folders and imports using all specifiers, including those marked namedPathsOnly. */
 function vendorPathPositions({ repoRoot, definedNames, combined, baselineKeys, specifiers, aliases, workspaceDirs }) {
   const namedPaths = new Map();
   const out = [];
@@ -5933,7 +5945,7 @@ export function violationsOf(findings, baselineKeys) {
 }
 
 /** Every crossing in the tree, the ones outside the baseline, and the baseline
- *  entries whose crossing is gone. */
+ *  entries whose crossing is gone. The import rules share one specifier list per file. */
 export function scanRepository({
   repoRoot = DEFAULT_REPO_ROOT,
   baselinePath = DEFAULT_BASELINE,
@@ -6016,7 +6028,7 @@ export function scanRepository({
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
-          specifiers.set(file, moduleSpecifiersOf({ file, text }));
+          specifiers.set(file, moduleSpecifiersOf({ file, text, includeNamedPaths: true }));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };

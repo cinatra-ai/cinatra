@@ -1668,8 +1668,10 @@ share a place. The code roots are `src/` and `packages/<name>/src/`.
   construct and index signatures, and `extends` and `implements` type arguments. This includes
   type literals in unions, arrays, generic arguments, function types, conditional types
   and mapped values. For variable, class property and default export values, it unwraps
-  parentheses, `as` and `satisfies` and reads only arrow and function expression signatures
-  and class expression members under the same owner. It skips bodies (including concise
+  parentheses, non-null assertions (`x!`), `as`, `satisfies` and angle bracket assertions
+  (`<T>x`) in any nesting. It reads each wrapper's written type under the same owner,
+  whatever the wrapped value is. It then reads arrow and function expression signatures
+  and class expression members. It skips bodies (including concise
   arrows and static blocks), empty class elements, parameter defaults and enum initializers.
 - `vendor-name-in-host-service-id` reads a whole `@cinatra-ai/host:<id>` string literal
   or a template literal without substitutions.
@@ -1677,10 +1679,20 @@ share a place. The code roots are `src/` and `packages/<name>/src/`.
   It records each literal id once per file.
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
-- `vendor-named-module-import` follows one hop using the page rules' import forms and resolution.
+- `vendor-named-module-import` follows one hop using the page rules' resolution.
+  It reads `import … from`, `import type`, side-effect imports, `export … from`,
+  `export type … from`, `import x = require("…")`, the `import("…")` type node and
+  string-named module declarations such as `declare module "./quill-sync" {}`.
+  Dynamic `import()` and calls of the identifier `require` count when the first argument
+  is a string literal or a template without substitutions. A local `require` bound by
+  `createRequire` counts too. The rule skips computed specifiers, `require.resolve`,
+  `module.require`, direct calls such as `createRequire(import.meta.url)("…")`,
+  `import.meta.resolve`, `new URL`, triple-slash references and JSDoc imports.
   Outside `src/app` it considers the target file first and then its folders from nearest to
   farthest, including the package folder. Inside `src/app` this rule considers only package
-  folders. A bare workspace import can identify a package folder without a resolved export.
+  folders. Inside `src/app` a `require()` or a string-named module declaration
+  of a vendor-named file outside a vendor-named package folder is not read. A bare workspace import can identify a package folder without
+  a resolved export.
   At each step the rule removes each short name already present in the importing file's path.
   It chooses among the remaining names at the first step that has any. Each importing file
   records a given target module once.

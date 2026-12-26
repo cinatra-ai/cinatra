@@ -8752,6 +8752,13 @@ describe("core/extension border — four more vendor name positions", () => {
     ["let a: { quillA: string }, b = (p: { quillB: string }) => p", ["a.quillA", "b.quillB"]],
     ["var f = function(): { quillId: number } { throw 0 }", ["f.quillId"]],
     ["export default (((p: { quillId: string }) => p) as F) satisfies F", ["default.quillId"]],
+    ["const run = ((x) => x) as (x: { quillId: string }) => unknown", ["run.quillId"]],
+    ["const run = function(x: { quillId: string }) {}!", ["run.quillId"]],
+    ["const run = ((x: { quillId: string }) => x)", ["run.quillId"]],
+    ["class C { x = {} as { quillId: string } }", ["C.quillId"]],
+    ["export default {} as { quillId: string }", ["default.quillId"]],
+    ["const x = ((<{ quillA: A }>value) as { quillB: B })! satisfies { quillC: C }",
+      ["x.quillA", "x.quillB", "x.quillC"]],
     ["namespace A.B { export interface T { quillId: string } }", ["A.B.T.quillId"]],
     ["module A { class C { quillId = 1 } }", ["A.C.quillId"]],
     ['declare module "lib" { type T = { quillId: string } }', ["lib.T.quillId"]],
@@ -8794,6 +8801,18 @@ describe("core/extension border — four more vendor name positions", () => {
     );
   });
 
+  it.each([
+    "{} as { quillId: string }",
+    "value satisfies { quillId: string }",
+    "<{ quillId: string }>value",
+    "({} as { quillId: string })!",
+    "(value satisfies { quillId: string })!",
+    "(<{ quillId: string }>value)!",
+  ])("reads the written SDK type in %s", (value) => {
+    expect(scan(MEMBER, { [memberFile]: `const x = ${value}` })).toEqual([`${memberFile}::member x.quillId carries quill`]);
+    expect(scan(MEMBER, { [memberFile]: `const x = ${value.replace("quillId", "localId")}` })).toEqual([]);
+  });
+
   it("reads a whole host service id once outside the SDK", () => {
     const file = "src/lib/services.ts";
     expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:sable-sync", "@cinatra-ai/host:sable-sync"];' }))
@@ -8808,8 +8827,46 @@ describe("core/extension border — four more vendor name positions", () => {
     expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
   });
 
+  const modules = { "src/lib/quill-sync.ts": "export {};", "src/lib/local.ts": "export {};" };
+  it.each([
+    'import x from "./quill-sync"',
+    'import type { X } from "./quill-sync"',
+    'import "./quill-sync"',
+    'export { x } from "./quill-sync"',
+    'export type { X } from "./quill-sync"',
+    'import x = require("./quill-sync")',
+    'import("./quill-sync")',
+    'import(`./quill-sync`)',
+    'type X = import("./quill-sync").X',
+    'require("./quill-sync") as { x: string }',
+    'const require = createRequire(import.meta.url); require(`./quill-sync`)',
+    'declare module "./quill-sync" {}',
+  ])("checks the module named by %s", (source) => {
+    expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source }))
+      .toEqual(["src/lib/run.ts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
+    expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source.replace("./quill-sync", "./local") })).toEqual([]);
+  });
+
+  it.each([
+    'const name = "./quill-sync"; import(name)',
+    'const name = "./quill-sync"; require(name)',
+    'require.resolve("./quill-sync")',
+    'module.require("./quill-sync")',
+    'createRequire(import.meta.url)("./quill-sync")',
+    'import.meta.resolve("./quill-sync")',
+    'new URL("./quill-sync", import.meta.url)',
+  ])("skips %s", (source) => {
+    expect(scan(IMPORT, { ...modules, "src/lib/run.ts": source })).toEqual([]);
+  });
+
+  it("skips plain require calls to a vendor-named file in app pages and other app files", () => {
+    const source = 'require("../lib/quill-sync")';
+    const { findings } = inspect({ ...modules, "src/app/page.tsx": source, "src/app/run.ts": source });
+    const appRules = ["core-page-imports-vendor-named-module", "core-app-file-imports-vendor-named-module", IMPORT];
+    expect(findings.filter((f) => appRules.includes(f.rule))).toEqual([]);
+  });
+
   it("counts one imported module and leaves a matching importer path and neutral targets alone", () => {
-    const modules = { "src/lib/quill-sync.ts": "export {};", "src/lib/local.ts": "export {};" };
     expect(scan(IMPORT, { ...modules, "src/lib/run.ts": 'import "./quill-sync"; import("./quill-sync");' }))
       .toEqual(["src/lib/run.ts::imports src/lib/quill-sync.ts (file quill-sync carries quill)"]);
     expect(scan(IMPORT, { ...modules, "src/lib/quill-run.ts": 'import "./quill-sync";', "src/lib/run.ts": 'import "./local";' })).toEqual([]);
