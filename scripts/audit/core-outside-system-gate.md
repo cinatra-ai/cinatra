@@ -2,11 +2,12 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Two rules:
+Three rules apply.
 
-- the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 3): core writes no fixed outside URL
+- The dependency rule keeps vendor SDKs out of core.
+- The host rule (`fixed-outside-host-in-call`, stage 3) prevents writing a fixed outside URL
   into a network call.
+- The address rule (`connected-address-path`) keeps connected systems' paths in their connectors.
 
 ## The dependency rule
 
@@ -21,8 +22,8 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
+| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. |
 
 The recorded dependencies today:
 
@@ -139,9 +140,73 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 - a const re-exported, or imported by a package name;
 - deliberate evasion.
 
+## Connected system addresses (`connected-address-path`)
+
+The host scan skips client files and first-party endpoint files for this rule.
+The check has a fixed list of saved address names: `instanceUrl`, `serverUrl`
+and `siteUrl`. It misses new address fields with other names, so
+`row.kiteUrl + "/kites/view"` passes even if a record or table declares `kiteUrl`.
+The examples assume core serves `/api/a2a` and no route matches `/kites/view`
+or `/kites/${}`.
+
+| Form | Refused | Accepted |
+|---|---|---|
+| A. An untagged template has an empty head and a saved address as its first substitution. Read what follows. | `` `${instanceUrl}/kites/view` `` | `` `${instanceUrl}/api/a2a` `` |
+| B. A `+` chain has a saved address as its first operand. Read the remaining operands. | `instanceUrl + "/kites/" + id` | `instanceUrl + "/api/" + "a2a"` |
+| C. In `new URL(first, savedAddress)`, read a string literal, template or `+` chain from the start. A leading expression gives no path. | `new URL("/kites/" + id, instanceUrl)` | `new URL("/api/./a2a", instanceUrl)` |
+| D. In a const object, read slash-prefixed literals with at least two normalized segments under `path` or keys ending in `Path`. Any key counts if every direct string literal qualifies. Check nested objects separately. | `const routes = { home: "/kites/view" }` | `const routes = { path: "/kites" }` |
+
+A saved address can be an identifier or a property read with a listed name,
+such as `siteUrl`, `row.serverUrl`, `row?.instanceUrl` or `row["siteUrl"]`.
+It can include chained calls to `replace`, `replaceAll`, `trim` or `trimEnd`.
+
+Read each template and addition independently, counting a chain's left spine
+once through parentheses and type wrappers. Expand template operands into
+text and substitutions. A substitution or right-hand addition is one expression.
+After a slash an expression stands for one segment, otherwise reading stops
+and retains the prefix.
+
+A and B require a leading slash and take the pathname of `http://core.invalid`
+plus the text, while C and D resolve against `http://core.invalid/` and keep
+only same-origin results. The platform URL parser normalizes the path with
+dynamic segments marked as placeholders (displayed as `${}`), and the gate
+reports only paths with a first segment that does not start with a placeholder
+and no matching `src/app` page or route. A placeholder matches only a dynamic
+route segment.
+
+Each record holds `{ file, name, path, issue }`. The file, the enclosing function
+or table name and the path are its key. A new finding and a stale record both
+fail.
+
+### Next stage
+
+- Derive the names from the record types and tables.
+- Read a right-side addition (an inner join) as part of the outer path in
+  `instanceUrl + ("/kites/" + id)`.
+- Read a template as the first operand of a chain in `` `${instanceUrl}` + "/kites/view" ``.
+- Read a path table passed directly as a call argument in `register({ path: "/kites/view" })`.
+- Follow a saved address normalized by a helper in `trim(instanceUrl) + "/kites/view"`.
+- Follow local variables, parameters, returns, lists and renamed values across
+  files. Read pathname and origin comparisons, parsed URL origins as bases
+  and model provider clients' `baseUrl`.
+
+These paths remain in core. This stage does not find them.
+
+| File | Function | Path |
+|---|---|---|
+| `src/lib/assistant-remote-target.ts` | `buildRemoteChatHref` | `/wp-admin/` |
+| `src/lib/blog/wordpress.ts` | `buildWordPressAdminEditUrl` | `/wp-admin/post.php` |
+| `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
+| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
+| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
+| `src/lib/external-mcp-registry.ts` | `normalizeTwentyInstanceUrl` | `/mcp` |
+| `src/lib/external-mcp-registry.ts` | `probeTwentyKey` | `/rest/companies` |
+| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpEndpoint` | `/wp-json` |
+| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpFallbackEndpoint` | `/index.php` |
+
 ## Base guard
 
-Both recorded lists only shrink against the base branch. A new recorded entry fails.
+All three recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -154,6 +219,9 @@ It finds the base in this order:
 If the checkout does not have the base of 2 or 3, the guard fetches it one commit deep.
 
 Special cases:
+
+- A base without `connected-address-path` allows its initial entries. The
+  head must always have that array, even when empty.
 
 - If the base holds neither the script nor the list, this is the change that introduces
   the check, and nothing is compared.
@@ -190,7 +258,7 @@ file, is added in the pull request that needs it, and the reviewer sees it there
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest, and every host finding
+node scripts/audit/core-outside-system-gate.mjs --census   # dependencies, hosts and paths
 ```
 
 Tests:

@@ -198,8 +198,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      It does not read a head held in a variable, a prefix built from two
      parts, a separator inside the substitution, a fixed part after a
      substitution, or a name assembled by `concat()`, `join()` or `+=`.
-2. **Only connectors talk to outside systems: core names no outside host and
-   depends on no vendor SDK.**
+2. **Connectors own outside hosts, connected systems' paths and vendor SDKs.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
      core's package manifests against an allow list, and the fixed outside
      URLs in network calls in core's code. It runs as a unit test in the job
@@ -207,9 +206,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      workflow step of its own. List:
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
-   - Not held yet: the limits stated in
-     `scripts/audit/core-outside-system-gate.md` are not read. No sub-issue of
-     the epic is open for this property.
+   - The `connected-address-path` check has a fixed list of saved address names:
+     `instanceUrl`, `serverUrl` and `siteUrl`. It misses new address fields
+     with other names. In the host scan it reads a matching
+     identifier or property (including optional access and string keys).
+     Only replace, replaceAll, trim and trimEnd calls may wrap it, in any chain.
+     An untagged template or left-spine + chain must start with that address
+     followed by a slash. In new URL(path, address), resolve strings, templates
+     and + chains against a fixed origin and keep same-origin results.
+     The URL parser normalizes paths. An expression after a slash marks one
+     segment. Elsewhere it ends the path. In const objects, check each nested
+     object separately. Read slash-prefixed literals with at least two normalized
+     segments under `path` or keys ending in `Path`. Any key counts if every
+     direct string literal qualifies.
+     Skip first-party endpoint files and each path served by a src/app page
+     or route. A placeholder needs a dynamic route segment. There is no value
+     tracing through variables, calls, containers, fallbacks or parsed URLs.
+     The rule skips pathname and origin comparisons.
+   - See `scripts/audit/core-outside-system-gate.md` for the full reading and limits.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
      made-up packages of four kinds through the install road and asks, for each

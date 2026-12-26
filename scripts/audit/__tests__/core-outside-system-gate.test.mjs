@@ -39,11 +39,12 @@ function tree(files) {
 }
 
 /** A minimal core tree with its two data files. */
-function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3 } = {}) {
+function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [],
+  endpointFiles = {}, hostStage = 3, recordedPaths = [] } = {}) {
   const files = {
     "package.json": { name: "core", dependencies: rootDeps },
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles },
-    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts },
+    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts, "connected-address-path": recordedPaths },
     ...code,
   };
   for (const [name, manifest] of Object.entries(pkgs)) files[`packages/${name}/package.json`] = manifest;
@@ -286,6 +287,7 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
     expect(r.counts.hostFilesRead).toBe(1);
+    expect(r.counts.pathFindings).toBe(0);
   });
 
   it("passes a URL returned by a function, a parameter without a default and a host built in a substitution (stated limits)", () => {
@@ -305,6 +307,7 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(r.ok, failText(r)).toBe(true);
     expect(r.counts.hostFindings).toBe(0);
     expect(r.counts.hostFilesRead).toBe(0);
+    expect(r.counts.pathFindings).toBe(0);
   });
 
   it("RED: reads a route or page file under src/app in a folder named test, and still leaves out the tests there (stage 3)", () => {
@@ -327,6 +330,7 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(findingLines(r)).toContain("src/app/settings/probe/test/page.tsx:1 a (host api.vendor-zed.example)");
     expect(findingLines(r)).toContain("src/app/settings/other/test/page.jsx:2 a (host api.vendor-zed.example)");
     expect(r.counts.hostFilesRead).toBe(3);
+    expect(r.counts.pathFindings).toBe(0);
   });
 
   it.each([
@@ -337,6 +341,7 @@ describe("host rule: fixed-outside-host-in-call", () => {
     const src = 'export const a = () => fetch("https://api.vendor-zed.example/x");\n';
     const r = hostCheck(src, { rel: `src/app/${name}/route.ts`, more: { [`src/app/${name}/helper.ts`]: src } });
     expect(r.counts.hostFilesRead).toBe(read ? 1 : 0);
+    expect(r.counts.pathFindings).toBe(0);
     if (read) expect(findingLines(r)).toContain(`src/app/${name}/route.ts:1 a (host api.vendor-zed.example)`);
   });
 
@@ -404,8 +409,179 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(1);
       expect(r.counts.hostRecordedEntries).toBe(3);
+      expect(r.counts.pathRecordedEntries).toBe(2);
+      expect(r.counts.pathFindings).toBe(2);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,
   );
+});
+
+describe("connected-address-path", () => {
+  const file = "src/read.ts";
+  const entry = { file, name: "open", path: "/kites/view", issue: "cinatra#1" };
+  const scan = (source, { more, ...options } = {}) => check(coreTree({ code: { [file]: source, ...more }, ...options }));
+  function rejects(source, path = entry.path, options) {
+    const r = scan(source, options);
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain("connected-address-path");
+    expect(failText(r)).toContain(path);
+    expect(r.counts.pathFindings).toBe(1);
+  }
+  function passes(source, options) {
+    const r = scan(source, options);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.pathFindings).toBe(0);
+  }
+
+  it.each(["instanceUrl", "serverUrl", "siteUrl"])("refuses a path on %s without a declaration", (name) => {
+    rejects(`row.${name} + "/kites/view"`);
+  });
+
+  it("ignores an unlisted address even when a record and a table declare it", () => {
+    passes(`
+      type KiteInstanceRow = { kiteUrl: string };
+      const t = pgTable("kite_connections", { kiteUrl: text("kite_url").notNull() });
+      row.kiteUrl + "/kites/view";
+    `);
+  });
+
+  const local = { more: { "src/app/api/a2a/route.ts": "" } };
+  it.each([
+    ["Identifier", 'instanceUrl + "/kites/view"', 'root + "/kites/view"'],
+    ["Property", 'row.instanceUrl + "/kites/view"', 'row.root + "/kites/view"'],
+    ["Optional property", 'row?.instanceUrl + "/kites/view"', 'row?.root + "/kites/view"'],
+    ["Element", 'row["instanceUrl"] + "/kites/view"', 'row["root"] + "/kites/view"'],
+    ["replace", 'instanceUrl.replace("x", "") + "/kites/view"', 'root.replace("x", "") + "/kites/view"'],
+    ["trim", 'row.instanceUrl.trim() + "/kites/view"', 'row.root.trim() + "/kites/view"'],
+    ["Chained methods", 'instanceUrl.trimEnd().replaceAll("x", "") + "/kites/view"', 'root.trimEnd().replaceAll("x", "") + "/kites/view"'],
+    ["Template", '`${instanceUrl}/kites/view?x=3`', '`${instanceUrl}/api/a2a`'],
+    ["Addition", '((row.instanceUrl + "/kites") as string) + "/view#top"', 'row.instanceUrl + "/api/" + "a2a"'],
+    ["URL with slash", 'new URL("/kites/view", row.instanceUrl)', 'new URL("/kites/view", root)'],
+    ["Relative URL", 'new URL("kites/view", row.instanceUrl)', 'new URL("https://kite.example/kites/view", instanceUrl)'],
+    ["Dot-relative URL", 'new URL(`./kites/view`, instanceUrl)', 'new URL("/api/./a2a", instanceUrl)'],
+    ["Parent-relative URL", 'new URL("../kites/view", instanceUrl)', 'new URL("../api/a2a", instanceUrl)'],
+    ["Path key", 'const routes = { path: "/kites/view", label: "open" }', 'const routes = { path: "/kites" }'],
+    ["Nested Path suffix", 'const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const', 'const routes = { kite: { viewPath: "/api/a2a" } }'],
+    ["Only paths", 'const routes = { home: "/kites/view" }', 'const routes = { home: "/api/a2a" }'],
+  ])("%s distinguishes an outside path from an accepted case", (_, refused, accepted) => {
+    rejects(refused);
+    passes(accepted, local);
+  });
+
+  it("reads a URL argument along its left spine", () => {
+    rejects('new URL("/kites/" + id, instanceUrl)', "/kites/${}");
+    rejects('instanceUrl + "/kites/" + id', "/kites/${}");
+    rejects('new URL(instanceUrl + "/kites/view", instanceUrl)');
+    rejects('new URL(`${instanceUrl}/kites/view`, instanceUrl)');
+    passes('new URL(prefix + "/kites/view", instanceUrl)');
+  });
+  it("checks an independent join inside a served path's query", () => {
+    rejects('instanceUrl + "/api/a2a?next=" + (serverUrl + "/kites/view")', entry.path, local);
+    rejects('instanceUrl + "/api/a2a?next=" + `${instanceUrl}/kites/view`', entry.path, local);
+  });
+  it("keeps literal dollar signs and checks the first segment after normalization", () => {
+    rejects('new URL("/$metadata", instanceUrl)', "/$metadata");
+    passes('new URL(`/old/../${id}/view`, instanceUrl)');
+  });
+  it("stops at a right-side addition and keeps only the preceding text", () => {
+    const r = scan('function open() { (row.instanceUrl + "/kites") + ("/" + "view#top") }', {
+      recordedPaths: [{ ...entry, path: "/kites" }],
+    });
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.pathRecorded).toBe(1);
+  });
+  it("normalizes joined paths and table entries before checking routes and segment counts", () => {
+    passes('instanceUrl + "/api/./a2a"; const routes = { path: "/old/../kites", viewPath: "/api/./a2a" }', local);
+    rejects('const routes = { path: "/old/../kites/view" }');
+    rejects('instanceUrl + "//kites/view"', "//kites/view");
+    passes('const routes = { path: "//kites/view" }');
+  });
+  it("keeps the fixed path before an interpolated suffix", () => {
+    rejects('const open = (instanceUrl, suffix) => `${instanceUrl}/kites/view${suffix}`');
+  });
+  it("checks each entry after recognizing an all-path table", () => {
+    rejects('const routes = { local: "/api/a2a", remote: "/kites/view" }', entry.path, local);
+  });
+  it.each([
+    '`${row.instanceUrl}/flight/${id}`',
+    'row.instanceUrl + `/flight/${id}`',
+    'row.instanceUrl + "/flight/" + id',
+    'new URL(`./flight/${id}`, row.instanceUrl)',
+  ])("requires a dynamic route for the placeholder in %s", (source) => {
+    rejects(source, "/flight/${}", { more: { "src/app/flight/view/page.tsx": "" } });
+    passes(source, { more: { "src/app/flight/[id]/page.tsx": "" } });
+  });
+  it("reads a template join that follows other text", () => {
+    rejects('"Open " + `${row.instanceUrl}/kites/view`');
+  });
+  it("needs a literal first segment", () => {
+    passes('row.instanceUrl + "/" + id; `${row.instanceUrl}/${id}`; new URL(`/${id}`, row.instanceUrl)');
+  });
+  it("skips non-path URL arguments", () => {
+    passes('new URL("//kite.example/a", instanceUrl); new URL("?view", instanceUrl); new URL("#top", instanceUrl)');
+  });
+
+  it.each([
+    'tag`${instanceUrl}/kites/view`',
+    'instanceUrl + ("/kites/" + id)',
+    '`${instanceUrl}` + "/kites/view"',
+    'register({ path: "/kites/view" })',
+    'const base = row.instanceUrl; base + "/kites/view"',
+    'function read() { return row.instanceUrl } read() + "/kites/view"',
+    'trim(row.instanceUrl) + "/kites/view"',
+    'function open(base) { return base + "/kites/view" } open(row.instanceUrl)',
+    'const list = [row.instanceUrl]; list[0] + "/kites/view"',
+    'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
+    '(row.instanceUrl ?? root) + "/kites/view"',
+    '(row.instanceUrl || root) + "/kites/view"',
+    'new URL(row.instanceUrl).pathname === "/kites/view"',
+    'new URL(row.instanceUrl).pathname.startsWith("/kites/view")',
+    'new URL("/kites/view", new URL(row.instanceUrl).origin)',
+  ])("leaves indirect values and comparisons unread by design: %s", (source) => {
+    passes(source);
+  });
+  it("passes single segments and mixed strings without a path key", () => {
+    passes('const routes = { path: "/kites", label: "home", other: "/kites/view" }');
+  });
+  it("passes a static core route through groups and slots", () => {
+    passes('row.instanceUrl + "/kites/view"', { more: { "src/app/(tools)/@panel/kites/view/route.ts": "" } });
+  });
+  it("passes dynamic core pages, substitutions and catch-all routes", () => {
+    passes('row.instanceUrl + "/kites/view"; row.instanceUrl + `/flight/${id}`; const routes = { a: "/sky/a/b", b: "/air/all" }', {
+      more: {
+        "src/app/kites/[id]/page.tsx": '"use client";',
+        "src/app/flight/[id]/page.tsx": "",
+        "src/app/sky/[...items]/route.ts": "",
+        "src/app/air/all/[[...items]]/route.ts": "",
+      },
+    });
+  });
+  it("passes an endpoint file", () => {
+    passes('row.instanceUrl + "/kites/view"', { endpointFiles: { [file]: "our service" } });
+  });
+  it("passes a connector manifest declaration", () => {
+    passes("", { pkgs: { kite: { name: "kite", connector: { path: "/kites/view" } } } });
+  });
+  it("passes a filesystem join", () => {
+    passes('const dir = join(root, "store"); dir + "/kites/view"');
+  });
+  it("passes unrelated values even with a saved address in another scope", () => {
+    passes('function one() { const x = row.instanceUrl } function two(x) { return x + "/kites/view" } ' +
+      'client.baseUrl + "/kites/view"; raw.pathname.startsWith("/kites/view")');
+  });
+  it("skips client and test files for paths", () => {
+    passes('"use client"; row.instanceUrl + "/kites/view"', { more: { "src/f.test.ts": 'row.instanceUrl + "/kites/view"' } });
+  });
+  it("counts repeated findings under one key", () => {
+    const options = { recordedPaths: [entry] };
+    const r = scan('function open() { row.instanceUrl + "/kites/view"; row.instanceUrl + "/kites/view" }', options);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.pathRecorded).toBe(2);
+  });
+  it("fails a stale recorded path", () => {
+    const r = scan("", { recordedPaths: [entry] });
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain("connected-address-path: a recorded finding is gone");
+  });
 });

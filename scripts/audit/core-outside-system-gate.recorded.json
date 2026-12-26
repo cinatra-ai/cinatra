@@ -7,6 +7,10 @@
       "issue": "cinatra#5067"
     }
   ],
+  "connected-address-path": [
+    { "file": "src/lib/connect-provisioning.ts", "name": "CLIENT_CALLBACK_CONTRACT", "path": "/wp-admin/admin-post.php", "issue": "cinatra#4520" },
+    { "file": "src/lib/connect-provisioning.ts", "name": "CLIENT_CALLBACK_CONTRACT", "path": "/admin/config/services/cinatra/connect/callback", "issue": "cinatra#4520" }
+  ],
   "fixed-outside-host-in-call-stage": 3,
   "fixed-outside-host-in-call": [
     {
