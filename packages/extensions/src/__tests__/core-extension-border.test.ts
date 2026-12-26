@@ -2440,6 +2440,7 @@ describe("host service members with a free name", () => {
     ["a constrained name", jobs("run<N extends string>(name: N, input: unknown): void"), "Jobs.run"],
     ["an intersection name", jobs("run(name: string & {}, input: unknown): void"), "Jobs.run"],
     ["a union name", jobs("run(name: string | number, input: unknown): void"), "Jobs.run"],
+    ["an untyped name", jobs("run(name: unknown, input: unknown): void"), "Jobs.run"],
     ["an any value", jobs("run(name: string, input: any): void"), "Jobs.run"],
     ["an unconstrained value", jobs("run<T>(name: string, input: T): void"), "Jobs.run"],
     ["a union with unknown", jobs("run(name: string, input: number | unknown): void"), "Jobs.run"],
