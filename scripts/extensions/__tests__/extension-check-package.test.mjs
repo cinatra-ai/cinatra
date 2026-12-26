@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readLicenseMarker, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, licenseDeclarationFindings, packageTree, readLicenseMarker, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
@@ -426,6 +426,7 @@ const LICENSE_CASES = [
   ["a reference with the word in it", one("LicenseRef-Unlicensed OR MIT"), {}, null],
   ["prose", one("Freeware; see the licence on our site"), {}, null],
   ["words that begin alike", one("See license information; UNLICENSEDX"), {}, null],
+  ["a phrase cannot wrap to the start", one("In this package see license"), {}, null],
   ["not Latin", one("\u041B\u0438\u0446\u0435\u043D\u0437\u0438\u044F Acme"), {}, null],
   ["255 bytes", one("a".repeat(255)), {}, null],
   ["256 bytes", one("a".repeat(256)), {}, TOO_LONG],
@@ -555,9 +556,21 @@ describe("the license declaration of a package", () => {
     expect(readLicenseMarker("SEE LICENSE IN terms OR conditions AND notes.txt")).toEqual({ kind: "see-file", file: "terms OR conditions AND notes.txt" });
   });
 
-  it("reads the license text only when LICENSE is in the file list", () => {
-    expect(found(U, {}).map((f) => f.rule)).toEqual([NO_TEXT]);
-    expect(found(U, own).map((f) => f.rule)).toEqual([]);
+  it("reads only the files needed by the license declaration", () => {
+    const others = ["README.md", "EULA.txt"];
+    const paths = [...others, "LICENSE"];
+    function reads(pkg, files) {
+      const read = [];
+      licenseDeclarationFindings(pkg, files, (path) => {
+        read.push(path);
+        return Buffer.from("Terms.");
+      });
+      return read;
+    }
+    expect(reads(U, others)).toEqual([]);
+    expect(reads(U, paths)).toEqual(["LICENSE"]);
+    expect(reads(SEE, paths)).toEqual(["EULA.txt"]);
+    expect(reads(one("MIT"), paths)).toEqual([]);
   });
 });
 

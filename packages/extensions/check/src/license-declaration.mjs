@@ -54,9 +54,9 @@ export function readLicenseMarker(declaration) {
     return file === "." || file === ".." || file.includes("/") || file.includes("\\") ? { kind: "unclear", why: "folder" } : { kind: "see-file", file };
   }
   if (UNLICENSED.test(text)) return { kind: "unlicensed" };
-  let words = text.replace(SPDX_REFERENCE, "");
-  words += `\n${words.replace(INVISIBLE, "")}`;
-  return WHOLE_VALUE_INSIDE.test(words) ? { kind: "unclear", why: "mixed" } : null;
+  const words = text.replace(SPDX_REFERENCE, "");
+  const mixed = WHOLE_VALUE_INSIDE.test(words) || WHOLE_VALUE_INSIDE.test(words.replace(INVISIBLE, ""));
+  return mixed ? { kind: "unclear", why: "mixed" } : null;
 }
 
 /** The name an entry of the declaration holds, "" when it names none. */
