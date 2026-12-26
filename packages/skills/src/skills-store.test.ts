@@ -101,6 +101,17 @@ describe("parseFrontmatter based_on list round-trip", () => {
   });
 });
 
+it("preserves the chat capture time across catalog normalization", async () => {
+  const { normalizeStoredSkill } = await import("./skills-store");
+  const capturedAt = "2025-01-01T00:00:00.000Z";
+  const skill = normalizeStoredSkill({
+    id: "s", slug: "s", name: "Chat", description: "", content: "Rule.",
+    packageId: "p", packageName: "Custom Skills", packageSlug: "custom-skills",
+    capturedAt, updatedAt: "2025-02-01T00:00:00.000Z",
+  });
+  expect(skill?.capturedAt).toBe(capturedAt);
+});
+
 // ---------------------------------------------------------------------------
 // level:"agent" round-trip
 // ---------------------------------------------------------------------------

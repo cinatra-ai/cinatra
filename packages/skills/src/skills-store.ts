@@ -239,6 +239,7 @@ export type PersistedSkill = {
   ownerUserId?: string;
   agentId?: string;
   updatedAt?: string;
+  capturedAt?: string;
   level?: SkillLevel;
   scope?: string;
   originRepo?: string;
@@ -859,12 +860,10 @@ export function normalizeStoredSkill(record: Record<string, unknown>): Persisted
     isCustomSkill: record.isCustomSkill === true || record.isPersonal === true,
     ownerUserId: typeof record.ownerUserId === "string" ? record.ownerUserId : undefined,
     agentId: typeof record.agentId === "string" ? record.agentId : undefined,
+    capturedAt: typeof record.capturedAt === "string" ? record.capturedAt : undefined,
     updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : undefined,
     originRepo: typeof record.originRepo === "string" ? record.originRepo : undefined,
-    prefillText:
-      typeof record.prefillText === "string" && record.prefillText.trim().length > 0
-        ? record.prefillText.trim()
-        : undefined,
+    prefillText: typeof record.prefillText === "string" ? record.prefillText.trim() || undefined : undefined,
     // Strict primitive. Garbage / missing → undefined
     // (excluded). The whitelist would silently drop this field otherwise.
     allowAnthropicUpload:
@@ -1295,7 +1294,9 @@ export async function upsertSkill(input: {
     id: skillId,
     name: input.name.trim() || (isPersonal ? "Custom Skill" : "Untitled Skill"),
     slug: skillSlug,
-    description: input.description?.trim() || existingSkill?.description || defaultDescription,
+    description: input.revisionSource === "chat-capture" && input.description !== undefined
+      ? input.description
+      : input.description?.trim() || existingSkill?.description || defaultDescription,
     content: input.content,
     packageId,
     packageName: packageRecord.name,
@@ -1338,10 +1339,9 @@ export async function upsertSkill(input: {
     // (strict primitive; anything else → undefined = excluded, fail-closed).
     allowAnthropicUpload:
       (existingSkill as { allowAnthropicUpload?: unknown } | undefined)
-        ?.allowAnthropicUpload === true
-        ? true
-        : undefined,
+        ?.allowAnthropicUpload === true ? true : undefined,
     updatedAt,
+    capturedAt: input.revisionSource === "chat-capture" ? updatedAt : existingSkill?.capturedAt,
   };
 
   const nextCatalog = {

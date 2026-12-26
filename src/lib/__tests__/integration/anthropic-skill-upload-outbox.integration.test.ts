@@ -710,7 +710,7 @@ describe.skipIf(!hasDb)("S5 upload-on-install outbox + consent projection (real 
 describe.skipIf(!hasDb)("catalog write guards on the personal skill and the generation", () => {
   const { buildPrivateSkillUnchangedGuard } = skillPackages;
   const S = "cinatra_test_catalog_guard_6807";
-  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", content: "Text." };
+  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", description: "", content: "Text." };
   const policy = (...tokens: string[]) => ({ runListVisibility: tokens });
   let one: Client;
   let two: Client;
@@ -767,6 +767,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   });
 
   it.each([
+    ["has no description", { description: undefined }, {}, undefined],
     ["has no access policy", {}, {}, undefined],
     ["names its owner as scope and grant", { scope: "u1", accessPolicy: policy("owner") }, {}, undefined],
     ["has its own owner-only policy over a shared package", { accessPolicy: policy("owner") }, { accessPolicy: policy("workspace") }, undefined],
@@ -777,6 +778,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   });
 
   it.each([
+    ["has another description", { description: "Edited." }, {}, undefined],
     ["has another text", { content: "Edited." }, {}, undefined],
     ["has another name", { name: "Other" }, {}, undefined],
     ["has another agent", { agentId: "other-agent" }, {}, undefined],

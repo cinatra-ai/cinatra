@@ -63,12 +63,13 @@ vi.mock("@/lib/database", () => ({
       throw new Error('unrecognized configuration parameter "cinatra.skill_catalog_moved"');
     }
     const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
-    const [id, owner, agentId, name, content] = (own?.values ?? []) as string[];
+    const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
     if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
       const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
       const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
-      const same = row && row.ownerUserId === owner && row.agentId === agentId && row.name === name && row.content === content;
+      const same = row && row.ownerUserId === owner && row.agentId === agentId && row.name === name && row.content === content
+        && (row.description ?? "") === description;
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
         && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
         && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
@@ -278,6 +279,7 @@ describe("the skill the person made on the skills page", () => {
     }],
     ["moved to a team", (made) => Object.assign(made, { level: "team", scope: "t1" })],
     ["moved to an organization", (made) => Object.assign(made, { level: "organization", scope: "org-1" })],
+    ["given a new description", (made) => (made.description = "Edited description.")],
     ["edited", (made) => (made.content = "Changed by the person.")],
     ["joined by a second agent with its slug", () => void db.installed.push(SAME_SLUG)],
   ];

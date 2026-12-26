@@ -230,6 +230,7 @@ async function guardPrivateSkillWrite(
   const { postgresSchema } = await import("@/lib/database");
   return buildPrivateSkillUnchangedGuard(postgresSchema, {
     id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
+    description: read.description,
   });
 }
 
@@ -586,13 +587,8 @@ export const createOrUpdatePersonalSkillForAgent = createOrUpdateCustomSkillForA
 // (user, agent)-scoped delta arm composes on top; this standalone skill stays
 // valid as the assistant-agnostic layer.
 //
-// Uniqueness contract: the skill id is DETERMINISTIC per user (hash-based —
-// slugified user ids can collide across distinct raw ids), so "creation
-// happens at most once per (user, target)" holds structurally: every capture
-// upserts the same id, amending in place. Callers serialize concurrent
-// captures per user (the pipeline's per-user lock); a duplicate would require
-// two writers to mint DIFFERENT ids for one user, which the deterministic id
-// makes impossible.
+// Captures are serialized per user. The base id is deterministic, but sharing
+// can move subsequent captures to a new private copy.
 // ---------------------------------------------------------------------------
 
 const CHAT_CAPTURE_SKILL_NAME = "Chat capture — personal instructions";
@@ -632,29 +628,34 @@ export async function createOrUpdateChatCaptureSkill(input: {
     throw new Error("createOrUpdateChatCaptureSkill: instruction is required.");
   }
 
-  return saveChatCaptureSkill(ownerUserId, instruction, input.provenance, new Set());
+  return saveChatCaptureSkill(ownerUserId, instruction, input.provenance, 1);
 }
 
 async function saveChatCaptureSkill(
   ownerUserId: string,
   instruction: string,
   provenance: { threadId: string; turnId: string },
-  rejected: Set<string>,
+  attempt: number,
 ): Promise<Awaited<ReturnType<typeof upsertSkill>>> {
-  // cinatra#7002: skip shared skills and any id that changed during this save.
-  const base = buildChatCaptureSkillId(ownerUserId);
-  const skills = new Map((await listCustomSkills(ownerUserId)).map((skill) => [skill.id, skill]));
-  let skillId = base;
-  let existing = skills.get(skillId);
-  let currentContent: string | undefined;
-  for (let n = 2; ; n += 1) {
-    if (existing && existing.ownerUserId !== ownerUserId) {
-      throw new Error(`createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`);
+  const skills = await listCustomSkills(ownerUserId);
+  let newest: (typeof skills)[number] | undefined;
+  for (const skill of skills) {
+    if (skill.ownerUserId === ownerUserId && skill.capturedAt && skill.capturedAt > (newest?.capturedAt ?? "")) {
+      newest = skill;
     }
-    if (existing) currentContent = existing.content;
-    if (!rejected.has(skillId) && (!existing || (await isReadByItsOwnerOnly(existing, ownerUserId)))) break;
-    skillId = `${base}-private-${n}`;
-    existing = skills.get(skillId);
+  }
+  const currentContent = newest?.content;
+  const existing = newest && (await isReadByItsOwnerOnly(newest, ownerUserId)) ? newest : undefined;
+  const base = buildChatCaptureSkillId(ownerUserId);
+  let skillId = existing?.id ?? base;
+  if (!existing) {
+    const occupied = new Map(skills.map((skill) => [skill.id, skill]));
+    for (let n = 2; occupied.has(skillId); n += 1) {
+      if (occupied.get(skillId)?.ownerUserId !== ownerUserId) {
+        throw new Error(`createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`);
+      }
+      skillId = `${base}-private-${n}`;
+    }
   }
 
   const outputSchema = {
@@ -737,7 +738,7 @@ async function saveChatCaptureSkill(
     skillId,
     ownerUserId,
     name: existing?.name ?? CHAT_CAPTURE_SKILL_NAME,
-    description,
+    description: attempt > 1 && existing ? existing.description : description,
     content: syncSkillContentName(content, existing?.name ?? CHAT_CAPTURE_SKILL_NAME),
     revisionSource: "chat-capture" as const,
     ownerOnly: !existing,
@@ -748,8 +749,7 @@ async function saveChatCaptureSkill(
   try {
     return await retryWhileSkillCatalogMoves(() => upsertSkill(write));
   } catch (err) {
-    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) || rejected.size >= 2) throw err;
-    rejected.add(skillId);
-    return saveChatCaptureSkill(ownerUserId, instruction, provenance, rejected);
+    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) || attempt >= 3) throw err;
+    return saveChatCaptureSkill(ownerUserId, instruction, provenance, attempt + 1);
   }
 }

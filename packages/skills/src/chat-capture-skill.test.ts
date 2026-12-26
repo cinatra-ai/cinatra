@@ -15,6 +15,9 @@ type ChatRow = {
   ownerUserId: string;
   name: string;
   content: string;
+  description?: string;
+  capturedAt?: string;
+  updatedAt?: string;
   level: string;
   scope?: string;
   packageId: string;
@@ -26,6 +29,8 @@ type ChatWrite = {
   ownerUserId: string;
   name: string;
   content: string;
+  description: string;
+  revisionSource?: string;
   type: string;
   ownerOnly?: boolean;
   guardWrite?: () => Promise<Array<{ values?: unknown[] }>>;
@@ -65,7 +70,8 @@ const {
         expect(values[0]).toBe(id);
         const conflict = values.length === 1
           ? previous !== undefined
-          : !previous || previous.content !== values[4] || coOwners.has(id) ||
+          : !previous || previous.content !== values[4] || previous.name !== values[3] ||
+            (previous.description ?? "") !== (values[5] ?? "") || coOwners.has(id) ||
             previous.accessPolicy?.runListVisibility.some((grant) => grant !== "owner");
         if (conflict) throw new Error("cinatra.private_skill_changed");
       }
@@ -79,6 +85,8 @@ const {
         id,
         name: input.name,
         content: input.content,
+        description: input.description,
+        capturedAt: input.revisionSource === "chat-capture" ? new Date().toISOString() : previous?.capturedAt,
         ownerUserId: input.ownerUserId,
         packageId: "custom:personal-skills",
         level: input.type,
@@ -203,6 +211,7 @@ describe("createOrUpdateChatCaptureSkill", () => {
       name: "Chat capture — personal instructions",
       packageId: "custom:personal-skills",
       level: "personal",
+      capturedAt: "2020-01-01T00:00:00.000Z",
       content: "## Preferences\n- Existing rule.",
     });
     await createOrUpdateChatCaptureSkill({
@@ -219,12 +228,13 @@ describe("createOrUpdateChatCaptureSkill", () => {
 
   const base = buildChatCaptureSkillId("user-1");
   const copy = `${base}-private-2`;
-  const save = () => createOrUpdateChatCaptureSkill({
-    ownerUserId: "user-1", instruction: "Always answer in German.", provenance: PROVENANCE,
+  const save = (instruction = "Always answer in German.") => createOrUpdateChatCaptureSkill({
+    ownerUserId: "user-1", instruction, provenance: PROVENANCE,
   });
   function seed(overrides: Partial<ChatRow> = {}) {
     const row = {
       id: base, ownerUserId: "user-1", packageId: "custom:personal-skills",
+      capturedAt: "2020-01-01T00:00:00.000Z",
       level: "personal", name: "Chat capture", content: "Original rule.", ...overrides,
     };
     rows.set(row.id, row);
@@ -280,19 +290,73 @@ ${first.content}`);
     expectPrivateCopy(changed);
   });
 
-  it.each(["shared", "edited", "created"])("preserves a skill %s during distillation", async (change) => {
-    if (change !== "created") seed();
-    const concurrent = {
-      id: base, name: "Chat capture", level: "personal", ownerUserId: "user-1",
-      packageId: "custom:personal-skills", content: change === "shared" ? "Original rule." : "Concurrent edit.",
-      accessPolicy: { runListVisibility: [change === "shared" ? "workspace" : "owner"] },
-    };
+  function duringModelCall(change: () => void) {
     runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
-      rows.set(base, concurrent);
-      return { text: JSON.stringify({ content: "Private draft.", description: "d" }), rawBody: null };
+      change();
+      return { text: JSON.stringify({ content: "Stale draft.", description: "d" }), rawBody: null };
     });
+  }
+
+  it.each(["concurrent share", "unshare", "delete", "manual edit"])(
+    "continues the copy after a %s of the original", async (change) => {
+      const original = seed();
+      const share = () => seed({ ...original, accessPolicy: { runListVisibility: ["workspace"] } });
+      if (change === "concurrent share") duringModelCall(share);
+      else share();
+      const first = await save();
+      expect(first.id).toBe(copy);
+      expect(rows.get(base)?.content).toBe(original.content);
+      if (change === "delete") rows.delete(base);
+      if (change === "unshare" || change === "concurrent share") seed(original);
+      if (change === "manual edit") {
+        seed({ ...original, content: "Manual edit.", updatedAt: "2099-01-01T00:00:00.000Z" });
+      }
+
+      runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async (input) => {
+        const { user } = input as { user: string };
+        expect(user).toContain(`Current skill content:\n${first.content}`);
+        return { text: JSON.stringify({ content: first.content + "\n- Be concise." }), rawBody: null };
+      });
+      expect((await save("Be concise.")).id).toBe(copy);
+      expect(rows.get(copy)?.content).toContain("Always answer in German.");
+      expect(rows.get(copy)?.content).toContain("Be concise.");
+    },
+  );
+
+  it("starts empty when the base belongs to an unrelated skill", async () => {
+    const original = seed({ capturedAt: undefined });
     await save();
-    expectPrivateCopy(concurrent);
+    expectPrivateCopy(original);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.stringContaining("no existing skill yet") }),
+    );
+  });
+
+  it("copies the newest shared text even with an older private row", async () => {
+    const original = seed();
+    seed({ id: copy, level: "team", capturedAt: "2021-01-01T00:00:00.000Z", content: "Newest rule." });
+    await save();
+    expectPrivateCopy(original, `${base}-private-3`);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.stringContaining("Newest rule.") }),
+    );
+  });
+
+  it.each(["edited", "created"])("rereads a private capture %s during distillation", async (change) => {
+    if (change === "edited") seed();
+    duringModelCall(() => seed({ content: "Concurrent edit." }));
+    expect((await save()).id).toBe(base);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: expect.stringContaining("Concurrent edit.") }),
+    );
+  });
+
+  it.each(["Edited", ""])("keeps a description changed to %j during distillation", async (description) => {
+    const original = seed({ description: "Before" });
+    duringModelCall(() => seed({ ...original, description }));
+    await save();
+    expect(rows.get(base)?.description).toBe(description);
+    expect(rows.get(base)?.content).not.toContain("Stale draft.");
     expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(2);
   });
 
