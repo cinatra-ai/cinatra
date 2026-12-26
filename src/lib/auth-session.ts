@@ -2,6 +2,7 @@ import { cache } from "react";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
+import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import { auth, ensureGoogleAvatarSync, ensureInitialAdminBootstrap, ensureDefaultOrganizationMembership, ensureAssistantBootstrap } from "@/lib/auth";
 import { betterAuthDb, betterAuthMembers } from "@/lib/better-auth-db";
 import { notifPerf, notifPerfNote, notifPerfNow } from "@cinatra-ai/notifications/perf-log";
@@ -212,7 +213,8 @@ export function isPlatformAdmin(
 // authz kernel's `orgRole` value, then build the `opts` object expected by
 // `canDo(session, perm, resource?, opts?)`.
 //
-// Better Auth writes "owner" | "admin" | "member" to public."member".role.
+// Better Auth writes "owner" | "admin" | "member" to public."member".role, or
+// several of them joined by commas (`mapMembershipRoleToOrgRole`).
 // The authz kernel (src/lib/authz/enforce.ts:resolveRoles) expects
 // "org_owner" | "org_admin" | "member". We perform the mapping in ONE
 // place so test fixtures stay aligned with production code.
@@ -252,11 +254,7 @@ const cachedResolveOrgRole = cache(
       )
       .limit(1);
 
-    const raw = rows[0]?.role ?? undefined;
-    if (raw === "owner") return "org_owner";
-    if (raw === "admin") return "org_admin";
-    if (raw === "member") return "member";
-    return undefined;
+    return mapMembershipRoleToOrgRole(rows[0]?.role);
   },
 );
 
