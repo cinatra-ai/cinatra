@@ -48,7 +48,8 @@
     "vendor-short-name-key-in-core",
     "vendor-short-name-type-in-core",
     "brand-icon-import-in-core",
-    "vendor-provider-name-in-core"
+    "vendor-provider-name-in-core",
+    "vendor-connection-key-name-in-core"
   ],
   "entries": [
     {
@@ -1885,6 +1886,766 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed. cinatra#5346 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/builtin-assistant-template.ts::export BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/builtin-assistant-template.ts::export BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/builtin-assistant-template.ts::export BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/builtin-assistant-template.ts::export BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/index.ts::export BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/index.ts::export BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/index.ts::export BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/index.ts::export BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/store.ts::export BUILT_IN_DRUPAL_ASSISTANT_PACKAGE_NAME carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/store.ts::export BUILT_IN_DRUPAL_ASSISTANT_TEMPLATE_ID carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/store.ts::export BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/agents/src/store.ts::export BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/chat/src/chat-messages-view.tsx::claude vs h (includes argument) [vendor-short-name-includes-in-core]",
+      "reason": "A core screen picks one LLM provider's brand icon by its name in the assistant handle. It stood in core when this rule landed (cinatra#7325). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/disconnect.ts::export clearGoogleOAuthConnection carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/disconnect.ts::export clearUserGoogleOAuthConnection carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export deleteStoredGoogleOAuthSettings carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export getGoogleOAuthSettings carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export getGoogleOAuthStatus carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export getUserGoogleOAuthStatus carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export GoogleOAuthStoredSettings carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export readGoogleOAuthConfigurationPresenceForPreflight carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export refreshGoogleOAuthAccessTokenIfNeeded carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::export saveGoogleOAuthSettings carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/llm/src/scripted-test-provider.ts::drupal vs input.assistantHandle.trim().toLowerCase() (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "The scripted test provider branches on one site system. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/objects/src/integration/register-types.ts::export registerWordPressObjectTypes carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Core registers the object types that an artifact extension declares. It stood in core when this rule landed (cinatra#7325). cinatra#4523 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::export _resetGoogleOAuthConnectionProviderForTests carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::export GoogleOAuthConnectionProvider carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::export requireGoogleOAuthConnectionProvider carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::export setGoogleOAuthConnectionProvider carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/google-oauth-connection-contract.ts::file google-oauth-connection-contract carries googleOAuth [vendor-short-name-in-core-name]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostDrupalMcpService carries drupal [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostDrupalWidgetAuthService carries drupal [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostGoogleOAuthService carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostWordPressContentService carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostWordPressMcpService carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostWordPressWidgetAuthService carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostYouTubeConnectionService carries youtube [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export WordPressContentConverterInputShape carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A member of the SDK blog contract named after one blog system. It stood in core when this rule landed (cinatra#7325). cinatra#5121 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export WordPressContentConverterOutputShape carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A member of the SDK blog contract named after one blog system. It stood in core when this rule landed (cinatra#7325). cinatra#5121 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export WordPressInstanceRowShape carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export _resetGoogleOAuthConnectionProviderForTests carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export GoogleOAuthConnectionProvider carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostDrupalMcpService carries drupal [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostDrupalWidgetAuthService carries drupal [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostGoogleOAuthService carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostWordPressContentService carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostWordPressMcpService carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostWordPressWidgetAuthService carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export HostYouTubeConnectionService carries youtube [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export requireGoogleOAuthConnectionProvider carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export setGoogleOAuthConnectionProvider carries googleOAuth [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export WordPressContentConverterInputShape carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A member of the SDK blog contract named after one blog system. It stood in core when this rule landed (cinatra#7325). cinatra#5121 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export WordPressContentConverterOutputShape carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A member of the SDK blog contract named after one blog system. It stood in core when this rule landed (cinatra#7325). cinatra#5121 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "packages/sdk-extensions/src/index.ts::export WordPressInstanceRowShape carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "An SDK member named after one outside system. It stood in core when this rule landed (cinatra#7325). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/api/agents/[agentSlug]/token/route.ts::imports src/lib/wp-drupal-contract.ts (file wp-drupal-contract carries drupal) [core-page-imports-vendor-named-module]",
+      "reason": "A core route that imports the token contract written for the site connectors. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/campaigns/actions.ts::export saveWordPressInstanceAction carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A core action that saves the instance of one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/campaigns/actions.ts::export setDefaultClaudeModelAction carries claude [vendor-short-name-in-core-export]",
+      "reason": "A settings action of one LLM provider that no longer does anything. It stood in core when this rule landed (cinatra#7325). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/configuration/apps/gmail::route gmail carries gmail [vendor-short-name-in-core-name]",
+      "reason": "A core settings screen that names one connector. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/configuration/llm/[apiSlug]/page.tsx::drupal vs apiSlug (comparison) [vendor-short-name-decision-in-core]",
+      "reason": "A core settings screen that names one connector. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/connectors/drupal::route drupal carries drupal [vendor-short-name-in-core-name]",
+      "reason": "A core route for one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/connectors/wordpress::route wordpress carries wordpress [vendor-short-name-in-core-name]",
+      "reason": "A core route for one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/plugins-registry.tsx::drupal vs slug (switch case) [vendor-short-name-decision-in-core]",
+      "reason": "The plugin settings registry branches on one connector to load its settings page. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/plugins-registry.tsx::gmail vs slug (switch case) [vendor-short-name-decision-in-core]",
+      "reason": "The plugin settings registry branches on one connector to load its settings page. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/app/plugins-registry.tsx::youtube vs slug (switch case) [vendor-short-name-decision-in-core]",
+      "reason": "The plugin settings registry branches on one connector to load its settings page. It stood in core when this rule landed (cinatra#7325). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-agent-registration.ts::export ensureBuiltInDrupalAssistantAgent carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-agent-registration.ts::export ensureBuiltInWordpressAssistantAgent carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-remote-target.ts::wordpress vs kind (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::export DRUPAL_ASSISTANT_PERSONA carries drupal [vendor-short-name-in-core-export]",
+      "reason": "The persona and skill bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7325). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::export DRUPAL_ASSISTANT_SKILL_BUNDLE carries drupal [vendor-short-name-in-core-export]",
+      "reason": "The persona and skill bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7325). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::export drupalAssistantConfig carries drupal [vendor-short-name-in-core-export]",
+      "reason": "The persona and skill bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7325). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::export WORDPRESS_ASSISTANT_PERSONA carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "The persona and skill bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7325). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::export WORDPRESS_ASSISTANT_SKILL_BUNDLE carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "The persona and skill bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7325). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::export wordpressAssistantConfig carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "The persona and skill bundle of one site assistant, held in core. It stood in core when this rule landed (cinatra#7325). cinatra#4524 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-users.ts::export BUILT_IN_DRUPAL_ASSISTANT_USERNAME carries drupal [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-users.ts::export BUILT_IN_WORDPRESS_ASSISTANT_USERNAME carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A site assistant seeded by core, although an extension owns it. It stood in core when this rule landed (cinatra#7325). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-widget-handles.ts::drupal vs handle (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistant-widget-handles.ts::wordpress vs handle (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/assistants-directory.server.ts::wordpress vs kind (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/background-jobs-names.ts::job blog-post-wordpress-draft-creation carries wordpress [vendor-short-name-in-core-job]",
+      "reason": "The draft job of one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/generation.ts::export deleteWordPressDraft carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/generation.ts::export refreshWordPressDraftStatus carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/generation.ts::export runWordPressDraftCreationJob carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/generation.ts::export startWordPressDraftCreation carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/generation.ts::export stopWordPressDraftCreation carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/store.ts::export BlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/store.ts::export deleteWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/store.ts::export saveWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/store.ts::export updateBlogPostWordPressDraftGenerationState carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/store.ts::export updateWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/wordpress.ts::export publishBlogPostDraftToWordPress carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/blog/wordpress.ts::file wordpress carries wordpress [vendor-short-name-in-core-name]",
+      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connect-provisioning.ts::drupal vs input.row.client (comparison) (occurrence 2) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connect-provisioning.ts::drupal vs input.row.client (comparison) (occurrence 3) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connect-provisioning.ts::drupal vs input.row.client (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connect-provisioning.ts::wordpress vs input.row.client (comparison) [vendor-short-name-decision-in-core-code]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export DrupalInstanceAdminClient carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export DrupalInstanceRow carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export requireDrupalInstanceAdmin carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export requireWordPressContentClient carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export requireWordPressInstanceAdmin carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export resolveDrupalInstanceAdmin carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export resolveWordPressInstanceAdmin carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export resolveYouTubeConnectionClient carries youtube [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export WordPressInstanceAdminClient carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export WordPressInstanceRow carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export WordPressWritableDraftPayload carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-client-providers.ts::export YouTubeConnectionClient carries youtube [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-confirmation-policy-surface.ts::export WordPressConfirmationPolicySurface carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-injection-consent.ts::export createWordPressNativeInjectionConsentMembers carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-injection-consent.ts::export WordPressNativeInjectionConsentDeps carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-injection-consent.ts::export WordPressNativeInjectionConsentError carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-injection-consent.ts::export WordPressNativeInjectionConsentSurface carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-read-injection.ts::export createWordPressNativeReadInjectionMembers carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-read-injection.ts::export WordPressNativeReadInjection carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-read-injection.ts::export WordPressNativeReadInjectionDeps carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-read-injection.ts::export WordPressNativeReadInjectionExplanation carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-native-read-injection.ts::export WordPressNativeReadInjectionSurface carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-server-enrollment.ts::export createWordPressServerEnrollmentDeps carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-server-enrollment.ts::export WordPressManualRouteVerifier carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-server-enrollment.ts::export WordPressServerEnrollmentDeps carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-server-enrollment.ts::export WordPressServerEnrollmentStore carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/connector-instance-tool-policy-surface.ts::export WordPressInstanceToolPolicySurface carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/dashboards/portlet-actions.ts::export loadWordpressInstanceOptions carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "A dashboard picker written for the instances of one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export DrupalMcpInstanceStatus carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export DrupalMcpStatus carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export getDrupalMcpInstanceStatuses carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export invalidateDrupalMcpProbeCache carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export probeDrupalMcp carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export probeDrupalMcpWithBearer carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::export resolveDrupalMcpServerUrl carries drupal [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/drupal-mcp-connection.ts::file drupal-mcp-connection carries drupal [vendor-short-name-in-core-name]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/register-google-oauth-provider.ts::file register-google-oauth-provider carries googleOAuth [vendor-short-name-in-core-name]",
+      "reason": "The connection logic of the Google OAuth connector, registered by core. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/register-host-connector-services.ts::wordpress vs boundConnectorKey (comparison) [vendor-short-name-decision-in-core]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/register-host-connector-services.ts::wordpress vs connectorKey (comparison) [vendor-short-name-decision-in-core]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/register-host-connector-services.ts::wordpress vs input.connectorKey (comparison) [vendor-short-name-decision-in-core]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/widget-auth-provider.ts::export isWordPressWidgetAuthProvider carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/widget-auth-provider.ts::export requireWordPressWidgetAuth carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/widget-auth-provider.ts::export resolveWordPressWidgetAuth carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/widget-auth-provider.ts::export WORDPRESS_WIDGET_AUTH_CAPABILITY carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/widget-auth-provider.ts::export WORDPRESS_WIDGET_AUTH_TOKEN_CONFIG_KEY carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export invalidateWordPressMcpProbeCache carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export probeWordPressInstanceMcpAdapter carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export probeWordPressInstanceMcpServer carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export resolveWordPressMcpEndpoint carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export resolveWordPressMcpFallbackEndpoint carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export WordPressMcpAdapterStatus carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::export WordPressMcpProbeTarget carries wordpress [vendor-short-name-in-core-export]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wordpress-mcp-connection.ts::file wordpress-mcp-connection carries wordpress [vendor-short-name-in-core-name]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wp-drupal-auth-init.schema.json::file wp-drupal-auth-init.schema carries drupal [vendor-short-name-in-core-name]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wp-drupal-contract.ts::file wp-drupal-contract carries drupal [vendor-short-name-in-core-name]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-connection-key-name-in-core",
+      "key": "src/lib/wp-drupal-token-exchange-request.v2.schema.json::file wp-drupal-token-exchange-request.v2.schema carries drupal [vendor-short-name-in-core-name]",
+      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
     {
       "rule": "vendor-provider-name-in-core",
