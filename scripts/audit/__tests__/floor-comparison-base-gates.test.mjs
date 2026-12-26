@@ -6,7 +6,7 @@
 // red-first-expect: BASELINE GREW
 
 import { spawnSync } from "node:child_process";
-import { cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,6 +30,9 @@ const inPlace = (script) => () => [join(SCRIPTS, "audit", script)];
 const copied = (script) => (root) => {
   // `force: false` keeps the floor file the fixture committed.
   cpSync(SCRIPTS, join(root, "scripts"), { recursive: true, force: false, filter: (src) => !src.endsWith("__tests__") });
+  // The scripts read the extension rules from their package; a tree from before it holds none.
+  const rules = join(REPO_ROOT, "packages", "extensions", "check", "src");
+  if (existsSync(rules)) cpSync(rules, join(root, "packages", "extensions", "check", "src"), { recursive: true });
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"), "dir");
   return [join(root, "scripts", "audit", script)];
 };
