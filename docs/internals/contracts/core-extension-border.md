@@ -755,6 +755,26 @@ the TypeScript library are skipped. The rule cannot tell a tunnel from a key-val
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
 
+### `unbounded-host-service-member` (cinatra#7329, stage 1)
+
+An extension can also receive host services through `ctx.capabilities`. The rule reads every
+interface, type alias and class exported by `packages/sdk-extensions/src/host-connector-services-contract.ts`.
+In other SDK source modules under `packages/sdk-extensions/src` it reads those exported under a
+name of the form `Host…Service`. It skips test files, `__tests__` directories and declaration files
+when selecting modules. It follows export aliases and re-exports to the original declaration.
+A missing contract file, a contract with no exported types or an unresolved type encountered
+by the member check fails the scan.
+
+The rule applies the same free-name and untyped-payload test as `unbounded-port-member` to
+the service itself, its members and the members of an object member. The key starts with the
+declared type name. It is `<TypeName>` for a callable service, `<TypeName>.<member>` for a
+member and `<TypeName>.<member>.<sub>` for a nested member. The ledger pairs the key with
+the declaration file. Re-exporting the same type produces no additional finding.
+
+The next stage covers a free name and an untyped value in one object parameter
+(`send(input: { name: string; payload: unknown })`), rest parameters, services returned by
+a method and types in other capability contracts with names outside `Host…Service`.
+
 ### `port-shape` (cinatra#4932, stage 1)
 
 The context that `register(ctx)` hands to an extension, and each host port on it, is a CLOSED

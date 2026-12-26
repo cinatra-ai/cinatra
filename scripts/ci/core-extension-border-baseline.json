@@ -25,6 +25,7 @@
     "single-family-step-kind-in-core",
     "single-package-declaration-reader",
     "skill-legacy-exception",
+    "unbounded-host-service-member",
     "unbounded-port-member",
     "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
@@ -1866,6 +1867,16 @@
       "rule": "single-family-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
       "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService.read",
+      "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
+    },
+    {
+      "rule": "unbounded-host-service-member",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService.write",
+      "reason": "The connector configuration service writes an untyped value under a free connector ID string. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
     },
     {
       "rule": "unbounded-port-member",
