@@ -25,8 +25,9 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 describe("connector pins for the Community Management change (cinatra#4248)", () => {
   it("pins nango-connector in the required lock to its merged commit", () => {
     // cinatra#4517: this commit ships the vendor's own logo.
+    // cinatra#7095: and it keeps each person's saved connection.
     expect(shaOf(readLock("cinatra-required-extensions.lock.json"), "@cinatra-ai/nango-connector")).toBe(
-      "21ff318b0c8d72f6057e36837a61e0ef7f0fb1b3",
+      "c3114994c121a2e76d5cc0cf3a2625a7ca41bde0",
     );
   });
 

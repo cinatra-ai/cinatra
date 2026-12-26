@@ -1,20 +1,23 @@
 import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { Octokit } from "octokit";
 import { canonicalSourceHost } from "@cinatra-ai/extension-types";
 // The GitHub connection client is CONNECTOR-owned since cinatra#975 Wave 3 —
-// the push/install token mints resolve the relocated client lazily and FAIL
-// LOUD when the owning connector is absent (`requireGitHubConnectionClient`),
-// while the startup auto-sync keeps its fail-SILENT posture via the
-// null-returning resolver. The published `getOAuthSettings` strips the stored
-// PAT (least-privilege); the actor-less `getAccessToken` mint keeps the PAT
-// fallback inside the client.
+// the push/install repository client (`openRepositoryClient`) resolves the
+// relocated client lazily and FAILS LOUD when the owning connector is absent
+// (`requireGitHubConnectionClient`), while the startup auto-sync keeps its
+// fail-SILENT posture via the null-returning resolver. The published
+// `getOAuthSettings` strips the stored PAT (least-privilege); the token never
+// leaves the connector, which builds the REST client itself.
 import {
   requireGitHubConnectionClient,
   resolveGitHubConnectionClient,
   type GitHubConnectionClient as GitHubClient,
 } from "@/lib/connector-client-providers";
+import type { GitHubTreeClient } from "./repository-package-intake";
+
+/** The connector's repository client: the intake's reads plus the store's push. */
+type RepositoryClient = Awaited<ReturnType<GitHubClient["openRepositoryClient"]>>["client"];
 import { upsertRepositoryBackedSkillPackage, getSkillsDataRootPath } from "./skills-store";
 import { compileAndRegisterAgentSkillsForRepo, type CompileAgentSkillsResult } from "./compile-agent-skills";
 
@@ -481,22 +484,40 @@ export function gitHubArchiveZipUrl(link: {
 
 export type GitHubConnectionStatus = Awaited<ReturnType<GitHubClient["getStatus"]>>;
 
+/**
+ * The repository client of the GitHub connector (github-connector#79): the
+ * connector builds it over its own connection and credential, so core carries
+ * no GitHub client library. A connection id is passed only when one is named;
+ * an empty one stands for "no connection named", as it did before, because the
+ * connector refuses an empty id.
+ */
 export async function getGitHubOctokit(input?: {
   connectionId?: string;
-}) {
-  const client = requireGitHubConnectionClient();
-  const { accessToken, connection } = await client.getAccessToken(input);
-  const settings = await client.getOAuthSettings();
-  const selectedRepository = settings.selectedRepositoryFullName
-    ? parseGitHubRepositoryReference(settings.selectedRepositoryFullName)
+}): Promise<{
+  client: RepositoryClient;
+  connection: unknown;
+  repository: GitHubRepositoryReference | null;
+}> {
+  const connectionClient = requireGitHubConnectionClient();
+  if (typeof connectionClient.openRepositoryClient !== "function") {
+    throw new Error(
+      "The installed GitHub connector does not offer a repository client (openRepositoryClient). " +
+        "Update the GitHub connector before syncing, pushing or installing skills from GitHub.",
+    );
+  }
+  const connectionId = input?.connectionId;
+  const opened = await connectionClient.openRepositoryClient(
+    typeof connectionId === "string" && connectionId.trim() !== "" ? { connectionId } : {},
+  );
+  // The stored selection is validated here as before (#291): only an owner and
+  // a repository name core itself accepts reach a call.
+  const selectedRepository = opened.repository
+    ? parseGitHubRepositoryReference(`${opened.repository.owner}/${opened.repository.repo}`)
     : null;
 
   return {
-    octokit: new Octokit({
-      auth: accessToken,
-      userAgent: "cinatra-skills",
-    }),
-    connection,
+    client: opened.client,
+    connection: opened.connection,
     repository: selectedRepository,
   };
 }
@@ -512,12 +533,12 @@ export async function getGitHubOctokit(input?: {
  * order. Throws a descriptive error when the ref cannot be resolved.
  */
 /**
- * Match an Octokit error against a known HTTP status. Octokit's RequestError
- * exposes `status: number`; older fetch-shim errors only expose a message.
- * Matching on the message substring is fragile: rate-limit and auth errors
- * should not be misclassified as 404s.
+ * Match a repository client error against a known HTTP status. The connector's
+ * client rejects with an error that carries `status: number`. Matching on the
+ * message substring is fragile: rate-limit and auth errors should not be
+ * misclassified as 404s.
  */
-function isOctokitStatus(err: unknown, status: number): boolean {
+function hasHttpStatus(err: unknown, status: number): boolean {
   if (err && typeof err === "object" && "status" in err) {
     const value = (err as { status?: unknown }).status;
     if (typeof value === "number") return value === status;
@@ -526,37 +547,41 @@ function isOctokitStatus(err: unknown, status: number): boolean {
 }
 
 async function resolveCommitTreeSha(input: {
-  octokit: Octokit;
+  client: GitHubTreeClient;
   owner: string;
   repo: string;
   ref: string;
 }): Promise<string> {
-  const { octokit, owner, repo, ref } = input;
+  const { client, owner, repo, ref } = input;
 
   // 1. Tag (annotated or lightweight) — Releases land here.
   try {
-    const tagRef = await octokit.rest.git.getRef({ owner, repo, ref: `tags/${ref}` });
+    const tagRef = await client.rest.git.getRef({ owner, repo, ref: `tags/${ref}` });
     let commitSha = tagRef.data.object.sha;
     if (tagRef.data.object.type === "tag") {
       // Annotated tag: object.sha points at the tag object, not the commit.
-      const tagObject = await octokit.rest.git.getTag({ owner, repo, tag_sha: commitSha });
+      const tagObject = await client.rest.git.getTag({ owner, repo, tag_sha: commitSha });
       commitSha = tagObject.data.object.sha;
     }
-    const commit = await octokit.rest.git.getCommit({ owner, repo, commit_sha: commitSha });
+    const commit = await client.rest.git.getCommit({ owner, repo, commit_sha: commitSha });
     return commit.data.tree.sha;
   } catch (err) {
     // Only fall through on a real 404 — auth, rate-limit, network errors must surface.
-    if (!isOctokitStatus(err, 404)) {
+    if (!hasHttpStatus(err, 404)) {
       throw err;
     }
   }
 
   // 2. Branch.
   try {
-    const branch = await octokit.rest.repos.getBranch({ owner, repo, branch: ref });
-    return branch.data.commit.commit.tree.sha;
+    const branch = await client.rest.repos.getBranch({ owner, repo, branch: ref });
+    const branchTreeSha = branch.data.commit.commit?.tree?.sha;
+    if (!branchTreeSha) {
+      throw new Error(`GitHub branch "${ref}" of ${owner}/${repo} answered without a commit tree.`);
+    }
+    return branchTreeSha;
   } catch (err) {
-    if (!isOctokitStatus(err, 404)) {
+    if (!hasHttpStatus(err, 404)) {
       throw err;
     }
   }
@@ -564,10 +589,14 @@ async function resolveCommitTreeSha(input: {
   // 3. Raw commit sha (full or short).
   if (/^[0-9a-f]{7,40}$/i.test(ref)) {
     try {
-      const commit = await octokit.rest.git.getCommit({ owner, repo, commit_sha: ref });
+      const commit = await client.rest.git.getCommit({ owner, repo, commit_sha: ref });
       return commit.data.tree.sha;
-    } catch {
-      // fall through
+    } catch (err) {
+      // GitHub answers 404 or 422 for a sha it does not know; anything else
+      // (auth, rate limit, server, network) must surface, not read as a miss.
+      if (!hasHttpStatus(err, 404) && !hasHttpStatus(err, 422)) {
+        throw err;
+      }
     }
   }
 
@@ -575,26 +604,30 @@ async function resolveCommitTreeSha(input: {
 }
 
 async function cloneGitHubRepoToDirectory(input: {
-  octokit: Octokit;
+  client: GitHubTreeClient;
   owner: string;
   repo: string;
   targetDirectory: string;
   /** Optional tag / branch / sha. When undefined the repository's default branch is used. */
   ref?: string;
 }) {
-  const { octokit, owner, repo, ref } = input;
+  const { client, owner, repo, ref } = input;
   let targetDirectory = input.targetDirectory;
 
-  const repoResponse = await octokit.rest.repos.get({ owner, repo });
+  const repoResponse = await client.rest.repos.get({ owner, repo });
   let treeSha: string;
   if (ref) {
-    treeSha = await resolveCommitTreeSha({ octokit, owner, repo, ref });
+    treeSha = await resolveCommitTreeSha({ client, owner, repo, ref });
   } else {
     const defaultBranch = repoResponse.data.default_branch || "main";
-    const branchResponse = await octokit.rest.repos.getBranch({ owner, repo, branch: defaultBranch });
-    treeSha = branchResponse.data.commit.commit.tree.sha;
+    const branchResponse = await client.rest.repos.getBranch({ owner, repo, branch: defaultBranch });
+    const defaultTreeSha = branchResponse.data.commit.commit?.tree?.sha;
+    if (!defaultTreeSha) {
+      throw new Error(`GitHub branch "${defaultBranch}" of ${owner}/${repo} answered without a commit tree.`);
+    }
+    treeSha = defaultTreeSha;
   }
-  const treeResponse = await octokit.rest.git.getTree({
+  const treeResponse = await client.rest.git.getTree({
     owner,
     repo,
     tree_sha: treeSha,
@@ -654,7 +687,7 @@ async function cloneGitHubRepoToDirectory(input: {
 
     if (entry.type !== "blob" || !entry.sha) continue;
 
-    const blobResponse = await octokit.rest.git.getBlob({ owner, repo, file_sha: entry.sha });
+    const blobResponse = await client.rest.git.getBlob({ owner, repo, file_sha: entry.sha });
     const content =
       blobResponse.data.encoding === "base64"
         ? Buffer.from(blobResponse.data.content, "base64")
@@ -705,10 +738,10 @@ export async function ensureConfiguredRepositorySynced(): Promise<void> {
   // Clone the configured repository — it's a skills *store* (container of
   // packages), not a package itself. The third-party scanner will discover
   // individual sub-packages inside it automatically.
-  const { octokit } = await getGitHubOctokit();
+  const { client } = await getGitHubOctokit();
 
   await cloneGitHubRepoToDirectory({
-    octokit,
+    client,
     owner: repository.owner,
     repo: repository.repo,
     targetDirectory,
@@ -718,7 +751,7 @@ export async function ensureConfiguredRepositorySynced(): Promise<void> {
 }
 
 export async function cloneConfiguredGitHubSkillRepository() {
-  const { octokit, repository } = await getGitHubOctokit();
+  const { client, repository } = await getGitHubOctokit();
 
   if (!repository) {
     throw new Error("Choose a GitHub repository before syncing it into the skills package.");
@@ -729,7 +762,7 @@ export async function cloneConfiguredGitHubSkillRepository() {
   // The configured repo is a skills *store* — a container of packages.
   // Clone directly into the store root; the third-party scanner discovers sub-packages automatically.
   await cloneGitHubRepoToDirectory({
-    octokit,
+    client,
     owner: repository.owner,
     repo: repository.repo,
     targetDirectory,
@@ -762,7 +795,7 @@ export async function installSkillPackageFromGitHub(
     throw new Error(`Invalid GitHub repository reference: "${repoRef}". Use "owner/repo" or a github.com URL.`);
   }
 
-  const { octokit } = await getGitHubOctokit({ connectionId });
+  const { client } = await getGitHubOctokit({ connectionId });
 
   const packageSlug = slugify(`${repository.owner}-${repository.repo}`) || slugify(repository.repo) || "github-skills";
   const packageId = `github:${repository.owner}/${repository.repo}`;
@@ -834,7 +867,7 @@ export async function installSkillPackageFromGitHub(
   }
 
   const repoData = await cloneGitHubRepoToDirectory({
-    octokit,
+    client,
     owner: repository.owner,
     repo: repository.repo,
     targetDirectory,
@@ -869,7 +902,7 @@ export async function installSkillPackageFromGitHub(
     name: packageName,
     slug: packageSlug,
     description: repoData.description?.trim() || `GitHub-backed skills package installed from ${packageName}.`,
-    repositoryUrl: repoData.html_url,
+    repositoryUrl: repoData.html_url ?? "",
     repositoryPath: targetDirectory,
     license: repoData.license?.spdx_id && repoData.license.spdx_id !== "NOASSERTION" ? repoData.license.spdx_id : undefined,
     authors: repoData.owner?.login ? [repoData.owner.login] : undefined,
@@ -913,7 +946,7 @@ export async function pushSkillStoreToGitHub(options?: { force?: boolean }): Pro
   repo: string;
   commitSha: string;
 }> {
-  const { octokit, repository } = await getGitHubOctokit();
+  const { client, repository } = await getGitHubOctokit();
   if (!repository) {
     throw new Error("Choose a GitHub repository before pushing the skills store.");
   }
@@ -933,9 +966,9 @@ export async function pushSkillStoreToGitHub(options?: { force?: boolean }): Pro
   }
 
   // Get the current default branch
-  const repoResponse = await octokit.rest.repos.get({ owner, repo });
+  const repoResponse = await client.rest.repos.get({ owner, repo });
   const defaultBranch = repoResponse.data.default_branch || "main";
-  const branchRef = await octokit.rest.git.getRef({ owner, repo, ref: `heads/${defaultBranch}` });
+  const branchRef = await client.rest.git.getRef({ owner, repo, ref: `heads/${defaultBranch}` });
   const baseCommitSha = branchRef.data.object.sha;
 
   // Create blobs for all files
@@ -952,7 +985,7 @@ export async function pushSkillStoreToGitHub(options?: { force?: boolean }): Pro
       continue;
     }
     const content = await readFile(file.absolutePath);
-    const blobResponse = await octokit.rest.git.createBlob({
+    const blobResponse = await client.rest.git.createBlob({
       owner,
       repo,
       content: content.toString("base64"),
@@ -967,17 +1000,17 @@ export async function pushSkillStoreToGitHub(options?: { force?: boolean }): Pro
   }
 
   // Build the tree — omit base_tree in force mode to replace repo content entirely
-  const baseCommit = await octokit.rest.git.getCommit({ owner, repo, commit_sha: baseCommitSha });
-  const treePayload: Parameters<typeof octokit.rest.git.createTree>[0] = {
+  const baseCommit = await client.rest.git.getCommit({ owner, repo, commit_sha: baseCommitSha });
+  const treePayload: Parameters<RepositoryClient["rest"]["git"]["createTree"]>[0] = {
     owner,
     repo,
     tree: treeItems,
     ...(options?.force ? {} : { base_tree: baseCommit.data.tree.sha }),
   };
-  const treeResponse = await octokit.rest.git.createTree(treePayload);
+  const treeResponse = await client.rest.git.createTree(treePayload);
 
   // Create the commit
-  const commitResponse = await octokit.rest.git.createCommit({
+  const commitResponse = await client.rest.git.createCommit({
     owner,
     repo,
     message: options?.force
@@ -988,7 +1021,7 @@ export async function pushSkillStoreToGitHub(options?: { force?: boolean }): Pro
   });
 
   // Update the branch reference
-  await octokit.rest.git.updateRef({
+  await client.rest.git.updateRef({
     owner,
     repo,
     ref: `heads/${defaultBranch}`,
