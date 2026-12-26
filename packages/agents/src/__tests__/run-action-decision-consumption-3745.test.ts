@@ -708,7 +708,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
 
   // cinatra#6415: an agent's declaration that a step may fail and the run go on never covers a step that acts outward.
   // The compile refuses such a flow; the call refuses a bound graph that still holds one, with a released decision.
-  // red-first-expect: instead of rejecting
   it("refuses a step that declares optional, or sits in a node that does, though its publishing node released", async () => {
     await loadModule();
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
@@ -893,7 +892,6 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     h.tables.set(agentRunPublishDecisions, []);
   });
 
-  // red-first-pin: parks a new decision for each visit's publish gate, and each is used once by its own visit
   it("parks a new decision for each visit's publish gate, and each is used once by its own visit", async () => {
     await loadModule();
     const first = await park("publish-gate-task-1", { planJson: "plan-1" });
@@ -921,7 +919,6 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
       `publish_decision:${first.decision.id}`, `publish_decision:${second.decision.id}`]);
   });
 
-  // red-first-pin: a call that names no visit is refused once the step has two decisions
   it("a call that names no visit is refused once the step has two decisions", async () => {
     await loadModule();
     const first = await park("publish-gate-task-1", { planJson: "plan-1" });
@@ -1158,7 +1155,6 @@ describe("the values a bound outward call takes from the released decision (cina
       return { proof: { ...boundProof(), executionAttemptId: "attempt-2" }, publishDecisionId: "again" };
     }
 
-    // red-first-pin: protects a revision across attempts and only retries an answered error
     for (const make of [itemInput, wholeInput]) {
       it.each(["success", "error", "missing", "legacy"] as const)(
         `protects a revision across attempts and only retries an answered error (${make.name}, %s)`, async (ending) => {
@@ -1177,8 +1173,6 @@ describe("the values a bound outward call takes from the released decision (cina
         });
     }
 
-    // red-first-pin: two releases racing for one revision admit one call
-    // red-first-expect: expected [ null, null ] to have a length of 1
     it("two releases racing for one revision admit one call", async () => {
       h.lockRuns = true;
       h.tables.get(agentRunPublishDecisions)!.push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-task" }));
@@ -1187,8 +1181,6 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(codes).toContain("action_already_used_in_run");
     });
 
-    // red-first-pin: only the failed member of a mixed batch can be used again
-    // red-first-expect: recordOutcome is not a function
     it("only the failed member of a mixed batch can be used again", async () => {
       const first = await consume(itemInput({ subject: ITEMS[0] }));
       const second = await consume(itemInput());
@@ -1199,7 +1191,6 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(await codeOf(itemInput(again))).toBeNull();
     });
 
-    // red-first-pin: admits a changed revision but refuses the unchanged neighbour
     it("admits a changed revision but refuses the unchanged neighbour", async () => {
       await consume(wholeInput());
       const changed = { ...ITEM, representationRevisionId: "rev-3" };
@@ -1209,7 +1200,6 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
     });
 
-    // red-first-pin: keeps an itemless step closed without closing another publishing step
     it("keeps an itemless step closed without closing another publishing step", async () => {
       h.tables.set(agentRunPublishDecisions, [decision()]);
       await consume(wholeInput());
@@ -1226,8 +1216,6 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(await codeOf(wholeInput({ ...again, proof: { ...again.proof, ...hashes } }))).toBe("action_already_used_in_run");
     });
 
-    // red-first-pin: a failed outcome write leaves the revision closed
-    // red-first-expect: expected "warn" to be called
     it("a failed outcome write leaves the revision closed", async () => {
       const first = await consume(itemInput());
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1253,18 +1241,28 @@ describe("the values a bound outward call takes from the released decision (cina
       expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
     });
 
-    it.each(["structuredContent", "throw"])("only the item with tool_error in %s opens again", async (form) => {
+    it.each([
+      { form: "an object", answer: { code: "tool_error" } },
+      { form: "JSON text", answer: { content: [{ type: "text", text: '{"code":"tool_error"}' }] } },
+      { form: "structuredContent", answer: { structuredContent: { code: "tool_error" } } },
+    ])("keeps the item used on the next release when a peer returns tool_error in $form without isError", async ({ answer }) => {
       const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
-      const unmarked = await consume(itemInput({ subject: ITEMS[0] }));
-      const marked = await consume(itemInput());
-      await observeOutwardCall(() => unmarked.recordOutcome)(() => ({ isError: true }));
-      const observe = observeOutwardCall(() => marked.recordOutcome);
-      if (form === "throw") {
-        const failure = Object.assign(new Error("failed"), { code: "tool_error" });
-        await expect(observe(() => { throw failure; })).rejects.toBe(failure);
-      } else {
-        await observe(() => ({ isError: true, structuredContent: { code: "tool_error" } }));
-      }
+      const first = await consume(itemInput());
+      await observeOutwardCall(() => first.recordOutcome)(() => answer);
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+      expect(consumptions()[0]!.outcome).toBe("success");
+    });
+
+    it("reopens only the item that threw tool_error and keeps the returned isError item used", async () => {
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const returned = await consume(itemInput({ subject: ITEMS[0] }));
+      const thrown = await consume(itemInput());
+      await observeOutwardCall(() => returned.recordOutcome)(() => ({
+        isError: true, structuredContent: { code: "tool_error" },
+      }));
+      const observe = observeOutwardCall(() => thrown.recordOutcome);
+      const failure = Object.assign(new Error("failed"), { code: "tool_error" });
+      await expect(observe(() => { throw failure; })).rejects.toBe(failure);
       const again = restart();
       expect(await codeOf(itemInput(again))).toBeNull();
       expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");

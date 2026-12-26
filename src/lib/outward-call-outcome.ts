@@ -48,7 +48,7 @@ function classify(value: unknown, thrown: boolean): "success" | "error" | null {
       } catch { /* Plain text has no fields. */ }
     }
   }
-  if (fields.some((part) => !peerErrors.has(part) && marked(part))) return "error";
+  // Returned data can signal uncertainty, but can never reopen an item.
   return fields.some((part) =>
     peerErrors.has(part) || part.isError === true || part.ok === false || part.success === false || part.error
   ) ? null : "success";

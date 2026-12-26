@@ -268,8 +268,6 @@ afterEach(() => {
 });
 
 describe("a sending call on the passthrough uses up its released decision once", () => {
-  // red-first-pin: records the publishing answer on this route
-  // red-first-expect: expected "spy" to be called with arguments
   it("records the publishing answer on this route", async () => {
     recordOutcome.mockClear();
     h.markSend = false;
@@ -312,7 +310,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.released).toBe(2);
   });
 
-  // red-first-pin: answers a repeat of a finished submission from its record, sending nothing
   it("answers a repeat of a finished submission from its record, sending nothing", async () => {
     const first = await call(SEND, "gate-task-1");
     expect(first.status).toBe(200);
@@ -425,7 +422,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.observed).toEqual(["send"]);
   });
 
-  // red-first-pin: a call that does not send under the claimed decision uses nothing
   it("a call that does not send under the claimed decision uses nothing", async () => {
     expect((await call(NOT_SENDING, "gate-task-1", {})).status).toBe(200);
     expect((await call(NOT_SENDING, "gate-task-1", {})).status).toBe(200);
@@ -433,7 +429,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.observed).toEqual([NOT_SENDING, NOT_SENDING]);
   });
 
-  // red-first-pin: a sending call that no publishing step governs is served as before
   it("a sending call that no publishing step governs is served as before", async () => {
     h.claimedDecision = null;
     const res = await call(SEND, "gate-task-1", {});

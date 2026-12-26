@@ -21,15 +21,13 @@ import {
   down,
 } from "../../../migrations/core/core__0132_run-outward-action-policy-and-resume-claim.mjs";
 
-import { up as addOutcome } from "../../../migrations/core/core__0156_publish-call-outcome.mjs";
-
 const normalize = (s: string) =>
   s.replaceAll('"tenant".', "").replaceAll('"', "").replace(/\s+/g, " ").trim().replace(/;$/, "");
 
 describe("core__0132: migration, bootstrap and schema parity", () => {
-  // red-first-pin: adds the same nullable outcome on upgrade and bootstrap
-  // red-first-expect: expected [] to deeply equal
-  it("adds the same nullable outcome on upgrade and bootstrap", () => {
+  // red-first-expect: Cannot find module '/migrations/core/core__0156_publish-call-outcome.mjs'
+  it("adds the same nullable outcome on upgrade and bootstrap", async () => {
+    const { up: addOutcome } = await import("../../../migrations/core/core__0156_publish-call-outcome.mjs");
     const statements: string[] = [];
     addOutcome({ sql: (s: string) => statements.push(normalize(s)) });
     expect(statements).toEqual(["ALTER TABLE artifact_review_action_consumptions ADD COLUMN IF NOT EXISTS outcome text"]);

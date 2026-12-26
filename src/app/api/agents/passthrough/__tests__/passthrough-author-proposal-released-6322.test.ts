@@ -136,8 +136,6 @@ beforeEach(() => {
 });
 
 describe("cinatra#6322: the author agent's proposal is the text the person released", () => {
-  // red-first-pin: records the publishing answer on this route
-  // red-first-expect: expected "spy" to be called with arguments
   it("records the publishing answer on this route", async () => {
     recordOutcome.mockClear();
     expect((await call({ draft: RELEASED })).status).toBe(200);

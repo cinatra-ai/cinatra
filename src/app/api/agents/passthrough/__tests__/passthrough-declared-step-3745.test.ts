@@ -1,4 +1,3 @@
-// red-first-expect: expected 403 to be 200
 /**
  * cinatra#3745 — the passthrough route serves a tool by its registration's own `passthroughStep` declaration.
  * Real: the route, the signed proofs, the declaration reader, the MCP boundary and the outward checks. Doubles: the run
@@ -119,8 +118,6 @@ describe("a connector's tool declared for a flow step", () => {
     expect(h.calls).toHaveLength(0);
   });
 
-  // red-first-pin: records the publishing answer on this route
-  // red-first-expect: expected "spy" to be called with arguments
   it("records the publishing answer on this route", async () => {
     recordOutcome.mockClear();
     h.claim = "decision-1";
@@ -157,7 +154,6 @@ describe("a connector's tool declared for a flow step", () => {
     expect(JSON.stringify(failed.body)).not.toContain("secret detail");
   });
 
-  // red-first-pin: a tool that declares nothing, or a malformed value, keeps the allowlist answer
   it("a tool that declares nothing, or a malformed value, keeps the allowlist answer", async () => {
     for (const name of ["silent", "malformed"]) {
       const answer = await call(name, `example_${name}`);

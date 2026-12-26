@@ -116,6 +116,7 @@ describe("callConnectorInstanceMcpTool — unwrap", () => {
 });
 
 describe("callConnectorInstanceMcpTool — tool error (WP_Error passthrough)", () => {
+  // red-first-expect: Cannot find module '/src/lib/outward-call-outcome'
   it("keeps peer errors unknown even with a mark and on rethrow", async () => {
     const { observeOutwardCall } = await import("../outward-call-outcome");
     const writes: string[] = [];
