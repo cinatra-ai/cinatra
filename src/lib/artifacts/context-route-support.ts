@@ -473,13 +473,13 @@ export function verifyContextRecord(input: {
   contextId: string | null;
   nodeIdHeader: string | null;
   attestationHeader: string | null;
-  recordHeader: string | null;
+  record: string | null;
   packageName: string;
   slotId: string;
   expectedKind: ContextNodeKind;
   nowMs?: number;
 }): { ok: true; slots: AgentContextSlot[] } | { ok: false; code: string; message: string } {
-  const { key, contextId, nodeIdHeader: node, recordHeader: encoded, slotId } = input;
+  const { key, contextId, nodeIdHeader: node, record: encoded, slotId } = input;
   if (!contextId) {
     return { ok: false, code: "attestation_context_required", message: "missing context id" };
   }

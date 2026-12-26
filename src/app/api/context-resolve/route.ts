@@ -65,6 +65,8 @@ async function isRegenerateSegmentContextRun(run: {
 const RequestSchema = z.object({
   // "" only with the signed record of an embedded step (deriveContextRouteContext).
   parentRunId: z.string(),
+  // The v3 attestation covers this encoded slot record.
+  contextRecord: z.string().optional(),
   parentPackageName: z.string().min(1),
   slotId: z.string().min(1),
   projectId: z.string().optional(),

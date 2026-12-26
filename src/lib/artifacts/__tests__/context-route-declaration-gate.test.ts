@@ -3,6 +3,9 @@
 // red-first-pin: requires a run token
 // red-first-pin: refuses a forged v2 signature
 import { createHmac } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -196,11 +199,16 @@ beforeEach(() => {
   readAgentRunById.mockResolvedValue(RUN);
 });
 
-function signedRequest(kind: "resolve" | "finalize", parentRunId: string, allocationToken?: string) {
+function signedRequest(
+  kind: "resolve" | "finalize",
+  parentRunId: string,
+  allocationToken?: string,
+  slots = [slot],
+) {
   const node = kind === "resolve" ? NODE : `ctx-${SLOT}-finalize_interactive`;
   const expiry = Math.floor(Date.now() / 1000) + 60;
   const encoded = Buffer.from(JSON.stringify({
-    packageName: CHILD_PKG, slotId: SLOT, slots: [slot],
+    packageName: CHILD_PKG, slotId: SLOT, slots,
   })).toString("base64url");
   const sig = createHmac("sha256", KEY)
     .update(`v3\n${CTX_ID}\n${node}\n${expiry}\n${encoded}`)
@@ -208,14 +216,14 @@ function signedRequest(kind: "resolve" | "finalize", parentRunId: string, alloca
   return new Request(`http://localhost/api/context-${kind}`, {
     method: "POST",
     headers: {
+      "content-type": "application/json",
       "x-cinatra-run-token": "raw-token",
       "x-cinatra-a2a-context-id": CTX_ID,
       "x-cinatra-context-node": node,
-      "x-cinatra-context-record": encoded,
       "x-cinatra-context-attestation": `v3:${expiry}:${sig}`,
     },
     body: JSON.stringify({
-      ...composedBody(), parentRunId, allocationToken,
+      ...composedBody(), parentRunId, allocationToken, contextRecord: encoded,
       selectionMode: slot.selectionMode,
       userResponse: JSON.stringify({ slotId: SLOT, resolutionMode: slot.resolutionMode, selectedRefs: [] }),
     }),
@@ -225,7 +233,8 @@ function signedRequest(kind: "resolve" | "finalize", parentRunId: string, alloca
 describe("embedded context slots", () => {
   it("a call of an embedded agent's step binds the declaring package and its signed slots on both routes", async () => {
     mountRoot.mockImplementation(() => { throw new Error("unexpected installed flow read"); });
-    const bound = await deriveContextRouteContext(signedRequest("resolve", ""), { ...composedBody(), parentRunId: "" }, "resolve");
+    const signed = signedRequest("resolve", "");
+    const bound = await deriveContextRouteContext(signed, await signed.json(), "resolve");
     expect([bound.trustedPackageName, bound.trustedSlotPackageName]).toEqual([PARENT_PKG, CHILD_PKG]);
     const response = await resolve(signedRequest("resolve", ""));
     expect(response.status).toBe(200);
@@ -238,6 +247,48 @@ describe("embedded context slots", () => {
     expect(mountRoot).not.toHaveBeenCalled();
   });
 
+  it("resolves and finalizes a signed record of 100 slots over HTTP", async () => {
+    const slots = Array.from({ length: 100 }, (_, i) =>
+      i === 0 ? slot : { ...slot, slotId: `sibling${i}`, maxItems: 7 },
+    );
+    const server = createServer(async (incoming, outgoing) => {
+      try {
+        const request = new Request(`http://${incoming.headers.host}${incoming.url}`, {
+          method: incoming.method,
+          headers: incoming.headers as HeadersInit,
+          body: await text(incoming),
+        });
+        const post = incoming.url === "/api/context-resolve" ? resolve : finalize;
+        const response = await post(request);
+        const body = await response.text();
+        outgoing.writeHead(response.status).end(body);
+      } catch {
+        outgoing.writeHead(500).end();
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing TCP address");
+      const send = async (kind: "resolve" | "finalize", token?: string) => {
+        const signed = signedRequest(kind, "", token, slots);
+        const body = await signed.text();
+        expect(JSON.parse(body).contextRecord.length).toBeGreaterThan(16 * 1024);
+        return fetch(`http://127.0.0.1:${address.port}/api/context-${kind}`, {
+          method: "POST", headers: signed.headers, body,
+        });
+      };
+      const response = await send("resolve");
+      expect(response.status).toBe(200);
+      const { slotMeta, allocationToken } = await response.json();
+      expect(slotMeta.maxItems).toBe(slot.maxItems);
+      expect((await send("finalize", allocationToken)).status).toBe(200);
+    } finally {
+      await new Promise<void>(done => server.close(() => done()));
+    }
+  });
+
   it.each(["resolve", "finalize"] as const)("rejects a different run id on %s", async kind => {
     const post = kind === "resolve" ? resolve : finalize;
     const result = await post(signedRequest(kind, "other"));
@@ -247,11 +298,15 @@ describe("embedded context slots", () => {
 
   it.each(["resolve", "finalize"] as const)("accepts an empty run id only from the step a signed record names, on %s", async kind => {
     const post = kind === "resolve" ? resolve : finalize;
-    const send = async (change: (headers: Headers) => void, packageName = CHILD_PKG) => {
+    const send = async (
+      change: (headers: Headers, data: { contextRecord?: string }) => void,
+      packageName = CHILD_PKG,
+    ) => {
       const signed = signedRequest(kind, "");
       const headers = new Headers(signed.headers);
-      change(headers);
-      const body = JSON.stringify({ ...await signed.json(), parentPackageName: packageName });
+      const data = await signed.json();
+      change(headers, data);
+      const body = JSON.stringify({ ...data, parentPackageName: packageName });
       const response = await post(new Request(signed.url, { method: "POST", headers, body }));
       return [response.status, (await response.json()).error];
     };
@@ -268,8 +323,8 @@ describe("embedded context slots", () => {
     expect(await send(h => h.set("x-cinatra-context-node", `ctx-other-${kind}_context`))).toEqual([403, "attestation_invalid"]);
     // A step without a record: author-placed in an embedded agent, or the run's own.
     const node = `ctx-${SLOT}-${kind === "resolve" ? "resolve_context" : "finalize_interactive"}`;
-    const unsigned = (h: Headers) => {
-      h.delete("x-cinatra-context-record");
+    const unsigned = (h: Headers, data: { contextRecord?: string }) => {
+      delete data.contextRecord;
       h.set("x-cinatra-context-attestation", attestedHeaders({}, node)["x-cinatra-context-attestation"]);
     };
     expect(await send(unsigned)).toEqual([400, "invalid_body"]);
@@ -295,15 +350,16 @@ describe("embedded context slots", () => {
   });
 
   it.each([PARENT_PKG, "@cinatra-ai/other-agent"])("requires the signed owner even for %s", async parentPackageName => {
+    const signed = signedRequest("resolve", "");
     await expect(deriveContextRouteContext(
-      signedRequest("resolve", ""), { ...composedBody(), parentPackageName }, "resolve",
+      signed, { ...await signed.json(), parentPackageName }, "resolve",
     )).rejects.toMatchObject({ status: 403, code: "package_mismatch" });
   });
 
-  it("never falls back to the run package for an empty record header", async () => {
+  it("never falls back to the run package for an empty contextRecord", async () => {
     await expect(deriveContextRouteContext(req(attestedHeaders({
-      "x-cinatra-run-token": "raw-token", "x-cinatra-context-record": "",
-    })), { ...composedBody(), parentPackageName: PARENT_PKG }, "resolve"))
+      "x-cinatra-run-token": "raw-token",
+    })), { ...composedBody(), parentPackageName: PARENT_PKG, contextRecord: "" }, "resolve"))
       .rejects.toMatchObject({ status: 403, code: "attestation_missing" });
   });
 });

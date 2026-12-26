@@ -93,7 +93,7 @@ def _install(
     return FakeApiCallStep, agent_loader
 
 
-def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str, headers=None) -> Dict[str, Any]:
+def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str, headers=None, body=None) -> Dict[str, Any]:
     token = loader._WAYFLOW_CONTEXT_ID.set(ctx_id)
     try:
         instance = FakeApiCallStep()
@@ -103,7 +103,9 @@ def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str, headers=None) -> D
         base = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
         if url.startswith(base):
             loader._record_written_url(instance, "{{CINATRA_BASE_URL}}" + url[len(base):])
-        request: Dict[str, Any] = {"url": url, "headers": headers or {}}
+        request: Dict[str, Any] = {
+            "url": url, "headers": headers or {}, "json": {} if body is None else body,
+        }
         asyncio.run(instance._execute_request(request))
         return request
     finally:
@@ -338,13 +340,21 @@ def test_context_headers_belong_only_to_the_executing_mount(monkeypatch):
     step, loader = _install(monkeypatch, attest_key=ATTEST_KEY, node_id=node)
     url = f"{INTERNAL_HOST}/api/context-resolve"
 
-    def call(ctx=CTX_ID):
+    def call(ctx=CTX_ID, expected=None):
         forged = {
-            "x-Cinatra-context-record": "fake",
             "X-cinatra-context-node": "fake",
             "x-cinatra-context-Attestation": "fake",
         }
-        headers = _drive(loader, step, url, ctx_id=ctx, headers=dict(forged))["headers"]
+        body = {"slotId": "first", "contextRecord": "fake"}
+        request = _drive(loader, step, url, ctx_id=ctx, headers=dict(forged), body=body)
+        assert body == {"slotId": "first", "contextRecord": "fake"}
+        assert request["json"] is not body
+        wanted = {"slotId": "first"}
+        if expected is not None:
+            wanted["contextRecord"] = expected
+        assert request["json"] == wanted
+        headers = request["headers"]
+        assert "x-cinatra-context-record" not in {k.lower() for k in headers}
         assert not forged.keys() & headers.keys()
         return headers
 
@@ -352,17 +362,18 @@ def test_context_headers_belong_only_to_the_executing_mount(monkeypatch):
         mount = SimpleNamespace(_cinatra_context_records=MappingProxyType({node: value}))
         token = loader._set_context_records_for(mount)
         try:
-            headers = call()
-            assert headers["X-Cinatra-Context-Record"] == value
+            headers = call(expected=value)
             assert headers["X-Cinatra-Context-Node"] == node
             proof = headers["X-Cinatra-Context-Attestation"]
             expiry = int(proof.split(":")[1])
             assert proof == loader.sign_context_attestation(ATTEST_KEY, CTX_ID, node, expiry, value)
+            malformed = _drive(loader, step, url, ctx_id=CTX_ID, body=[])
+            assert malformed["json"] == []
+            _parse_v2_header(malformed["headers"]["X-Cinatra-Context-Attestation"])
         finally:
             loader._WAYFLOW_CONTEXT_RECORDS.reset(token)
 
     headers = call()
-    assert "X-Cinatra-Context-Record" not in headers
     assert headers["X-Cinatra-Context-Node"] == node
     _parse_v2_header(headers["X-Cinatra-Context-Attestation"])
     assert not any(k.lower().startswith("x-cinatra-context-") for k in call("").keys())

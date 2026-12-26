@@ -1778,22 +1778,28 @@ def _patch_api_call_step_bridge_token() -> None:
             # executing compiled step's own id, which the flow's author cannot substitute at
             # call time. For a step the loader injected into an embedded agent it also signs
             # the slot record of the executing mount (cinatra#5944): the owner package and the
-            # slots that agent still asks for, with their limits. The server takes them from
-            # there. Headers of these names that the flow declared are dropped first.
+            # slots that agent still asks for, with their limits. Drop any node and
+            # attestation headers and any contextRecord body field declared by the flow.
             if _route == "context":
+                body = request.get("json")
+                if isinstance(body, dict):
+                    body = body.copy()
+                    body.pop("contextRecord", None)
+                    request["json"] = body
                 headers = request["headers"]
                 for name in list(headers):
                     if str(name).lower() in (
-                        "x-cinatra-context-record",
                         "x-cinatra-context-node",
                         "x-cinatra-context-attestation",
                     ):
                         del headers[name]
                 node_id = getattr(self, "id", "")
                 if attest_key and _ctx_id and node_id:
-                    record = _WAYFLOW_CONTEXT_RECORDS.get().get(node_id)
-                    if record is not None:
-                        headers["X-Cinatra-Context-Record"] = record
+                    record = None
+                    if isinstance(body, dict):
+                        record = _WAYFLOW_CONTEXT_RECORDS.get().get(node_id)
+                        if record is not None:
+                            body["contextRecord"] = record
                     headers["X-Cinatra-Context-Node"] = node_id
                     headers["X-Cinatra-Context-Attestation"] = sign_context_attestation(
                         attest_key, _ctx_id, node_id,

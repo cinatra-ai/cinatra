@@ -30,7 +30,6 @@ import { readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifa
 
 export const CONTEXT_ATTESTATION_VERSION = "v1";
 export const CONTEXT_ATTESTATION_VERSION_V2 = "v2";
-export const CONTEXT_RECORD_HEADER = "x-cinatra-context-record";
 export const CONTEXT_NODE_HEADER = "x-cinatra-context-node";
 export const CONTEXT_ATTESTATION_HEADER = "x-cinatra-context-attestation";
 

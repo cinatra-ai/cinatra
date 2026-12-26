@@ -352,14 +352,14 @@ describe("cinatra#1151 — stale installed markers", () => {
     for (const { agent, slot } of CHILDREN) {
       const packageName = `@cinatra-ai/${agent}`;
       const node = `ctx-${slot}-resolve_context`;
-      const recordHeader = Buffer.from(
+      const record = Buffer.from(
         JSON.stringify({ packageName, slotId: slot, slots: [slotDecl(slot)] }),
       ).toString("base64url");
       const signature = createHmac("sha256", KEY)
-        .update(["v3", CTX, node, EXP_S, recordHeader].join("\n"))
+        .update(["v3", CTX, node, EXP_S, record].join("\n"))
         .digest("hex");
       const call = {
-        key: KEY, contextId: CTX, nodeIdHeader: node, recordHeader, packageName, slotId: slot,
+        key: KEY, contextId: CTX, nodeIdHeader: node, record, packageName, slotId: slot,
         attestationHeader: `v3:${EXP_S}:${signature}`, expectedKind: "resolve" as const, nowMs: NOW_MS,
       };
       expect(verifyContextRecord(call), slot).toMatchObject({ ok: true, slots: [{ slotId: slot, maxItems: 5 }] });

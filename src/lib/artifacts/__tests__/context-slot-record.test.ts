@@ -14,13 +14,13 @@ const nowMs = expiry * 1000;
 
 describe("loader context records", () => {
   for (const row of rows) {
-    for (const { record, nodeId, header, attestation } of row.steps) {
+    for (const { record, nodeId, encoded, attestation } of row.steps) {
       if (!record) continue;
       it(`${row.name} / ${nodeId}`, () => {
         expect(verifyContextRecord({
           key, contextId, nowMs,
           nodeIdHeader: nodeId,
-          recordHeader: header,
+          record: encoded,
           attestationHeader: attestation,
           packageName: record.packageName,
           slotId: record.slotId,
@@ -36,11 +36,11 @@ const record = step.record!;
 const [first, second] = record.slots;
 const node = step.nodeId;
 function sign(value: unknown) {
-  const recordHeader = Buffer.from(JSON.stringify(value)).toString("base64url");
+  const record = Buffer.from(JSON.stringify(value)).toString("base64url");
   const sig = createHmac("sha256", key)
-    .update(`v3\n${contextId}\n${node}\n${expiry}\n${recordHeader}`)
+    .update(`v3\n${contextId}\n${node}\n${expiry}\n${record}`)
     .digest("hex");
-  return { recordHeader, attestationHeader: `v3:${expiry}:${sig}` };
+  return { record, attestationHeader: `v3:${expiry}:${sig}` };
 }
 
 const valid = {
@@ -69,11 +69,11 @@ const changes: [string, Partial<Parameters<typeof verifyContextRecord>[0]>][] = 
   ["resolve on finalize", { expectedKind: "finalize" }],
   ["expired", { nowMs: nowMs + 60_001 }],
   ["far future", { nowMs: nowMs - 600_001 }],
-  ["altered record", { recordHeader: sign({ ...record, slots: [first] }).recordHeader }],
+  ["altered record", { record: sign({ ...record, slots: [first] }).record }],
   ["altered signature", { attestationHeader: valid.attestationHeader.replace(/.$/, c => c === "0" ? "1" : "0") }],
   ["other body package", { packageName: "@example-org/other" }],
   ["other body slot", { slotId: second.slotId }],
-  ["missing record", { recordHeader: null }],
+  ["missing record", { record: null }],
   ["v2", { attestationHeader: `v2:${expiry}:${computeContextAttestationV2(key, contextId, node, expiry)}` }],
   ["v1", { attestationHeader: `v1:${computeContextAttestation(key, contextId, node)}` }],
 ];

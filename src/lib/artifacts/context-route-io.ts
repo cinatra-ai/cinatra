@@ -37,7 +37,6 @@ import {
 } from "./context-route-support";
 import {
   CONTEXT_NODE_HEADER,
-  CONTEXT_RECORD_HEADER,
   CONTEXT_ATTESTATION_HEADER,
   evaluateContextAttestation,
   type ContextNodeKind,
@@ -231,6 +230,7 @@ export async function deriveContextRouteContext(
   req: Request,
   body: {
     parentRunId: string;
+    contextRecord?: string;
     parentPackageName: string;
     slotId: string;
     projectId?: unknown;
@@ -239,8 +239,8 @@ export async function deriveContextRouteContext(
 ): Promise<DerivedContext> {
   // An injected step of an embedded agent has no run id to send; the run token names its run.
   // An empty id is accepted only from such a step, which its signed record names below.
-  const recordHeader = req.headers.get(CONTEXT_RECORD_HEADER);
-  if (!body.parentRunId && recordHeader === null) {
+  const record = body.contextRecord;
+  if (!body.parentRunId && record === undefined) {
     throw new ContextRouteError(400, "invalid_body", "parentRunId is required");
   }
   // 1. Dual auth: bridge token (WayFlow TS) OR Bearer JWT (Python containers).
@@ -368,13 +368,13 @@ export async function deriveContextRouteContext(
   // step and an expiry. A record that does not verify is refused; nothing is looked up instead.
   let trustedSlotPackageName = runPackageName;
   let verifiedSlots: AgentContextSlot[] | null = null;
-  if (recordHeader !== null) {
+  if (record !== undefined) {
     const result = verifyContextRecord({
       key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
       contextId: a2aContextId,
       nodeIdHeader: req.headers.get(CONTEXT_NODE_HEADER),
       attestationHeader: req.headers.get(CONTEXT_ATTESTATION_HEADER),
-      recordHeader,
+      record,
       packageName: body.parentPackageName,
       slotId: body.slotId,
       expectedKind,

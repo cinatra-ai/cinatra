@@ -740,10 +740,10 @@ def test_context_slot_records(row):
     assert all("record" not in entry for entry in report if "satisfies" in entry or "filled" in entry)
     assert steps == [(s["nodeId"], s["record"]) for s in row["steps"]]
     for (node_id, record), expected in zip(steps, row["steps"]):
-        header = encode_context_record(record) if record is not None else None
-        assert (header or "") == expected["header"]
+        encoded = encode_context_record(record) if record is not None else None
+        assert (encoded or "") == expected["encoded"]
         assert sign_context_attestation(
-            _RECORDS["key"], _RECORDS["contextId"], node_id, _RECORDS["expiry"], header
+            _RECORDS["key"], _RECORDS["contextId"], node_id, _RECORDS["expiry"], encoded
         ) == expected["attestation"]
 
 
