@@ -594,10 +594,6 @@ describe("buildInventory — hostServedDeps per extension (live, real repo)", ()
   });
 });
 
-// Facade-primitive overrides are DERIVED from extension manifests
-// (cinatra.facadePrimitives — cinatra#151 Stage 4). The hand-written
-// connectors-catalog overrides.mjs map is retired; this derivation is the
-// single source for the inventory's primitive->connector candidate mapping.
 describe("declaredConnectorPrefixes — a connector without a hand entry declares its own (cinatra#5317)", () => {
   it("takes the prefixes of connectors with a setup surface that the hand catalog does not list", () => {
     const tmp = mkdtempSync(join(tmpdir(), "inv-prefixes-"));
@@ -618,6 +614,7 @@ describe("declaredConnectorPrefixes — a connector without a hand entry declare
       { pkgPath: join(tmp, "missing/package.json") },
     ];
     const read = inventory.declaredConnectorPrefixes;
+    // red-first-expect: expected 'undefined' to be 'function'
     expect(typeof read).toBe("function");
     expect(read(entries, new Set(["@made-up/listed-connector"]))).toEqual([
       { prefix: "lamp_", packageName: "@made-up/lamp-connector" },
@@ -627,6 +624,10 @@ describe("declaredConnectorPrefixes — a connector without a hand entry declare
   });
 });
 
+// Facade-primitive overrides are DERIVED from extension manifests
+// (cinatra.facadePrimitives — cinatra#151 Stage 4). The hand-written
+// connectors-catalog overrides.mjs map is retired; this derivation is the
+// single source for the inventory's primitive->connector candidate mapping.
 describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", () => {
   const writeFixture = (dir, name, cinatra) => {
     const pkgDir = join(dir, name.split("/")[1] ?? name);
@@ -680,7 +681,6 @@ describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", ()
 // The module keeps only packages the ROOT package.json declares, so the synthetic
 // packages borrow three declared NAMES (names only; their content is made up here).
 describe("buildInventory — an agent naming one connector by tool prefix and one by facade primitive", () => {
-  // red-first-expect: Cannot read properties of undefined (reading 'localeCompare')
   it("lists both connector candidates, ordered by package id, without throwing", () => {
     const rootPkg = JSON.parse(readFileSync(join(TEST_REPO_ROOT, "package.json"), "utf8"));
     const declared = [...readDeclaredExtensionUniverse(rootPkg)].sort();
