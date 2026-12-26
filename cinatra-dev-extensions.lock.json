@@ -270,7 +270,7 @@
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "b570a95afdbf41aad9db167d5921c1c88616cdd1"
+      "resolvedSha": "e3f8bc2d26b034252ad1ba107b3107e0576f9bf3"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",
@@ -440,7 +440,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "37016864dcee6b01fc5e2d283287cdf1b9c93304"
+      "resolvedSha": "8ea6e983ebf95e8822af7a7d77e77ba041909cc3"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",
