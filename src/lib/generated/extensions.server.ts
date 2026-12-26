@@ -7,6 +7,7 @@
 // parity is checked against the connector catalog descriptors.
 import "server-only";
 import { guardedExtensionImport } from "../extension-load-guard";
+import { publishBuiltInConnectorDescriptors } from "../built-in-connector-descriptors";
 import type { NormalizedExtensionRecord, ExtensionResolution } from "@cinatra-ai/sdk-extensions";
 
 export const STATIC_EXTENSION_MANIFEST: Record<string, NormalizedExtensionRecord> = {
@@ -269,8 +270,7 @@ export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unkno
 };
 
 // connector → the tool prefix and connection fields its manifest declares
-// (only connectors that declare one), cinatra#5317. Read by
-// src/lib/connector-connection-declaration.ts.
+// (only connectors that declare one), cinatra#5317.
 export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {
   "@cinatra-ai/a2a-server-connector": {"mcpPrimitivePrefixes":["a2a_"],"connectionKeys":["a2aServer"]},
   "@cinatra-ai/anthropic-connector": {"mcpPrimitivePrefixes":["anthropic_"],"connectionKeys":["claude"]},
@@ -298,6 +298,8 @@ export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<
   "@cinatra-ai/wordpress-mcp-connector": {"mcpPrimitivePrefixes":["wordpress_"],"connectionKeys":["wordpress"]},
   "@cinatra-ai/youtube-connector": {"mcpPrimitivePrefixes":["youtube_"],"connectionKeys":["youtube"]},
 };
+
+publishBuiltInConnectorDescriptors(STATIC_EXTENSION_MANIFEST, GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);
 
 // Every loader-map entry below carries the generator-owned presence
 // classification: resolution "required" (cinatra.systemExtensions member —

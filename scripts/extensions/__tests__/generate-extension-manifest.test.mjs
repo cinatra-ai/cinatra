@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
   buildManifest,
+  emitServer,
   checkParity,
   readPresentExtensionNames,
   readDeclaredExtensionUniverse,
@@ -122,6 +123,18 @@ describe("generator-owned resolution classification + guarded emission (cinatra#
         expect(entry.resolution, entry.packageName).toBe(byName.get(entry.packageName));
       }
     }
+  });
+});
+
+describe("the generated server map", () => {
+  it("imports and calls the built-in connector publisher once", () => {
+    // red-first-expect: expected 'undefined' to be 'function'
+    expect(typeof emitServer).toBe("function");
+    const source = emitServer([], [], [], [], [], [], [], []);
+    expect(source.split("\n").filter((line) => line.includes("publishBuiltInConnectorDescriptors"))).toEqual([
+      'import { publishBuiltInConnectorDescriptors } from "../built-in-connector-descriptors";',
+      "publishBuiltInConnectorDescriptors(STATIC_EXTENSION_MANIFEST, GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);",
+    ]);
   });
 });
 

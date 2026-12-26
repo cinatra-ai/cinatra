@@ -648,13 +648,15 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
   const subjectUserId = connectionSubjectUserId(actor);
   const missing = async () => { await auditSentinelDeny({connectorKey:input.packageId,actor,subjectUserId,reason:"no_candidate"}); return false; };
   try {
+    // Load the static map so the catalog knows the built-in connectors.
+    await import("@/lib/generated/extensions.server");
     const catalog = await import("@cinatra-ai/connectors-catalog/descriptors.mjs");
     let descriptor = catalog.getConnectorDescriptorByPackageId(input.packageId);
     const visited = new Set<string>();
     while (descriptor?.consumesConnectionFrom) {
-      if (visited.has(descriptor.slug)) throw new ConnectionAvailabilityUnknownError();
-      visited.add(descriptor.slug);
-      descriptor = catalog.getConnectorDescriptorBySlug(descriptor.consumesConnectionFrom);
+      if (visited.has(descriptor.packageId)) throw new ConnectionAvailabilityUnknownError();
+      visited.add(descriptor.packageId);
+      descriptor = catalog.getConnectorDescriptorByPackageId(descriptor.consumesConnectionFrom);
       if (!descriptor) throw new ConnectionAvailabilityUnknownError();
     }
     // A Google OAuth client configured for the application is the owner's

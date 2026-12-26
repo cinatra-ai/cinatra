@@ -2136,7 +2136,7 @@ function guardImportFor(body) {
     : "";
 }
 
-function emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules) {  const script = "scripts/extensions/generate-extension-manifest.mjs";
+export function emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules) {  const script = "scripts/extensions/generate-extension-manifest.mjs";
   const body = records
     .map(
       (r) =>
@@ -2280,6 +2280,7 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
   return (
     `${HEADER(script)}import "server-only";\n` +
     guardImportFor(loaderBodies) +
+    `import { publishBuiltInConnectorDescriptors } from "../built-in-connector-descriptors";\n` +
     `import type { NormalizedExtensionRecord, ExtensionResolution } from "@cinatra-ai/sdk-extensions";\n\n` +
     `export const STATIC_EXTENSION_MANIFEST: Record<string, NormalizedExtensionRecord> = {\n` +
     `${body}\n};\n\n` +
@@ -2298,10 +2299,10 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {\n` +
     `${emitLlmProviderDeclarations(records)}\n};\n\n` +
     `// connector → the tool prefix and connection fields its manifest declares\n` +
-    `// (only connectors that declare one), cinatra#5317. Read by\n` +
-    `// src/lib/connector-connection-declaration.ts.\n` +
+    `// (only connectors that declare one), cinatra#5317.\n` +
     `export const GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: Record<string, Record<string, unknown>> = {\n` +
     `${emitConnectorConnectionDeclarations(records)}};\n\n` +
+    `publishBuiltInConnectorDescriptors(STATIC_EXTENSION_MANIFEST, GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +
