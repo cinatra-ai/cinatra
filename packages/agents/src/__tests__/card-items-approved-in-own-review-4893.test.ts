@@ -6,7 +6,7 @@
  * The review store, the run rows and the guarded transaction are stand-ins; the function, the items answer, Allow and
  * the consumption of the decision are the real ones. Made-up fixtures only: no extension is read.
  */
-// red-first-expect: expected null to deeply equal
+// red-first-expect: RunStepToolPolicyRefusal: action_person_d
 import { createHash } from "node:crypto";
 import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";

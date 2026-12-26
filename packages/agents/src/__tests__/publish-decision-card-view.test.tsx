@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The publish card (cinatra#4150 part 7a-1b): design 635da007, specs/app-lifecycle-cards.html XV and IV.1.
-// Red first: at the base the module under test does not exist, so this file fails at its import.
+// red-first-expect: no card root
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 

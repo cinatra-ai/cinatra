@@ -1,6 +1,7 @@
 // cinatra#4150: the publish-decision store over a double of the database. The real
 // constraints and the single winner of two concurrent answers are proven against
 // Postgres in publish-decision-store.integration.test.ts.
+// red-first-expect: declaredRows must be at most 32 rows of a label and an input of at most 256 characters
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";

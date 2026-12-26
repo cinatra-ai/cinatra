@@ -9,7 +9,7 @@ import { publishDecisionCardRows } from "../publish-decision-card";
 // a review a person approved, in another run of the run's organization, and none open or settled otherwise; once someone
 // answers the card, that person must be able to read every one of the artifacts. A run that has a review of its own
 // keeps the rule it had. Made-up fixtures only: no extension is read.
-// red-first-expect: expected true to be false
+// red-first-expect: to match object
 
 type Gate = {
   runId: string; orgId: string; status: string; pinnedTargets: Array<{ artifactId: string; representationRevisionId: string }>;
