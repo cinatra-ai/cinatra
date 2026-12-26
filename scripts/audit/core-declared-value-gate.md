@@ -43,8 +43,9 @@ an empty `allowed` or a `default` outside `allowed`.
 Only packs with a truthy `cinatra.kind` supply skill names.
 The check reads `cinatra.capabilities` only if it is an object.
 It skips arrays. Only nonempty string values count.
-Each `skills/<name>/SKILL.md` also supplies the folder name. A linked
-`SKILL.md` counts.
+Each `skills/<name>/SKILL.md` also supplies the folder name.
+A linked `SKILL.md` counts when its target exists in the pinned commit.
+A link with a missing target does not count.
 
 The literal scan reads regular files under `src/` and `packages/` with the
 extensions `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`.
@@ -65,10 +66,11 @@ It does not open excluded files. It skips these folders and files.
 A model id or skill name must match a whole string literal, a template
 without substitutions or a trimmed JSX text node. A quoted key counts.
 
-The check imports `src/lib/background-jobs-names.ts`. Only the values of
-`BACKGROUND_JOB_NAMES` count as jobs. A load error, a missing object or a
-value other than a string fails the check. Empty objects and blank strings
-are valid.
+At both the head and the base, the check copies `src/lib/background-jobs-names.ts`
+into an empty folder. It loads the job module alone from that copy.
+Only the values of `BACKGROUND_JOB_NAMES` count as jobs. A load error, a
+missing object or a value other than a string fails the check. Empty
+objects and blank strings are valid.
 
 The check reads core tool registrations separately from
 `src/lib/authz/__generated__/inventory.json`. It skips only rows marked `passthrough`.
@@ -125,6 +127,9 @@ The literal scan excludes comments, unquoted property names, longer text
 and templates with substitutions. It does not evaluate expressions.
 The tool check covers only inventory registrations. A place can also
 appear in the border ledger.
+
+The check does not follow a link in place of the whole `skills` folder.
+A linked `SKILL.md` whose target lies outside the pack does not count.
 
 The check skips skill names made of letters and digits alone because they
 can be ordinary words. The job module must load on its own without imports

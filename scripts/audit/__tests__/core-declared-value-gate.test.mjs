@@ -83,7 +83,10 @@ function pack(name, cinatra, moved, folder, previous = {}, linked = false) {
   };
   const before = moved ? pin(previous, "previous declarations") : undefined;
   if (linked) {
-    write(dir, "example.md", "# Example");
+    if (linked === "chain") {
+      write(dir, "target.md", "# Example");
+      symlinkSync("target.md", join(dir, "example.md"));
+    } else if (linked === "file") write(dir, "example.md", "# Example");
     mkdirSync(join(dir, "skills", folder), { recursive: true });
     symlinkSync("../../example.md", join(dir, "skills", folder, "SKILL.md"));
   } else if (folder) write(dir, `skills/${folder}/SKILL.md`, "# Example");
@@ -133,6 +136,7 @@ async function check({
     for (const [file, value] of Object.entries(head)) write(root, file, value);
   }
 
+  if (linked === "uncommitted") write(primary.dir, "example.md", "# Example");
   if (dirty) write(primary.dir, "package.json", { name: PACK, cinatra: {} });
   for (const checkout of [!missing && change !== "removed" && primary, other]) {
     if (!checkout) continue;
@@ -227,9 +231,12 @@ describe("skill names", () => {
     await refuses({ ...options, base: { [LIST]: { entries: [entry(1, capability, "skill name")] } } }, "needs a kind");
   });
 
-  it("reads a folder with a linked SKILL.md", () =>
-    refuses({ folder: SKILL, linked: true, cinatra: { kind: "connector" }, source: code(SKILL) },
+  it.each(["file", "chain"])("reads a linked SKILL.md (%s)", (linked) =>
+    refuses({ folder: SKILL, linked, cinatra: { kind: "connector" }, source: code(SKILL) },
       `skill name :: ${FILE} :: ${SKILL}`));
+
+  it.each(["missing", "uncommitted"])("ignores a linked SKILL.md with a %s target at the pin", (linked) =>
+    passes({ folder: SKILL, linked, cinatra: { kind: "connector" }, source: code(SKILL) }));
 
   it("reads capabilities and skill folders at the pin", async () => {
     const folder = "example-page-reading";
@@ -249,6 +256,7 @@ describe("skill names", () => {
 
   it.each([
     [null, "cannot load"],
+    [`import "../example.ts";${jobs()}`, "cannot load"],
     ['throw new Error("broken jobs")', "cannot load"],
     ['export const OTHER = {}', "BACKGROUND_JOB_NAMES"],
     ['export const BACKGROUND_JOB_NAMES = { run: 2 }', "needs string values"],
@@ -331,7 +339,9 @@ describe("against the base branch", () => {
   const skill = entry(1, SKILL, "skill name");
   const sourceSkill = code(SKILL);
 
+  const builtinJobs = `import "node:path";${jobs()}`;
   it.each([
+    ["a built-in import at both revisions", builtinJobs, "moved", true, builtinJobs],
     ["existing string", jobs(), "moved", true],
     ["new pack", jobs(), "new", true],
     ["unchanged pin", jobs(), "unchanged", false],

@@ -2,6 +2,7 @@
 // Core repeats no extension model id, skill name or tool prefix (cinatra#7327).
 // See core-declared-value-gate.md for scope and the recorded list.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -27,12 +28,17 @@ const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
 const read = (root, file) => readFileSync(join(root, file), "utf8");
 
-async function jobNames(file) {
-  let jobs;
+async function jobNames(text) {
+  let dir, jobs;
   try {
+    dir = mkdtempSync(join(tmpdir(), "core-jobs-"));
+    const file = join(dir, "background-jobs-names.ts");
+    writeFileSync(file, text);
     ({ BACKGROUND_JOB_NAMES: jobs } = await import(pathToFileURL(file).href));
   } catch (err) {
     throw new Error(`cannot load ${JOB_NAMES_FILE}: ${err.message}`);
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
   if (!jobs || typeof jobs !== "object" || Array.isArray(jobs)) {
     throw new Error(`${JOB_NAMES_FILE} must export an object BACKGROUND_JOB_NAMES`);
@@ -43,19 +49,21 @@ async function jobNames(file) {
 }
 
 async function baseJobNames({ repoRoot, ref }) {
-  const r = readFileAtBase(repoRoot, ref, JOB_NAMES_FILE);
-  if (!r.ok) return null;
-  let dir;
   try {
-    dir = mkdtempSync(join(tmpdir(), "core-jobs-"));
-    const file = join(dir, "background-jobs-names.ts");
-    writeFileSync(file, r.text);
-    return await jobNames(file);
+    const r = readFileAtBase(repoRoot, ref, JOB_NAMES_FILE);
+    return r.ok ? await jobNames(r.text) : null;
   } catch {
     return null;
-  } finally {
-    if (dir) rmSync(dir, { recursive: true, force: true });
   }
+}
+
+const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_NO_LAZY_FETCH: "1" };
+
+function pinnedTargetExists(dir, sha, rel) {
+  const result = execFileSync("git", ["--no-replace-objects", "-C", dir, "cat-file", "--batch-check", "--follow-symlinks"], {
+    input: `${sha}:${rel}\n`, encoding: "utf8", env: GIT_ENV,
+  });
+  return /^[0-9a-f]+ \w+ \d+\n$/.test(result);
 }
 
 function declarations(root, jobs) {
@@ -96,9 +104,9 @@ function declarations(root, jobs) {
     }
     if (c.kind) {
       for (const skill of manifestSkillNames([[name, pkg]]).keys()) add(skills, skill, "capabilities");
-      for (const { rel } of files) {
+      for (const { rel, mode } of files) {
         const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel);
-        if (match) add(skills, match[1], rel);
+        if (match && (mode !== "120000" || pinnedTargetExists(dir, sha, rel))) add(skills, match[1], rel);
       }
     }
     for (const prefix of declaredPrefixes(name, pkg) ?? []) add(prefixes, prefix, "mcpPrimitivePrefixes");
@@ -107,7 +115,13 @@ function declarations(root, jobs) {
 }
 
 export async function scan(root, entries = []) {
-  const jobs = await jobNames(join(root, JOB_NAMES_FILE));
+  let text;
+  try {
+    text = read(root, JOB_NAMES_FILE);
+  } catch (err) {
+    throw new Error(`cannot load ${JOB_NAMES_FILE}: ${err.message}`);
+  }
+  const jobs = await jobNames(text);
   return scanFiles(root, entries, { ...declarations(root, jobs), jobs });
 }
 
