@@ -49,6 +49,7 @@ import { coreDelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/core-
 import { createRunStepToolPolicy, isRunExecutedSourceCurrent } from "@cinatra-ai/agents/store";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { insertNangoConnection, type NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
+import { installExtensionManifest, recordExtensionConnectorConnectionDeclaration } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { issueAgentRunMcpActorToken, verifyAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
@@ -309,11 +310,29 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
     await db.query(`SET search_path TO "${SCHEMA}"; ${outwardActionPolicyDdlSql}; RESET search_path`);
 
     // The connector is installed; without its row only the owner may use it.
-    await db.query(
-      `INSERT INTO "${SCHEMA}".installed_extension (id, package_name, version, owner_level, owner_id, kind, source, connector_connection_declaration)
-       VALUES ($1, $2, '1.0.0', 'workspace', '__platform__', 'connector', '{}'::jsonb, $3)`,
-      [randomUUID(), PACKAGE, JSON.stringify({ connectionKeys: [CONNECTOR] })],
+    const install = { actor: { source: "fixture" }, reason: "fixture" };
+    const { id } = await installExtensionManifest(
+      {
+        id: randomUUID(),
+        packageName: PACKAGE,
+        ownerLevel: "workspace",
+        ownerId: "__platform__",
+        organizationId: null,
+        kind: "connector",
+        source: {
+          type: "verdaccio",
+          registryUrl: "fixture",
+          packageName: PACKAGE,
+          version: "1.0.0",
+          integrity: "fixture",
+        },
+        requiredInProd: false,
+        dependencies: [],
+        manifestHash: null,
+      },
+      install,
     );
+    await recordExtensionConnectorConnectionDeclaration(id, { connectionKeys: [CONNECTOR] }, install);
     for (const user of [OWNER, MEMBER, TEAM_MEMBER, OUTSIDER, BOTH]) {
       await db.query(
         `INSERT INTO public."user"(id, name, email, "emailVerified") VALUES ($1, $1, $2, false)`,
