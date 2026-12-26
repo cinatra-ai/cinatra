@@ -2,6 +2,7 @@
 // in the real capability registry. No network is used.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { LlmProviderSurface } from "@cinatra-ai/sdk-extensions";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -24,7 +25,7 @@ vi.mock("../../../packages/metric-cost-api/src/store", () => ({
 }));
 
 import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
-import { chooseModelPriceListProvider } from "@/lib/llm-provider-surfaces";
+import { chooseModelPriceListProvider, getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { __resetCapabilityRegistry, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
@@ -88,22 +89,55 @@ async function registerPackage(packageName: string): Promise<void> {
   } as never);
 }
 
+type ProviderModel = { provider: string; model: string };
+
+async function pricedModels(pairs: ProviderModel[]): Promise<ProviderModel[]> {
+  const priced: ProviderModel[] = [];
+  for (const pair of pairs) {
+    const cost = await computeLlmCostUsd({
+      ...pair, inputTokens: 100, outputTokens: 50, cachedInputTokens: 0,
+    });
+    if (cost !== null) priced.push(pair);
+  }
+  return priced;
+}
+
 beforeEach(() => {
   __resetCapabilityRegistry();
   store.rows = [];
 });
 
 describe("a default installation is still priced by the pinned connectors", () => {
-  it("no declared model has a price before a list is stored", async () => {
-    const models = Object.values(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS).flatMap(
-      (declaration) => (declaration as { models: { allowed: string[] } }).models.allowed,
-    );
-    expect(models.length).toBeGreaterThan(0);
-    const priced: string[] = [];
-    for (const model of models) {
-      if ((await computeLlmCostUsd({ model, inputTokens: 100, outputTokens: 0, cachedInputTokens: 0 })) !== null) priced.push(model);
-    }
-    expect(priced).toEqual([]);
+  for (const [packageName, declaration] of Object.entries(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS)) {
+    const { provider, models } = declaration as { provider: string; models: { allowed: string[] } };
+    const required = GENERATED_EXTENSION_SERVER_ENTRIES[packageName]!.resolution === "required";
+    it.skipIf(!required && !present(packageName))(`${packageName} supplies no text price before a list is stored`, async () => {
+      await registerPackage(packageName);
+      const surface = getLlmProviderSurface(provider);
+      expect(surface).not.toBeNull();
+      expect(models.allowed.length).toBeGreaterThan(0);
+
+      const names = new Set(models.allowed);
+      for (const { model } of surface!.readPricing?.() ?? []) names.add(model);
+      expect(await pricedModels(Array.from(names, (model) => ({ provider, model })))).toEqual([]);
+    });
+  }
+
+  it("detects a connector's text rates but ignores a batch multiplier alone", async () => {
+    const provider = "acme";
+    registerCapabilityProvider("llm-provider-surface", {
+      packageName: "@example/acme-connector",
+      impl: {
+        providerId: provider,
+        readPricing: () => [
+          { model: "acme-large", inputPerMillion: 2, outputPerMillion: 8, asOf: "2026-01-01" },
+          { model: "acme-small", batchMultiplier: 0.5, asOf: "2026-01-01" },
+        ],
+      } satisfies LlmProviderSurface,
+    });
+    const large = { provider, model: "acme-large" };
+    const small = { provider, model: "acme-small" };
+    expect(await pricedModels([large, small])).toEqual([large]);
   });
 
   it("uses the only price list provider without a stored choice and stores per-million prices", async () => {
