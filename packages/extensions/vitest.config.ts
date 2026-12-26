@@ -143,11 +143,10 @@ export default defineConfig({
       // modules are in the test module graph; the foundation test never executes
       // the skill hook, so the heavy store deps are resolved but not run.
       "@cinatra-ai/skills/store": path.join(__dirname, "../../packages/skills/src/skills-store.ts"),
-      // aliases for promotion-action.test.ts
       "@cinatra-ai/agents/verdaccio/client": path.join(__dirname, "../../packages/agents/src/verdaccio/client.ts"),
       // cinatra#2494: marketplace-card-model.test.ts value-imports the pure
       // carryManifestDisplayName/carryManifestVendor helpers from the REAL
-      // module (not a vi.mock like promotion-action.test.ts above) to prove
+      // module (not a vi.mock) to prove
       // the card renders the EXACT value the fixed publisher rebuild carries.
       // That drags in verdaccio/client.ts's oas-compiler → agent-runtime-mount
       // transitive chain, which needs @/lib/extension-data-root to resolve.
@@ -157,7 +156,6 @@ export default defineConfig({
         __dirname,
         "../../src/lib/extension-data-root.ts",
       ),
-      "@cinatra-ai/agents/verdaccio/publish-metadata": path.join(__dirname, "../../packages/agents/src/verdaccio/publish-metadata.ts"),
       "@cinatra-ai/extensions/actions": path.join(__dirname, "src/actions.ts"),
       "@/lib/authz": path.join(__dirname, "../../src/lib/authz/index.ts"),
       "@/lib/verdaccio-config": path.join(__dirname, "../../src/lib/verdaccio-config.ts"),

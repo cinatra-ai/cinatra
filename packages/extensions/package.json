@@ -35,7 +35,6 @@
     "./agent-produces-reader": "./src/agent-produces-reader.ts",
     "./agent-context-slots-reader": "./src/agent-context-slots-reader.ts",
     "./purge-deps": "./src/purge-deps.ts",
-    "./promotion-errors": "./src/promotion-errors.ts",
     "./marketplace-submit": "./src/marketplace-submit.ts",
     "./marketplace-submit-action": "./src/marketplace-submit-action.ts",
     "./destination-resolver": "./src/destination-resolver.ts",

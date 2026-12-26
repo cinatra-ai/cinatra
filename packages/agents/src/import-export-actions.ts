@@ -524,7 +524,7 @@ export async function importAgentTemplate(
         );
       } else {
         // Fire-and-forget audit; a failed audit write must not undo the
-        // publish (same contract as promoteExtensionToPublicAction).
+        // publish.
         try {
           void logAuditEvent({
             organizationId: published.record.orgId ?? undefined,
