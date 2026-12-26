@@ -8510,6 +8510,33 @@ describe("core/extension border — settings-id-key-in-core", () => {
   };
   const scan = (text: string) => scanTable(text).filter((f) => f.rule === "settings-id-key-in-core");
 
+  it.each([
+    "function pick(id: string) { let flags = { quill_ink: false }; flags = loadFlags(); return flags[id]; }",
+    "var flags = { quill_ink: false }; use(flags[id]);",
+    "class Quill { flags = { quill_ink: false }; pick(id: string) { return this.flags[id]; } }",
+  ])("ignores a lookup on a writable declaration in %s", (text) => {
+    expect(scan(text)).toEqual([]);
+  });
+
+  it.each(["using", "await using"])("ignores a lookup on a %s declaration", (keyword) => {
+    expect(scan(`async function pick(id: string) { ${keyword} flags = { quill_ink: false }; return flags[id]; }`)).toEqual([]);
+  });
+
+  it.each([
+    "const flags = { quill_ink: false }; use(flags[id]);",
+    "for (const id = key, flags = { quill_ink: false }; flags[id]; ) { break; }",
+    "class Quill { readonly flags = { quill_ink: false }; pick(id: string) { return this.flags[id]; } }",
+  ])("reports a lookup on a const or readonly declaration in %s", (text) => {
+    // red-first-expect: quill_ink vs flags (object key)
+    expect(scan(text).map((f) => f.detail)).toEqual(["quill_ink vs flags (object key)"]);
+  });
+
+  it("reads a declared table even on a writable declaration without a lookup", () => {
+    const found = scan("let flags: Record<string, boolean> = { quill_ink: false };");
+    // red-first-expect: quill_ink vs flags (object key)
+    expect(found.map((f) => f.detail)).toEqual(["quill_ink vs flags (object key)"]);
+  });
+
   it("ignores writes and deletes when no access reads the element", () => {
     expect(scan([
       "const flags = { quill_ink: false };",

@@ -3089,7 +3089,10 @@ function lookedUpDeclarations(file, text, isTag, readsOnly = false) {
  *  disguise. A table type name imported from another file, or with type parameters, is not read through.
  *  The type position is read by scanVendorTypePositions (stage 7). Next stage: the declared identity
  *  property of cinatra#5481. */
-export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false, readsOnly = false }) {
+export function scanVendorObjectKeys({
+  file, text, vendors, portNames = new Set(), shortNames = new Map(),
+  readTags = false, readsOnly = false, constOrReadonlyLookup = false,
+}) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   // The declarations this file reads by a computed key that is no string and no tag operand, resolved
@@ -3097,9 +3100,18 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
   let lookedUp = null;
   const resolve = tableTypeResolver(file, text, sf);
   const places = objectLiteralPlaces(sf, resolve);
+  const constDeclarations = constOrReadonlyLookup ? new Set() : null;
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
+    // The parentless tree visits each declaration list before its initializers, even in for loops.
+    // AwaitUsing includes the Const bit, so exclude both forms of using.
+    if (constDeclarations && ts.isVariableDeclarationList(n)) {
+      if ((n.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using)) === ts.NodeFlags.Const) {
+        for (const decl of n.declarations) constDeclarations.add(decl);
+      }
+      return;
+    }
     if (!ts.isObjectLiteralExpression(n) || !places.has(n)) return;
     const keys = n.properties.map(memberKey);
     if (!keys.some((k) => k !== null && vendors.has(k))) return;
@@ -3112,6 +3124,12 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
     } else if (decl !== null) {
+      if (constDeclarations) {
+        const eligible = ts.isVariableDeclaration(decl)
+          ? constDeclarations.has(decl)
+          : decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword);
+        if (!eligible) return;
+      }
       lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand, readsOnly);
       if (!lookedUp.has(`${decl.getStart(sf)}:${decl.end}`)) return;
       table = name;
@@ -4780,12 +4798,25 @@ const asConnectionKeyFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_C
 
 export const SETTINGS_ID_KEY_RULE = "settings-id-key-in-core";
 
-/** cinatra#7395: a pinned connector's multi-part slug with underscores, and every settings id
- *  a pinned extension declares in its own manifest. Only scanVendorObjectKeys reads these names,
- *  in both table positions with the same exemptions. Leave names already read to their rules.
- *  Only the looked-up position requires use of the element's value. Compound assignments, ++/--,
- *  and writes through x[id].y or x[id][other] read x[id]. Plain assignment targets (including
- *  wrapped targets, destructuring and for-of/in heads) and delete x[id] do not. */
+/** cinatra#7395. Take cinatra.secretSettingsFields object keys from every pinned extension's
+ *  package.json. For names ending in -connector or -connectors, strip scope and suffix and
+ *  replace all remaining hyphens with underscores if any remain. Leave exact vendor, provider
+ *  and connection-key names to their rules.
+ *
+ *  Only scanVendorObjectKeys runs on these ids, in product JS/TS under src/ and packages/
+ *  with the product walk and parseLiteralRuleFile exclusions. Match memberKey exactly.
+ *  Skip objects with at least two distinct pack short names spanning at least two packs.
+ *  - Declared: the first table type in objectLiteralPlaces must have an isIdentityKeyType key.
+ *    Variable and class property annotations (including writable declarations), assertions,
+ *    satisfies and nested table value types count without a lookup.
+ *  - Looked up: without a recognized table type, require a named const or readonly class
+ *    property initializer. Exempt SDK host port keys here. The single-file checker must resolve
+ *    x[id], this.x[id] or this.#x[id] (also optional access) to that declaration. Exclude
+ *    stringValue and isTagOperand indices. Ignore direct delete and plain assignment targets,
+ *    including wrappers, destructuring and for-of/in targets. Compound assignments, ++/-- and
+ *    writes through x[id].y or x[id][other] read x[id].
+ *  Limits: holdsName can miss escaped ids before parsing. Next stage: key types outside
+ *  isIdentityKeyType, e.g. Record<SettingsId, V>, currently block both positions. */
 export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
   const names = new Map();
   for (const [pkg, manifest] of readPinnedManifests(repoRoot, pinnedPacks)) {
@@ -4811,8 +4842,8 @@ const asSettingsIdFinding = (f, names) => ({
   message: `core keys a lookup table by a connector's settings id (${names.get(f.shortName).packages.join(", ")}). Read the connector's declaration instead.`,
 });
 
-/** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
- *  literal and no identifier of it. */
+/** File-wide substring prefilter after lowercasing and stripping non-ASCII-alphanumerics.
+ *  It does not decode source escapes, so an escaped name alone can miss the filter. */
 const holdsName = (text, names) => {
   const bare = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
   const all = bare(text);
@@ -5917,7 +5948,9 @@ export function scanRepository({
           findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
         }
         if (settingsIds.size && holdsName(text, settingsIds.keys())) {
-          findings.push(...scanVendorObjectKeys({ file, text, vendors: settingsIds, portNames, shortNames, readsOnly: true })
+          findings.push(...scanVendorObjectKeys({
+            file, text, vendors: settingsIds, portNames, shortNames, readsOnly: true, constOrReadonlyLookup: true,
+          })
             .map((f) => asSettingsIdFinding(f, settingsIds)));
         }
       }

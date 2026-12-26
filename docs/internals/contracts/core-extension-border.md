@@ -672,21 +672,54 @@ parameter type, a table looked up in another file or through another name (an al
 object's property), a key built at run time (`[QUILL]`, a template with a substitution) and names outside the
 vendor set are not read. A table whose key type is named against its meaning takes a disguise.
 
-The rule `settings-id-key-in-core` (cinatra#7395) reads a connector's settings id in the same two
-object-key positions, declared and looked up, with the same exemptions, in core product source
-files under `src/` and `packages/`. Only the looked-up position requires a computed access that
-uses the element's value. Compound assignments (`+=`, `??=`, `||=`), `++`, `--` and writes through
-`x[id].y` or `x[id][other]` all read `x[id]`. A plain assignment to `x[id]` and `delete x[id]`
-do not. This holds through parentheses, `!`, `as` and `satisfies`, including assignment targets
-inside destructuring patterns and `for ... of` or `for ... in` heads.
-For a pinned package ending in `-connector` or `-connectors`,
-it drops the scope and suffix and replaces every hyphen in the remaining slug with an underscore
-if the slug holds a hyphen. It also reads every key of the object `cinatra.secretSettingsFields`
-in each pinned extension's own `package.json`. Names already read as vendor names, provider names
-or connection keys stay with those rules. It misses ids built at run time, ids that neither a slug
-nor a declaration gives, and the positions stage 8 does not read.
-
 Next stage: the type position (`T["<name>"]`), and the declared identity property of cinatra#5481.
+
+The rule `settings-id-key-in-core` (cinatra#7395) checks object literal keys in product source
+under `src/` and `packages/` (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`).
+It uses the product walk's directory, generated path, fixture path and filename exclusions.
+The parser also skips declaration files and modules named `fixtures`, `conformance-fixtures` or
+`testing`.
+
+The required and development extension locks supply the pinned package names, excluding workspace
+packages. Every pinned extension contributes the keys of its own `package.json` object
+`cinatra.secretSettingsFields`. For package names ending in `-connector` or `-connectors`, the gate
+also removes the scope and suffix. If the remaining slug contains a hyphen, it contributes the
+slug with every hyphen replaced by an underscore. Exact matches in the vendor, declared provider
+or derived connection-key sets stay with those rules.
+
+A member key must match an id exactly. It can be an identifier, a quoted string or a bracketed
+string literal or template without substitutions. Both positions skip the whole object if its
+keys include at least two distinct pack short names spanning at least two packs
+(`pack-short-name-set-in-core`).
+
+- **Declared.** The first recognized table type, innermost first, controls the result. It can
+  come from `as`, `satisfies`, `<T>`, a variable or class property annotation, or the matching
+  value type of an enclosing table entry. Writable declarations count without a lookup.
+  Tables include `Record<K, V>` and index signatures, also through `Readonly`, `Partial`,
+  `Required` and unqualified, singly declared, non-generic aliases or interfaces in the same
+  file (interfaces must have no heritage clauses). At least one key type must be `string`,
+  unqualified `PropertyKey`, a type whose last name ends in `provider`, `connectorId`,
+  `connectorKey`, `slug`, `vendor` or `packageName` ignoring case, or a union containing one.
+- **Looked up.** With no recognized table type, the literal must initialize a named `const`
+  or a `readonly` class property. Both positions follow parentheses, `!`, type assertions,
+  `satisfies` and `Object.freeze`. Only this position exempts SDK host port keys. The checker
+  must resolve the receiver of `x[id]`, `this.x[id]` or `this.#x[id]` to that declaration in
+  the same file. Optional element access counts. The index cannot be a string literal, a
+  template without substitutions or a tag operand (an identifier or property chain rooted
+  at an identifier or `this` whose final name is `type`, `kind` or ends in `Type` or `Kind`).
+  Direct targets of `delete` and plain assignment do not count, including wrapped targets,
+  destructuring and `for … of` or `for … in` assignment targets. Compound assignments,
+  `++`, `--` and writes through `x[id].y` or `x[id][other]` count as reads of `x[id]`.
+
+**Limits.** The gate does not evaluate dynamic keys, follow lookup aliases across declarations
+or infer table types from function parameters or return types. The text prefilter lowercases
+the file and ids and removes everything outside `a-z0-9` before testing for any id substring.
+It does not decode escapes. An escaped spelling such as `"quill\u005fink"` for `quill_ink`
+goes unread if no other text passes that file-wide check.
+
+**Next stage.** Extend the recognized identity key names. Today a declared table such as
+`Record<SettingsId, V>` is skipped even when looked up. `SettingsId` has no recognized ending,
+and a recognized table type prevents fallback to the looked-up position.
 
 Stage 9 (cinatra#5481, stage 7, rule `vendor-short-name-type-in-core`) reads a vendor short name (the
 same derived set) in a type position that picks or names one extension's entry, in a product file of
