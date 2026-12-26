@@ -138,7 +138,7 @@ const IDEMPOTENCY_INDEX_DDL = `
   CREATE UNIQUE INDEX usage_events_idempotency_key_idx
     ON "%SCHEMA%"."usage_events" (idempotency_key)`;
 
-/** Pricing is read from this table first, then the in-code card. Empty ⇒ card. */
+const pricedModel = { provider: "openai", model: "acme-large" } as const;
 const MODEL_PRICING_DDL = `
   CREATE TABLE "%SCHEMA%"."model_pricing" (
     id                      text PRIMARY KEY,
@@ -153,10 +153,7 @@ const MODEL_PRICING_DDL = `
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * A PRICED row: gpt-4o is on the in-code rate card, so 100k input tokens price
- * to exactly $0.25 and the row lands with a real number.
- */
+// At the stored rate, 100k input tokens cost exactly $0.25.
 const PRICED_INPUT_TOKENS = 100_000;
 const PRICED_COST_USD = 0.25;
 
@@ -221,8 +218,7 @@ describe.skipIf(!HAS_REAL_DB)(
     /** A row the rate card CAN price. */
     function seedPriced(occurredAt: string, agentLabel = "content-writer"): void {
       emitLlmUsage({
-        provider: "openai",
-        model: "gpt-4o",
+        ...pricedModel,
         operation: "generate",
         logLabel: agentLabel,
         usage: {
@@ -291,6 +287,12 @@ describe.skipIf(!HAS_REAL_DB)(
       await admin.query(USAGE_EVENTS_DDL.replaceAll("%SCHEMA%", SCHEMA));
       await admin.query(IDEMPOTENCY_INDEX_DDL.replaceAll("%SCHEMA%", SCHEMA));
       await admin.query(MODEL_PRICING_DDL.replaceAll("%SCHEMA%", SCHEMA));
+      await admin.query(
+        `INSERT INTO "${SCHEMA}"."model_pricing"
+           (id, provider, model_name, input_cost_per_million, output_cost_per_million, cache_read_per_million)
+         VALUES ('priced', $1, $2, 2.5, 10, 1.25)`,
+        [pricedModel.provider, pricedModel.model],
+      );
       await admin.query(
         `CREATE UNIQUE INDEX model_pricing_provider_model_idx ON "${SCHEMA}"."model_pricing" (provider, model_name)`,
       );

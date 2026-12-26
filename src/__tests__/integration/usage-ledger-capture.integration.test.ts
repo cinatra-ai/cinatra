@@ -299,7 +299,7 @@ const IDEMPOTENCY_INDEX_DDL = `
   CREATE UNIQUE INDEX usage_events_idempotency_key_idx
     ON "%SCHEMA%"."usage_events" (idempotency_key)`;
 
-/** Pricing is read from this table first, then the in-code card. Empty ⇒ card. */
+const pricedModel = { provider: "openai", model: "gpt-5.5" } as const;
 const MODEL_PRICING_DDL = `
   CREATE TABLE "%SCHEMA%"."model_pricing" (
     id                      text PRIMARY KEY,
@@ -411,6 +411,12 @@ describe.skipIf(!HAS_REAL_DB)(
       await admin.query(USAGE_EVENTS_DDL.replaceAll("%SCHEMA%", SCHEMA));
       await admin.query(IDEMPOTENCY_INDEX_DDL.replaceAll("%SCHEMA%", SCHEMA));
       await admin.query(MODEL_PRICING_DDL.replaceAll("%SCHEMA%", SCHEMA));
+      await admin.query(
+        `INSERT INTO "${SCHEMA}"."model_pricing"
+           (id, provider, model_name, input_cost_per_million, output_cost_per_million, cache_read_per_million)
+         VALUES ('priced', $1, $2, 5, 30, 0.5)`,
+        [pricedModel.provider, pricedModel.model],
+      );
 
       // The real subscriber, on the real bus. Idempotent.
       startUsageEventSubscriber();
@@ -422,8 +428,7 @@ describe.skipIf(!HAS_REAL_DB)(
       // does not, so a misconfigured run reads as a setup error rather than as
       // ten broken capture paths.
       emitLlmUsage({
-        provider: "openai",
-        model: "gpt-5.5",
+        ...pricedModel,
         operation: "generate",
         usage: {
           inputTokens: 1,

@@ -648,7 +648,7 @@ describe("required-extensions-cover-host-imports — the record road for a new s
   }
   const check = (root, env = PULL_REQUEST_RUN) => checkFloorAgainstBase({ repoRoot: root, env });
 
-  it("the permits file of this commit holds exactly the records of the two mail connectors added to the system set", () => {
+  it("the permits file of this commit holds exactly the records of the connectors added to the system set", () => {
     const doc = JSON.parse(readFileSync(path.join(import.meta.dirname, "..", "..", "..", PERMIT_FILE), "utf8"));
     expect(doc.permits).toEqual([
       {
@@ -662,6 +662,12 @@ describe("required-extensions-cover-host-imports — the record road for a new s
         row: "@cinatra-ai/resend-connector",
         reason: "The application's own account mails go through this connector, so it is always installed.",
         pr: 3908,
+      },
+      {
+        list: PERMIT_LIST,
+        row: "@cinatra-ai/llm-provider-price-list-connector",
+        reason: "A default installation prices model calls from the list this connector downloads, so it is always installed.",
+        pr: 5066,
       },
     ]);
   });

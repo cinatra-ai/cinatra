@@ -63,6 +63,47 @@ beforeEach(() => {
 });
 
 describe("runRecurringLoop error policy (cinatra#849)", () => {
+  it.each([false, true])("asks for the delay after the cycle settles (failure=%s)", async (fails) => {
+    const order: string[] = [];
+    const moveToDelayed = vi.fn();
+    const start = Date.now();
+    await expect(runRecurringLoop({
+      job: makeLoopJob("loop", moveToDelayed),
+      loopJobId: "loop",
+      label: "test",
+      run: async () => {
+        await Promise.resolve();
+        order.push("run");
+        if (fails) throw new Error("cycle failed");
+      },
+      delayMs: () => {
+        order.push("delay");
+        return 12_345;
+      },
+    })).rejects.toBeInstanceOf(DelayedError);
+    if (fails) await vi.waitFor(() => expect(captureMock).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["run", "delay"]);
+    const due = moveToDelayed.mock.calls[0]![0];
+    expect(due).toBeGreaterThanOrEqual(start + 12_345);
+    expect(due).toBeLessThanOrEqual(Date.now() + 12_345);
+  });
+
+  it("re-delays by a week if the delay function throws", async () => {
+    const moveToDelayed = vi.fn();
+    const week = 7 * 24 * 60 * 60 * 1000;
+    const start = Date.now();
+    await expect(runRecurringLoop({
+      job: makeLoopJob("loop", moveToDelayed),
+      loopJobId: "loop",
+      label: "test",
+      run: async () => {},
+      delayMs: () => { throw new Error("unavailable"); },
+    })).rejects.toBeInstanceOf(DelayedError);
+    const due = moveToDelayed.mock.calls[0]![0];
+    expect(due).toBeGreaterThanOrEqual(start + week);
+    expect(due).toBeLessThanOrEqual(Date.now() + week);
+  });
+
   it("re-delays the canonical loop even when run() throws — a pre-work throw can no longer kill the loop", async () => {
     const moveToDelayed = vi.fn(async () => {});
     const job = makeLoopJob("loop-1", moveToDelayed);

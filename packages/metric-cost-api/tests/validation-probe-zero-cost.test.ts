@@ -10,9 +10,7 @@ import { describe, it, expect, vi } from "vitest";
 // unknown cost (missing model pricing)"), so a call we KNOW is free must price
 // to 0, not to null. These assertions pin both halves of that contract.
 //
-// Hermetic: `../src/db` is stubbed with a query chain that resolves empty, so
-// the DB-pricing lookup returns null and the hardcoded fallback table decides
-// — no Postgres, no connection attempt.
+// The price table is empty.
 // ---------------------------------------------------------------------------
 
 vi.mock("../src/db", () => {
@@ -24,7 +22,7 @@ vi.mock("../src/db", () => {
   return { db: { select: () => chain } };
 });
 
-const { computeLlmCostUsd, LLM_PRICING } = await import("../src/pricing");
+const { computeLlmCostUsd } = await import("../src/pricing");
 
 const zeroTokens = {
   inputTokens: 0,
@@ -33,14 +31,14 @@ const zeroTokens = {
 };
 
 describe("key-validation probe pricing (cinatra#2579)", () => {
-  it("prices the zero-token catalog read at 0 — not null", async () => {
+  it("prices the zero-token catalog read at 0 with no stored price", async () => {
     const cost = await computeLlmCostUsd({ model: "models.list", ...zeroTokens });
     expect(cost).toBe(0);
     expect(cost).not.toBeNull();
   });
 
-  it("carries an explicit zero-rate entry so the fallback cannot drift back to null", () => {
-    expect(LLM_PRICING["models.list"]).toEqual({ inputPerMillion: 0, outputPerMillion: 0 });
+  it("reports unknown cost for text usage without a stored price", async () => {
+    expect(await computeLlmCostUsd({ ...zeroTokens, model: "acme-large", inputTokens: 100 })).toBeNull();
   });
 
   it("still reports a genuinely unknown model as null (the pricing-gap signal is intact)", async () => {

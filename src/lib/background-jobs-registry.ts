@@ -705,6 +705,8 @@ export function isValidJobAuthorityMetadata(
   }
 }
 
+const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * Shared recurring-loop helper (cinatra#304; error policy hardened cinatra#849).
  *
@@ -742,8 +744,8 @@ export async function runRecurringLoop(args: {
   job: Job;
   /** Canonical loop jobId. Any other id runs once and does NOT reschedule. */
   loopJobId: string;
-  /** Base delay until the next cycle, in milliseconds. */
-  delayMs: number;
+  /** Asked after each cycle. If it throws, retry in a week. */
+  delayMs: number | (() => number | Promise<number>);
   /** Human label for the cycle-failed / re-delay-failed log lines. */
   label: string;
   /** The work to run this cycle. May throw — the helper reports + re-delays. */
@@ -776,10 +778,17 @@ export async function runRecurringLoop(args: {
   if (String(job.id ?? "") !== loopJobId) {
     return;
   }
+  let nextDelay: number;
+  try {
+    nextDelay = typeof delayMs === "function" ? await delayMs() : delayMs;
+  } catch (err) {
+    console.warn(`[${label}] could not determine delay, retrying in a week:`, err);
+    nextDelay = ONE_WEEK_MS;
+  }
   try {
     // Re-delay the active canonical job in place. moveToDelayed needs
     // job.token to release the active slot.
-    await job.moveToDelayed(Date.now() + delayMs, job.token);
+    await job.moveToDelayed(Date.now() + nextDelay, job.token);
   } catch (rescheduleErr) {
     console.warn(`[${label}] re-delay failed:`, rescheduleErr);
     return;
@@ -1069,15 +1078,18 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     },
   },
   [BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC]: {
-    // Upserts platform `model_pricing` only (no org column). External GitHub fetch.
+    // Reads the installed provider and stores platform prices and the list record.
     authority: { authorityKind: "no-org-write", actorSource: "none" },
     payloadSchema: looseObject(),
     async handle(job) {
-      const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+      const ONE_HOUR_MS = 60 * 60 * 1000;
       await runRecurringLoop({
         job,
         loopJobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
-        delayMs: ONE_WEEK_MS,
+        delayMs: async () => {
+          const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
+          return hasStoredPriceList() ? ONE_WEEK_MS : ONE_HOUR_MS;
+        },
         label: "litellm-sync",
         run: async () => {
           // Cycle errors propagate to runRecurringLoop, which reports them to

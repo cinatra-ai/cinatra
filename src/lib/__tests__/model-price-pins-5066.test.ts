@@ -1,8 +1,5 @@
-// cinatra#5066: the pinned connectors carry what the price plan needs, so a
-// default installation is still priced. A connector is found by the model
-// provider it declares, loaded the way the host loads it (its generated server
-// entry), and publishes through its own `register(ctx)` into the real
-// capability registry. No network is used.
+// Load pinned connectors through their generated entries and register them
+// in the real capability registry. No network is used.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +8,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: (_key: string, fallback: unknown) => fallback,
   writeConnectorConfigToDatabase: () => {},
+  writeMetadataValueToDatabase: vi.fn(),
   deleteConnectorConfig: () => {},
 }));
 const store = vi.hoisted(() => ({ rows: [] as Array<Record<string, string | null>> }));
@@ -18,7 +16,16 @@ vi.mock("../../../packages/metric-cost-api/src/db", () => ({
   db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => store.rows }) }) }) },
 }));
 
-import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+vi.mock("../../../packages/metric-cost-api/src/store", () => ({
+  upsertModelPricingRows: async (rows: typeof store.rows) => {
+    store.rows = rows;
+    return { inserted: rows.length, updated: 0 };
+  },
+}));
+
+import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sync";
+import { chooseModelPriceListProvider } from "@/lib/llm-provider-surfaces";
+import { __resetCapabilityRegistry, registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
   GENERATED_EXTENSION_SERVER_ENTRIES,
@@ -69,8 +76,12 @@ it("requires one lock entry and skips only when its folder is absent", () => {
 async function registerPinned(provider: string): Promise<void> {
   const packageName = connectorOf(provider);
   expect(packageName, `no pinned connector declares ${provider}`).toBeDefined();
-  const connector = (await GENERATED_EXTENSION_SERVER_ENTRIES[packageName!]!.load()) as { register: (ctx: never) => void };
-  connector.register({
+  await registerPackage(packageName!);
+}
+
+async function registerPackage(packageName: string): Promise<void> {
+  const connector = (await GENERATED_EXTENSION_SERVER_ENTRIES[packageName]!.load()) as { register: (ctx: never) => void | Promise<void> };
+  await connector.register({
     capabilities: { registerProvider: registerCapabilityProvider, resolveProviders: () => [] },
     logger: { captureDirectory: () => "" },
     ui: { registerAction: () => {} },
@@ -83,6 +94,42 @@ beforeEach(() => {
 });
 
 describe("a default installation is still priced by the pinned connectors", () => {
+  it("uses the only price list provider without a stored choice and stores per-million prices", async () => {
+    const manifest = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
+    const names = (manifest.cinatra.systemExtensions as string[]).filter((name) => name.includes("price-list"));
+    expect(names).toHaveLength(1);
+    const packageName = names[0]!;
+    const download = vi.fn(async () => Response.json({
+      "acme/acme-large": {
+        litellm_provider: "acme", input_cost_per_token: 2e-6, output_cost_per_token: 8e-6,
+        cache_read_input_token_cost: 5e-7,
+      },
+      "acme-small": { litellm_provider: "acme", input_cost_per_token: 1e-6, output_cost_per_token: 3e-6 },
+    }));
+    vi.stubGlobal("fetch", download);
+    try {
+      await registerPackage(packageName);
+      const providers = resolveCapabilityProviders("model-price-list");
+      expect(providers.map((p) => p.packageName)).toEqual([packageName]);
+      expect(chooseModelPriceListProvider()).toBe(providers[0]!.impl);
+      await runLiteLlmSync();
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(store.rows).toHaveLength(2);
+      expect(store.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          provider: "acme", modelName: "acme-large", inputCostPerMillion: "2.00000000",
+          outputCostPerMillion: "8.00000000", cacheReadPerMillion: "0.50000000", source: "litellm",
+        }),
+        expect.objectContaining({
+          provider: "acme", modelName: "acme-small", inputCostPerMillion: "1.00000000",
+          outputCostPerMillion: "3.00000000", cacheReadPerMillion: null, source: "litellm",
+        }),
+      ]));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ["openai", "gpt-5.5"],
     ["anthropic", "claude-sonnet-4-6"],

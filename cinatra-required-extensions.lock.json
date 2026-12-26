@@ -129,6 +129,13 @@
       "treeSha256": "48f63d054147375bdcb2dd34d88ec2fce0ac8ecded6a319528365f5ed9def7c5"
     },
     {
+      "packageName": "@cinatra-ai/llm-provider-price-list-connector",
+      "repo": "cinatra-ai/llm-provider-price-list-connector",
+      "resolvedSha": "49e5e67cdd8bc46f82ca1717ba49867a5ecd2bae",
+      "packageVersion": "0.1.0",
+      "treeSha256": "cbe78955b23ff38b919c4f6decbc66658610c1cf59a0287abd7efc464cf4bd87"
+    },
+    {
       "packageName": "@cinatra-ai/markdown-artifact",
       "repo": "cinatra-ai/markdown-artifact",
       "resolvedSha": "e01d71e51da96a2023d2f6399bec8efca616eed8",

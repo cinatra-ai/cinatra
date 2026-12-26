@@ -17,17 +17,22 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+const limit = vi.hoisted(() => vi.fn());
 vi.mock("../src/db", () => ({
-  db: { execute: vi.fn(async () => ({ rows: [] })) },
-  metadataTable: {},
+  db: { select: () => ({ from: () => ({ where: () => ({ limit }) }) }) },
 }));
 
 import { computeLlmCostUsd, batchRateMultiplier } from "../src/pricing";
 
-const PRICED_MODEL = "gpt-4o-mini";
+const PRICED_MODEL = "acme-large";
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  limit.mockResolvedValue([{
+    modelName: PRICED_MODEL,
+    inputCostPerMillion: "2",
+    outputCostPerMillion: "8",
+    cacheReadPerMillion: "0.5",
+  }]);
 });
 
 describe("batchRateMultiplier", () => {
@@ -62,7 +67,7 @@ describe("computeLlmCostUsd — rateMultiplier", () => {
       cachedInputTokens: 0,
       rateMultiplier: 1,
     });
-    expect(base).not.toBeNull();
+    expect(base).toBe(10);
     expect(explicitOne).toBe(base);
   });
 
@@ -83,6 +88,7 @@ describe("computeLlmCostUsd — rateMultiplier", () => {
   });
 
   it("still answers null for a model with no pricing entry", async () => {
+    limit.mockResolvedValue([]);
     expect(
       await computeLlmCostUsd({
         model: "a-model-nobody-priced",

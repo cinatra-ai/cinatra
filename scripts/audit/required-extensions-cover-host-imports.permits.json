@@ -12,6 +12,12 @@
       "row": "@cinatra-ai/resend-connector",
       "reason": "The application's own account mails go through this connector, so it is always installed.",
       "pr": 3908
+    },
+    {
+      "list": "system-extensions",
+      "row": "@cinatra-ai/llm-provider-price-list-connector",
+      "reason": "A default installation prices model calls from the list this connector downloads, so it is always installed.",
+      "pr": 5066
     }
   ]
 }
