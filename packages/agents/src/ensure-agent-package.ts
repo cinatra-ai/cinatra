@@ -6,7 +6,8 @@
 // (ensureAgentPackageFromGitFile) resolves the version solely from the sibling
 // package.json#version.
 
-import { deriveArtifactProducers } from "./artifact-producers";
+import { PASSTHROUGH_TOOL_CLASSIFICATIONS } from "@/lib/authz/inventory-augment";
+import { deriveArtifactProducers } from "./artifact-binding";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as semver from "semver";
@@ -666,7 +667,7 @@ export async function ensureAgentPackageFromGitFile(opts: {
     // already read above, so this adds no I/O).
     //
     // With no sibling, compare only the flow-derived part of the row.
-    const artifactProducers = deriveArtifactProducers(content);
+    const artifactProducers = deriveArtifactProducers(content, PASSTHROUGH_TOOL_CLASSIFICATIONS);
     const refreshed = refreshArtifactProducers(existing.lifecycleConfig, artifactProducers);
     const declaredLifecycleConfig = siblingRead.status === "ok"
       ? serializeLifecycleConfig({ ...normalizeLifecycle(sibling?.lifecycle), artifactProducers })

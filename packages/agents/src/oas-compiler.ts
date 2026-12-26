@@ -1,5 +1,5 @@
 import "server-only";
-import { deriveArtifactProducers, targetsLlmBridge } from "./artifact-producers";
+import { PASSTHROUGH_TOOL_CLASSIFICATIONS } from "@/lib/authz/inventory-augment";
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -73,6 +73,8 @@ import {
   readContextMarker,
   readFlowControlTopology,
   resolveHeldComponent,
+  deriveArtifactProducers,
+  targetsLlmBridge,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
@@ -3246,7 +3248,7 @@ export async function compileOasAgentJson(opts: {
     }
   }
 
-  const artifactProducers = deriveArtifactProducers(parsed);
+  const artifactProducers = deriveArtifactProducers(parsed, PASSTHROUGH_TOOL_CLASSIFICATIONS);
 
   // 10a2. The regenerate declaration (cinatra#4264) must fit this flow: the
   // sibling manifest's entries, or, with no readable sibling, the entries the

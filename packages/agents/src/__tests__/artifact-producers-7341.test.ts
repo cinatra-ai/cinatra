@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
 import { parseLifecycleConfigText, readManifestLifecycle, refreshArtifactProducers, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
-import { deriveArtifactProducers } from "../artifact-producers";
+import { PASSTHROUGH_TOOL_CLASSIFICATIONS } from "@/lib/authz/inventory-augment";
+import { deriveArtifactProducers as derive } from "../artifact-binding";
 import { snapshotNodesFromLifecycleConfig, snapshotNodesMetadata } from "../step-snapshots";
 
+const deriveArtifactProducers = (document: Parameters<typeof derive>[0]) => derive(document, PASSTHROUGH_TOOL_CLASSIFICATIONS);
 const ref = ($component_ref: string) => ({ $component_ref });
 const model = { component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/llm-bridge" };
 const agent = { component_type: "AgentNode" };

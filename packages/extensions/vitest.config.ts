@@ -159,7 +159,7 @@ export default defineConfig({
       ),
       "@cinatra-ai/agents/verdaccio/publish-metadata": path.join(__dirname, "../../packages/agents/src/verdaccio/publish-metadata.ts"),
       "@cinatra-ai/extensions/actions": path.join(__dirname, "src/actions.ts"),
-      // @/lib/authz/inventory-augment — the classification table artifact-producers.ts value-imports
+      // @/lib/authz/inventory-augment — the classification table the agent compile and install paths import
       // (cinatra#7341). Before the generic "@/lib/authz" alias, which would take the subpath.
       "@/lib/authz/inventory-augment": path.join(__dirname, "../../src/lib/authz/inventory-augment.ts"),
       "@/lib/authz": path.join(__dirname, "../../src/lib/authz/index.ts"),
