@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { refreshKnowledgeGraphIndexerKey as refresh } from "@/lib/knowledge-graph-indexer-key";
 import { resolveKnowledgeGraphProviderKey as resolve } from "@/lib/knowledge-graph-indexing";
 
 vi.mock("server-only", () => ({}));
@@ -12,6 +11,9 @@ vi.mock("@/lib/database-metadata", () => ({
   readRawMetadataStringInternal: (id: string) => rows.get(id) ?? null,
   writeMetadataValueInternal: (id: string, value: unknown) => write(id, value),
 }));
+
+const { refreshKnowledgeGraphIndexerKey: refresh } =
+  await import("@/lib/knowledge-graph-indexer-key").catch(() => ({}) as never);
 
 const handoff = "knowledge_graph_indexer_key";
 const committed = "connector_config:llm_default_provider";
@@ -27,6 +29,10 @@ beforeEach(() => {
   surface.mockReset().mockReturnValue(answers(key));
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+it("has a writer for the row", () => {
+  expect(refresh).toBeTypeOf("function");
+});
 
 it("uses the wizard until commit, seals by provider and skips unchanged writes", async () => {
   rows.set(selection, '"second"');

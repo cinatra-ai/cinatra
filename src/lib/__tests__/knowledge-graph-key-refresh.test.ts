@@ -1,15 +1,14 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import {
-  armKnowledgeGraphKeyRefresh as arm,
-  requestKnowledgeGraphKeyRefresh as request,
-} from "@/lib/knowledge-graph-key-refresh";
-import { writeDefaultLlmProvider } from "@/lib/default-llm-provider-write";
+import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { systemServicesPhases } from "@/lib/boot/phases/system-services";
 
 const writeDefault = vi.hoisted(() => vi.fn());
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/database", () => ({ writeDefaultLlmProviderToDatabase: writeDefault }));
+vi.mock("@/lib/database", async (original) => ({
+  ...(await original<typeof import("@/lib/database")>()),
+  writeDefaultLlmProviderToDatabase: writeDefault,
+}));
 const refresh = vi.hoisted(() => vi.fn());
 const probe = vi.hoisted(() => vi.fn(() => ({ providerKey: "configured" })));
 vi.mock("@/lib/knowledge-graph-indexer-key", () => ({ refreshKnowledgeGraphIndexerKey: refresh }));
@@ -17,6 +16,17 @@ vi.mock("@/lib/knowledge-graph-indexing", () => ({
   readKnowledgeGraphProviderKeyState: probe,
   describeKnowledgeGraphIndexing: () => "configured",
 }));
+
+vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => ({}) }));
+
+const { armKnowledgeGraphKeyRefresh: arm, requestKnowledgeGraphKeyRefresh: request } =
+  await import("@/lib/knowledge-graph-key-refresh").catch(() => ({}) as never);
+const { writeDefaultLlmProvider } =
+  await import("@/lib/default-llm-provider-write").catch(() => ({}) as never);
+
+it("has a queue and a write that uses it", () => {
+  expect([typeof arm, typeof request, typeof writeDefaultLlmProvider]).toEqual(["function", "function", "function"]);
+});
 
 it("ignores unarmed requests, shares a serial queue across bundles and coalesces a burst", async () => {
   expect(request()).toBeUndefined();
@@ -56,6 +66,18 @@ it("follows a write of the default provider", async () => {
   writeDefault.mockImplementationOnce(() => { expect(refresh).not.toHaveBeenCalled(); });
   writeDefaultLlmProvider("demo");
   expect(writeDefault).toHaveBeenCalledWith("demo");
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+});
+
+it("follows the save action of the campaign pages, which ends with a redirect", async () => {
+  refresh.mockClear();
+  const redirect = new Error("NEXT_REDIRECT");
+  registerCapabilityProvider("llm-provider-surface", {
+    packageName: "@v/demo-connector",
+    impl: { providerId: "openai", actions: { saveConnection: async () => { throw redirect; } } },
+  });
+  const { saveOpenAIConnectionAction } = await import("@/app/campaigns/actions");
+  await expect(saveOpenAIConnectionAction(new FormData())).rejects.toBe(redirect);
   await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
 });
 

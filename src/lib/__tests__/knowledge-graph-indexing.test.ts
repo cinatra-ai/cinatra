@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { encryptSecret } from "@/lib/instance-secrets";
 import {
-  invalidateKnowledgeGraphIndexingCache,
   describeKnowledgeGraphIndexing as describeState,
-  readKnowledgeGraphProviderKeyState as probe,
+  readKnowledgeGraphProviderKeyState,
   resolveKnowledgeGraphProviderKey as resolve,
 } from "@/lib/knowledge-graph-indexing";
 
@@ -12,9 +11,11 @@ const read = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/database-metadata", () => ({ readRawMetadataStringInternal: read }));
 
 const key = "sk-fake-stored-2582";
+// Each reading is a minute after the last one, so none comes from the cache.
+let clock = 0;
+const probe = (now = (clock += 60_000)) => readKnowledgeGraphProviderKeyState({ now });
 beforeEach(() => {
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ab".repeat(32));
-  invalidateKnowledgeGraphIndexingCache();
   read.mockReset().mockReturnValue(null);
 });
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -24,13 +25,13 @@ it("opens only the handoff and caches only the state for a minute", () => {
   read.mockReturnValue(JSON.stringify({ provider: "demo", state: "configured", apiKey }));
   expect(resolve()).toMatchObject({ provider: "demo", key, storedReadFailed: false });
   expect(read.mock.calls).toEqual([["knowledge_graph_indexer_key"]]);
-  const state = probe({ now: 0 });
+  const state = probe();
   expect(state).toMatchObject({ providerKey: "configured", provider: "demo" });
   expect(describeState(state)).toContain("demo");
   expect(JSON.stringify([state, describeState(state), resolve().reason])).not.toContain(key);
   read.mockReturnValue(null);
-  expect(probe({ now: 59999 })).toBe(state);
-  expect(probe({ now: 60000 }).providerKey).toBe("unknown");
+  expect(probe(clock + 59_999)).toBe(state);
+  expect(probe().providerKey).toBe("unknown");
 });
 
 it("gives first start instructions when there is no handoff", () => {
@@ -52,7 +53,7 @@ it("hides unsafe provider names and read errors", () => {
   expect(JSON.stringify([resolve(), probe(), describeState(probe())])).not.toContain(key);
   read.mockImplementation(() => { throw new Error(key); });
   expect(resolve()).toMatchObject({ key: null, storedReadFailed: true });
-  const state = probe({ now: Date.now() + 61000 });
+  const state = probe();
   expect(state.providerKey).toBe("unknown");
   expect(JSON.stringify([resolve(), state, describeState(state)])).not.toContain(key);
 });
