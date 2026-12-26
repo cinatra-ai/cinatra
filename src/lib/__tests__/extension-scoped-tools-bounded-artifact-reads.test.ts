@@ -297,6 +297,23 @@ describe("artifact_content_read with `references`: a bounded batch", () => {
     expect(auditEvents.filter((e) => e.operation === "artifact_content_read")).toHaveLength(5);
   });
 
+  // red-first-expect: the batch counts the replacement character in the returned text
+  it("charges a cut character against the space left for later entries", async () => {
+    const cap = 256 * 1024;
+    seed("cut", { text: "x".repeat(cap - 1) + "€" });
+    for (const id of ["full1", "full2", "last"]) seed(id, { text: "x".repeat(cap) });
+    const out = await dispatch("artifact_content_read", {
+      objectType: TYPE,
+      references: ["cut", "full1", "full2", "last"].map((artifactId) => ({ artifactId })),
+    });
+    expect(out.ok).toBe(true);
+    const { contents } = (out as { result: { contents: { text: string; truncated: boolean }[] } }).result;
+    expect(contents[0]!.text.endsWith("\uFFFD")).toBe(true);
+    expect(contents[0]!.truncated).toBe(true);
+    expect(contents[3]!.text.length, "the batch counts the replacement character in the returned text").toBe(cap - 2);
+    expect(contents[3]!.truncated).toBe(true);
+  });
+
   it("takes the single read's per-entry cap", async () => {
     seed("c1", { text: "0123456789" });
     const out = await dispatch("artifact_content_read", {

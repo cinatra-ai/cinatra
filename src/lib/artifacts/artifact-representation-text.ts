@@ -10,6 +10,7 @@ import "server-only";
 // a run call. It lives apart from `./artifact-read` so that the revision
 // resolver it loads from there stays a separate module, as before the move.
 
+import { isUtf8 } from "node:buffer";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
 import { isJsonDocumentMime } from "./artifact-content-channel";
@@ -149,12 +150,29 @@ export async function readArtifactRepresentationText(input: {
         `does not have the size its revision records`,
     );
   }
+  // An answer that says it is whole (`truncated: false`) is the file's text or
+  // nothing (cinatra#7126): the context step, a bound revision's text and the
+  // current decided revision hand it on as the item, and a content read says so
+  // to its caller. A file that is not UTF-8 is not text. Read on the joined
+  // bytes, since a character may span two chunks. A CUT answer keeps the
+  // replacement character: the cap counts bytes and can fall inside a
+  // character, the answer says it is cut, and each caller that needs the whole
+  // text refuses a cut one.
+  const truncated = handle.totalSize > buf.length;
+  if (!truncated && !isUtf8(buf)) {
+    // No mime on this refusal: the form is a text form, the bytes are not.
+    throw new ArtifactContentRefusal(
+      "not-text",
+      `artifact_content_read: the stored file of representation ${revisionId} of ${request.artifactId} ` +
+        `is not UTF-8 text`,
+    );
+  }
   return {
     artifactId: request.artifactId,
     representationRevisionId: revisionId,
     mime: resolved.mime,
     text: buf.toString("utf8"),
-    truncated: handle.totalSize > buf.length,
+    truncated,
     bytesRead: buf.length,
     totalBytes: handle.totalSize,
   };

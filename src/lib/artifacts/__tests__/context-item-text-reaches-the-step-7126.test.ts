@@ -20,7 +20,7 @@ import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slot
 vi.mock("server-only", () => ({}));
 
 const KB = 1024;
-type Item = { id: string; title?: string; mime?: string; body?: string; recorded?: number; unreadable?: boolean; slots?: string[] };
+type Item = { id: string; title?: string; mime?: string; body?: string | Buffer; splitAt?: number; recorded?: number; unreadable?: boolean; slots?: string[] };
 /** `slot` is the one the test draws and submits; `earlier` are declared before it. An item without `slots` is in reach of
  *  each. `recorded` is the size the revision records, where the file on disk no longer has it. */
 const state: { items: Item[]; slot: AgentContextSlot; earlier: AgentContextSlot[]; served: Array<Record<string, unknown>> } = {
@@ -97,7 +97,9 @@ vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
       const item = itemOf(storageKey)!;
       if (item.unreadable) throw new Error("ENOENT: /made/up/path");
       const whole = Buffer.from(item.body ?? "");
-      return { stream: Readable.from([whole.subarray(0, end + 1)]), totalSize: whole.length };
+      const range = whole.subarray(0, end + 1);
+      const chunks = item.splitAt === undefined ? [range] : [range.subarray(0, item.splitAt), range.subarray(item.splitAt)];
+      return { stream: Readable.from(chunks), totalSize: whole.length };
     },
   }),
 }));
@@ -140,6 +142,9 @@ const ids = (rows: Row[] | undefined) => (rows ?? []).map((r) => r.artifactId);
 /** Items by id, each `kb` kilobytes long. */
 const sized = (...sizes: Array<[string, number]>): Item[] => sizes.map(([id, kb]) => ({ id, title: id, body: id.repeat(kb * KB) }));
 const reasons = (shown: Shown) => (shown.slotMeta.unusableItems ?? []).map((i) => [i.displayName, i.description]);
+
+const invalidAfterPrefix = Buffer.concat([Buffer.alloc(600, 0x61), Buffer.from([0xc3, 0x28])]);
+const acrossCap = "x".repeat(256 * KB - 1) + "€";
 
 beforeEach(() => {
   written.mockClear();
@@ -191,6 +196,36 @@ describe("the text of a picked item is in the slot's answer", () => {
     expect(status).toBe(200);
     const [{ refs }] = body.contextSlotBindings as [{ refs: Row[] }];
     expect(refs.map((r) => r.text), "each planned item's text is in the answer").toEqual(["Say it plainly.", "Say it loudly."]);
+  });
+
+  // red-first-expect: finalize preserves a character split between chunks
+  it("finalize preserves a character split between chunks", async () => {
+    const text = "a€b";
+    state.items = [{ id: "a", body: text, splitAt: 2 }];
+    const { status, body } = await submit(await show());
+    expect(status).toBe(200);
+    expect(body.contextSlotBindings, "finalize preserves a character split between chunks").toMatchObject([
+      { refs: [{ text }] },
+    ]);
+  });
+
+  // red-first-expect: invalid UTF-8 after a valid prefix is named and never offered
+  it("refuses invalid UTF-8 beyond the upload sample", async () => {
+    state.items = [{ id: "a", title: "Notes", body: invalidAfterPrefix }];
+    const shown = await show();
+    expect(reasons(shown), "invalid UTF-8 after a valid prefix is named and never offered").toEqual([
+      ["Notes", "Cannot be used here: this is a file, not text."],
+    ]);
+    expect(shown.candidates).toEqual([]);
+    expect(shown.plannedRefs).toEqual([]);
+  });
+
+  // red-first-expect: a character across the cap makes the item too long
+  it("a character across the cap makes the item too long", async () => {
+    state.items = [{ id: "a", title: "Notes", body: acrossCap }];
+    expect(reasons(await show()), "a character across the cap makes the item too long").toEqual([
+      ["Notes", "Cannot be used here: it is too long."],
+    ]);
   });
 
   // red-first-pin: an answer of nothing stays an answer of nothing
@@ -394,6 +429,8 @@ describe("where nobody is asked the run stops at such an item", () => {
   // red-first-expect: the run is stopped with the item's name
   it.each([
     ["not text", { mime: "application/pdf" }, "this is a PDF, not text."],
+    ["invalid UTF-8 after a valid prefix", { body: invalidAfterPrefix }, "this is a file, not text."],
+    ["character across the cap", { body: acrossCap }, "it is too long."],
     ["too long", LONG, "it is too long."],
     ["unreadable", { unreadable: true }, "it could not be read."],
     ["damaged", { recorded: 100 * KB }, "its stored file is damaged."],

@@ -70,7 +70,7 @@ export async function readContextItemText(input: {
       knownLatestRevisionId: representationRevisionId,
     });
     if (content.truncated) return { ok: false, reason: TOO_LONG };
-    return { ok: true, text: content.text, bytes: content.bytesRead };
+    return { ok: true, text: content.text, bytes: Buffer.byteLength(content.text, "utf8") };
   } catch (err) {
     if (err instanceof ArtifactContentRefusal && err.reason === "not-text") {
       return { ok: false, reason: `Cannot be used here: this is ${nameOfForm(err.mime)}, not text.` };

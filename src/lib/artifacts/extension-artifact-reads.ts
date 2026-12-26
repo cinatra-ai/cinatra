@@ -475,7 +475,8 @@ export async function extensionArtifactContentsRead(
         maxBytes: Math.min(entryCap, room),
         objectType: request.objectType,
       });
-      spent += read.bytesRead;
+      // A replacement character in a cut entry can cost more bytes than it replaced.
+      spent += Buffer.byteLength(read.text, "utf8");
       contents.push({
         artifactId: reference.artifactId,
         representationRevisionId: read.representationRevisionId,

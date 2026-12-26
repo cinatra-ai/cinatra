@@ -1087,7 +1087,10 @@ async function answerOfAPick(itemId: string): Promise<unknown> {
 }
 /** The step's prompt with each input's own answer in its place. */
 const promptWith = (user: string, answers: Array<{ title: string; answer: unknown }>): string =>
-  answers.reduce((text, { title, answer }) => text.replace(new RegExp(`\\{\\{\\s*${title}\\s*\\}\\}`, "g"), () => JSON.stringify(answer)), user);
+  answers.reduce(
+    (text, { title, answer }) => text.replace(new RegExp(`\\{\\{\\s*${title}\\s*\\}\\}`, "g"), () => JSON.stringify(answer)),
+    user.replace(/\{#[\s\S]*?#\}/g, ""),
+  );
 
 /**
  * Findings of (f) for one agent: each consuming model step, input and provider way whose provider call does not
@@ -1661,6 +1664,18 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     const r = await contextStepFindings(MADE_UP, flowOf([step], [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
     expect(r.findings).toEqual(
       WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} leaves-it-out: on the ${way} way the provider call does not hold the text of the context bound to notes`),
+    );
+  }, 60_000);
+
+  // red-first-pin: a binding only in template comments is a finding
+  it("(f) a binding only in template comments is a finding", async () => {
+    const step = {
+      ...consumerStep("comment-only"),
+      data: { user: "Write a post. {# {{notesContextSlotBindings}} #}\n{#-\n{{ notesContextSlotBindings }}\n-#}" },
+    };
+    const r = await contextStepFindings(MADE_UP, flowOf([step], [NOTES_SLOT]), (t) => CONTEXT_SERVED.has(t));
+    expect(r.findings, "a binding only in template comments is a finding").toEqual(
+      WAYS.map(({ way }) => `${MADE_UP}: ${FLOW_REL} comment-only: on the ${way} way the provider call does not hold the text of the context bound to notes`),
     );
   }, 60_000);
 });
