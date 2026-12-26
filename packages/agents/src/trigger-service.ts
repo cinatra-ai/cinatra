@@ -76,8 +76,8 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // Plane code. Both functions are fail-open — the trigger lifecycle is
 // authoritative for the LOCAL schedule and never throws on a PM outage.
 // trigger-service.ts is server-only and compiles inside the host bundle, so
-// "@/lib/*" resolves at runtime (the same indirection list-picker-actions.ts /
-// external-mcp-caller.ts use for host-resolved outbound integration).
+// "@/lib/*" resolves at runtime (the same indirection external-mcp-caller.ts
+// uses for host-resolved outbound integration).
 import {
   syncRunTriggerPmTask,
   deleteRunTriggerPmTask,

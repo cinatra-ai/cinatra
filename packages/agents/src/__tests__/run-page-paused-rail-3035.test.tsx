@@ -161,7 +161,7 @@ const IDEAS = [
   },
 ];
 
-/** Gate A: the idea step, a mid-run gate of the kind the older pack's binding (registered above) declares. */
+/** Gate A: the idea step, a mid-run gate drawn by the schema floor. */
 const IDEA_GATE = {
   xRenderer: IDEA_RENDERER_ID,
   schema: {
@@ -235,10 +235,7 @@ function stepRow(container: HTMLElement, label: string): HTMLElement {
 
 beforeEach(() => {
   ensureDefaultFieldRenderersRegistered();
-  // The pinned pipeline declares its idea step as a choice Cinatra draws and ships no binding;
-  // this test only needs a mid-run gate to advance from, so it takes one of the kind the way
-  // an older pack installed at runtime declares it.
-  registerFieldRendererBindings([{ id: IDEA_RENDERER_ID, kind: "blog-idea-selection", priority: 80, midRunHitl: true }]);
+  registerFieldRendererBindings([{ id: IDEA_RENDERER_ID, kind: "final-list-review", priority: 80, midRunHitl: true }]);
   stream.interruptContext = null;
   vi.stubGlobal(
     "fetch",

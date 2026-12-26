@@ -17,9 +17,6 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // chain imports cleanly. The registration assertions only exercise the
 // registry — they never invoke these actions.
 // ---------------------------------------------------------------------------
-vi.mock("../cta-actions", () => ({
-  fetchAppointmentSchedules: vi.fn(async () => []),
-}));
 vi.mock("../skill-actions", () => ({
   fetchInstalledSkillsForAgent: vi.fn(async () => []),
   fetchSkillsBySlug: vi.fn(async () => []),

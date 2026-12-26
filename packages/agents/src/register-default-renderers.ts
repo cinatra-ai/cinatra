@@ -30,10 +30,8 @@ import {
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { ListPickerRenderer } from "./list-picker-renderer";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
-import { CtaRenderer } from "./cta-renderer";
 import {
   PersonalSkillRenderer,
   isPersonalSkillField,
@@ -101,24 +99,8 @@ const RENDERER_KIND_TABLE: Readonly<Record<
      * setup surface then draws the product's Continue beside the field.
      */
     drawsOwnSubmit?: true;
-    /** A component of this kind commits a pick, so its gate's Continue waits for one; see `FieldRendererEntry.holdsContinueUntilPicked` (cinatra#3035). The schema floor commits none, so a binding the floor draws never holds. */
-    holdsContinueUntilPicked?: true;
   }
 >> = {
-  // MIGRATED (cinatra#3380): blog-pipeline's `idea_selection_gate` chooser is
-  // shipped by @cinatra-ai/blog-pipeline-agent itself, activated by the binding
-  // id `@cinatra-ai/blog-pipeline-agent:idea-selection`. The host's former
-  // chooser component is gone. The KIND stays in the table (the binding still
-  // declares it: kind-vocabulary set-equality), but a bundled binding resolves
-  // map-first to the extension wrapper (hasFieldRendererComponent ->
-  // makeExtensionFieldRenderer), and a not-in-build binding of this kind
-  // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same
-  // shape as final-list-review / scrape-schema-review below.
-  // The kind still declares the pick hold (cinatra#3035): the extension branch
-  // of registerFieldRendererBindings reads it from this table, so the pack's
-  // chooser keeps the step's Continue held until a pick is made. The floor
-  // below commits no pick, so a binding it draws does not hold.
-  "blog-idea-selection": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true, holdsContinueUntilPicked: true },
   "campaign-recipients-review": {
     renderer: CampaignRecipientsReviewRenderer,
     bareAliases: ["campaign-recipients-review"],
@@ -128,10 +110,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     bareAliases: ["context-selector"],
     credentialSafe: true,
   },
-  // cinatra#3532: CtaRenderer draws a Select or a Textarea and NO submit
-  // control, so this kind declares none (`drawsOwnSubmit` absent) and the setup
-  // surfaces draw the product's own Continue beside the field.
-  cta: { renderer: CtaRenderer, bareAliases: ["cta"] },
   // scrape-schema-review + final-list-review: the COMPONENTS migrated into
   // @cinatra-ai/list-curator-agent (cinatra#1625 S8/M3). The KIND stays in the
   // table — the binding still declares it (kind-vocabulary set-equality) and
@@ -141,11 +119,9 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // binding of this kind (runtime-installed absent from the map) degrades to the
   // SchemaFieldRenderer floor here (AC4 never-blank), which is exactly this entry.
   "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
   "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
 };
 
 /** Pinned by the kind-vocabulary set-equality test. */
@@ -255,9 +231,6 @@ export function registerFieldRendererBindings(
         // extension-shipped setup renderer is the next slice's work, not a
         // guess made on this one.
         drawsOwnSubmit: true,
-        // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
-        // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
-        holdsContinueUntilPicked: kindEntryOf(b.kind)?.holdsContinueUntilPicked === true,
         midRunHitl: b.midRunHitl === true,
         // The binding's declared A2UI output translator (cinatra#5444).
         ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
@@ -299,9 +272,6 @@ export function registerFieldRendererBindings(
       // kind inherits its kind's declaration. The extension branch above
       // declares its own (true) — see the note there.
       drawsOwnSubmit: kindEntry.drawsOwnSubmit === true,
-      // The KIND's answer once more (cinatra#3035): a kind whose component commits a pick holds its gate's Continue until one is made.
-      // The schema floor commits no pick, so a kind drawn by the floor never holds.
-      holdsContinueUntilPicked: kindEntry.holdsContinueUntilPicked === true && kindEntry.renderer !== SchemaOnlyFloorRenderer,
       midRunHitl: b.midRunHitl === true,
       // The binding's declared A2UI output translator (cinatra#5444).
       ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),

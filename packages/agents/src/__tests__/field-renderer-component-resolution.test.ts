@@ -22,13 +22,13 @@ import {
   __resetFieldRendererComponentMapForTests,
 } from "../field-renderer-components";
 import type { GeneratedFieldRendererComponentEntry } from "@/lib/generated/field-renderer-components";
-import { CtaRenderer } from "../cta-renderer";
+import { ContextSelectorRenderer } from "../context-selector-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import type { FieldRendererProps } from "../field-renderer-registry";
 
 const BINDING_ID = "@example-org/pack-agent:pick-step";
-const BINDING_KIND = "cta";
-const BARE_ALIAS = "cta";
+const BINDING_KIND = "context-selector";
+const BARE_ALIAS = "context-selector";
 const PKG = "@example-org/pack-agent";
 
 function FixtureExtensionRenderer(_props: FieldRendererProps): null {
@@ -162,7 +162,7 @@ describe("registration resolution", () => {
       { "x-renderer": HOST_ONLY_ID, type: "string", title: "T" },
       { connectedApps: [] },
     );
-    expect(resolved?.renderer).toBe(CtaRenderer);
+    expect(resolved?.renderer).toBe(ContextSelectorRenderer);
   });
 
   it("scoped-id resolution is map-first per binding even when a kind is shared; the unscoped bare alias stays first-registered (documented shared-alias caveat)", () => {
@@ -181,7 +181,7 @@ describe("registration resolution", () => {
     expect(
       fieldRendererRegistry.resolve("f", { "x-renderer": BINDING_ID }, { connectedApps: [] })
         ?.renderer,
-    ).toBe(CtaRenderer);
+    ).toBe(ContextSelectorRenderer);
     expect(
       fieldRendererRegistry
         .resolve("f", { "x-renderer": REVIEWER_ID }, { connectedApps: [] })
@@ -192,7 +192,7 @@ describe("registration resolution", () => {
     // documents as a per-claimant-migration concern, NOT a regression.
     expect(
       fieldRendererRegistry.resolve("f", aliasSchema, { connectedApps: [] })?.renderer,
-    ).toBe(CtaRenderer);
+    ).toBe(ContextSelectorRenderer);
   });
 
   it("cinatra#4852: an unmapped binding of a removed kind floors on the plain form, and the kind's name resolves to nothing", () => {

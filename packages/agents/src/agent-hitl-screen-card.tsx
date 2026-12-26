@@ -136,11 +136,11 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
-import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
+import { fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
-import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, useGateBoxSlot, useGateFieldHold } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
@@ -837,8 +837,7 @@ export function AgentHitlScreenFields({
   // WHAT THE FIELD SHOWS WHILE THE CARD HOLDS ITS ANSWER (cinatra#3532,
   // convergence finding 1). Where the card owns the send, a setup field's
   // change is staged rather than sent, and a renderer controlled by `value`
-  // (CtaRenderer's textarea reads it and keeps no state of its own) would
-  // otherwise clear itself after every keystroke. Keyed by the gate, so a
+  // would otherwise clear itself after every keystroke. Keyed by the gate, so a
   // draft never seeds the next question.
   const [setupDraft, setSetupDraft] = useState<{ key: string; value: unknown } | null>(
     null,
@@ -961,7 +960,6 @@ function HitlContinueControl({
   submitting,
   blocked,
   held = false,
-  awaitsPick = false,
   awaitingRendererValue = false,
   onPress,
 }: {
@@ -969,7 +967,6 @@ function HitlContinueControl({
   blocked: boolean;
   /** The gate's renderer reports its value unsendable: inert, with no credential title. */
   held?: boolean;
-  awaitsPick?: boolean; // cinatra#3035: the gate's kind holds its Continue until a pick, as on the run page
   /** cinatra#3380 — the gate declares a value its renderer must produce and the
    *  renderer has written none yet. Unavailable, with no title: `blocked` keeps
    *  its credential meaning and its sentence. */
@@ -982,7 +979,7 @@ function HitlContinueControl({
         size="sm"
         className="gap-1.5"
         data-action="submit-hitl-screen"
-        disabled={submitting || blocked || held || awaitingRendererValue || awaitsPick}
+        disabled={submitting || blocked || held || awaitingRendererValue}
         {...(blocked
           ? {
               title:
@@ -1003,13 +1000,11 @@ export function AgentHitlScreenContinue({
   buffered,
   submitting,
   blocked,
-  awaitsPick,
   onContinue,
 }: {
   gate: AgentHitlScreenGate;
   buffered: Record<string, unknown>;
   submitting: boolean;
-  awaitsPick?: boolean;
   /** This host has NO identity to answer with — neither a cookie session nor a
    *  declared credential. The control is drawn and inert rather than firing a
    *  request the server would have to guess the caller of. */
@@ -1020,7 +1015,6 @@ export function AgentHitlScreenContinue({
     <HitlContinueControl
       submitting={submitting}
       blocked={blocked}
-      awaitsPick={awaitsPick}
       // cinatra#3380 — the same rule the run panel and the stepper apply to
       // their mid-run Continue (`hitl-gate-submit.ts`): a gate that declares
       // a value its renderer must produce waits for the renderer to write one.
@@ -1269,14 +1263,11 @@ export function AgentHitlScreenCard({
   // buffer whose key does not match the gate on screen is not this gate's
   // answer and is not read, and the check below drops it.
   const gateKey = gate === null ? null : hitlGateKey(gate);
-  // cinatra#3035: the mounted renderer reports here when it settles on the floor,
-  // for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(gateKey);
   // cinatra#6168: the form drawn for the gate answers the mid-run Continue here.
   const [gateBoxRef, putGateBox] = useGateBoxSlot();
   // cinatra#6168: where the card draws a gate's Continue, the gate's own form
   // reports its hold here (`GateHeldReportContext`), for this gate only.
-  const [fieldsHeld, reportFieldsHeld] = useGateRendererFloor(gateKey);
+  const [fieldsHeld, reportFieldsHeld] = useGateFieldHold(gateKey);
   // THE GATE ON SCREEN, AS OF THE LAST COMMIT (cinatra#3380). A write or a press
   // made for one gate can arrive after the next gate has been committed: a
   // flush that took its time, or a replaced renderer that still calls its
@@ -1580,7 +1571,6 @@ export function AgentHitlScreenCard({
       <>
         <GateBoxContext.Provider value={isSetupGateTaskId(gate.reviewTaskId) ? null : putGateBox}>
         <GateHeldReportContext.Provider value={cardOwnsSetupSend ? reportFieldsHeld : null}>
-        <RendererFloorReportContext.Provider value={setRendererFloored}>
         <AgentHitlScreenFields
           runId={runId}
           host={host}
@@ -1595,7 +1585,6 @@ export function AgentHitlScreenCard({
           registerFlush={cardOwnsSetupSend ? registerRendererFlush : undefined}
           gateKey={gateKey ?? ""}
         />
-        </RendererFloorReportContext.Provider>
         </GateHeldReportContext.Provider>
         </GateBoxContext.Provider>
         {isMidRun && !isGroupedSetup ? (
@@ -1604,7 +1593,6 @@ export function AgentHitlScreenCard({
             buffered={activeBuffered}
             submitting={submitting}
             blocked={(!cookieSession && auth === null) || withholdRenderer}
-            awaitsPick={!rendererFloored && continueAwaitsAPick(resolveHitlGateEntry(runId, gate), activeBuffered)}
             onContinue={onContinue}
           />
         ) : cardOwnsSetupSend ? (
@@ -1636,8 +1624,6 @@ export function AgentHitlScreenCard({
     onSubmitBuffer,
     registerRendererFlush,
     stageSetupAnswer,
-    rendererFloored,
-    setRendererFloored,
     registryVersion,
     putGateBox,
     fieldsHeld,

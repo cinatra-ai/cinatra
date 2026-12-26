@@ -1515,7 +1515,7 @@ export function register(ctx) {
 // The made-up agent's gate binds to its own renderer id; the KIND is one core's
 // renderer table defines (packages/agents/src/register-default-renderers.ts).
 const GATE_RENDERER = `${AGENT}:${SLUG}-pick`;
-const GATE_RENDERER_KIND = "cta";
+const GATE_RENDERER_KIND = "context-selector";
 const GATE_FIELD = "choice";
 // The start input's label, declared in the made-up flow file (cinatra#5380).
 const START_LABEL = "Your vellith note";
@@ -3265,7 +3265,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     __clearInstalledFieldRendererBindingsCache();
     registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
     expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
-    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER), "nor a grouped setup form").toBe(false);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
     expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);
