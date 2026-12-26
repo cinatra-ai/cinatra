@@ -49,6 +49,7 @@ export default defineConfig({
     include: [
       "src/lib/__tests__/extension-declared-tables.integration.test.ts",
       "src/lib/__tests__/extension-data-tool.integration.test.ts",
+      "src/lib/__tests__/made-up-agent-work-claim.integration.test.ts",
       "src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
