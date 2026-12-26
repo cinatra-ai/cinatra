@@ -2107,9 +2107,21 @@ it("only checks out and runs the pinned runtime for packages with a flow", () =>
   for (const step of runtime) {
     expect(step.if).toBe("${{ !cancelled() && hashFiles('package-under-test/cinatra/oas.json') != '' }}");
   }
-  expect(runtime[0].uses).toMatch(/^actions\/checkout@/);
-  expect(runtime[0].with.ref).toBe("${{ inputs.ref }}");
-  expect(runtime[0].with["sparse-checkout"]).toContain("docker/wayflow");
+  const [checkout, check] = runtime;
+  expect(checkout.uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/);
+  expect(checkout.with).toMatchObject({
+    repository: "cinatra-ai/cinatra",
+    ref: "${{ inputs.ref }}",
+    path: "cinatra-agent-runtime",
+    "sparse-checkout": "docker/wayflow/",
+  });
+  const script = "docker/wayflow/tests/assert_flow_starts.py";
+  expect(check.run).toBe(
+    `python3 ${checkout.with.path}/${script} --package package-under-test --enforce "$ENFORCE"`,
+  );
+  expect(existsSync(join(REPO_ROOT, script))).toBe(true);
+  expect(check.env).toEqual({ ENFORCE: "${{ inputs.enforce }}" });
+  expect(check["timeout-minutes"]).toBe(10);
 });
 
 function sparseCheckoutList(workflowText) {

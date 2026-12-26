@@ -3,7 +3,7 @@
   "component_type": "Flow",
   "id": "greeting",
   "name": "Greeting",
-  "metadata": {"cinatra": {"packageName": "@example-org/greeting"}},
+  "metadata": {"madeUpFlow": true, "cinatra": {"packageName": "@example-org/greeting"}},
   "inputs": [{"title": "visitor", "type": "string"}],
   "outputs": [{"title": "text", "type": "string"}],
   "start_node": {"$component_ref": "start"},

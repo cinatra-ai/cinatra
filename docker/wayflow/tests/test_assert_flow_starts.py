@@ -1,5 +1,6 @@
 """Exercise the real loader in a child process and the host with a Docker stand-in."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,16 +12,15 @@ import pytest
 from . import assert_flow_starts as check
 
 
-def inside(tmp_path, mode, flow=None):
+def inside(tmp_path, mode, flow=None, *, expected_log=None):
     if flow is not None:
-        path = tmp_path / "example-org/greeting/cinatra/oas.json"
+        path = tmp_path / check.OAS
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(flow))
     result = subprocess.run(
-        [sys.executable, check.__file__, "--inside", mode],
+        [sys.executable, check.__file__, "--inside", mode, "--source", str(tmp_path)],
         env={
             **os.environ,
-            "CINATRA_AGENTS_DIR": str(tmp_path),
             "CINATRA_AGENT_STATE_DIR": str(tmp_path / ".state"),
             "CINATRA_ALLOW_NO_BRIDGE_TOKEN": "1",
             "CINATRA_ALLOW_NO_CONTEXT_ATTEST_KEY": "1",
@@ -28,12 +28,15 @@ def inside(tmp_path, mode, flow=None):
         capture_output=True, text=True, errors="replace", timeout=120, check=True,
     )
     assert "[agent_loader]" in result.stderr
+    if expected_log:
+        assert expected_log in result.stderr
     assert len(result.stdout.splitlines()) == 1
     return json.loads(result.stdout)
 
 
 def test_control_starts(tmp_path):
-    assert inside(tmp_path, "control") == {"started": True, "answer": ""}
+    result = inside(tmp_path, "control", expected_log="backfill marker example-org/greeting ")
+    assert result == {"started": True, "answer": ""}
 
 
 def test_template_refusal(tmp_path):
@@ -49,17 +52,17 @@ def test_skipped_file(tmp_path):
     del flow["metadata"]["cinatra"]["packageName"]
     result = inside(tmp_path, "package", flow)
     assert result["started"] is False
-    assert "packageName" in result["answer"]
+    assert "metadata.cinatra.packageName missing or invalid" in result["answer"]
 
 
 @pytest.mark.parametrize("contents", ["[]", "not JSON"])
 def test_invalid_flow_file(tmp_path, contents):
-    path = tmp_path / "example-org/greeting" / check.OAS
+    path = tmp_path / check.OAS
     path.parent.mkdir(parents=True)
     path.write_text(contents)
     result = inside(tmp_path, "package")
     assert result["started"] is False
-    assert result["answer"].strip()
+    assert "cannot parse metadata.cinatra.packageName" in result["answer"]
 
 
 OK = b'{"started":true,"answer":""}'
@@ -83,12 +86,13 @@ class Docker:
             output = b"::error::build log\xff"
             if self.build == "timeout":
                 raise subprocess.TimeoutExpired(args, timeout, output=output)
-            Path(args[args.index("--iidfile") + 1]).write_text("sha256:abc\n")
+            self.image = "sha256:abc"
+            Path(args[args.index("--iidfile") + 1]).write_text(self.image + "\n")
             return subprocess.CompletedProcess(args, self.build, output)
         if args[1] == "rm":
             return subprocess.CompletedProcess(args, 0)
         assert args[1] == "run" and timeout == 120
-        assert args[-2] == "--inside"
+        assert args[-5:-1] == [self.image, "python", "/app/tests/assert_flow_starts.py", "--inside"]
         output = {"control": self.control, "package": self.package}[args[-1]]
         if output == "timeout":
             raise subprocess.TimeoutExpired(args, timeout)
@@ -102,6 +106,29 @@ def package(tmp_path):
     (tmp_path / "cinatra").mkdir()
     (tmp_path / check.OAS).write_bytes(check.CONTROL.read_bytes())
     return tmp_path
+
+
+def test_edited_flow_starts_with_stale_marker(package):
+    path = package / check.OAS
+    marker = {
+        "packageName": "@example-org/greeting",
+        "packageVersion": "1.0.0",
+        "oasSha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "publishedAt": "2026-01-01T00:00:00Z",
+    }
+    (package / ".cinatra-published.json").write_text(json.dumps(marker))
+    flow = json.loads(path.read_text())
+    flow["name"] = "Edited greeting"
+    path.write_text(json.dumps(flow))
+    edited = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    result = inside(package, "package", expected_log=f"backfill marker package/under-test (oasSha256={edited}")
+    assert result == {"started": True, "answer": ""}
+
+
+def test_loader_reads_package_version(package):
+    (package / "package.json").write_text('{"version":"2.3.4"}')
+    result = inside(package, "package", expected_log="version=2.3.4)")
+    assert result == {"started": True, "answer": ""}
 
 
 def test_no_flow(tmp_path, capsys):
@@ -183,14 +210,15 @@ def test_isolated_runs(package, capsys):
     docker = Docker()
     assert check.host(package, run=docker) == 0
     line, = capsys.readouterr().out.splitlines()
-    assert not line.startswith("::")
-    _, control, _, subject, _ = docker.calls
+    assert line == "cinatra/oas.json: the flow starts."
+    _, control, remove_control, subject, remove_subject = docker.calls
     assert control[-1] == "control" and "--mount" not in control
     assert subject[-1] == "package"
     assert control[control.index("--name") + 1] != subject[subject.index("--name") + 1]
-    for command in (control, subject):
+    for command, remove in ((control, remove_control), (subject, remove_subject)):
+        assert remove == ["docker", "rm", "-f", command[command.index("--name") + 1]]
         assert command[command.index("--network") + 1] == "none"
         assert command[command.index("--pull") + 1] == "never"
         assert command[command.index("--memory") + 1] == "2g"
     mount = subject[subject.index("--mount") + 1]
-    assert mount == f"type=bind,src={package.resolve()},dst=/agents/package/under-test,readonly"
+    assert mount == f"type=bind,src={package.resolve()},dst=/package,readonly"

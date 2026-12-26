@@ -5,7 +5,6 @@ import asyncio
 from contextlib import contextmanager, redirect_stdout
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,6 +15,7 @@ import uuid
 TESTS = Path(__file__).resolve().parent
 CONTROL = TESTS / "fixtures/flow_start_control.json"
 OAS = "cinatra/oas.json"
+PACKAGE = Path("/package")
 FAULT = "The check could not run. This is a fault on our side, not in your package."
 
 
@@ -57,17 +57,17 @@ async def start(tree):
     return health["agents"] == 1 and health["failed"] == 0, answer
 
 
-def inside(mode):
+def inside(mode, source):
     log = io.StringIO()
     try:
         with redirect_stdout(log), tempfile.TemporaryDirectory() as tmp:
-            if mode == "control":
-                tree = Path(tmp)
-                target = tree / "example-org/greeting" / OAS
-                target.parent.mkdir(parents=True)
-                shutil.copyfile(CONTROL, target)
-            else:
-                tree = Path(os.environ["CINATRA_AGENTS_DIR"])
+            tree = Path(tmp)
+            control = mode == "control"
+            target = tree / ("example-org/greeting" if control else "package/under-test")
+            (target / OAS).parent.mkdir(parents=True)
+            shutil.copyfile(CONTROL if control else source / OAS, target / OAS)
+            if not control and (source / "package.json").is_file():
+                shutil.copyfile(source / "package.json", target / "package.json")
             started, answer = asyncio.run(start(tree))
     finally:
         sys.stderr.write(log.getvalue())
@@ -114,12 +114,12 @@ def probe(run, image, package=None):
     name = f"flow-start-{uuid.uuid4().hex}"
     command = [
         "docker", "run", "--name", name, "--network", "none", "--pull", "never",
-        "--memory", "2g", "-e", "CINATRA_AGENTS_DIR=/agents",
+        "--memory", "2g",
         "-e", "CINATRA_ALLOW_NO_BRIDGE_TOKEN=1",
         "-e", "CINATRA_ALLOW_NO_CONTEXT_ATTEST_KEY=1",
     ]
     if package is not None:
-        command.extend(["--mount", f"type=bind,src={package},dst=/agents/package/under-test,readonly"])
+        command.extend(["--mount", f"type=bind,src={package},dst={PACKAGE},readonly"])
     command.extend([image, "python", "/app/tests/assert_flow_starts.py", "--inside", mode])
     try:
         result = run(command, capture_output=True, timeout=120)
@@ -200,10 +200,11 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--package", type=Path)
     mode.add_argument("--inside", choices=("control", "package"))
+    parser.add_argument("--source", type=Path, default=PACKAGE)
     parser.add_argument("--enforce", choices=("true", "false"), default="true")
     args = parser.parse_args()
     if args.inside:
-        inside(args.inside)
+        inside(args.inside, args.source)
         return 0
     return host(args.package, args.enforce == "true")
 
