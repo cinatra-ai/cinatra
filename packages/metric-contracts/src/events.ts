@@ -128,8 +128,8 @@ export type ApolloUsageEvent = {
  */
 export type GraphitiUsageEvent = {
   source: "graphiti";
-  /** The indexer does not report which provider it called. */
-  provider: "unknown";
+  /** "unknown": the indexer does not report which provider it called. */
+  provider: string;
   /** One handed-over episode. Its per-episode fan-out is many requests. */
   operation: "episode";
   /** Unknown: the wrapper does not report which model it extracted with. */

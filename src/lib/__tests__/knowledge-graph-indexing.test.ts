@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { readIndexerKey } from "../knowledge-graph-indexer-key";
 
 const metadata = new Map<string, string>();
 const keys = new Map<string, () => Promise<string | null>>();
@@ -23,6 +22,8 @@ vi.mock("@/lib/nango-system", () => ({
   requireNangoSystem: () => ({ listSavedNangoConnections: (id: string) => saved.has(id) ? [{}] : [] }),
 }));
 
+// red-first-expect: Cannot find module '/src/lib/knowledge-graph-indexer-key'
+const readIndexerKey = async () => (await import("../knowledge-graph-indexer-key")).readIndexerKey();
 const key = "pretend connector password";
 const selection = "connector_config:setup_provider_selection";
 const committed = "connector_config:llm_default_provider";
@@ -65,6 +66,7 @@ it("uses the first available key and distinguishes missing connections from unre
 });
 
 it("reports a silent connector after ten seconds", async () => {
+  await readIndexerKey();
   vi.useFakeTimers();
   metadata.set(committed, JSON.stringify("first"));
   keys.set("first", () => new Promise(() => {}));

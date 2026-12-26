@@ -2,8 +2,8 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { guardAppRoute } from "../auth-route-guard";
 import { decryptSecret } from "../instance-secrets";
-import { GET } from "../../app/api/knowledge-graph/indexer-key/route";
 
+// red-first-expect: Cannot find module '/src/app/api/knowledge-graph/indexer-key/route'
 const key = "pretend connector password";
 const token = "pretend bridge pass";
 const path = "/api/knowledge-graph/indexer-key";
@@ -38,6 +38,7 @@ function request(url = path, method = "GET", pass = token, cookie = "") {
 }
 
 async function body(req: Request, status: number) {
+  const { GET } = await import("../../app/api/knowledge-graph/indexer-key/route");
   const response = await GET(req);
   expect(response.status).toBe(status);
   expect(response.headers.get("cache-control")).toBe("no-store");

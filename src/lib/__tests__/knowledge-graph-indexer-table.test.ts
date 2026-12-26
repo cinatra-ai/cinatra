@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { GET } from "../../app/api/knowledge-graph/indexer-key/route";
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
-import providers from "../../../docker/graphiti/extraction-providers.json";
 import { buildGraphitiEnv, generateGraphitiEnv } from "../../../scripts/gen-graphiti-env.mjs";
 
+// red-first-expect: Cannot find module '/src/app/api/knowledge-graph/indexer-key/route'
+const providers = ["openai", "anthropic"];
 const [first, second] = providers;
 const unsupported = buildKnownDefaultCapableProviders().find(id => !providers.includes(id))!;
 const selection = "connector_config:llm_default_provider";
@@ -40,6 +40,7 @@ afterEach(() => {
 });
 
 async function refresh(former: string | null, saved: Connections, fail = false) {
+  const { GET } = await import("../../app/api/knowledge-graph/indexer-key/route");
   connections = saved;
   const token = "pretend bridge pass";
   vi.stubEnv("CINATRA_BRIDGE_TOKEN", token);
@@ -66,6 +67,11 @@ async function refresh(former: string | null, saved: Connections, fail = false) 
   });
   return { previous, container, output: output.join(), result };
 }
+
+it("knows the providers of the image", async () => {
+  const { default: list } = await import("../../../docker/graphiti/extraction-providers.json");
+  expect(list).toEqual(providers);
+});
 
 const both: Connections = { [first]: "readable", [second]: "readable" };
 const off = /extraction is off/;
