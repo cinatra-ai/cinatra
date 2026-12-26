@@ -1943,6 +1943,7 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  runBy?: string;
   templateId?: string;
   templateIds?: string[];
   status?: string;
@@ -1963,6 +1964,7 @@ export type ReadAgentRunsOptions = {
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
     conditions.push(inArray(agentRuns.templateId, opts.templateIds));
