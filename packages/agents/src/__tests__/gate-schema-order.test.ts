@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { restoreGateSchema, storeGateSchema } from "../gate-keys-not-from-run-inputs";
 
+// red-first-expect: storeGateSchema) is not a function
 const key = "x-declared-field-order";
 
 function lengthSort(schema: Record<string, unknown>) {
