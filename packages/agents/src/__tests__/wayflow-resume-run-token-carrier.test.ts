@@ -195,6 +195,7 @@ describe("every WayFlow resume sendTask site is wired to the carrier", () => {
     "review-task-actions.ts",
     "artifact-review-resume-delivery.ts",
     "run-resume-under-claim.ts",
+    "orchestrator-actions.ts",
   ];
 
   it.each(SITES)("%s mints resume metadata and attaches it", async (site) => {
@@ -202,6 +203,11 @@ describe("every WayFlow resume sendTask site is wired to the carrier", () => {
     const { join } = await import("node:path");
     const src = readFileSync(join(__dirname, "..", site), "utf8");
 
+    // The resume of a stopped run sends nothing into the flow, so it has no token to carry.
+    if (site === "orchestrator-actions.ts") {
+      expect(src).not.toContain("sendTask(");
+      return;
+    }
     expect(src).toContain("mintResumeRunTokenMetadata");
     // The minted object must actually reach the message: by its own name where
     // the site mints and sends in one place, or as the prepared leg's `metadata`
