@@ -2,15 +2,10 @@
 // adapter per event, and produces the ExternalFreshnessMap that the
 // eligibility engine consumes.
 //
-// cinatra#2022 S7 freshness re-point — bounded fan-out: a sweep may span many remote instances in one change-set (a
-// change-set touching several WordPress posts across different sites, or —
-// once a second connector registers — a mix of connectors). Events are
-// grouped into per-`(connector, instance)` BUCKETS so every object checked
-// for the SAME remote instance in one sweep shares that instance's session
-// (see ../wordpress-adapter.ts's header note on the invoker's own catalog
-// cache reuse); a bucket's own objects are checked SEQUENTIALLY (never
-// hammer one remote site with parallel probes from a single sweep), while
-// DIFFERENT instances' buckets run concurrently, bounded by
+// cinatra#2022 S7 freshness re-point — bounded fan-out. A change-set may
+// span several remote instances or connectors. Each (connector, instance)
+// bucket checks its objects sequentially so a sweep sends only one probe
+// at a time to that remote instance. Different buckets run concurrently, bounded by
 // `maxConcurrentInstanceSessions` so an unbounded number of simultaneous
 // instance sessions can never fan out against many sites at once. Each
 // bucket additionally carries its own `instanceSessionTimeoutMs` budget:
@@ -59,8 +54,7 @@ type InstanceBucket = {
 };
 
 /** Bucket key: `(connector, instanceId)` when the event's ref carries a
- * generic `extra.instanceId` (the existing, documented convention — see
- * ../wordpress-adapter.ts's own header comment); otherwise a singleton bucket
+ * connector's `extra.instanceId`. Otherwise use a singleton bucket
  * keyed on the event id so such events never artificially serialize behind an
  * unrelated shared bucket (and duplicate objectIds never share one). */
 function bucketKeyFor(event: ObjectChangeEvent): string {

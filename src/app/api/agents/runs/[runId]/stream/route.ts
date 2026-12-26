@@ -1,8 +1,7 @@
 import "server-only";
 
-import { isPlatformAdmin, requireAuthSession } from "@/lib/auth-session";
+import { requireAuthSession } from "@/lib/auth-session";
 import { AuthzError } from "@/lib/authz";
-import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   buildRecommendationHoldRetirement,
   declaresLifecycleInteraction,
@@ -10,8 +9,8 @@ import {
   readAgentRunById,
   readRecommendationHoldFromEvent,
   recommendationHoldThreadId,
-  type ActorRoleHints,
 } from "@cinatra-ai/agents";
+import { runReaderFromSession } from "@cinatra-ai/agents/run-reader";
 import { subscribeToRunStreamWithId } from "@cinatra-ai/agent-ui-protocol/server";
 
 // ---------------------------------------------------------------------------
@@ -66,15 +65,7 @@ export async function GET(request: Request, context: RouteContext) {
   // (owner / co-owner / same-org / platform-admin). This closes the cross-tenant
   // gap for unowned (runBy: null) runs, which the previous hand-rolled guard let
   // through to ALLOW. AuthzError maps to 404 (hidden) / 403 (forbidden).
-  const actor: PrimitiveActorContext = {
-    actorType: "human",
-    source: "route",
-    userId: actorUserId,
-  };
-  const roles: ActorRoleHints = {
-    platformRole: isPlatformAdmin(session) ? "platform_admin" : "member",
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor, roles } = await runReaderFromSession(session, "route");
 
   let run: Awaited<ReturnType<typeof readAgentRunById>>;
   try {
