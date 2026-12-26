@@ -85,6 +85,16 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
+  it("does not start the dry-run pack for the logo rule", async () => {
+    const runs = fakeNpm(["package.json"]);
+    const pkg = { name: "@example-org/made-up-skill", version: "1.0.0", files: ["src"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
+    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg/>", "src/index.js": "" });
+
+    expect(await rulesAtInstall(dir)).toEqual([]);
+    expect(runs()).toBe(0);
+    expect(processes).toEqual([]);
+  });
+
   it("judges the definition of a registry install, every file of which ships", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{" });
 

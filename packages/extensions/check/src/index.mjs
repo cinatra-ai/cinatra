@@ -21,7 +21,7 @@ import {
 } from "./conformance-rules.mjs";
 
 export { builtInRules } from "./constants.mjs";
-export { FILE_LIST_LIMITS, fileListFindings } from "./list-limits.mjs";
+export { FILE_LIST_LIMITS, fileListFindings, isPlainPath } from "./list-limits.mjs";
 export { packageTree } from "./package-files.mjs";
 export * from "./conformance-rules.mjs";
 
@@ -31,6 +31,8 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
 /**
  * Check exactly the files that ship in the package, and only those files.
  * Each entry is `{ path, bytes }` with a path relative to the package folder.
+ * An entry may also give its `size` in bytes. The list limits read `bytes` only
+ * when the entry gives no size.
  *
  * - `expectedKind`: the kind the caller accepted the package as.
  * - `llmProviders`: the names of the providers the caller knows. The package
@@ -65,7 +67,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
 
   return {
     findings: [
-      ...fileListFindings(files.map(({ path, bytes }) => ({ path, size: bytes.byteLength }))),
+      ...fileListFindings(files.map((file) => ({ path: file.path, size: file.size ?? file.bytes.byteLength }))),
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
       ...checkManifest(tree, hasManifest ? pkg : written, used),
       ...checkAgentKindRoles(pkg),

@@ -474,9 +474,35 @@ describe("the limits of a file list", () => {
     expect(rules([{ path: "a", size: 64 * MIB }, { path: "b", size: 64 * MIB }, { path: "c", size: 1 }])).toEqual(["files.total-too-large"]);
   });
 
-  it("reports a name that is no plain path in the package", () => {
-    for (const path of ["/a", "../a", "a/../b", "a\\b"]) expect(rules([{ path, size: 0 }]), path).toEqual(["files.unsafe-path"]);
-    expect(rules([{ path: "a..b/c", size: 0 }])).toEqual([]);
+  it.each([
+    ["a", true],
+    ["a..b/c", true],
+    [".env", true],
+    ["C:/outside.txt", false],
+    ["c:outside.txt", false],
+    ["", false],
+    ["a\0b", false],
+    ["/a", false],
+    ["a/", false],
+    ["a//b", false],
+    ["./a", false],
+    ["../a", false],
+    ["a/../b", false],
+    ["a\\b", false],
+    ["a\nb", false],
+    ["a\u007f", false],
+  ])("checks whether %j is a plain path", (path, plain) => {
+    expect(rules([{ path, size: 0 }])).toEqual(plain ? [] : ["files.unsafe-path"]);
+  });
+
+  it("uses the stated size without reading an unused file", () => {
+    const files = fileList(connector);
+    const unused = {
+      path: "notes.txt",
+      size: 0,
+      get bytes() { throw new Error("notes.txt was read"); },
+    };
+    expect(checkExtensionFiles([...files, unused])).toEqual(checkExtensionFiles(files));
   });
 
   it("is part of the result of the entry", () => {

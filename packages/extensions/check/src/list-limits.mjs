@@ -7,7 +7,12 @@ export const FILE_LIST_LIMITS = Object.freeze({
   totalBytes: 128 * 1024 * 1024,
 });
 
-const unsafe = (path) => path.startsWith("/") || path.includes("\\") || path.split("/").includes("..");
+export function isPlainPath(path) {
+  return typeof path === "string" &&
+    !/^[A-Za-z]:/.test(path) &&
+    !/[\\\p{Cc}]/u.test(path) &&
+    path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
 
 /** The findings about `entries` (`[{ path, size }]`) against the limits, at most one per rule. */
 export function fileListFindings(entries) {
@@ -20,7 +25,7 @@ export function fileListFindings(entries) {
   if (large) add("files.file-too-large", large.path, "The file is larger than 64 MiB.");
   const total = entries.reduce((sum, entry) => sum + entry.size, 0);
   if (total > FILE_LIST_LIMITS.totalBytes) add("files.total-too-large", "package.json", "The files of the package are larger than 128 MiB together.");
-  const named = entries.find((entry) => unsafe(entry.path));
-  if (named) add("files.unsafe-path", named.path, `The name is absolute, holds "..", or holds a backslash.`);
+  const named = entries.find((entry) => !isPlainPath(entry.path));
+  if (named) add("files.unsafe-path", named.path, 'Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.');
   return findings;
 }
