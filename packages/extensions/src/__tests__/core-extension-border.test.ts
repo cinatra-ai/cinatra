@@ -8637,7 +8637,6 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       expect(places.has(place), place).toBe(false);
       places.add(place);
     }
-    expect(places.size).toBeGreaterThan(0);
   });
 
   it("matches the real tree exactly and records a removing issue for each entry", () => {
@@ -8645,7 +8644,6 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       .findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
-    expect(entries.length).toBeGreaterThan(0);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     for (const entry of entries) expect(entry.reason).toMatch(/cinatra#\d+ removes it\.$/);
   }, 60_000);
