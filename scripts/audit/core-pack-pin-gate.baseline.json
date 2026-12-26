@@ -481,14 +481,7 @@
       "@cinatra-ai/media-transcript-agent": 1
     },
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 1,
-      "@cinatra-ai/email-recipient-selection-agent": 2,
-      "@cinatra-ai/web-research-agent": 1
-    },
-    "packages/agents/src/__tests__/recipients-persist-primitive.test.ts": {
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/email-recipient-selection-agent": 4,
-      "@cinatra-ai/web-research-agent": 2
+      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/recommendation-hold-card.test.tsx": {
       "@cinatra-ai/blog-writing-skill": 5

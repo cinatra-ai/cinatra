@@ -663,28 +663,8 @@
     },
     {
       "rule": "pack-named-core-tool-table",
-      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
-      "reason": "Core registers this recipient-set primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_recipients_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update",
-      "reason": "The passthrough allowlist admits this standing recipient-set primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
-    },
-    {
-      "rule": "pack-named-passthrough",
-      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update (occurrence 2)",
-      "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
