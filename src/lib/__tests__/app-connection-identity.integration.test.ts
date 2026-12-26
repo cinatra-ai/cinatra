@@ -173,10 +173,10 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     expect(await fixture.access()).toEqual({ mine: ["first"], replaced: workspace });
   });
 
-  it("keeps the narrowed grant through two concurrent connector saves", async () => {
-    const { expectUse, narrow, shared } = fixture;
+  it("does not widen a narrowed grant through two concurrent connector saves", async () => {
+    const { narrow } = fixture;
     await connector.save("before");
-    const id = await narrow("before");
+    await narrow("before");
     // The first save waits at the locked record until the second has written.
     const saves: Promise<unknown>[] = [];
     await client.query("BEGIN");
@@ -192,9 +192,42 @@ describe.skipIf(!hasDb)("app connection identity", () => {
       await client.query("COMMIT");
     }
     await Promise.all(saves);
-    expect((await snapshot()).rows.filter((row) => !row.deleted_at)).toMatchObject([{ id, connection_id: "two" }]);
-    expect(await shared("first", "workspace", "org_admin")).toMatchObject([{ id, connectionId: "two" }]);
-    await expectUse("two", "first");
+    expect(await fixture.access()).toEqual({ before: ["first"], two: ["first"] });
+  });
+
+  it("leaves the records alone when a save without a session replaces the connection during a wait", async () => {
+    await connector.save("before");
+    await fixture.narrow("before");
+    const before = await snapshot();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let waiting!: Promise<unknown>;
+    await client.query("BEGIN");
+    try {
+      await client.query(`SELECT id FROM ${quotedSchema}.nango_connection FOR UPDATE`);
+      waiting = connector.save("one");
+      await vi.waitFor(async () => {
+        const { rows } = await client.query("SELECT 1 FROM pg_locks WHERE NOT granted");
+        expect(rows).not.toEqual([]);
+      });
+      fixture.actor.session = "throws";
+      await connector.save("two");
+    } finally {
+      await client.query("COMMIT");
+    }
+    await waiting;
+    expect(await snapshot()).toEqual(before);
+    expect(await fixture.access()).toEqual({ before: ["first"] });
+  });
+
+  it("changes nothing when the connection is replaced after the records were written", async () => {
+    await connector.save("before");
+    await fixture.narrow("before");
+    const before = await snapshot();
+    let reads = 0;
+    connector.controls.onRead = () => { if (++reads === 2) connector.replacePointer("later"); };
+    await connector.save("one");
+    expect(reads).toBe(2);
+    expect(await snapshot()).toEqual(before);
   });
 
   it("repairs a missing policy without widening access on a same-id save", async () => {
@@ -263,22 +296,23 @@ describe.skipIf(!hasDb)("app connection identity", () => {
   }
 
   it.each([
-    ["move", "UPDATE OF connection_id", "nango_connection"],
-    ["insert", "INSERT", "nango_connection"],
-    ["seed", "INSERT", "extension_access_policy"],
-    ["retire", "UPDATE OF deleted_at", "nango_connection"],
-  ])("rolls back a failed %s and preserves access on retry", async (step, event, table) => {
+    ["move", "BEFORE UPDATE OF connection_id", "nango_connection"],
+    ["insert", "BEFORE INSERT", "nango_connection"],
+    ["seed", "BEFORE INSERT", "extension_access_policy"],
+    ["retire", "BEFORE UPDATE OF deleted_at", "nango_connection"],
+    ["commit", "AFTER UPDATE", "nango_connection"],
+  ].flatMap((row) => ["failed", "next"].map((retry) => [...row, retry])))("rolls back a failed %s (%s on %s) and never widens access when %s is saved after it", async (step, event, table, retry) => {
     const { actor, access, narrow } = fixture;
     await connector.save("old");
-    const id = await narrow("old");
+    await narrow("old");
     expect(await access()).toEqual({ old: ["first"] });
-    if (step !== "move") actor.org = "other";
+    if (step !== "move" && step !== "commit") actor.org = "other";
     const before = await snapshot();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     await client.query(`CREATE OR REPLACE FUNCTION ${quotedSchema}.fail_write() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'write refused'; END $$;
-      CREATE TRIGGER fail_write BEFORE ${event} ON ${quotedSchema}.${table}
-      FOR EACH ROW EXECUTE FUNCTION ${quotedSchema}.fail_write()`);
+      CREATE ${step === "commit" ? "CONSTRAINT" : ""} TRIGGER fail_write ${event} ON ${quotedSchema}.${table}
+      ${step === "commit" ? "DEFERRABLE INITIALLY DEFERRED" : ""} FOR EACH ROW EXECUTE FUNCTION ${quotedSchema}.fail_write()`);
     try {
       expect(await connector.save("failed")).toBe("saved");
       expect(log).toHaveBeenCalledTimes(1);
@@ -286,11 +320,25 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     } finally {
       await client.query(`DROP TRIGGER fail_write ON ${quotedSchema}.${table}`);
     }
-    await connector.save("next");
-    expect(await access()).toEqual({ next: ["first"] });
-    const live = (await snapshot()).rows.filter((row) => !row.deleted_at);
-    expect(live).toMatchObject([{ connection_id: "next" }]);
-    if (step === "move") expect(live[0].id).toBe(id);
+    await connector.save(retry);
+    expect(await access()).toEqual({ old: ["first"], [retry]: ["first"] });
+  });
+
+  it("shares a connection with nobody when an earlier save of it failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await connector.save("old");
+    await client.query(`CREATE OR REPLACE FUNCTION ${quotedSchema}.fail_write() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'write refused'; END $$;
+      CREATE TRIGGER fail_write BEFORE UPDATE OF connection_id ON ${quotedSchema}.nango_connection
+      FOR EACH ROW EXECUTE FUNCTION ${quotedSchema}.fail_write()`);
+    try {
+      await connector.save("new");
+    } finally {
+      await client.query(`DROP TRIGGER fail_write ON ${quotedSchema}.nango_connection`);
+    }
+    fixture.actor.user = "second";
+    await connector.save("new");
+    expect(await fixture.access()).toEqual({ old: workspace, new: ["second"] });
   });
 
   const roads = ["save", "dialog"] as const;
@@ -341,7 +389,7 @@ describe.skipIf(!hasDb)("app connection identity", () => {
   );
 
   it.each([
-    ["second", "workspace", ["first"]],
+    ["second", "workspace", ["second"]],
     ["outsider", "other", ["outsider", "colleague"]],
   ] as const)("is repaired by %s of %s after a save without a session", async (user, org, allowed) => {
     const { actor, access, narrow } = fixture;
@@ -354,7 +402,7 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     expect(await access()).toEqual({ old: ["first"] });
     Object.assign(actor, { session: "ok", user, org });
     await connector.save("new");
-    expect(await access()).toEqual({ new: allowed });
+    expect(await access()).toEqual({ old: ["first"], new: allowed });
   });
 
   it("logs only the error class when the connector saves another person's id", async () => {
@@ -387,6 +435,46 @@ describe.skipIf(!hasDb)("app connection identity", () => {
     await connector.save("returning");
     expect(await fixture.access()).toEqual({ returning: ["first"] });
     expect((await snapshot()).rows.filter((row) => !row.deleted_at)).toMatchObject([{ id }]);
+  });
+
+  it("keeps a returning id for its saver when the first try failed, until it is shared again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    connector.definition.multiple = true;
+    await connector.save("returning");
+    await connector.save("current");
+    await fixture.narrow("current");
+    connector.definition.multiple = false;
+    connector.replacePointer("current");
+    await client.query(`CREATE OR REPLACE FUNCTION ${quotedSchema}.fail_write() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'write refused'; END $$;
+      CREATE TRIGGER fail_write BEFORE UPDATE OF connection_id ON ${quotedSchema}.nango_connection
+      FOR EACH ROW EXECUTE FUNCTION ${quotedSchema}.fail_write()`);
+    try {
+      await connector.save("returning");
+    } finally {
+      await client.query(`DROP TRIGGER fail_write ON ${quotedSchema}.nango_connection`);
+    }
+    await connector.save("returning");
+    expect(await fixture.access()).toEqual({ current: ["first"], returning: ["first"] });
+
+    const { id } = (await snapshot()).rows.find((row) => row.connection_id === "returning" && !row.deleted_at);
+    const { writeExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+    await writeExtensionAccessPolicy("connection", id, {
+      runListVisibility: ["workspace"], runDataVisibility: ["workspace"],
+      runExecuteVisibility: ["workspace"], allowRunSharing: false,
+    });
+    await connector.save("returning");
+    expect(await fixture.access()).toEqual({ current: ["first"], returning: workspace });
+  });
+
+  it.each(["save", "dialog"] as const)("does not carry the sharing over a disconnect when the list fails before a %s", async (road) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await connector.save("old");
+    connector.disconnect();
+    connector.controls.failNote = true;
+    if (road === "save") await connector.save("new");
+    else expect((await connector.dialog("new")).status).toBe(201);
+    expect(await fixture.access()).toEqual({ old: workspace, new: ["first"] });
   });
 
   it.each(["first", "second"])("shares a new connection of %s after a disconnect with nobody", async (user) => {

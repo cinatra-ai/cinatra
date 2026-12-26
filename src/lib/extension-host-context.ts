@@ -53,6 +53,7 @@ import {
   recordRefusedSkillDeliveryTransport,
 } from "@cinatra-ai/agents/llm-provider-policy";
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
+import type { NotedConnections } from "@/lib/connection-identity-seam";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
@@ -585,7 +586,7 @@ type CapabilityProviderLike = { packageName: string; impl: unknown };
  * save route makes, with the acting user/org taken from the VALIDATED session.
  */
 async function registerConnectorSavedConnectionIdentity(input: {
-  gateway?: NangoSystemSurface;
+  noted?: NotedConnections;
   connectorKey: unknown;
   connectionId: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
@@ -642,7 +643,7 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
-  }, input.gateway);
+  }, input.noted);
 }
 
 /**
@@ -667,12 +668,12 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       record: unknown,
       options?: unknown,
     ): Promise<unknown> => {
-      let gateway: NangoSystemSurface | undefined;
+      let noted: NotedConnections | undefined;
       const scope = effectiveSavedScope(record, options);
       if (typeof connectorKey === "string" && scope === "app") {
         try {
           const { noteSharedConnections } = await import("@/lib/connection-identity-seam");
-          gateway = noteSharedConnections(impl as NangoSystemSurface, connectorKey, scope);
+          noted = noteSharedConnections(impl as NangoSystemSurface, connectorKey, scope);
         } catch (error) {
           console.error(
             "[connection-identity] Could not note connections",
@@ -705,7 +706,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
               ? (record as { connectionId?: unknown }).connectionId
               : undefined,
           scope,
-          gateway,
+          noted,
         });
       } catch (error) {
         console.error(

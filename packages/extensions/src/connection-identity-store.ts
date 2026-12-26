@@ -257,10 +257,12 @@ export async function insertNangoConnection(input: {
 /**
  * Save the record of a connector's ONE shared connection, in one transaction.
  *
- * The record of an earlier connection follows to the new id, with its owner and its
- * sharing. Without one, a new record is inserted. It is for its owner only when an
- * earlier record of that person or organization is still there. Only then are earlier
- * records retired, and only those the caller saw before the save.
+ * The rule: when it is not certain which sharing applies, the connection is for the
+ * person who saves it only, never for more people.
+ *
+ * What is saved now is read here, after the locks. The ids from before the save only
+ * tell which connection was replaced: its record follows to the new id, with its owner
+ * and its sharing, and the other replaced records are retired.
  * Null when a newer change has already replaced the saved connection.
  */
 export async function saveSharedConnectionIdentity(input: {
@@ -269,21 +271,17 @@ export async function saveSharedConnectionIdentity(input: {
   connectionId: string;
   ownerUserId: string;
   organizationId: string | null;
-  readPointers: () => { app: Set<string>; listed: Set<string>; noted: Set<string> };
+  /** The shared ids this save found before it wrote. Empty when they could not be read. */
+  before: Set<string>;
+  readPointers: () => { app: Set<string>; listed: Set<string> };
   checkConflict: (row: NangoConnectionIdentity) => void;
   seedPolicy: (scope: "owner" | "workspace") => object;
 }) {
-  const { connectorKey, connectorPackageId, connectionId, ownerUserId, organizationId } = input;
+  const { connectorKey, connectorPackageId, connectionId, ownerUserId, organizationId, before } = input;
   const client = await (await getPool()).connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [connectorKey]);
-    const { app, listed, noted } = input.readPointers();
-    if (!app.has(connectionId)) {
-      await client.query("COMMIT");
-      return null;
-    }
-
     // Include the destination even if a different package owns it.
     const { rows } = await client.query<RawRow>(
       `SELECT ${COLUMNS} FROM ${TABLE}
@@ -292,28 +290,36 @@ export async function saveSharedConnectionIdentity(input: {
        ORDER BY organization_id IS NULL DESC, created_at, id FOR UPDATE`,
       [connectorKey, connectorPackageId, connectionId],
     );
+    const { app, listed } = input.readPointers();
+    if (!app.has(connectionId)) {
+      await client.query("ROLLBACK");
+      return null;
+    }
     const existing = rows.find((row) => row.connection_id === connectionId);
     if (existing) input.checkConflict(toIdentity(existing));
     const absent = rows.filter((row) => !listed.has(row.connection_id));
-    const former = absent.filter((row) => noted.has(row.connection_id));
+    const former = absent.filter((row) => before.has(row.connection_id));
     const keeper = former.find((row) => row.organization_id === null
       ? row.owner_user_id === ownerUserId
       : row.organization_id === organizationId);
 
+    // An id can come back that has an old record. When a younger record of another id is
+    // still there, the old one is not known to be the connection that was in use.
+    const outdated = existing && absent.some((other) => other.created_at > existing.created_at);
+    const moves = keeper && !(existing && before.has(connectionId));
+    if (existing && (moves || outdated)) {
+      await client.query(`UPDATE ${TABLE} SET deleted_at = now() WHERE id = $1`, [existing.id]);
+    }
+
     let row: RawRow;
-    // An id that was not in use before the save can still have an old record. The
-    // sharing of the connection that is replaced counts, not the old one.
-    if (keeper && !(existing && noted.has(connectionId))) {
-      if (existing) {
-        await client.query(`UPDATE ${TABLE} SET deleted_at = now() WHERE id = $1`, [existing.id]);
-      }
+    if (moves) {
       const moved = await client.query<RawRow>(
         `UPDATE ${TABLE} SET connection_id = $1 WHERE id = $2 RETURNING ${COLUMNS}`,
         [connectionId, keeper.id],
       );
       row = moved.rows[0];
     } else {
-      row = existing ?? (await client.query<RawRow>(
+      row = existing && !outdated ? existing : (await client.query<RawRow>(
         `INSERT INTO ${TABLE}
            (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)
          VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
@@ -335,8 +341,13 @@ export async function saveSharedConnectionIdentity(input: {
     if (retire.length) {
       await client.query(`UPDATE ${TABLE} SET deleted_at = now() WHERE id = ANY($1)`, [retire]);
     }
+    // A save without a person takes no lock, so it can have replaced the connection meanwhile.
+    if (!input.readPointers().app.has(connectionId)) {
+      await client.query("ROLLBACK");
+      return null;
+    }
     await client.query("COMMIT");
-    return { app, identity: { ...toIdentity(row), created: row !== existing && row.id !== keeper?.id } };
+    return { ...toIdentity(row), created: row !== existing && !moves };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;

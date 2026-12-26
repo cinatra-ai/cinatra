@@ -39,6 +39,7 @@ export function setupConnector() {
     readable: true,
     overrideId: "",
     failNote: false,
+    onRead: () => {},
   };
   const impl = {
     isNangoConfigured: () => true,
@@ -53,6 +54,7 @@ export function setupConnector() {
     },
     connectorDefinitions: { sample: definition },
     listSavedNangoConnections: (_key?: string, options?: { scope?: string }) => {
+      if (!options?.scope) controls.onRead();
       if (controls.failNote && options?.scope === "app") throw new Error("sample sensitive-id");
       return controls.readable ? pointers.filter((row) => !options?.scope || (row.scope ?? "app") === options.scope) : [];
     },

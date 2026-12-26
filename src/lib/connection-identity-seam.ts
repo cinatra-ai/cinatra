@@ -78,29 +78,31 @@ export {
 import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
 import "@/lib/register-connection-ownership-readers";
 
-/** The shared connection ids seen before a save, per connector key. A failed save leaves them for the next one. */
-const notedConnections = new Map<string, Set<string>>();
+/** The shared connection ids one save found before it wrote. It belongs to that save alone. */
+export type NotedConnections = { gateway: NangoSystemSurface; before: Set<string> };
 
 /** Call BEFORE a save writes. The result, handed to the registration, lets the record follow to a new id. */
-export function noteSharedConnections(gateway: NangoSystemSurface, connectorKey: string, scope: string) {
+export function noteSharedConnections(
+  gateway: NangoSystemSurface, connectorKey: string, scope: string,
+): NotedConnections | undefined {
   if (scope !== "app" || connectorKey === EXTERNAL_MCP_CONNECTOR_KEY) return;
+  let before = new Set<string>();
   try {
     const definition = gateway.connectorDefinitions?.[connectorKey];
     if (!definition || definition.multiple) return;
 
-    const saved = gateway.listSavedNangoConnections(connectorKey, { scope: "app" })
-      .filter((row) => (row.scope ?? "app") === "app");
-    // Nothing is connected: this save replaces no connection, so no record follows it.
-    const noted = (saved.length > 0 && notedConnections.get(connectorKey)) || new Set<string>();
-    notedConnections.set(connectorKey, noted);
-    for (const row of saved) noted.add(row.connectionId);
+    before = new Set(
+      gateway.listSavedNangoConnections(connectorKey, { scope: "app" })
+        .filter((row) => (row.scope ?? "app") === "app")
+        .map((row) => row.connectionId),
+    );
   } catch (error) {
     console.error(
       "[connection-identity] Could not list saved connections",
       error instanceof Error ? error.constructor.name : "Unknown",
     );
   }
-  return gateway;
+  return { gateway, before };
 }
 
 type SavedConnection = {
@@ -146,8 +148,8 @@ type Registered = NangoConnectionIdentity & { created: boolean };
  *     resets a previously widened policy back to owner-only.
  */
 export function registerSavedConnectionIdentity(input: SavedConnection): Promise<Registered>;
-export function registerSavedConnectionIdentity(input: SavedConnection, gateway?: NangoSystemSurface): Promise<Registered | null>;
-export async function registerSavedConnectionIdentity(input: SavedConnection, gateway?: NangoSystemSurface) {
+export function registerSavedConnectionIdentity(input: SavedConnection, noted?: NotedConnections): Promise<Registered | null>;
+export async function registerSavedConnectionIdentity(input: SavedConnection, noted?: NotedConnections) {
   const { connectorKey, connectionId, ownerUserId, organizationId } = input;
   const connectorPackageId = await connectorPackageForKey(connectorKey);
   if (!connectorPackageId) {
@@ -185,23 +187,19 @@ export async function registerSavedConnectionIdentity(input: SavedConnection, ga
     }
   }
 
-  if (gateway) {
-    const result = await saveSharedConnectionIdentity({
+  if (noted) {
+    return saveSharedConnectionIdentity({
       connectorKey, connectorPackageId, connectionId, ownerUserId, organizationId,
-      checkConflict, seedPolicy,
+      checkConflict, seedPolicy, before: noted.before,
       readPointers() {
-        const pointers = gateway.listSavedNangoConnections(connectorKey);
+        const pointers = noted.gateway.listSavedNangoConnections(connectorKey);
         const app = new Set(pointers.filter((p) => (p.scope ?? "app") === "app").map((p) => p.connectionId));
         return {
           app,
           listed: new Set(pointers.map((p) => p.connectionId)),
-          noted: notedConnections.get(connectorKey) ?? new Set<string>(),
         };
       },
     });
-    if (!result) return null;
-    notedConnections.set(connectorKey, result.app);
-    return result.identity;
   }
 
   const row = await insertNangoConnection({
