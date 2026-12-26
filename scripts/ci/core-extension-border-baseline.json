@@ -3149,11 +3149,6 @@
     },
     {
       "rule": "vendor-named-module-import",
-      "key": "src/app/layout.tsx::imports packages/google-oauth-connection/src/index.ts (package folder google-oauth-connection carries googleOAuth)",
-      "reason": "Core imports the connection logic of the Google OAuth connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
       "key": "src/components/connector-brand-icons.tsx::imports src/components/tailscale-logo.tsx (file tailscale-logo carries tailscale)",
       "reason": "Core imports the logo of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
     },
@@ -3166,11 +3161,6 @@
       "rule": "vendor-named-module-import",
       "key": "src/lib/a2a-dev-auto-connect.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
-      "key": "src/lib/auth.ts::imports packages/google-oauth-connection/src/index.ts (package folder google-oauth-connection carries googleOAuth)",
-      "reason": "Core imports the connection logic of the Google OAuth connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
     },
     {
       "rule": "vendor-named-module-import",
