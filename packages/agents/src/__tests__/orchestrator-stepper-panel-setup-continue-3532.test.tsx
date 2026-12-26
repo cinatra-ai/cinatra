@@ -52,7 +52,6 @@ import { Input } from "@/components/ui/input";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { fieldRendererRegistry, noteFieldRendererBindingKinds } from "../field-renderer-registry";
-import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { ensureOrCheckRunNameAction } from "../run-name-actions";
 import { RunPageChrome } from "../run-page-chrome";
@@ -793,14 +792,18 @@ describe("OrchestratorStepperPanel — a setup field whose renderer draws no con
  * receives the object itself.
  */
 const TICKING_RENDERER_ID = "@cinatra-test/pack-agent:ticking";
-/** The same, on a gate this panel classifies as mid-run (`:list-picker`). */
-const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent:list-picker";
+/** The same, on a gate this panel classifies as mid-run (its binding declares `midRunHitl`). */
+const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent:picks";
+
 /**
- * The account-scope binding id the email outreach agent used before its list step became
- * a declared choice (cinatra#3828): a mid-run list step by its suffix. No pinned pack
- * ships it any more; an older version installed at runtime still declares it.
+ * A step that declares its choice: the ticked ids are a declared field, so they
+ * are the words the run resumes with (`userResponse`, sent verbatim). A schema
+ * that declares no field would resume the run with the plain approval instead.
  */
-const OUTREACH_LIST_PICKER_ID = "@cinatra-ai/email-outreach-agent:list-picker";
+const DECLARED_PICKS = {
+  type: "object",
+  properties: { listIds: { type: "array", items: { type: "string" } } },
+};
 
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
   const [ticked, setTicked] = React.useState<string[]>([]);
@@ -840,6 +843,7 @@ function replaceTickingRenderer(id: string, renderer: (props: FieldRendererProps
     priority: 100,
     condition: (_fieldName, schema) => (schema as { "x-renderer"?: unknown })["x-renderer"] === id,
     renderer,
+    ...(id === MID_RUN_TICKING_RENDERER_ID ? { midRunHitl: true as const } : {}),
   });
 }
 
@@ -904,6 +908,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
         condition: (_fieldName, schema) =>
           (schema as { "x-renderer"?: unknown })["x-renderer"] === id,
         renderer: TickingRenderer,
+        ...(id === MID_RUN_TICKING_RENDERER_ID ? { midRunHitl: true as const } : {}),
       });
     }
   });
@@ -946,7 +951,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     const view = await mountGate({
       xRenderer: MID_RUN_TICKING_RENDERER_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: DECLARED_PICKS,
       reviewTaskId: "review-run-3562",
     });
 
@@ -967,70 +972,23 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
       Record<string, unknown>,
     ];
     expect(taskId).toBe("review-run-3562");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["two", "one"],
-      listNames: ["View two", "View one"],
-    });
+    expect(payload).toMatchObject({ listIds: ["two", "one"], listNames: ["View two", "View one"] });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two", "one"] });
   });
 
-  // red-first-expect: expected true to be false
-  it("holds a mid-run list step under the outreach agent's former list-picker id and resumes it with every tick", async () => {
-    // THE GATE: a `:list-picker` gate under this binding id is a mid-run list
-    // step by its suffix. No pinned pack declares the id any more (the outreach
-    // agent's list step is a declared choice); the stand-in below takes its
-    // place the way an extension-shipped component does, which keeps its own
-    // send (`drawsOwnSubmit: true`, the map-first branch of the default renderers).
-    expect(fieldRendererRegistry.list().some((e) => e.id === OUTREACH_LIST_PICKER_ID)).toBe(false);
-    expect(hasMidRunHitlBinding(OUTREACH_LIST_PICKER_ID)).toBe(false);
-    expect(classifyMidRunHitl(OUTREACH_LIST_PICKER_ID)).toBe(true);
-    fieldRendererRegistry.register({
-      id: OUTREACH_LIST_PICKER_ID,
-      priority: 90,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === OUTREACH_LIST_PICKER_ID,
-      renderer: TickingRenderer,
-      drawsOwnSubmit: true,
-    });
+  // cinatra#5291: no step is mid-run by the name of one pack's step. A run still
+  // paused under that name has no renderer, and so no Continue either.
+  it("draws no Continue for an unbound step under the former list step's name", async () => {
     const view = await mountGate({
-      xRenderer: OUTREACH_LIST_PICKER_ID,
+      xRenderer: "@cinatra-test/pack-agent-former:list-picker",
       fieldName: "accountScope",
       schema: { type: "object" },
-      reviewTaskId: "review-run-3562-outreach",
+      reviewTaskId: "review-run-3562",
     });
 
-    await view.findByRole("checkbox", { name: "View one" });
-    expect(productContinues()).toHaveLength(0);
-    const outer = () => view.getByRole("button", { name: /Continue/ }) as HTMLButtonElement;
-    await waitFor(() => expect(outer().disabled).toBe(true));
-    fireEvent.click(outer());
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    await waitFor(() => expect(outer().disabled).toBe(false));
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    await waitFor(() => expect(outer().disabled).toBe(true));
-    fireEvent.click(outer());
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    fireEvent.click(view.getByRole("checkbox", { name: "View two" }));
-    await waitFor(() => expect(outer().disabled).toBe(false));
-    fireEvent.click(outer());
-    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(taskId).toBe("review-run-3562-outreach");
-    const note = JSON.parse(payload.approvalNote as string) as Record<string, unknown>;
-    expect(note).toMatchObject({
-      type: "list",
-      listIds: ["one", "two"],
-      listNames: ["View one", "View two"],
-    });
-    expect(typeof note.snapshotAt).toBe("string");
-    expect(note).not.toHaveProperty("listId");
+    await view.findByText(/no renderer configured for this step/);
+    expect(view.queryByRole("button", { name: /Continue/ })).toBeNull();
   });
 
   it("a report belongs to its own gate: the next gate, whose renderer reports nothing, is not held", async () => {
@@ -1128,7 +1086,7 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     const view = await mountGate({
       xRenderer: MID_RUN_TICKING_RENDERER_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: DECLARED_PICKS,
       reviewTaskId: "review-run-3562",
     });
     const outer = () => view.queryByRole("button", { name: /Continue/ }) as HTMLButtonElement | null;
@@ -1154,11 +1112,9 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
       Record<string, unknown>,
     ];
     expect(taskId).toBe("review-run-3562");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["two"],
-      listNames: ["View two"],
-    });
+    expect(payload).toMatchObject({ listIds: ["two"], listNames: ["View two"] });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two"] });
   });
 
   it("a renderer that takes the gate's place and reports false from a layout effect keeps it held", async () => {
@@ -1428,6 +1384,7 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
         condition: (_fieldName, schema) =>
           (schema as { "x-renderer"?: unknown })["x-renderer"] === id,
         renderer: TickingRenderer,
+        ...(id === MID_RUN_TICKING_RENDERER_ID ? { midRunHitl: true as const } : {}),
       });
     }
   });
@@ -1511,7 +1468,7 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
     const view = await mountGate({
       xRenderer: MID_RUN_TICKING_RENDERER_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: DECLARED_PICKS,
       reviewTaskId: "review-run-3562",
       values: { stepNumber: 0 },
     });
@@ -1562,26 +1519,14 @@ function SilentListRenderer({ onChange }: FieldRendererProps) {
   );
 }
 
-/** A list step that hands over its pick together with a reply text. */
-function ReplyListRenderer({ onChange }: FieldRendererProps) {
-  return (
-    <Button
-      type="button"
-      onClick={() =>
-        void onChange({ listIds: ["L1"], listNames: ["One"], userResponse: "continue" })
-      }
-    >
-      Pick with a reply
-    </Button>
-  );
-}
-
 function registerAs(id: string, renderer: (props: FieldRendererProps) => React.ReactNode) {
   fieldRendererRegistry.register({
     id,
     priority: 100,
     condition: (_fieldName, schema) => (schema as { "x-renderer"?: unknown })["x-renderer"] === id,
     renderer,
+    // A step that takes picks is declared mid-run by its binding.
+    ...(id.endsWith(":picks") ? { midRunHitl: true as const } : {}),
   });
 }
 
@@ -1664,12 +1609,12 @@ describe("OrchestratorStepperPanel — one gate's state and answer stay with tha
   });
 
   it("a list step of the next review task starts with no pick: the earlier task's pick is never sent for it (MUST-FIX 2)", async () => {
-    const SILENT_LIST_ID = "@cinatra-test/pack-agent-silent:list-picker";
+    const SILENT_LIST_ID = "@cinatra-test/pack-agent-silent:picks";
     registerAs(SILENT_LIST_ID, SilentListRenderer);
     const view = await mountGate({
       xRenderer: SILENT_LIST_ID,
       fieldName: "accountScope",
-      schema: { type: "object" },
+      schema: { type: "object", properties: { listId: { type: "string" } } },
       reviewTaskId: "review-run-3562-a",
     });
 
@@ -1695,35 +1640,6 @@ describe("OrchestratorStepperPanel — one gate's state and answer stay with tha
     expect(JSON.stringify(payload)).not.toContain("l1");
   });
 
-  it("a list step's pick is the resume text: a buffered reply text does not ride along to shadow it (MUST-FIX 3)", async () => {
-    const REPLY_LIST_ID = "@cinatra-test/pack-agent-reply:list-picker";
-    registerAs(REPLY_LIST_ID, ReplyListRenderer);
-    const view = await mountGate({
-      xRenderer: REPLY_LIST_ID,
-      fieldName: "accountScope",
-      schema: { type: "object" },
-      reviewTaskId: "review-run-3562",
-    });
-
-    await view.findByRole("button", { name: "Pick with a reply" });
-    fireEvent.click(view.getByRole("button", { name: "Pick with a reply" }));
-    await act(async () => {});
-    const outer = () => view.getByRole("button", { name: /Continue/ }) as HTMLButtonElement;
-    await waitFor(() => expect(outer().disabled).toBe(false));
-    fireEvent.click(outer());
-    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(taskId).toBe("review-run-3562");
-    expect(payload).not.toHaveProperty("userResponse");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["L1"],
-      listNames: ["One"],
-    });
-  });
   it("the renderer of the next review task's gate is never drawn with the earlier task's pick (MUST-FIX 2)", async () => {
     // A renderer seeds its own state from the first `value` it is given, so the
     // reset must land before the new gate's renderer draws, not after.
@@ -1732,7 +1648,7 @@ describe("OrchestratorStepperPanel — one gate's state and answer stay with tha
       drawnWith.push(props.value);
       return <SilentListRenderer {...props} />;
     }
-    const RECORDING_LIST_ID = "@cinatra-test/pack-agent-recording:list-picker";
+    const RECORDING_LIST_ID = "@cinatra-test/pack-agent-recording:picks";
     registerAs(RECORDING_LIST_ID, RecordingListRenderer);
     // A field that is not object-typed is given the whole buffer as its value.
     const view = await mountGate({

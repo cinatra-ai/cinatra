@@ -408,35 +408,6 @@ export function withContextSelectorEnvelope(
 // ---------------------------------------------------------------------------
 
 /**
- * THE RUN PANEL'S MID-RUN LIST STEP (cinatra#3562): a `:list-picker` gate that
- * is not a setup gate. The run panel draws it as a mid-run gate (its picks
- * buffer for the outer Continue) and lifts its picks into the approval note;
- * the same reading decides both, so they cannot disagree. On a setup gate the
- * list step stays on the setup road, where its answer is sent under the gate's
- * field name.
- */
-export function isMidRunListStepGate(xRenderer: string, reviewTaskId: string): boolean {
-  return xRenderer.endsWith(":list-picker") && !isSetupGateTaskId(reviewTaskId);
-}
-
-/** A list id that names a pick: a string that is not blank (whitespace only). */
-function isUsableListId(id: unknown): id is string {
-  return typeof id === "string" && id.trim().length > 0;
-}
-
-/**
- * Whether a list step's buffer holds a pick (cinatra#3562): a usable id in
- * `listIds`, or a usable `listId`. A buffer without one would resume the run
- * with an empty snapshot (`listId: ""`), so the run panel's Continue sends
- * nothing for it.
- */
-export function hasUsableListPick(buffered: Record<string, unknown> | null | undefined): boolean {
-  if (!buffered) return false;
-  const { listIds, listId } = buffered as { listIds?: unknown; listId?: unknown };
-  return (Array.isArray(listIds) && listIds.some(isUsableListId)) || isUsableListId(listId);
-}
-
-/**
  * Lift renderer-buffered values into a structured `approvalNote` snapshot
  * for the gates whose downstream continuation re-reads exactly what was
  * approved. Returns `{ approvalNote }` to merge into the resume payload,
@@ -453,51 +424,6 @@ export function liftRendererApprovalNote(
   buffered: Record<string, unknown>,
   now: string = new Date().toISOString(),
 ): { approvalNote: string } | null {
-  if (xRenderer.endsWith(":list-picker")) {
-    // SEVERAL PICKS (cinatra#3562): a list step declared to take several picks
-    // buffers `listIds` (and `listNames`, in the same order). The snapshot then
-    // carries every ticked id in the order ticked, each once, with its name.
-    // An id that is not a string, or is blank (whitespace only), is no pick.
-    // A name is advisory: resolving each id is the later workflow step's job.
-    const ticked = (buffered as { listIds?: unknown }).listIds;
-    if (Array.isArray(ticked)) {
-      const names = (buffered as { listNames?: unknown }).listNames;
-      const listIds: string[] = [];
-      const listNames: string[] = [];
-      ticked.forEach((id, index) => {
-        if (!isUsableListId(id) || listIds.includes(id)) return;
-        listIds.push(id);
-        const name = Array.isArray(names) ? names[index] : undefined;
-        listNames.push(typeof name === "string" ? name : "");
-      });
-      if (listIds.length > 0) {
-        return {
-          approvalNote: JSON.stringify({
-            type: "list" as const,
-            listIds,
-            listNames,
-            snapshotAt: now,
-          }),
-        };
-      }
-    }
-    // Snapshot the selected list at approval time so downstream stages can
-    // reference it; resolving it is the later workflow step's job.
-    const { listId, listName, memberCount } = buffered as {
-      listId?: string;
-      listName?: string;
-      memberCount?: number;
-    };
-    return {
-      approvalNote: JSON.stringify({
-        type: "list" as const,
-        listId: listId ?? "",
-        listName: listName ?? "",
-        memberCount: memberCount ?? 0,
-        snapshotAt: now,
-      }),
-    };
-  }
   // A step whose binding declares the setup form kind (cinatra#5445). Its note
   // is empty: core names no field of an agent's form (cinatra#5700).
   if (hasSetupFormBinding(xRenderer)) return { approvalNote: "{}" };
@@ -546,30 +472,6 @@ export function liftRendererApprovalNote(
     };
   }
   return null;
-}
-
-/**
- * Merge a renderer's lifted `approvalNote` into the resume payload
- * (cinatra#3562). For a list step, the note is what the run receives.
- * `approveReviewTaskInternal` (review-task-actions.ts) sends a nonblank
- * `userResponse` as the resume text before it reads `approvalNote`. A
- * `userResponse` in the buffer of a list step would therefore replace the
- * snapshot of the picks, and the run would never receive the picked lists. So
- * a lifted list-step note removes `userResponse` from the payload. The
- * attachment envelope applied after this reads the note
- * (`applyAttachmentEnvelope`, pickLegacyResumeText). Every other lift is
- * merged as before. With no lift, the payload is returned unchanged.
- */
-export function applyRendererApprovalNote(
-  xRenderer: string,
-  payload: Record<string, unknown>,
-  lift: { approvalNote: string } | null,
-): Record<string, unknown> {
-  if (!lift) return payload;
-  const merged: Record<string, unknown> = { ...payload, ...lift };
-  if (!xRenderer.endsWith(":list-picker")) return merged;
-  delete merged.userResponse;
-  return merged;
 }
 
 // ---------------------------------------------------------------------------
@@ -706,9 +608,7 @@ export function choiceGateAnswerFromAction(action: { context: Record<string, unk
  * The two panels' precedence divergence is pre-existing behavior; unifying
  * it would change the WayFlow resume text for AgenticRunPanel gates whose
  * renderer buffered an approvalNote without a userResponse. Keep them
- * distinct until that alignment is decided deliberately. The one exception
- * is the run panel's list step (cinatra#3562): its lifted note is the resume
- * text, so its Continue wraps with `applyAttachmentEnvelope`.
+ * distinct until that alignment is decided deliberately.
  */
 export function applyAttachmentEnvelopeUserResponseOnly(
   payload: Record<string, unknown>,
@@ -1719,7 +1619,6 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *
  *  - A setup question, and a payload that already carries its words
  *    (`userResponse`, or an `approvalNote`), is returned as it is.
- *  - A list step's pick travels in its note (`liftRendererApprovalNote`).
  *  - A value that is not an object, given to a question that asks for one value
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
@@ -1732,22 +1631,17 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  */
 export function carryGateAnswer(args: {
   reviewTaskId: string;
-  xRenderer: string;
   schema: unknown;
   payload: unknown;
   attachments?: ReadonlyArray<LlmAttachmentRef>;
   now?: string;
 }): unknown {
-  const { reviewTaskId, xRenderer, schema, payload, attachments = [] } = args;
+  const { reviewTaskId, schema, payload, attachments = [] } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
   if (isText(given.userResponse) || isText(given.approvalNote)) return payload;
   const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
     attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
-  if (isMidRunListStepGate(xRenderer, reviewTaskId)) {
-    const lift = hasUsableListPick(given) ? liftRendererApprovalNote(xRenderer, given, args.now) : null;
-    return lift === null ? payload : attach(applyRendererApprovalNote(xRenderer, given, lift), lift.approvalNote);
-  }
   if (asksForOneValue(schema) || declaresNoField(schema)) {
     if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);

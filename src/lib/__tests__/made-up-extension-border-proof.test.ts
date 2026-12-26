@@ -42,7 +42,7 @@
 //                                   rendered here) shows the label the made-up agent's own flow file declares
 //   agent.gate-class-without-id-ending   the panels' classifiers give a made-up gate id with none of the special
 //                                   endings the generic class, and the mid-run class by its manifest
-//                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
+//                                   (`midRunHitl: true`)
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   connector.email-provider-routed the made-up connector's `email-send` provider, with a definition
 //                                   complete by the SDK contract (`EmailConnectorDefinition`), is in the
@@ -1319,7 +1319,7 @@ import {
 } from "../../../packages/agents/src/input-schema-resolver";
 import { buildRunInputSteps } from "../../../packages/agents/src/run-input-steps";
 import { buildRunInputRailSteps } from "../../../packages/agents/src/run-input-rail-steps";
-import { isMidRunListStepGate, isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
+import { isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
 import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
 import { renderToStaticMarkup } from "react-dom/server";
 // The consumers of the manifest fields core reads at build (cinatra#5057).
@@ -1520,7 +1520,6 @@ const GATE_FIELD = "choice";
 // The start input's label, declared in the made-up flow file (cinatra#5380).
 const START_LABEL = "Your vellith note";
 // The review task id of a mid-run gate (any id that is not a setup gate's).
-const NEW_AGENT_GATE_TASK = `review-${SLUG}-gate`;
 
 // A flow node of the made-up agent's flow, and an edge between two of them.
 const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
@@ -3248,27 +3247,24 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // The class of a gate without a special id ending. Core classes some ids by
-  // their ending (packages/agents/src/hitl-gate-submit.ts: `:list-picker`,
+  // their ending (packages/agents/src/hitl-gate-submit.ts:
   // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
   // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
-  // and four of those). The made-up gate's id has none of them. The point reads
-  // the classifiers the panels call: the run panel's list step
-  // (`isMidRunListStepGate`), the grouped setup form (`isGroupedSetupRenderer`)
+  // and some of those). The made-up gate's id has none of them. The point reads
+  // the classifiers the panels call: the grouped setup form (`isGroupedSetupRenderer`)
   // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
   // orchestrator-stepper-panel.tsx). They give the made-up id the generic
   // class, and the mid-run class by its manifest (`midRunHitl: true`, read by
-  // the run-time collector). The endings are open to any scope: the made-up
-  // scope's own `:list-picker` id is classed a list step.
+  // the run-time collector).
   // red-first-pin: agent.gate-class-without-id-ending — passes
   "agent.gate-class-without-id-ending": async () => {
     await projectedAgentDir();
     __clearInstalledFieldRendererBindingsCache();
     registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
-    expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
-    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "the made-up id is no grouped setup form").toBe(false);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
-    expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);
+    expect(classifyMidRunHitl(`${AGENT}:list-picker`), "no step is classed by the name of one pack's step").toBe(false);
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a

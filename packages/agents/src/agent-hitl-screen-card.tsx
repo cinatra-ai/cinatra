@@ -564,14 +564,6 @@ export function useAgentHitlScreenState(params: {
  * spread it into its buffer would submit top-level keys with no field name —
  * merging into the wrong inputs, or leaving the setup loop paused for ever.
  *
- * ONE DIFFERENCE (cinatra#3562): on a gate that is not a setup gate, the run
- * panel also reads a `:list-picker` renderer as mid-run, as the stepper does,
- * and its outer Continue lifts the list step's picks into the approval note.
- * This card does not: its Continue lifts no approval note, so a list step
- * here keeps the setup-loop path it had. Moving it belongs with the later
- * work that holds this card's Continues, which do not read a renderer's
- * validity report yet.
- *
  * An output step is one whose binding declares an A2UI mid-run translator
  * (cinatra#5444), never one whose id ends in `:output`. The run panel still
  * reads that suffix; every first-party output binding declares the
@@ -1349,7 +1341,6 @@ export function AgentHitlScreenCard({
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
         reviewTaskId: gate.reviewTaskId,
-        xRenderer: gate.xRenderer,
         schema: gate.inputSchema,
         payload: handedOver,
       });

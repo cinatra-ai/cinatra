@@ -35,9 +35,7 @@ import {
   SCHEMA_FIELD_FALLBACK_RENDERER_ID,
 } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
-import { RunPageChrome } from "../run-page-chrome";
 import { fieldRendererRegistry } from "../field-renderer-registry";
-import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
 import type { FieldRendererProps } from "../field-renderer-registry";
 import { makeExtensionFieldRenderer } from "../extension-field-renderer";
 import {
@@ -80,45 +78,6 @@ const hitlActions = vi.hoisted(() => ({
   rejectReviewTask: vi.fn(async () => undefined),
 }));
 vi.mock("../hitl-actions", () => hitlActions);
-
-/**
- * The run window hands the panel its files through `onSubmit`'s second
- * argument. The run page draws the window without its paperclip, so a test
- * that needs a waiting file adds one send control beside the real window, and
- * only while `windowFiles.attachments` is set.
- *
- * THE MESSAGE IS EMPTY (cinatra#3487). The window is the run page chrome's,
- * and the chrome hands a message to the screen only while the screen has
- * something to manipulate, which needs the run's template. An empty message
- * still hands the files to the screen, and the run window sends nothing for an
- * empty message, so no turn goes to the run's conversation.
- */
-const windowFiles = vi.hoisted(() => ({ attachments: null as null | unknown[] }));
-vi.mock("../hitl-conversation-panel", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../hitl-conversation-panel")>();
-  const { Button: WindowButton } = await import("@/components/ui/button");
-  function WindowWithAFile(props: React.ComponentProps<typeof real.HitlConversationPanel>) {
-    return (
-      <>
-        <real.HitlConversationPanel {...props} />
-        {windowFiles.attachments ? (
-          <WindowButton
-            type="button"
-            onClick={() =>
-              void props.onSubmit(
-                "",
-                windowFiles.attachments as Parameters<typeof props.onSubmit>[1],
-              )
-            }
-          >
-            Send with a file
-          </WindowButton>
-        ) : null}
-      </>
-    );
-  }
-  return { ...real, HitlConversationPanel: WindowWithAFile };
-});
 
 vi.mock("../a2a-actions", () => ({
   getAgentBuilderTask: vi.fn(async () => null),
@@ -449,18 +408,21 @@ describe("AgenticRunPanel — a setup field whose renderer draws no control (cin
  */
 const TICKING_RENDERER_ID = "@cinatra-test/pack-agent:ticking";
 /**
- * The same, on a list step: a `:list-picker` gate, which this panel classifies
- * as mid-run by its suffix, as the stepper does (cinatra#3562).
+ * The same, on a gate whose binding declares it mid-run (`midRunHitl`).
  */
-const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:list-picker";
+const MID_RUN_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:picks";
 /** The same, on an `:output` gate, the other mid-run suffix. */
 const OUTPUT_TICKING_RENDERER_ID = "@cinatra-test/pack-agent-ticking:output";
+
 /**
- * The list step binding id the email outreach agent used before its list step became a
- * declared choice (cinatra#3828): no pinned pack ships it any more, an older version
- * installed at runtime still declares it, and it declares no `midRunHitl`.
+ * A step that declares its choice: the ticked ids are a declared field, so they
+ * are the words the run resumes with (`userResponse`, sent verbatim). A schema
+ * that declares no field would resume the run with the plain approval instead.
  */
-const OUTREACH_LIST_PICKER_ID = "@cinatra-ai/email-outreach-agent:list-picker";
+const DECLARED_PICKS = {
+  type: "object",
+  properties: { listIds: { type: "array", items: { type: "string" } } },
+};
 
 function TickingRenderer({ schema, onChange, onValidityChange }: FieldRendererProps) {
   const [ticked, setTicked] = React.useState<string[]>([]);
@@ -500,6 +462,7 @@ function replaceTickingRenderer(id: string, renderer: (props: FieldRendererProps
     priority: 100,
     condition: (_fieldName, schema) => (schema as { "x-renderer"?: unknown })["x-renderer"] === id,
     renderer,
+    ...(id === MID_RUN_TICKING_RENDERER_ID ? { midRunHitl: true as const } : {}),
   });
 }
 
@@ -620,6 +583,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
         condition: (_fieldName, schema) =>
           (schema as { "x-renderer"?: unknown })["x-renderer"] === id,
         renderer: TickingRenderer,
+        ...(id === MID_RUN_TICKING_RENDERER_ID ? { midRunHitl: true as const } : {}),
       });
     }
   });
@@ -659,7 +623,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
   });
 
   it("holds a mid-run gate's Continue while nothing is ticked and resumes with every tick", async () => {
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" }, "review-run-3562");
+    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", DECLARED_PICKS, "review-run-3562");
     const view = await renderPanel();
 
     await view.findByRole("checkbox", { name: "View one" });
@@ -683,18 +647,12 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
       listNames: ["View two", "View one"],
       approved: true,
     });
-    // THE LIST STEP'S NOTE (cinatra#3562): the Continue lifts every tick into
-    // the approval note, in the order ticked, as the stepper's Continue does.
-    expect(typeof payload.approvalNote).toBe("string");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["two", "one"],
-      listNames: ["View two", "View one"],
-    });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two", "one"] });
   });
 
   it("a mid-run gate held again after a tick is taken back sends nothing until one is ticked", async () => {
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" }, "review-run-3562");
+    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", DECLARED_PICKS, "review-run-3562");
     const view = await renderPanel();
 
     await view.findByRole("checkbox", { name: "View one" });
@@ -714,12 +672,8 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
       Record<string, unknown>,
     ];
     expect(payload).toMatchObject({ type: "list", listIds: ["two"], listNames: ["View two"] });
-    expect(typeof payload.approvalNote).toBe("string");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["two"],
-      listNames: ["View two"],
-    });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two"] });
   });
 
   it("a report belongs to its own gate: the next gate, whose renderer reports nothing, is not held", async () => {
@@ -806,7 +760,7 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
 
   it("a mid-run gate's Continue pressed in the same turn as a false report sends nothing", async () => {
     replaceTickingRenderer(MID_RUN_TICKING_RENDERER_ID, HandleRenderer);
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" }, "review-run-3562");
+    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", DECLARED_PICKS, "review-run-3562");
     const view = await renderPanel();
 
     await view.findByText("Handle step");
@@ -834,12 +788,8 @@ describe("AgenticRunPanel — a renderer that reports its value unsendable (cina
     ];
     expect(taskId).toBe("review-run-3562");
     expect(payload).toMatchObject({ type: "list", listIds: ["two"], listNames: ["View two"], approved: true });
-    expect(typeof payload.approvalNote).toBe("string");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["two"],
-      listNames: ["View two"],
-    });
+    // THE RESUME TEXT the run receives: the ticked ids of the declared choice.
+    expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["two"] });
   });
 
   it("a held setup field's Continue is unavailable and carries no credential title", async () => {
@@ -1084,82 +1034,6 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
     }
   });
 
-  // red-first-expect: to have a length of +0 but got 1
-  it("draws a list step under the outreach agent's former list-picker id as a mid-run gate, holds it, and lifts every tick into the note", async () => {
-    // THE PREMISE: the id carries no manifest `midRunHitl` flag (no pinned pack
-    // ships a binding for it, and the one an older version declared had none),
-    // so only the `:list-picker` suffix can make it mid-run.
-    expect(fieldRendererRegistry.list().filter((e) => e.id === OUTREACH_LIST_PICKER_ID)).toHaveLength(0);
-    expect(hasMidRunHitlBinding(OUTREACH_LIST_PICKER_ID)).toBe(false);
-    expect(classifyMidRunHitl(OUTREACH_LIST_PICKER_ID)).toBe(true);
-    // The stand-in takes its place the way an extension-shipped component does,
-    // which keeps its own send (`drawsOwnSubmit: true`, the map-first branch).
-    fieldRendererRegistry.register({
-      id: OUTREACH_LIST_PICKER_ID,
-      priority: 90,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === OUTREACH_LIST_PICKER_ID,
-      renderer: TickingRenderer,
-      drawsOwnSubmit: true,
-    });
-    await setGate(OUTREACH_LIST_PICKER_ID, "accountScope", { type: "object" }, "review-run-3562");
-    const view = await renderPanel();
-
-    await view.findByRole("checkbox", { name: "View one" });
-    await waitFor(() => expect(productContinue()).not.toBeNull());
-    await waitFor(() => expect(productContinue()!.disabled).toBe(true));
-    fireEvent.click(productContinue()!);
-    // A tick buffers for the Continue; it is not itself a send.
-    fireEvent.click(view.getByRole("checkbox", { name: "View two" }));
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    await waitFor(() => expect(productContinue()!.disabled).toBe(false));
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-    fireEvent.click(productContinue()!);
-    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    const [taskId, payload, fieldName] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-      string | undefined,
-    ];
-    expect(taskId).toBe("review-run-3562");
-    expect(fieldName).toBeUndefined();
-    expect(payload).toMatchObject({ approved: true });
-    expect(typeof payload.approvalNote).toBe("string");
-    const note = JSON.parse(payload.approvalNote as string) as Record<string, unknown>;
-    expect(note).toMatchObject({
-      type: "list",
-      listIds: ["two", "one"],
-      listNames: ["View two", "View one"],
-    });
-    expect(typeof note.snapshotAt).toBe("string");
-    expect(note).not.toHaveProperty("listId");
-  });
-
-  it("keeps a list step on a setup gate on the setup road: its answer goes under the gate's field name", async () => {
-    fieldRendererRegistry.register({
-      id: MID_RUN_TICKING_RENDERER_ID,
-      priority: 100,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === MID_RUN_TICKING_RENDERER_ID,
-      renderer: TickingRenderer,
-    });
-    await setGate(MID_RUN_TICKING_RENDERER_ID, "accountScope", { type: "object" });
-    const view = await renderPanel();
-
-    await view.findByRole("checkbox", { name: "View one" });
-    await waitFor(() => expect(productContinue()!.disabled).toBe(true));
-    fireEvent.click(view.getByRole("checkbox", { name: "View one" }));
-    await waitFor(() => expect(productContinue()!.disabled).toBe(false));
-    fireEvent.click(productContinue()!);
-    await waitFor(() =>
-      expect(hitlActions.approveReviewTask).toHaveBeenCalledWith(
-        "setup-run-3532",
-        { accountScope: { type: "list", listIds: ["one"], listNames: ["View one"] } },
-        "accountScope",
-      ),
-    );
-  });
-
   it("holds an `:output` gate's Continue the same way", async () => {
     await setGate(OUTPUT_TICKING_RENDERER_ID, "accountScope", { type: "object" });
     const view = await renderPanel();
@@ -1174,52 +1048,6 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
   });
 
-  it("a list step that reports nothing sends nothing while nothing is picked, and resumes with its pick in the note", async () => {
-    const SILENT_LIST_ID = "@cinatra-test/pack-agent-silent:list-picker";
-    fieldRendererRegistry.register({
-      id: SILENT_LIST_ID,
-      priority: 100,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === SILENT_LIST_ID,
-      renderer: SilentListRenderer,
-    });
-    await setGate(SILENT_LIST_ID, "accountScope", { type: "object" }, "review-run-3562");
-    const view = await renderPanel();
-
-    await view.findByRole("button", { name: "Pick list one" });
-    await waitFor(() => expect(productContinue()).not.toBeNull());
-    // Nothing reports, so the Continue stays drawn; with nothing picked a
-    // press sends nothing (no `approved: true`, no empty snapshot).
-    expect(productContinue()!.disabled).toBe(false);
-    fireEvent.click(productContinue()!);
-    await act(async () => {});
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-    // A blank id is no pick either.
-    fireEvent.click(view.getByRole("button", { name: "Pick blank" }));
-    await act(async () => {});
-    fireEvent.click(productContinue()!);
-    await act(async () => {});
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-
-    fireEvent.click(view.getByRole("button", { name: "Pick list one" }));
-    await act(async () => {});
-    fireEvent.click(productContinue()!);
-    await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(taskId).toBe("review-run-3562");
-    expect(payload).toMatchObject({ approved: true, listId: "l1" });
-    expect(typeof payload.approvalNote).toBe("string");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listId: "l1",
-      listName: "List one",
-      memberCount: 3,
-    });
-  });
-
   for (const [what, xRenderer, flagged] of [
     ["an `:output` gate", OUTPUT_TICKING_RENDERER_ID, false],
     [
@@ -1227,8 +1055,9 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
       "@cinatra-test/pack-agent-ticking:scrape-schema-review",
       true,
     ],
+    ["a gate whose renderer name ends in the former list step's", "@cinatra-test/pack-agent-former:list-picker", true],
   ] as const) {
-    it(`lifts no approval note on ${what}: the run panel lifts the list step only`, async () => {
+    it(`lifts no approval note on ${what}: the run panel lifts none`, async () => {
       if (flagged) {
         fieldRendererRegistry.register({
           id: xRenderer,
@@ -1239,7 +1068,7 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
           midRunHitl: true,
         });
       }
-      await setGate(xRenderer, "accountScope", { type: "object" }, "review-run-3562");
+      await setGate(xRenderer, "accountScope", DECLARED_PICKS, "review-run-3562");
       const view = await renderPanel();
 
       await view.findByRole("checkbox", { name: "View one" });
@@ -1254,6 +1083,8 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
       expect(taskId).toBe("review-run-3562");
       expect(payload).toMatchObject({ approved: true, listIds: ["one"] });
       expect(payload).not.toHaveProperty("approvalNote");
+      // THE RESUME TEXT the run receives: the ticked id of the declared choice.
+      expect(JSON.parse(payload.userResponse as string)).toEqual({ listIds: ["one"] });
     });
   }
 
@@ -1448,20 +1279,6 @@ describe("AgenticRunPanel — every send of a held gate sends nothing (cinatra#3
 // cinatra#3562: each gate keeps its own identity, pick and resume text on the run panel.
 // ---------------------------------------------------------------------------
 
-/** A list step that hands over its pick together with a reply text. */
-function ReplyListRenderer({ onChange }: FieldRendererProps) {
-  return (
-    <Button
-      type="button"
-      onClick={() =>
-        void onChange({ listIds: ["L1"], listNames: ["One"], userResponse: "continue" })
-      }
-    >
-      Pick with a reply
-    </Button>
-  );
-}
-
 describe("AgenticRunPanel — one gate's state and answer stay with that gate (cinatra#3562, fold 3)", () => {
   it("a gate whose parts join to another gate's `::` string gets its own renderer, draft and answer (MUST-FIX 1)", async () => {
     // Gate A: task `setup-a`, field `b::<R>::c`. Gate B: task `setup-a::<R>::b`,
@@ -1488,15 +1305,16 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
   });
 
   it("a list step of the next review task starts with no pick: the earlier task's pick is never sent for it (MUST-FIX 2)", async () => {
-    const SILENT_LIST_ID = "@cinatra-test/pack-agent-silent:list-picker";
+    const SILENT_LIST_ID = "@cinatra-test/pack-agent-silent:picks";
     fieldRendererRegistry.register({
       id: SILENT_LIST_ID,
       priority: 100,
       condition: (_fieldName, schema) =>
         (schema as { "x-renderer"?: unknown })["x-renderer"] === SILENT_LIST_ID,
       renderer: SilentListRenderer,
+      midRunHitl: true,
     });
-    await setGate(SILENT_LIST_ID, "accountScope", { type: "object" }, "review-run-3562-a");
+    await setGate(SILENT_LIST_ID, "accountScope", { type: "object", properties: { listId: { type: "string" } } }, "review-run-3562-a");
     const view = await renderMovablePanel();
 
     await view.findByRole("button", { name: "Pick list one" });
@@ -1506,104 +1324,15 @@ describe("AgenticRunPanel — one gate's state and answer stay with that gate (c
     // Task A is answered elsewhere; the stream holds no gate, then task B
     // arrives on the same renderer and field.
     await view.clearGate();
-    await view.moveTo(SILENT_LIST_ID, "accountScope", { type: "object" }, "review-run-3562-b");
+    await view.moveTo(SILENT_LIST_ID, "accountScope", { type: "object", properties: { listId: { type: "string" } } }, "review-run-3562-b");
     await view.findByRole("button", { name: "Pick list one" });
     await waitFor(() => expect(productContinue()).not.toBeNull());
     fireEvent.click(productContinue()!);
-    await act(async () => {});
-    expect(hitlActions.approveReviewTask).not.toHaveBeenCalled();
-  });
-
-  it("a list step's pick is the resume text: a buffered reply text does not ride along to shadow it (MUST-FIX 3)", async () => {
-    const REPLY_LIST_ID = "@cinatra-test/pack-agent-reply:list-picker";
-    fieldRendererRegistry.register({
-      id: REPLY_LIST_ID,
-      priority: 100,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === REPLY_LIST_ID,
-      renderer: ReplyListRenderer,
-    });
-    await setGate(REPLY_LIST_ID, "accountScope", { type: "object" }, "review-run-3562");
-    const view = await renderPanel();
-
-    await view.findByRole("button", { name: "Pick with a reply" });
-    fireEvent.click(view.getByRole("button", { name: "Pick with a reply" }));
-    await act(async () => {});
-    await waitFor(() => expect(productContinue()).not.toBeNull());
-    fireEvent.click(productContinue()!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(taskId).toBe("review-run-3562");
+    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(taskId).toBe("review-run-3562-b");
+    expect(payload).not.toHaveProperty("listId");
     expect(payload).not.toHaveProperty("userResponse");
-    expect(JSON.parse(payload.approvalNote as string)).toMatchObject({
-      type: "list",
-      listIds: ["L1"],
-      listNames: ["One"],
-    });
-  });
-
-  it("with a file waiting, the attachment envelope wraps the list step's note, not a default text (MUST-FIX 3)", async () => {
-    const REPLY_LIST_ID = "@cinatra-test/pack-agent-reply-file:list-picker";
-    fieldRendererRegistry.register({
-      id: REPLY_LIST_ID,
-      priority: 100,
-      condition: (_fieldName, schema) =>
-        (schema as { "x-renderer"?: unknown })["x-renderer"] === REPLY_LIST_ID,
-      renderer: ReplyListRenderer,
-    });
-    windowFiles.attachments = [
-      {
-        artifactId: "art-1",
-        representationRevisionId: "ver-1",
-        digest: "sha256:abc",
-        mime: "application/pdf",
-        originKind: "upload",
-        filename: "report.pdf",
-      },
-    ];
-    try {
-      await setGate(REPLY_LIST_ID, "accountScope", { type: "object" }, "review-run-3562");
-      // THE PAGE OWNS THE WINDOW (cinatra#3487): the panel registers what it
-      // is and the run page's chrome draws the one window, so the case mounts
-      // the panel in that chrome. The window's message is empty: the panel
-      // keeps the files and nothing goes to the run's conversation.
-      const { AgenticRunPanel } = await import("../agentic-run-panel");
-      const view = render(
-        <RunPageChrome>
-          <AgenticRunPanel {...PANEL_PROPS} />
-        </RunPageChrome>,
-      );
-
-      await view.findByRole("button", { name: "Pick with a reply" });
-      fireEvent.click(view.getByRole("button", { name: "Pick with a reply" }));
-      fireEvent.click(view.getByRole("button", { name: "Send with a file" }));
-      await act(async () => {});
-      await waitFor(() => expect(productContinue()).not.toBeNull());
-      fireEvent.click(productContinue()!);
-      await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-      const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-        string,
-        Record<string, unknown>,
-      ];
-      expect(taskId).toBe("review-run-3562");
-      const envelope = JSON.parse(payload.userResponse as string) as {
-        text: string;
-        attachments: Array<{ artifactId: string }>;
-      };
-      expect(envelope.attachments.map((a) => a.artifactId)).toEqual(["art-1"]);
-      // The run reads the envelope's text: it is the list step's note.
-      expect(envelope.text).toBe(payload.approvalNote);
-      expect(JSON.parse(envelope.text)).toMatchObject({
-        type: "list",
-        listIds: ["L1"],
-        listNames: ["One"],
-      });
-    } finally {
-      windowFiles.attachments = null;
-    }
   });
 });
 

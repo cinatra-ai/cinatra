@@ -1980,7 +1980,7 @@ async function resolveWayflowXRenderer(
   // Steps can override gateCount explicitly (e.g. split child gates into separate steps).
   //
   // Example for email-recipients (Account scope gateCount=1, Recipients gateCount=1):
-  //   step "Account scope"  gateCount=1 → gate  1   shows list-picker
+  //   step "Account scope"  gateCount=1 → gate  1   shows the list choice
   //   step "Recipients"     gateCount=1 → gate  2   shows recipients:output
   // Example for email-drafts (child approval_gate only, outer requiresApproval=false):
   //   step "Initial emails" gateCount=1 → gate  3   shows drafts:output

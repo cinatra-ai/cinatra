@@ -181,7 +181,7 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
   // because campaignId is required+hidden in the StartNode metadata
   // (execution.ts:826 skips x-hidden in the setup-loop), so the empty-/new
   // redirect can't supply it as a HITL gate. seedFn also seeds a
-  // `@cinatra-ai/lists:list` row so the list-picker gate has a list.
+  // `@cinatra-ai/lists:list` row so the list step has a list.
   // ---------------------------------------------------------------------
   {
     packageName: "@cinatra-ai/email-recipient-selection-agent",
@@ -193,7 +193,7 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
       // seedCampaignContext + seedContactList are static-imported at module
       // top (Playwright's CJS transform rejects dynamic import() of TS
       // modules). accountScope intentionally omitted from the return — the
-      // agent's list-picker gate sets the scope from the picked list.
+      // agent's list step sets the scope from the picked list.
       await seedCampaignContextFromFixture();
       await seedContactListFromFixture();
       return {
@@ -202,10 +202,11 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
     },
     hitlScreens: [
       {
-        // Gate 1: pick the seeded recipient list.
+        // Gate 1: pick the seeded recipient list. A declared choice the
+        // product draws from the step's rows (cinatra#5291).
         kind: "custom-renderer",
-        xRenderer: "@cinatra-ai/email-outreach-agent:list-picker",
-        action: { listName: "UAT Recipients — Example" },
+        xRenderer: "@cinatra-ai/agent-builder:schema-field-fallback",
+        action: { choose: ["UAT Recipients — Example"] },
       },
       {
         // Gate 2: the inlined recipient subflow's OWN review gate over the

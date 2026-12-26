@@ -62,7 +62,7 @@ export async function resolveTestActor(): Promise<{ userId: string; orgId: strin
     // ("Default", a UUID) and every agent run + objects row is scoped to
     // it. A `member ORDER BY createdAt ASC LIMIT 1` would pick the
     // FIRST-created org instead, so seeded `cinatra.objects` rows would
-    // land in the wrong org and the list-picker / campaign-context lookups
+    // land in the wrong org and the list step / campaign-context lookups
     // (which scope by the session's active org) would never find them.
     const s = await c.query<{ id: string }>(
       `SELECT "activeOrganizationId" AS id
@@ -207,8 +207,7 @@ export async function seedAgentRun(
 
 /**
  * Upsert a `@cinatra-ai/lists:list` row so the email-recipient-selection
- * agent's `@cinatra/email-outreach-agent:list-picker` HITL gate has a
- * list to pick. The shape mirrors a real lists object (see
+ * agent's list step has a list to pick. The shape mirrors a real lists object (see
  * `cinatra.objects` rows of this type): name, memberType, membership.
  *
  * `memberRefs` references the test user's seeded contacts; an empty

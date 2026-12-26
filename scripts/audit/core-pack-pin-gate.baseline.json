@@ -57,7 +57,6 @@
       "@cinatra-ai/wordpress-mcp-connector": 1
     },
     "packages/agents/src/__tests__/agentic-run-panel-setup-continue-3532.test.tsx": {
-      "@cinatra-ai/email-outreach-agent": 1,
       "@cinatra-ai/email-test-delivery-agent": 3
     },
     "packages/agents/src/__tests__/agentic-run-panel.chat-lifecycle.test.tsx": {
@@ -93,7 +92,7 @@
       "@cinatra-ai/blog-draft-writer-agent": 1
     },
     "packages/agents/src/__tests__/approve-resume-envelope.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 2
+      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/approve-setup-field.test.ts": {
       "@cinatra-ai/email-outreach-agent": 2
@@ -422,7 +421,7 @@
       "@cinatra-ai/blog-draft-writer-agent": 1
     },
     "packages/agents/src/__tests__/orchestrator-stepper-panel-setup-continue-3532.test.tsx": {
-      "@cinatra-ai/email-outreach-agent": 2
+      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/orchestrator-stepper-panel.input-step-in-rail.test.tsx": {
       "@cinatra-ai/blog-draft-writer-agent": 1
