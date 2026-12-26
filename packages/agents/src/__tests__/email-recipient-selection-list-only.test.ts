@@ -1,3 +1,5 @@
+// red-first-pin: only the verdict ok leads to the recipients review
+// red-first-pin: a list the review does not offer keeps everyone and writes nothing
 /**
  * email-recipient-selection-agent: list-only scope.
  *
@@ -466,63 +468,126 @@ describe("the recipient selection agent writes its exclusions through objects_up
     expect(steps.apply).toMatchObject(passthrough);
   });
 
-  it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
+  const controls = oas.control_flow_connections as ControlEdge[];
+  const reviewBranch = "review_rows_branch";
+  const applyBranch = "apply_branch";
+  const mapping = (id: string) => refsOf()[id].mapping as Record<string, string>;
+
+  function targets(id: string, value?: string) {
+    const branch = value === undefined ? undefined : mapping(id)[value] ?? "default";
+    return controls
+      .filter((e) => e.from_node.$component_ref === id && (branch === undefined || e.from_branch === branch))
+      .map((e) => e.to_node.$component_ref);
+  }
+
+  // Runs the step's own jq program for one of its outputs.
+  function run(step: "review_rows" | "apply_pick", output: string, payload: unknown): unknown {
+    const program = (refsOf()[step].output_values as Record<string, string>)[output];
+    return JSON.parse(execFileSync("jq", ["-c", program], { input: JSON.stringify(payload), encoding: "utf8" }));
+  }
+  const verdict = (step: "review_rows" | "apply_pick", payload: unknown) => run(step, "verdict", payload) as string;
+
+  function reviewLimit() {
+    const template = refsOf().review_rows_wrap.template as string;
+    const cap = Number(/,\s*"cap"\s*:\s*([1-9]\d*)\s*\}\s*$/.exec(template)?.[1]);
+    expect(Number.isSafeInteger(cap) && cap > 0).toBe(true);
+    return cap;
+  }
+
+  function reviewLists() {
+    const cap = reviewLimit();
+    const contacts = (length: number) => Array.from({ length }, (_, i) => ({ contactId: `c${i + 1}` }));
+    const lists = [[{}, {}], contacts(cap), contacts(cap + 1)].map((confirmedRecipients) => {
+      const data = { confirmedRecipients };
+      const review = verdict("review_rows", { type: "@cinatra-ai/campaigns:recipients", data, cap });
+      return { data, review };
+    });
+    const bypass = Object.keys(mapping(reviewBranch))
+      .filter((value) => targets(reviewBranch, value).includes("apply_wrap"));
+    const skipped = lists.filter(({ review }) => bypass.includes(review))
+      .map((list) => ({ ...list, pick: verdict("apply_pick", { ...list, answer: "" }) }));
+    return { lists, bypass, skipped };
+  }
+
+  it("only the verdict ok leads to the recipients review", () => {
+    expect(dataEdgesInto(reviewBranch)).toEqual(["review_rows.verdict->verdict"]);
+    expect(dataEdgesInto(applyBranch)).toEqual(["apply_pick.verdict->verdict"]);
+    const routes = mapping(reviewBranch);
+    expect(routes).toEqual({ none: "none", ok: "ok", over: "over" });
+    const values = [...Object.keys(routes), "refused"];
+    expect(Object.fromEntries(values.map((value) => [value, targets(reviewBranch, value)]))).toEqual({
+      ok: ["approval_gate"],
+      none: ["apply_wrap"],
+      over: ["apply_wrap"],
+      refused: ["review_refuse"],
+    });
+
     const edges = controlEdges();
     expect(edges.filter((e) => e.endsWith("->approval_gate"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
-    expect(edges.filter((e) => e.startsWith("review_rows_branch[ok]->"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
     expect(edges.filter((e) => /^approval_gate(?:\[|->)/.test(e))).toEqual(["approval_gate->apply_wrap"]);
-    const withoutReview = ["review_rows_branch[none]->apply_wrap", "review_rows_branch[over]->apply_wrap"];
-    expect(edges.filter((e) => e.endsWith("->apply_wrap")).sort()).toEqual(["approval_gate->apply_wrap", ...withoutReview]);
+    expect(edges.filter((e) => e.endsWith("->apply_wrap")).sort()).toEqual([
+      "approval_gate->apply_wrap",
+      "review_rows_branch[none]->apply_wrap",
+      "review_rows_branch[over]->apply_wrap",
+    ]);
+  });
 
-    const program = (refsOf().apply_pick.output_values as Record<string, string>).verdict;
-    function verdict(confirmedRecipients: { contactId?: string }[], review: string, answer = ""): string {
-      const input = JSON.stringify({ data: { confirmedRecipients }, review, answer });
-      return JSON.parse(execFileSync("jq", ["-c", program], { input, encoding: "utf8" }));
+  it("a list the review does not offer keeps everyone and writes nothing", () => {
+    const { lists, bypass, skipped } = reviewLists();
+    expect(lists.map(({ review }) => review)).toEqual(["none", "ok", "over"]);
+    expect(bypass.sort()).toEqual([lists[0].review, lists[2].review].sort());
+    for (const { data, review, pick } of skipped) {
+      expect(pick).toBe("unchanged");
+      expect(run("apply_pick", "kept", { data, review, answer: "" })).toEqual(data.confirmedRecipients);
+      expect(targets(applyBranch, pick)).toEqual(["selection_summary"]);
     }
-    const contacts = [{ contactId: "c1" }, { contactId: "c2" }];
-    // No review is shown for a list without a contact (none) and for a list over the offer (over).
-    const none = verdict([{}, {}], "none");
-    const over = verdict(contacts, "over");
-    const ok = verdict(contacts, "ok", JSON.stringify({ selected: [{ id: "c1", title: "Row 1" }] }));
-    expect(none).toBe("unchanged");
-    expect(over).toBe("unchanged");
-    expect(ok).toBe("ok");
+  });
 
-    // The branch reads the verdict of the pick and nothing else.
-    expect(dataEdgesInto("apply_branch")).toEqual(["apply_pick.verdict->verdict"]);
-    const mapping = refsOf().apply_branch.mapping as Record<string, string>;
-    const controls = oas.control_flow_connections as ControlEdge[];
-    function applyTargets(value: string) {
-      const branch = mapping[value] ?? "default";
-      return controls
-        .filter((e) => e.from_node.$component_ref === "apply_branch" && e.from_branch === branch)
-        .map((e) => e.to_node.$component_ref);
-    }
-    expect(applyTargets(none)).toEqual(["selection_summary"]);
-    expect(applyTargets(over)).toEqual(["selection_summary"]);
-    expect(applyTargets(ok)).toEqual(["apply"]);
-
-    function walk(first: string, verdicts: string[], skip?: string) {
-      const reachable = new Set([first]);
-      // Only apply_branch is constrained by the computed verdicts.
+  it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
+    function walk(review: string, pick: string, skip?: string) {
+      const reachable = new Set([(oas.start_node as FlowRef).$component_ref]);
       for (const step of reachable) {
-        const targets = step === "apply_branch"
-          ? verdicts.flatMap(applyTargets)
-          : controls.filter((e) => e.from_node.$component_ref === step).map((e) => e.to_node.$component_ref);
-        for (const target of targets) {
+        const value = step === reviewBranch ? review : step === applyBranch ? pick : undefined;
+        for (const target of targets(step, value)) {
           if (target !== skip) reachable.add(target);
         }
       }
       return reachable;
     }
-    const start = (oas.start_node as FlowRef).$component_ref;
-    const all = [ok, none, over];
-    expect(walk(start, all)).toContain("apply");
-    const bypass = walk(start, [none, over], "approval_gate");
-    expect(bypass).toContain("apply_wrap");
-    expect(bypass).not.toContain("apply");
-    expect(walk("selection_summary", all)).not.toContain("apply");
-    expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
+
+    const { lists, skipped } = reviewLists();
+    const offered = lists[1];
+    const pick = (selected: { id: string }[]) =>
+      verdict("apply_pick", { ...offered, answer: JSON.stringify({ selected }) });
+    const ticked = pick([{ id: "c1" }]);
+    const write = walk(offered.review, ticked);
+    expect(write).toContain("approval_gate");
+    expect(write).toContain("apply");
+    expect(walk(offered.review, ticked, "approval_gate")).not.toContain("apply");
+
+    const unticked = walk(offered.review, pick([]));
+    expect(unticked).toContain("approval_gate");
+    expect(unticked).not.toContain("apply");
+
+    for (const list of skipped) {
+      const reached = walk(list.review, list.pick);
+      expect(reached).toContain("apply_wrap");
+      expect(reached).toContain("selection_summary");
+      expect(reached).not.toContain("approval_gate");
+      expect(reached).not.toContain("apply");
+    }
+
+    // Keep the write enabled downstream to catch a bypass of the refusal.
+    const refusedReview = verdict("review_rows", {});
+    expect(refusedReview).toBe("refused");
+    const refused = walk(refusedReview, ticked);
+    expect(refused).not.toContain("apply_wrap");
+    expect(refused).not.toContain("apply");
+    const refusedPick = pick([{ id: "c0" }]);
+    expect(refusedPick).toBe("refused");
+    expect(walk(offered.review, refusedPick)).not.toContain("apply");
+
+    expect(controlEdges().filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
     expect(JSON.stringify(oas)).not.toContain("email_outreach_recipients_update");
   });
 });
