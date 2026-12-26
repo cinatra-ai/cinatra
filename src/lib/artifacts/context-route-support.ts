@@ -421,6 +421,13 @@ function indexFlowDefinitions(oas: Record<string, unknown>, slotId?: string) {
   const definitions: Record<string, unknown>[] = [];
   const markedDefinitionIds = new Set<string>();
   const packageByDefinitionId = new Map<string, Set<string>>();
+  function recordOwner(id: unknown, name: unknown) {
+    if (typeof id !== "string" || typeof name !== "string" || !name) return;
+    const owners = packageByDefinitionId.get(id) ?? new Set<string>();
+    owners.add(name);
+    packageByDefinitionId.set(id, owners);
+  }
+
   let markerSeenAnyFamily = false;
 
   const walk = (node: unknown, enclosingDefinitionId: string | null): void => {
@@ -442,20 +449,14 @@ function indexFlowDefinitions(oas: Record<string, unknown>, slotId?: string) {
       }
     }
 
-    const subflow = rec["subflow"] as Record<string, unknown> | undefined;
-    const componentRef = subflow?.["$component_ref"] ??
-      (subflow && isStrictFlowCarrier(subflow) ? subflow["id"] : undefined);
-    if (
-      typeof componentRef === "string" &&
-      typeof cin?.["packageName"] === "string"
-    ) {
-      const set = packageByDefinitionId.get(componentRef) ?? new Set<string>();
-      set.add(cin["packageName"] as string);
-      packageByDefinitionId.set(componentRef, set);
-    }
-
     const isDefinition = isFlowDefinition(rec);
-    if (isStrictFlowCarrier(rec)) definitions.push(rec);
+    if (isStrictFlowCarrier(rec)) {
+      definitions.push(rec);
+      if (rec !== oas) recordOwner(rec.id, cin?.packageName);
+    }
+    const subflow = rec["subflow"] as Record<string, unknown> | undefined;
+    recordOwner(subflow?.$component_ref, cin?.packageName);
+    if (subflow && isStrictFlowCarrier(subflow)) recordOwner(subflow.id, cin?.packageName);
 
     const nextDefinitionId = isDefinition
       ? (rec["id"] as string)
@@ -482,42 +483,17 @@ export function readContextSlotsOfRunFlow(
   });
 }
 
-/** Which child package does an ORCHESTRATOR'S OWN installed OAS bind to a
- *  context slot?
- *
- *  Single recursive pass that collects both halves of a join:
- *   - the Flow definition ids whose subtree carries the author-placed
- *     context-resolution marker for `slotId`, and
- *   - the `metadata.cinatra.packageName` of every FlowNode that references a
- *     definition via `subflow.$component_ref`.
- *  The slot's owner is the package that references a marked definition.
- *
- *  Fail-closed contract — returns null when the slot is unbound in this
- *  workflow, the enclosing definition has no package-named referencer (e.g. a
- *  marker sitting in the orchestrator's own root flow), or more than one
- *  DISTINCT package ends up bound to the same slotId (ambiguity is never
- *  trusted). Only an EXACT, unambiguous single owner is returned. */
+/** Only one distinct package may own a marked or declaring child flow. */
 export function findBoundChildPackageForSlot(
   oas: Record<string, unknown>,
   slotId: string,
   opts?: {
-    /** cinatra#1194 — allow the DECLARATION join for slim (declaration-only)
-     *  compositions: a nested Flow definition whose own
-     *  metadata.cinatra.contextSlots declares `slotId`, owned by the unique
-     *  packageName among its referencing FlowNodes. Enabled by the IO caller
-     *  ONLY on the run-token-authenticated path. ANY marker for the slot
-     *  (either family) keeps the legacy structural join authoritative. */
+    /** Allow an unmarked declaration on the run-token path. */
     allowDeclarationBinding?: boolean;
   },
 ): string | null {
   const { definitions, packageByDefinitionId, markedDefinitionIds, markerSeenAnyFamily } =
     indexFlowDefinitions(oas, slotId);
-  // cinatra#1194 — definition ids whose OWN metadata declares `slotId`
-  // (declaration attribution never crosses a nested-definition boundary:
-  // the carrier is the definition node the metadata sits on). The root
-  // document carries no referencing FlowNode, so a root declaration
-  // correctly contributes no owner here (a top-level slot belongs to the
-  // run package itself; this function serves the composed path only).
   const declaringDefinitionIds = new Set<string>();
   const declaredCountByDefinition = new Map<string, number>();
   for (const rec of definitions) {
@@ -552,6 +528,7 @@ export function findBoundChildPackageForSlot(
   if (markedDefinitionIds.size > 0 || markerSeenAnyFamily) {
     const owners = new Set<string>();
     for (const defId of markedDefinitionIds) {
+      if (defId === oas.id) continue;
       for (const pkg of packageByDefinitionId.get(defId) ?? []) owners.add(pkg);
     }
     if (owners.size !== 1) return null;
@@ -564,6 +541,7 @@ export function findBoundChildPackageForSlot(
   // in-carrier declaration or a multi-carrier slot is ambiguous → null).
   if (declaringDefinitionIds.size !== 1) return null;
   const declaringDefId = [...declaringDefinitionIds][0];
+  if (declaringDefId === oas.id) return null;
   if (declaredCountByDefinition.get(declaringDefId) !== 1) return null;
   const owners = packageByDefinitionId.get(declaringDefId);
   if (!owners || owners.size !== 1) return null;

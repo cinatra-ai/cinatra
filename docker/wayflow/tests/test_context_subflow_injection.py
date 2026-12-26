@@ -32,6 +32,39 @@ from context_subflow_injection import (
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
+@pytest.mark.parametrize(
+    "case",
+    json.loads((FIXTURES / "context_owner_parity.json").read_text()),
+    ids=lambda case: case["name"],
+)
+def test_context_owner_parity(case) -> None:
+    expected = case["expected"]["loader"]
+    if "refused" in expected:
+        with pytest.raises(ContextInjectionError) as error:
+            inject_context_subflows(case["flow"], case["name"])
+        assert expected["refused"] in str(error.value)
+        return
+
+    composed, report = inject_context_subflows(case["flow"], case["name"])
+    assert [
+        {"slotId": entry["slot"], "packageName": entry["packageName"]}
+        for entry in report if "satisfies" not in entry
+    ] == expected["asks"]
+
+    def node_ids(value):
+        if isinstance(value, dict):
+            yield value.get("id")
+            value = value.values()
+        elif not isinstance(value, list):
+            return
+        for item in value:
+            yield from node_ids(item)
+
+    ids = list(node_ids(composed))
+    for ask in expected["asks"]:
+        assert ids.count(f"ctx-{ask['slotId']}-resolve_context") == 1
+
+
 def _hand_authored() -> Dict[str, Any]:
     with open(FIXTURES / "hand_authored_context_subflow.json") as fh:
         return json.load(fh)
@@ -387,6 +420,12 @@ def test_nested_child_marker_does_not_suppress_root_declaration() -> None:
     """Definition-local marker scan: a composed CHILD's own marker for the
     same slot id must not suppress the root definition's injection."""
     doc = _slim_spec([_slot("shared")], consumer_inputs=["contextSlotBindings"])
+    doc["nodes"].append(_ref("call-legacy-child"))
+    doc["$referenced_components"]["call-legacy-child"] = {
+        "component_type": "FlowNode",
+        "id": "call-legacy-child",
+        "subflow": _ref("legacy-child-subflow"),
+    }
     # Nested legacy child definition carrying its OWN marker for "shared".
     doc["$referenced_components"]["legacy-child-subflow"] = {
         "component_type": "Flow",
@@ -924,13 +963,34 @@ def test_circular_call_is_refused() -> None:
         inject_context_subflows(outer, "t")
 
 
-def test_unreachable_child_is_untouched() -> None:
+def test_agent_with_nested_components_must_be_reachable() -> None:
+    doc = _slim_spec([_slot()])
+    refs = doc["$referenced_components"]
+    refs["agent"] = {
+        "component_type": "Agent",
+        "id": "agent",
+        "tools": [_ref("tool")],
+        "$referenced_components": {
+            "tool": {"component_type": "ServerTool", "id": "tool"},
+        },
+    }
+    doc["nodes"].append({
+        "component_type": "AgentNode", "id": "ask", "agent": _ref("agent"),
+    })
+    _, report = inject_context_subflows(doc, "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+    doc["nodes"].pop()
+    with pytest.raises(ContextInjectionError, match="Nothing calls flow agent"):
+        inject_context_subflows(doc, "t")
+
+
+def test_unreachable_child_is_refused() -> None:
     parent = _nested_parent()
     parent["nodes"].pop(1)
     parent["metadata"]["unused"] = _ref("child_flow")
-    composed, report = inject_context_subflows(parent, "t")
-    assert composed == parent
-    assert report == []
+    with pytest.raises(ContextInjectionError, match="Nothing calls flow child.*remove it or call it"):
+        inject_context_subflows(parent, "t")
 
 
 def test_inline_map_above_middle_is_refused() -> None:
