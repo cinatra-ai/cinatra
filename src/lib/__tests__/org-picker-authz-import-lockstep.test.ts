@@ -51,6 +51,12 @@ const AUTHZ_ALLOWLIST = new Set<string>([
   // organization already holds could not have its policy edited at its own
   // anchor.
   "packages/extensions/src/permissions-actions.ts",
+  // The stored-file read of an agent run (cinatra#4893): it refuses a run whose
+  // person no longer belongs to the run's organization. An authz reader, not a
+  // picker: it asks about one membership and offers nothing. Archival is no
+  // lost membership, so it reads the same rows as the actor built beside it
+  // (build-actor-context-from-run.ts above).
+  "src/lib/artifacts/extension-artifact-reads.ts",
 ]);
 
 // UI scope pickers: MUST be on `readOrgsWithTeamsForUserActiveOnly` — an
