@@ -257,9 +257,12 @@
 // connection keys in the provider positions, including tags. Omit keys starting with a whole core
 // package name or carrying a host or provider name. Keep existing findings for shared places.
 //
-// COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
-// preserved). A comment that names a pack to explain a gap states knowledge; it
-// does not encode it. The comments are found by the TypeScript parser (maskComments).
+// FOUR MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids, package
+// folders and module imports each keep their own rule and one matching name.
+// Each file records a member once per owner and an id or imported module once.
+//
+// COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
+// Syntax readings visit the parsed nodes directly.
 //
 // THE BASELINE (scripts/ci/core-extension-border-baseline.json) is SHRINK-ONLY. It
 // records the crossings that stood on main the day this gate landed, each with
@@ -4901,7 +4904,7 @@ export function routeEntryFiles(repoRoot) {
  *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
  *  closed. */
 export function moduleSpecifiersOf({ file, text }) {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(
@@ -4968,11 +4971,14 @@ export function exportEntryTargets(exportsValue, subpath) {
  *  the imported module imports in turn is not read. */
 export function pageVendorImportFindings({
   repoRoot,
-  vendorFindings,
+  vendorFindings = [],
   knownPaths,
   aliases = [],
   workspaceDirs = new Map(),
   files = routeEntryFiles(repoRoot),
+  specifiers = new Map(),
+  namedPaths = null,
+  baselineKeys,
   rules = { direct: PAGE_IMPORT_RULE, exports: PAGE_EXPORTS_IMPORT_RULE },
   message = "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
 }) {
@@ -4998,22 +5004,41 @@ export function pageVendorImportFindings({
     const segs = specifier.split("/");
     const nameParts = specifier.startsWith("@") ? 2 : 1;
     const dir = workspaceDirs.get(segs.slice(0, nameParts).join("/"));
-    const exportsValue = dir === undefined ? undefined : exportsOf(dir);
-    if (exportsValue === undefined) return null;
+    if (dir === undefined) return null;
+    const exportsValue = exportsOf(dir);
     const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
     const targets = exportEntryTargets(exportsValue, subpath);
-    if (!targets) return null;
+    // A bare package import identifies its folder even without a resolvable export.
+    if (!targets) return namedPaths?.has(dir) ? { rule: rules.exports, paths: [dir] } : null;
     return { rule: rules.exports, paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
   };
   const out = [];
   for (const file of files) {
     const own = posix.dirname(file);
     const counts = new Map();
-    for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
+    const imports = specifiers.get(file) ?? moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") });
+    const ownParts = namedPaths && nameWordParts(file);
+    const seen = namedPaths && new Set();
+    for (const { specifier, line } of imports) {
       // A path no file completes is compared as written. Any other bare specifier is not read.
       const r = reached(specifier, file);
       if (!r) continue;
       for (const imported of r.paths) {
+        if (namedPaths) {
+          if (seen.has(imported)) continue;
+          seen.add(imported);
+          for (let d = imported; d && d !== "." && d !== "/"; d = posix.dirname(d)) {
+            const target = namedPaths.get(d);
+            if (!target || (file.startsWith("src/app/") && !target.packageFolder)) continue;
+            const names = target.names.filter((name) => !carriesShortName(ownParts, name));
+            if (!names.length) continue;
+            out.push(positionFinding({
+              rule: r.rule, file, line, message, label: `imports ${imported} (${target.label}`, suffix: ")",
+            }, names, baselineKeys));
+            break;
+          }
+          continue;
+        }
         const match = (paths) => {
           if (paths.has(imported)) return imported;
           for (let d = posix.dirname(imported); d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
@@ -5062,7 +5087,7 @@ export function appNonEntryFiles(repoRoot) {
  *  moduleSpecifiersOf; a relative or tsconfig-aliased specifier, and a bare specifier through a
  *  workspace package's `exports` entry in the two forms exportEntryTargets reads; one hop), and every
  *  finding of both roads belongs to this one rule. */
-export function appFileVendorImportFindings({ repoRoot, vendorFindings, knownPaths, aliases = [], workspaceDirs = new Map() }) {
+export function appFileVendorImportFindings({ repoRoot, vendorFindings, knownPaths, aliases = [], workspaceDirs = new Map(), specifiers }) {
   return pageVendorImportFindings({
     repoRoot,
     vendorFindings,
@@ -5070,6 +5095,7 @@ export function appFileVendorImportFindings({ repoRoot, vendorFindings, knownPat
     aliases,
     workspaceDirs,
     files: appNonEntryFiles(repoRoot),
+    specifiers,
     rules: { direct: APP_FILE_IMPORT_RULE, exports: APP_FILE_IMPORT_RULE },
     message: "a core file under src/app imports a module core names after an outside vendor's extension; core never names an installed extension",
   });
@@ -5418,6 +5444,147 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
   return out;
 }
 
+// cinatra#7326, stage 1.
+export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
+export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
+export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
+export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
+
+function positionMatches(name, combined) {
+  const parts = nameWordParts(name);
+  return [...combined.keys()].filter((short) => carriesShortName(parts, short));
+}
+
+function positionFinding({ rule, file, line, label, suffix = "", message }, names, baselineKeys) {
+  const candidates = names.map((name) => {
+    const f = finding(rule, file, line, `${label} carries ${name}${suffix}`, message);
+    return { f, name, recorded: baselineKeys.has(keyOf(f)), length: nameWordParts(name).join("").length };
+  });
+  candidates.sort((a, b) => Number(b.recorded) - Number(a.recorded) || b.length - a.length ||
+    (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return candidates[0].f;
+}
+
+function vendorCodePositions(file, text, combined, baselineKeys) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
+  const out = [];
+  const seen = new Set();
+  const add = (node, rule, kind, name) => {
+    const label = kind + name;
+    if (seen.has(label)) return;
+    seen.add(label);
+    const names = positionMatches(name, combined);
+    if (!names.length) return;
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    out.push(positionFinding({
+      rule, file, line, label, message: "core names a declaration after an outside vendor",
+    }, names, baselineKeys));
+  };
+  const host = HOST_RESERVED_PACKAGE + ":";
+  const readDeclaration = (n, prefix = "") => {
+    switch (n.kind) {
+      case ts.SyntaxKind.InterfaceDeclaration:
+      case ts.SyntaxKind.TypeAliasDeclaration:
+      case ts.SyntaxKind.ClassDeclaration:
+      case ts.SyntaxKind.EnumDeclaration:
+      case ts.SyntaxKind.FunctionDeclaration:
+        readMembers(n, prefix + (n.name?.text ?? "default"));
+        break;
+      case ts.SyntaxKind.VariableStatement:
+        for (const decl of n.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name)) continue;
+          const owner = prefix + decl.name.text;
+          if (decl.type) readMembers(decl.type, owner);
+          if (decl.initializer) readValue(decl.initializer, owner);
+        }
+        break;
+      case ts.SyntaxKind.ExportAssignment:
+        if (!n.isExportEquals) readValue(n.expression, prefix + "default");
+        break;
+      case ts.SyntaxKind.ModuleDeclaration: {
+        const scope = prefix + n.name.text + ".";
+        if (n.body && ts.isModuleBlock(n.body)) {
+          for (const statement of n.body.statements) readDeclaration(statement, scope);
+        } else if (n.body) readDeclaration(n.body, scope);
+        break;
+      }
+    }
+  };
+  const readMembers = (n, owner) => {
+    // An instantiation expression can also be a type node. Stay out of value positions.
+    ts.forEachChild(n, (child) => {
+      if (child === n.body || child === n.initializer || child === n.expression) return;
+      if (ts.isParameter(child)) {
+        if (ts.isConstructorDeclaration(n) && ts.isParameterPropertyDeclaration(child, n) && ts.isIdentifier(child.name)) {
+          add(child.name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, child.name.text);
+        }
+        if (child.type) readMembers(child.type, owner);
+      } else if (ts.isTypeNode(child) || ts.isTypeParameterDeclaration(child) || ts.isHeritageClause(child)) {
+        readMembers(child, owner);
+      }
+    });
+    for (const member of n.members ?? []) {
+      if (ts.isClassStaticBlockDeclaration(member) || ts.isSemicolonClassElement(member)) continue;
+      let name = member.name;
+      if (name && ts.isComputedPropertyName(name)) {
+        name = ts.isStringLiteral(name.expression) ? name.expression : undefined;
+      }
+      if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        add(name, VENDOR_SDK_MEMBER_RULE, `member ${owner}.`, name.text);
+      }
+      readMembers(member, owner);
+      if (ts.isPropertyDeclaration(member) && member.initializer) readValue(member.initializer, owner);
+    }
+  };
+  const readValue = (value, owner) => {
+    while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) {
+      value = value.expression;
+    }
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isClassExpression(value)) {
+      readMembers(value, owner);
+    }
+  };
+  // Host ids still count inside bodies.
+  const visit = (n) => {
+    const literal = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
+    if (literal && n.text.startsWith(host) && n.text.length > host.length && !/\s/.test(n.text)) {
+      add(n, VENDOR_HOST_SERVICE_ID_RULE, "host service id ", n.text.slice(host.length));
+    }
+    ts.forEachChild(n, visit);
+  };
+  for (const statement of sf.statements) {
+    if (sdk) readDeclaration(statement);
+    visit(statement);
+  }
+  return out;
+}
+
+function vendorPathPositions({ repoRoot, definedNames, combined, baselineKeys, specifiers, aliases, workspaceDirs }) {
+  const namedPaths = new Map();
+  const out = [];
+  const record = ({ file, kind, name }, packageFolder) => {
+    const names = positionMatches(name, combined);
+    if (!names.length) return;
+    const label = `${kind} ${name}`;
+    namedPaths.set(file, { label, names, packageFolder });
+    if (packageFolder) out.push(positionFinding({
+      rule: VENDOR_PACKAGE_FOLDER_RULE, file, line: 1, label, message: "core names a package folder after an outside vendor",
+    }, names, baselineKeys));
+  };
+  for (const n of definedNames) record(n, false);
+  for (const e of readdirSync(join(repoRoot, "packages"), { withFileTypes: true })) {
+    if (e.isDirectory()) record({ file: `packages/${e.name}`, kind: "package folder", name: e.name }, true);
+  }
+  if (namedPaths.size) out.push(...pageVendorImportFindings({
+    repoRoot, aliases, workspaceDirs, namedPaths, baselineKeys, specifiers, files: specifiers.keys(),
+    rules: { direct: VENDOR_MODULE_IMPORT_RULE, exports: VENDOR_MODULE_IMPORT_RULE },
+    message: "core imports a module named after an outside vendor",
+  }));
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
   // cinatra#5361, stage 1.
   "core-page-imports-vendor-named-module",
@@ -5491,6 +5658,10 @@ export const KNOWN_RULES = new Set([
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
   "vendor-connection-key-name-in-core",
+  "vendor-name-in-sdk-member",
+  "vendor-name-in-host-service-id",
+  "vendor-name-in-package-folder",
+  "vendor-named-module-import",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5815,6 +5986,8 @@ export function scanRepository({
     ? new Map()
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
   const combined = new Map([...knownNames, ...keys]);
+  const specifiers = new Map();
+  const positions = [];
   const knownPaths = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
@@ -5841,6 +6014,10 @@ export function scanRepository({
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
+        if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          specifiers.set(file, moduleSpecifiersOf({ file, text }));
+        }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
           return [
@@ -5969,7 +6146,7 @@ export function scanRepository({
     if (!known) {
       for (const f of vendorFindings) knownPaths.add(f.file);
     }
-    const imports = { repoRoot, vendorFindings, aliases, workspaceDirs, knownPaths: known ? knownPaths : undefined };
+    const imports = { repoRoot, vendorFindings, aliases, workspaceDirs, specifiers, knownPaths: known ? knownPaths : undefined };
     findings.push(
       ...filed([
         ...vendorFindings,
@@ -5985,6 +6162,11 @@ export function scanRepository({
         ...vendorExportFindings({ repoRoot, vendors: set, known }),
       ]),
     );
+  }
+  if (vendors && combined.size) {
+    findings.push(...positions, ...vendorPathPositions({
+      repoRoot, definedNames, combined, baselineKeys: baseline.keys, specifiers, aliases, workspaceDirs,
+    }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

@@ -480,6 +480,7 @@ two short names in them today (a reading for them waits for a real place): a tab
 conditional spreads (`[...(x ? ["quill"] : []), "brisk"]`, `{ ...(x ? { quill: 1 } : {}), brisk: 2 }`);
 an entry-tuple table (`new Map([["quill", a], ["brisk", b]])`, `Object.fromEntries([...])`); and a
 tuple type, the keys of an object type literal or interface, and enum members.
+`vendor-name-in-sdk-member` reads individual SDK member names separately.
 
 Stage 2 (rule `vendor-short-name-decision-in-core`) reads a SINGLE short name used as a decision key,
 where the short name is one of the derived vendor set of `vendor-short-name-in-core-name`
@@ -696,8 +697,8 @@ picks a port of the host's own port set, as in stages 7 and 8); a union that
 `pack-short-name-set-in-core` reports as a closed set, which stays with that rule; a short name as one
 member of a union anywhere else (a set member, as in core's share networks and install source kinds);
 a declaration whose name does not end like an identity value (a tag such as `source: "<name>"`); the
-property names of a type literal. The position is read from the code alone; the check names no vendor
-and no word.
+property names of a type literal. The SDK member rule reads those names in SDK packages.
+This type-position rule derives the position from the code alone.
 
 It landed with the one place core held on main, recorded with its removing issue: a usage event type
 that fixes the provider the knowledge graph service bills against to one LLM provider.
@@ -1201,7 +1202,8 @@ Stated limits:
 - In an extension, only code files are read (not JSON or other data), and a symlink inside the
   package is not followed.
 - A pinned package whose name has no kind suffix has no short name and is not read.
-- Package folder names, package names and files of a package outside its `src/` are not read.
+- This rule leaves out package names and files outside a package's `src/`.
+  `vendor-name-in-package-folder` reads the folder itself.
 - A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
 - The name splitter does not treat `+` as a word border, so `zorblax+sync` does not carry
   `zorblax`.
@@ -1369,11 +1371,8 @@ server action files and 2 in two other components. Two of them are vendor-named 
 vendor-named sibling; they are recorded like the others. Each finding stands in the ledger with the
 issue that removes the imported module.
 
-Not judged (next stage):
-
-- files outside `src/app`;
-- transitive imports: what an imported module imports in turn;
-- a plain `require()` call.
+`vendor-named-module-import` covers files outside `src/app` and package folder names.
+All three app rules leave out transitive imports and plain `require()` calls.
 
 Stated limits (two of the page rules' limits, which hold here the same way):
 
@@ -1435,16 +1434,8 @@ Stated limits:
 - A schema object that reaches a call through a parameter, an import from another module or an
   object property is not followed; on main every `.table` receiver is a `const` of the same file.
 - A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
-- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
-  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
-  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
-  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
-  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
-  (`src/lib/skill-lifecycle-schema.ts`).
 - A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
   none.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
 
 #### `vendor-short-name-in-core-job`
 
@@ -1520,10 +1511,8 @@ Stated limits:
   string is not read).
 - `export default`, `export { X as default }`, `export *` (which names nothing), `export * as ns`,
   `export =`, `export import X = ...` and exported namespaces are not read.
-- A declaration nested in an exported namespace or a class member is not read; only the module's
-  own exported names are.
-
-Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
+- This rule reads only the module's own exported names. Nested namespace declarations are
+  outside its scope. `vendor-name-in-sdk-member` reads SDK type members.
 
 ### `brand-icon-import-in-core` (cinatra#4517)
 
@@ -1648,6 +1637,55 @@ reading covers declared provider names there.
 The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
 core's own execution plane. Both connectors need a manifest field naming the outside system
 for this check to identify it.
+
+### Four more positions of a vendor name (cinatra#7326, stage 1)
+
+These rules use one set of host-derived names, declared provider names and the connection
+keys retained above. They compare consecutive whole word parts joined together, ignoring
+case. Each name matches independently, even when it contains another name in the set.
+
+Each position's own rule records one name per place. A match already recorded for that
+place in the ledger takes priority. Among equally ranked matches the longest name wins,
+measured after joining its word parts. Ties go to the first original spelling in plain
+string order.
+
+A place consists of the rule, file and named item, plus the owner for a member. Repetitions
+share a place. The code roots are `src/` and `packages/<name>/src/`.
+
+- `vendor-name-in-sdk-member` reads top-level declarations in product files under
+  `packages/sdk-*/src/`, whether exported or local. Interfaces, type aliases, classes,
+  enums and functions own their members. Anonymous default classes and functions and
+  default export expressions use `default`. Each identifier in a `const`, `let` or `var`
+  declaration owns members from its annotation and value. Namespace and module blocks,
+  including `declare module` and `declare global`, prefix inner owners with their name
+  and a dot. Imports, re-exports and destructured variables are outside the rule.
+  In interfaces, type literals and classes it counts property, method, getter and setter
+  names. It also counts enum member names and constructor
+  parameters marked `public`, `protected`, `private`, `readonly` or `override`. It counts each
+  name once per owner per file. Identifiers, string literals and computed string literals
+  count. Private `#` names, numeric names, other computed names and mapped keys are out of scope.
+  It follows nested types through type parameters, parameter and return types, call,
+  construct and index signatures, and `extends` and `implements` type arguments. This includes
+  type literals in unions, arrays, generic arguments, function types, conditional types
+  and mapped values. For variable, class property and default export values, it unwraps
+  parentheses, `as` and `satisfies` and reads only arrow and function expression signatures
+  and class expression members under the same owner. It skips bodies (including concise
+  arrows and static blocks), empty class elements, parameter defaults and enum initializers.
+- `vendor-name-in-host-service-id` reads a whole `@cinatra-ai/host:<id>` string literal
+  or a template literal without substitutions.
+  The id is one or more non-whitespace characters and may include a version such as `/v1`.
+  It records each literal id once per file.
+- `vendor-name-in-package-folder` reads each folder directly under `packages/`.
+  The finding belongs to `packages/<folder>`.
+- `vendor-named-module-import` follows one hop using the page rules' import forms and resolution.
+  Outside `src/app` it considers the target file first and then its folders from nearest to
+  farthest, including the package folder. Inside `src/app` this rule considers only package
+  folders. A bare workspace import can identify a package folder without a resolved export.
+  At each step the rule removes each short name already present in the importing file's path.
+  It chooses among the remaining names at the first step that has any. Each importing file
+  records a given target module once.
+
+The next stage covers raw SQL table names.
 
 ### Retired word rules (cinatra#5060)
 
