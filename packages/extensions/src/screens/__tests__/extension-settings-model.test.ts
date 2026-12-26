@@ -11,7 +11,6 @@ import {
   isRegisteredMarketplaceVendor,
   resolveServingState,
   resolveSettingsAffordances,
-  resolveShownAccessVisibility,
   resolveUpdateRow,
   settingsHrefFor,
 } from "../extension-settings-model";
@@ -20,62 +19,6 @@ import type {
   LifecycleCapabilityMap,
   LifecycleCapabilityOp,
 } from "../../lifecycle-target-resolver";
-
-describe("resolveShownAccessVisibility", () => {
-  const admin = { formatVersion: 1, mode: "default", scope: "admin", source: "declared" };
-  const onlyAdmin = { ...admin, mode: "only" };
-  const stored = ["team:one", "project:two"];
-  const fallback = ["workspace"];
-  function unexpectedLookup(): never {
-    throw new Error("Unexpected shipped tier lookup");
-  }
-
-  it("keeps the stored selection or general default for other kinds", () => {
-    expect(
-      resolveShownAccessVisibility("artifact", stored, fallback, onlyAdmin, unexpectedLookup),
-    ).toBe(stored);
-    expect(
-      resolveShownAccessVisibility("artifact", null, fallback, onlyAdmin, unexpectedLookup),
-    ).toBe(fallback);
-  });
-
-  function connector(declaration: unknown, selection: string[] | null = null) {
-    return resolveShownAccessVisibility(
-      "connector", selection, fallback, declaration, unexpectedLookup,
-    );
-  }
-
-  it("honors exclusive admin access even over a wider stored rule", () => {
-    expect(connector(onlyAdmin)).toEqual(["admin"]);
-    expect(connector(onlyAdmin, ["workspace"])).toEqual(["admin"]);
-  });
-
-  it("preserves stored tokens over defaults and non-admin declarations", () => {
-    expect(connector(admin, stored)).toBe(stored);
-    expect(connector({ ...onlyAdmin, scope: "workspace" }, stored)).toBe(stored);
-    expect(connector(null, stored)).toBe(stored);
-  });
-
-  it("projects declared scopes to their tiers", () => {
-    expect(connector(admin)).toEqual(["admin"]);
-    expect(connector({ ...admin, scope: "workspace" })).toEqual(["workspace"]);
-    expect(connector({ ...admin, scope: "team" })).toEqual(["workspace"]);
-  });
-
-  it("uses the shipped tier when both the declaration and stored rule are missing", () => {
-    expect(
-      resolveShownAccessVisibility("connector", null, fallback, null, () => "admin"),
-    ).toEqual(["admin"]);
-    expect(
-      resolveShownAccessVisibility("connector", null, fallback, undefined, () => "workspace"),
-    ).toEqual(["workspace"]);
-  });
-
-  it("shows admin for malformed declarations even with a stored rule", () => {
-    expect(connector(false)).toEqual(["admin"]);
-    expect(connector({ ...admin, scope: "invalid" }, ["workspace"])).toEqual(["admin"]);
-  });
-});
 
 function ext(
   over: Partial<InstalledExtension> & { source?: ExtensionSource } = {},

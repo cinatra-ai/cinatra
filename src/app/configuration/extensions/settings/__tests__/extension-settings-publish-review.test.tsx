@@ -71,9 +71,6 @@ vi.mock("@/lib/extension-update-read-model-store", () => ({
 vi.mock("@/components/execution/agent-execution-config-section", () => ({
   AgentExecutionConfigSection: () => null,
 }));
-vi.mock("@/lib/connector-access-config-host", () => ({
-  connectorCatalogDefaultVisibility: () => "workspace",
-}));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionAccessPolicy: async () => null,
 }));

@@ -105,8 +105,9 @@ afterEach(() => {
 
 async function renderSettings(
   kind: "connector" | "artifact",
-  scope: "admin" | "workspace" | null,
+  scope: "admin" | "workspace" | "team" | "unknown" | null,
   stored: string[] | null = null,
+  mode: "default" | "only" = "default",
 ) {
   const packageName = `@example/sample-${kind}`;
   const row = {
@@ -125,7 +126,7 @@ async function renderSettings(
       status: "active",
       version: "1.0.0",
       source: { type: "local" },
-      accessDeclaration: scope && { formatVersion: 1, mode: "default", scope, source: "declared" },
+      accessDeclaration: scope && { formatVersion: 1, mode, scope, source: "declared" },
     },
   };
   mocks.loadInstalledCardRows.mockResolvedValue({ active: [row], archived: [] });
@@ -146,16 +147,54 @@ describe("Permissions initial value", () => {
     expect(mocks.initialValue).toHaveBeenCalledWith(["workspace"]);
   });
 
-  it("uses the shipped tier without a declaration or stored rule", async () => {
+  it("shows workspace for a declared team scope without a stored rule", async () => {
+    await renderSettings("connector", "team");
+    expect(mocks.initialValue).toHaveBeenCalledWith(["workspace"]);
+  });
+
+  it("uses the shipped admin tier without a declaration or stored rule", async () => {
     mocks.connectorCatalogDefaultVisibility.mockReturnValue("admin");
     await renderSettings("connector", null);
-    expect(mocks.connectorCatalogDefaultVisibility).toHaveBeenCalledWith("@example/sample-connector");
     expect(mocks.initialValue).toHaveBeenCalledWith(["admin"]);
+    expect(mocks.connectorCatalogDefaultVisibility).toHaveBeenCalledWith("@example/sample-connector");
+  });
+
+  it("uses the shipped workspace tier without a declaration or stored rule", async () => {
+    mocks.connectorCatalogDefaultVisibility.mockReturnValue("workspace");
+    await renderSettings("connector", null);
+    expect(mocks.initialValue).toHaveBeenCalledWith(["workspace"]);
+    expect(mocks.connectorCatalogDefaultVisibility).toHaveBeenCalledWith("@example/sample-connector");
+  });
+
+  it("uses the stored rule without consulting the shipped tier when no declaration exists", async () => {
+    await renderSettings("connector", null, ["team:one", "project:two"]);
+    expect(mocks.initialValue).toHaveBeenCalledWith(["team:one", "project:two"]);
+    expect(mocks.connectorCatalogDefaultVisibility).not.toHaveBeenCalled();
   });
 
   it("shows the stored selection over a declared default", async () => {
     await renderSettings("connector", "admin", ["workspace"]);
     expect(mocks.initialValue).toHaveBeenCalledWith(["workspace"]);
+  });
+
+  it("shows admin for an admin-only declaration despite an older workspace rule", async () => {
+    await renderSettings("connector", "admin", ["workspace"], "only");
+    expect(mocks.initialValue).toHaveBeenCalledWith(["admin"]);
+  });
+
+  it("keeps the stored selection for a workspace-only declaration", async () => {
+    await renderSettings("connector", "workspace", ["team:one", "project:two"], "only");
+    expect(mocks.initialValue).toHaveBeenCalledWith(["team:one", "project:two"]);
+  });
+
+  it("shows admin for an unknown declared scope despite a stored workspace rule", async () => {
+    await renderSettings("connector", "unknown", ["workspace"]);
+    expect(mocks.initialValue).toHaveBeenCalledWith(["admin"]);
+  });
+
+  it("shows the stored selection for an artifact", async () => {
+    await renderSettings("artifact", null, ["project:two"]);
+    expect(mocks.initialValue).toHaveBeenCalledWith(["project:two"]);
   });
 
   it("keeps the workspace default for an artifact without a stored rule", async () => {
