@@ -74,6 +74,8 @@ export async function readArtifactRepresentationText(input: {
   artifactId: string;
   representationRevisionId?: string;
   maxBytes?: number;
+  /** The content read only: a whole read of bytes that are not UTF-8 keeps replacement characters. */
+  allowReplacementCharacters?: boolean;
   /** Saves a second `getArtifact` when the caller already read the row. */
   knownLatestRevisionId?: string | null;
 }): Promise<ExtensionArtifactContent> {
@@ -150,16 +152,12 @@ export async function readArtifactRepresentationText(input: {
         `does not have the size its revision records`,
     );
   }
-  // An answer that says it is whole (`truncated: false`) is the file's text or
-  // nothing (cinatra#7126): the context step, a bound revision's text and the
-  // current decided revision hand it on as the item, and a content read says so
-  // to its caller. A file that is not UTF-8 is not text. Read on the joined
-  // bytes, since a character may span two chunks. A CUT answer keeps the
-  // replacement character: the cap counts bytes and can fall inside a
-  // character, the answer says it is cut, and each caller that needs the whole
-  // text refuses a cut one.
+  // A whole read of bytes that are not UTF-8 is refused as not text
+  // (cinatra#7126): the context step, a bound revision's text and the current
+  // decided revision hand it on as the item itself. The content read and a cut
+  // read keep the replacement character.
   const truncated = handle.totalSize > buf.length;
-  if (!truncated && !isUtf8(buf)) {
+  if (!input.allowReplacementCharacters && !truncated && !isUtf8(buf)) {
     // No mime on this refusal: the form is a text form, the bytes are not.
     throw new ArtifactContentRefusal(
       "not-text",

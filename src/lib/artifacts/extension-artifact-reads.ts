@@ -343,6 +343,7 @@ export async function extensionArtifactContentRead(
         ? { representationRevisionId: request.representationRevisionId }
         : {}),
       ...(request.maxBytes !== undefined ? { maxBytes: request.maxBytes } : {}),
+      allowReplacementCharacters: true,
       knownLatestRevisionId: artifact.latestRepresentationRevisionId,
     });
     await audit({
@@ -475,8 +476,7 @@ export async function extensionArtifactContentsRead(
         maxBytes: Math.min(entryCap, room),
         objectType: request.objectType,
       });
-      // A replacement character in a cut entry can cost more bytes than it replaced.
-      spent += Buffer.byteLength(read.text, "utf8");
+      spent += read.bytesRead;
       contents.push({
         artifactId: reference.artifactId,
         representationRevisionId: read.representationRevisionId,

@@ -71,7 +71,13 @@ vi.mock("@/lib/artifacts/context-selection-finalize", () => ({
     return rows.map(() => ({ selectionWritten: true }));
   },
 }));
-vi.mock("@/lib/artifacts/artifact-service", () => ({ getArtifact: () => null }));
+vi.mock("@/lib/objects/artifact-claim-store", () => ({ readArtifactTypeClaimsForOrg: vi.fn() }));
+vi.mock("@/lib/artifacts/artifact-service", () => ({
+  getArtifact: ({ artifactId }: { artifactId: string }) =>
+    itemOf(artifactId)
+      ? { objectType: "voice", latestRepresentationRevisionId: `${artifactId}-picked-revision` }
+      : null,
+}));
 vi.mock("@/lib/artifacts/artifact-read", () => ({
   readArtifactRowForActor: ({ artifactId }: { artifactId: string }) => ({
     id: artifactId,
@@ -108,6 +114,7 @@ const { POST: RESOLVE } = await import("@/app/api/context-resolve/route");
 const { POST: FINALIZE } = await import("@/app/api/context-finalize/route");
 const { __clearContextAllocationGateCache } = await import("@/lib/artifacts/context-allocation-gate");
 const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
+const { extensionArtifactContentRead } = await import("@/lib/artifacts/extension-artifact-reads");
 
 type Row = { artifactId: string; displayName?: string; description?: string; text?: string };
 type Shown = {
@@ -218,6 +225,37 @@ describe("the text of a picked item is in the slot's answer", () => {
     ]);
     expect(shown.candidates).toEqual([]);
     expect(shown.plannedRefs).toEqual([]);
+  });
+
+  // red-first-expect: the context step names the Latin-1 CSV and never offers it
+  it("the content read returns replacement characters but the context step refuses the Latin-1 CSV", async () => {
+    const head = "a,b\n".repeat(150);
+    const body = Buffer.concat([Buffer.from(head), Buffer.from([0xe9, 0x2c, 0xf1, 0x0a])]);
+    state.items = [{ id: "a", title: "Rows", mime: "text/csv", body }];
+    const read = await extensionArtifactContentRead(
+      {
+        orgId: "org-1",
+        runId: "run-1",
+        audit: async () => {},
+        admission: {
+          packageName: base.parentPackageName,
+          packageVersion: null,
+          admittedPackages: state.slot.acceptedArtifactExtensions,
+          admittedTypes: ["voice"],
+          declarationDigest: "made-up",
+        },
+      },
+      { artifactId: "a" },
+    );
+    expect(read).toMatchObject({ truncated: false, text: head + "\uFFFD,\uFFFD\n" });
+
+    const shown = await show();
+    expect(reasons(shown), "the context step names the Latin-1 CSV and never offers it").toEqual([
+      ["Rows", "Cannot be used here: this is a file, not text."],
+    ]);
+    expect(shown.candidates).toEqual([]);
+    expect(shown.plannedRefs).toEqual([]);
+    expect(ids(shown.slotMeta.moreItems)).toEqual([]);
   });
 
   // red-first-expect: a character across the cap makes the item too long
