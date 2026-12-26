@@ -470,14 +470,17 @@ describe("the recipient selection agent writes its exclusions through objects_up
     expect(edges.filter((e) => e.endsWith("->approval_gate"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
     expect(edges.filter((e) => e.startsWith("review_rows_branch[ok]->"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
     expect(edges.filter((e) => /^approval_gate(?:\[|->)/.test(e))).toEqual(["approval_gate->apply_wrap"]);
+    // Two verdicts show no review, a list without a contact and a list over the offer; for both the pick leaves nobody out.
+    const withoutReview = ["review_rows_branch[none]->apply_wrap", "review_rows_branch[over]->apply_wrap"];
+    expect(edges.filter((e) => e.endsWith("->apply_wrap")).sort()).toEqual(["approval_gate->apply_wrap", ...withoutReview]);
+    expect((refsOf().apply_pick.output_values as Record<string, string>).verdict).toContain('def picks: if .review != "ok" then [] else');
     function reachableFromStart(skip?: string) {
-      const start = (oas.start_node as FlowRef).$component_ref;
-      const reachable = new Set(start === skip ? [] : [start]);
+      const reachable = new Set([(oas.start_node as FlowRef).$component_ref]);
       // Set iteration visits newly added steps once, even if the flow has cycles.
       for (const step of reachable) {
-        for (const edge of oas.control_flow_connections as ControlEdge[]) {
-          const next = edge.to_node.$component_ref;
-          if (edge.from_node.$component_ref === step && next !== skip) reachable.add(next);
+        for (const edge of edges) {
+          const [from, to] = edge.split("->");
+          if (from.replace(/\[.*\]$/, "") === step && to !== skip && !withoutReview.includes(edge)) reachable.add(to);
         }
       }
       return reachable;
