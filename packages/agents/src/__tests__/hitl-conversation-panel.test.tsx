@@ -453,6 +453,18 @@ describe("HitlConversationPanel — the assistant's line is drawn, the person's 
     expect(el.textContent).not.toContain("|");
   });
 
+  it("gives an assistant line the wrap rule for a long address (cinatra#6942)", async () => {
+    // jsdom lays nothing out, so the rule is read at the element.
+    const url = `https://example.com/${"a".repeat(180)}`;
+    draw([{ id: 1, role: "assistant", content: `- ${url}` }]);
+    // The panel is portalled to the body, so the bubble is found by its own link.
+    const link = () => document.querySelector(`a[href="${url}"]`);
+    await waitFor(() => expect(link()).not.toBeNull());
+    const el = link()!.closest('[data-run-window-entry="assistant"]')!;
+    expect(el.classList.contains("break-words")).toBe(true);
+    expect(el.querySelector("div.flex > span:last-child")?.classList.contains("min-w-0")).toBe(true);
+  });
+
   it("leaves the SAME text literal in the person's own line", async () => {
     draw([{ id: 1, role: "user", content: MARKUP }]);
     await waitFor(() => expect(bubble("person")).not.toBeNull());

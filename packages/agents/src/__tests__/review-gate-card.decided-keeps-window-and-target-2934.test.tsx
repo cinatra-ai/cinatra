@@ -231,6 +231,8 @@ describe("R1 — the request and its reply stay, read-only, after the typed requ
     ]);
     expect(entries[0]!.textContent).toContain(REQUEST);
     expect(entries[1]!.textContent).toContain(REPLY);
+    // A long address in the reply wraps inside its bubble (cinatra#6942).
+    expect(entries[1]!.classList.contains("break-words")).toBe(true);
     // In order, and after the marker.
     expect(marker.compareDocumentPosition(entries[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(entries[0]!.compareDocumentPosition(entries[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
