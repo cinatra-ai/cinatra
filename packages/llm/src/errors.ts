@@ -34,9 +34,8 @@ export class BatchNotSupportedError extends Error {
  * point: an empty array is indistinguishable from "the batch ended and every
  * row is gone", which would silently persist zero results for a live batch.
  *
- * Thrown by BOTH sides of the routing seam — core's legacy v1 bridge (which
- * must retrieve the batch anyway, to learn the file ids) and a v2 adapter's own
- * `download`. Connector-realm copies carry the same `.code`, so
+ * Thrown by an adapter's own `batchV2.download`. Connector-realm copies carry
+ * the same `.code`, so
  * {@link isBatchResultsNotReadyError} recognises them across module realms
  * exactly as `isBatchNotSupportedError` does.
  */

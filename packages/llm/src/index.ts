@@ -43,13 +43,6 @@ export type {
   OrchestrateFileInputGenerateInput,
   OrchestrateUploadFileInput,
   OrchestrateDeleteFileInput,
-  // Batch API surface — v1 (OpenAI-canonical, shipped ABI)
-  LlmBatchRequest,
-  LlmBatchSubmitInput,
-  LlmBatchSubmitResult,
-  LlmBatchResult,
-  LlmBatchStatus,
-  LlmBatchOutputLine,
   // Batch API surface — v2 (provider-neutral, additive; cinatra#2396)
   LlmBatchV2Message,
   LlmBatchV2Request,
@@ -99,20 +92,7 @@ export type {
 // Batch errors
 export { BatchNotSupportedError, BatchResultsNotReadyError, BatchFailedError } from "./errors";
 
-// Batch-v2 normalization primitives (cinatra#2396). Exported so a caller can
-// fold outcomes into tallies and so the v1-canonical body builder is pinnable
-// from a test without reaching into the module graph.
-export {
-  BATCH_V2_CUSTOM_ID_MAX_LENGTH,
-  BATCH_V2_DEFAULT_MAX_TOKENS,
-  V1_CANONICAL_BATCH_PROVIDER,
-  normalizeBatchErrorCode,
-  normalizeV1BatchStatus,
-  toBatchV2Error,
-  toV1CanonicalChatCompletionsBody,
-  v1OutputLineToOutcome,
-  v1ResultToState,
-} from "./batch-v2";
+export { BATCH_V2_CUSTOM_ID_MAX_LENGTH } from "./batch-v2";
 
 // Cross-realm STRUCTURAL error discriminators (#1715 D1) — recognize a
 // connector-inlined copy of these sentinels (different constructor identity)
@@ -1750,100 +1730,13 @@ export async function generateWithFileInput(
 }
 
 // ---------------------------------------------------------------------------
-// Batch API dispatch
+// Batch API dispatch (provider-neutral), cinatra#2396
 //
-// Provider-transparent wrappers around adapter.submitBatch / retrieveBatch /
-// downloadBatchResults / cancelBatch. Each takes a `provider` discriminator
-// (required — there is no default-provider fallback for batch since the cost
-// shape is provider-specific). When the resolved adapter does not implement
-// the method (anthropic/gemini stubs throw internally; future provider may
-// simply omit it), we throw `BatchNotSupportedError` with the provider name.
-// ---------------------------------------------------------------------------
-
-import type {
-  LlmBatchSubmitInput,
-  LlmBatchSubmitResult,
-  LlmBatchResult,
-  LlmBatchOutputLine,
-  LlmBatchStatus,
-} from "./types";
-import { BatchNotSupportedError } from "./errors";
-
-export type OrchestrateSubmitBatchInput = LlmBatchSubmitInput & StepToolPolicyInput & {
-  provider: LlmProvider;
-};
-
-export type OrchestrateRetrieveBatchInput = {
-  provider: LlmProvider;
-  batchId: string;
-};
-
-export type OrchestrateDownloadBatchResultsInput = {
-  provider: LlmProvider;
-  fileId: string;
-};
-
-export type OrchestrateCancelBatchInput = {
-  provider: LlmProvider;
-  batchId: string;
-};
-
-export async function orchestrateSubmitBatch(
-  input: OrchestrateSubmitBatchInput,
-): Promise<LlmBatchSubmitResult> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.submitBatch) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  if (resolveStepToolPolicy(input.stepToolPolicy)?.kind === "declared") throw new Error("step_tool_batch_abi_unavailable");
-  const { provider: _provider, stepToolPolicy: _stepToolPolicy, ...adapterInput } = input;
-  void _stepToolPolicy;
-  return adapter.submitBatch(adapterInput);
-}
-
-export async function orchestrateRetrieveBatch(
-  input: OrchestrateRetrieveBatchInput,
-): Promise<LlmBatchResult> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.retrieveBatch) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  return adapter.retrieveBatch(input.batchId);
-}
-
-export async function orchestrateDownloadBatchResults(
-  input: OrchestrateDownloadBatchResultsInput,
-): Promise<LlmBatchOutputLine[]> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.downloadBatchResults) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  return adapter.downloadBatchResults(input.fileId);
-}
-
-export async function orchestrateCancelBatch(
-  input: OrchestrateCancelBatchInput,
-): Promise<{ batchId: string; status: LlmBatchStatus }> {
-  const adapter = await getAdapter(input.provider);
-  if (!adapter.cancelBatch) {
-    throw new BatchNotSupportedError(input.provider);
-  }
-  return adapter.cancelBatch(input.batchId);
-}
-
-// ---------------------------------------------------------------------------
-// Batch API dispatch — v2 (provider-neutral), cinatra#2396
-//
-// The v2-PREFERRING wrappers. Each resolves the adapter once, probes for the
-// additive `batchV2` surface, and takes the neutral path when it is declared;
-// otherwise it drives the LEGACY v1 methods through the bridge in `./batch-v2`
-// and normalizes the result into the same neutral shapes. A provider offering
-// NEITHER still raises `BatchNotSupportedError` — unchanged, so a capability
-// router keeps its existing signal for "take the synchronous fan-out path".
-//
-// Everything provider-shaped lives in `./batch-v2`; what stays here is only the
-// routing decision, so "which surface answered this call" is legible in one
-// screen.
+// Each wrapper resolves the adapter once and takes the neutral `batchV2` surface
+// it declares. A provider that declares none raises `BatchNotSupportedError`, so
+// a capability router keeps its signal for "take the synchronous fan-out path".
+// Core never calls an adapter's v1 batch methods: their body and result rows are
+// one provider's native format, which core does not build or read (cinatra#5112).
 // ---------------------------------------------------------------------------
 
 import type {
@@ -1853,62 +1746,29 @@ import type {
   LlmBatchV2SubmitResult,
   LlmBatchV2Surface,
 } from "./types";
-import { BatchFailedError, BatchResultsNotReadyError } from "./errors";
-import {
-  assertValidBatchV2Requests,
-  countOutcomes,
-  normalizeV1BatchStatus,
-  sanitizeBatchV2Requests,
-  toV1CanonicalChatCompletionsBody,
-  v1OutputLineToOutcome,
-  v1ResultToState,
-  V1_CANONICAL_BATCH_PROVIDER,
-} from "./batch-v2";
+import { BatchNotSupportedError } from "./errors";
+import { assertValidBatchV2Requests, countOutcomes, sanitizeBatchV2Requests } from "./batch-v2";
 
 /**
  * Which batch surface a provider actually offers.
  *
  *  - `2`    — the adapter declares the neutral `batchV2` surface;
- *  - `1`    — only the legacy OpenAI-canonical methods are usable;
  *  - `null` — no batch surface at all; the v2 wrappers raise
  *             `BatchNotSupportedError` and a router should fan out synchronously.
  */
 export type LlmBatchSupport = {
   provider: LlmProvider;
-  batchVersion: 2 | 1 | null;
+  batchVersion: 2 | null;
   /** Whether cancellation is available on the surface that answered. */
   cancelSupported: boolean;
 };
 
-/**
- * Read the batch surface off a RESOLVED adapter.
- *
- * The v1 leg is gated on the provider identity, not just on method presence:
- * the shipped Anthropic adapter defines all four v1 methods as throwing stubs,
- * so a presence-only probe would report it batch-capable and the bridge would
- * then hand it OpenAI-canonical bodies. v1 is OpenAI-canonical by contract, so
- * `openai` is the only provider it can legitimately drive.
- */
-function readBatchSupport(adapter: LlmProviderAdapter, provider: LlmProvider): LlmBatchSupport {
+/** The neutral batch surface a RESOLVED adapter declares, or null. */
+function declaredBatchSurface(adapter: LlmProviderAdapter): LlmBatchV2Surface | null {
   const v2 = adapter.batchV2;
   // EXACT discriminator only. An unrecognised version is not a newer surface we
-  // may guess at — it falls through to v1 (fail-closed).
-  if (v2 && v2.version === 2) {
-    return { provider, batchVersion: 2, cancelSupported: typeof v2.cancel === "function" };
-  }
-  if (
-    provider === V1_CANONICAL_BATCH_PROVIDER &&
-    adapter.submitBatch &&
-    adapter.retrieveBatch &&
-    adapter.downloadBatchResults
-  ) {
-    return {
-      provider,
-      batchVersion: 1,
-      cancelSupported: typeof adapter.cancelBatch === "function",
-    };
-  }
-  return { provider, batchVersion: null, cancelSupported: false };
+  // may guess at (fail-closed).
+  return v2 && v2.version === 2 ? v2 : null;
 }
 
 /**
@@ -1918,22 +1778,22 @@ function readBatchSupport(adapter: LlmProviderAdapter, provider: LlmProvider): L
  */
 export async function probeBatchCapability(provider: LlmProvider): Promise<LlmBatchSupport> {
   const adapter = await resolveProviderAdapter(provider);
-  if (!adapter) return { provider, batchVersion: null, cancelSupported: false };
-  return readBatchSupport(adapter, provider);
+  const v2 = adapter ? declaredBatchSurface(adapter) : null;
+  return {
+    provider,
+    batchVersion: v2 ? 2 : null,
+    cancelSupported: typeof v2?.cancel === "function",
+  };
 }
 
 /** Resolve the adapter plus its batch surface, or raise the unchanged signal. */
 async function requireBatchSurface(
   provider: LlmProvider,
-): Promise<{ adapter: LlmProviderAdapter; support: LlmBatchSupport; v2: LlmBatchV2Surface | null }> {
+): Promise<{ adapter: LlmProviderAdapter; v2: LlmBatchV2Surface }> {
   const adapter = await getAdapter(provider);
-  const support = readBatchSupport(adapter, provider);
-  if (support.batchVersion === null) throw new BatchNotSupportedError(provider);
-  return {
-    adapter,
-    support,
-    v2: support.batchVersion === 2 ? (adapter.batchV2 as LlmBatchV2Surface) : null,
-  };
+  const v2 = declaredBatchSurface(adapter);
+  if (!v2) throw new BatchNotSupportedError(provider);
+  return { adapter, v2 };
 }
 
 export type OrchestrateSubmitBatchV2Input = StepToolPolicyInput & {
@@ -1952,67 +1812,42 @@ export type OrchestrateBatchV2ByIdInput = {
  * Submit a provider-neutral batch.
  *
  * `outputSchema` is sanitized for the target provider HERE — once, at the
- * core→adapter seam (cinatra#2339/#2343) — for BOTH the v2 and the v1-bridge
- * branch, so a connector never carries sanitizer policy and nothing downstream
- * re-sanitizes.
+ * core→adapter seam (cinatra#2339/#2343) — so a connector never carries
+ * sanitizer policy and nothing downstream re-sanitizes.
  */
 export async function orchestrateSubmitBatchV2(
   input: OrchestrateSubmitBatchV2Input,
 ): Promise<LlmBatchV2SubmitResult> {
   if (resolveStepToolPolicy(input.stepToolPolicy)?.kind === "declared") throw new Error("step_tool_batch_abi_unavailable");
   assertValidBatchV2Requests(input.requests);
-  const { adapter, v2 } = await requireBatchSurface(input.provider);
-  const requests = sanitizeBatchV2Requests(input.provider, input.requests);
-
-  if (v2) {
-    return v2.submit({
-      requests,
-      ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
-    });
-  }
-
-  const submitted = await adapter.submitBatch!({
-    requests: requests.map((request) => ({
-      customId: request.customId,
-      body: toV1CanonicalChatCompletionsBody(request, adapter.defaultModel),
-    })),
+  const { v2 } = await requireBatchSurface(input.provider);
+  return v2.submit({
+    requests: sanitizeBatchV2Requests(input.provider, input.requests),
     ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
   });
-  return {
-    batchId: submitted.batchId,
-    status: normalizeV1BatchStatus(submitted.status),
-  };
 }
 
 /** Neutral lifecycle state for a submitted batch. */
 export async function orchestrateRetrieveBatchV2(
   input: OrchestrateBatchV2ByIdInput,
 ): Promise<LlmBatchV2State> {
-  const { adapter, v2 } = await requireBatchSurface(input.provider);
-  if (v2) return v2.retrieve(input.batchId);
-  return v1ResultToState(await adapter.retrieveBatch!(input.batchId));
+  const { v2 } = await requireBatchSurface(input.provider);
+  return v2.retrieve(input.batchId);
 }
 
 /**
  * Normalized per-request outcomes, addressed by BATCH id.
  *
- * On the v1 bridge this is necessarily a three-call sequence: retrieve (to
- * learn the file ids), then download the output file AND the error file, since
- * v1 splits success and failure across two files and v2 promises both streams
- * in one list. Rows are correlated only by `customId` — v1 guarantees no order.
- *
- * A batch that has not ended raises `BatchResultsNotReadyError` rather than
- * returning `[]`; an empty array would be indistinguishable from "the batch
- * ended and produced nothing", which is exactly the confusion that persists
- * zero rows for a live batch.
+ * An adapter whose batch has not ended raises its "results not ready" error
+ * rather than returning `[]`; an empty array would be indistinguishable from
+ * "the batch ended and produced nothing", which is exactly the confusion that
+ * persists zero rows for a live batch.
  */
 export async function orchestrateDownloadBatchOutcomesV2(
   input: OrchestrateBatchV2ByIdInput,
 ): Promise<LlmBatchV2Outcome[]> {
   const { adapter, v2 } = await requireBatchSurface(input.provider);
-  const outcomes = v2
-    ? await v2.download(input.batchId)
-    : await downloadV1BatchOutcomes(adapter, input);
+  const outcomes = await v2.download(input.batchId);
   recordBatchOutcomeUsage({
     provider: input.provider,
     batchId: input.batchId,
@@ -2022,38 +1857,14 @@ export async function orchestrateDownloadBatchOutcomesV2(
   return outcomes;
 }
 
-async function downloadV1BatchOutcomes(
-  adapter: LlmProviderAdapter,
-  input: OrchestrateBatchV2ByIdInput,
-): Promise<LlmBatchV2Outcome[]> {
-  const raw = await adapter.retrieveBatch!(input.batchId);
-  const state = v1ResultToState(raw);
-  if (state.status === "failed") {
-    // TERMINAL, not retryable — a failed batch never acquires outcomes, so the
-    // "not ready" sentinel here would invite a consumer to poll forever.
-    throw new BatchFailedError(input.provider, input.batchId, state.errorMessage);
-  }
-  if (state.status !== "ended") {
-    throw new BatchResultsNotReadyError(input.provider, input.batchId, state.status);
-  }
-  const fileIds = [raw.outputFileId, raw.errorFileId].filter(
-    (id): id is string => typeof id === "string" && id.length > 0,
-  );
-  const pages = await Promise.all(
-    fileIds.map((fileId) => adapter.downloadBatchResults!(fileId)),
-  );
-  return pages.flat().map(v1OutputLineToOutcome);
-}
-
 /**
  * Fold a downloaded batch's per-request usage into the ledger (cinatra#2578).
  *
  * WHY HERE. A batch's tokens are billed by the provider but are reported only on
  * the RESULT rows — no adapter `generate()` ever happens, so the metering proxy
- * cannot see them. This is the one place both batch branches (native v2 and the
- * v1 bridge) converge with outcomes in hand, which makes it the batch surface's
- * choke point. Skill/agent install fires these batches, so before this they were
- * pure invisible spend.
+ * cannot see them. This is the one place every batch's outcomes arrive, which
+ * makes it the batch surface's choke point. Skill/agent install fires these
+ * batches, so before this they were pure invisible spend.
  *
  * IDEMPOTENCY IS DERIVED, NOT RANDOM. Callers poll `download` until a batch ends
  * and may download the same ended batch more than once (retries, a restarted
@@ -2089,29 +1900,13 @@ function recordBatchOutcomeUsage(params: {
   }
 }
 
-/**
- * Cancel a batch and report the resulting neutral state.
- *
- * The v1 leg's `cancelBatch` returns only `{batchId, status}`, so the neutral
- * state it yields carries `counts: null` and null timestamps — the legacy
- * surface simply never reported them, and inventing values would be a lie about
- * a live batch. Call `orchestrateRetrieveBatchV2` for the full picture.
- */
+/** Cancel a batch and report the resulting neutral state. */
 export async function orchestrateCancelBatchV2(
   input: OrchestrateBatchV2ByIdInput,
 ): Promise<LlmBatchV2State> {
-  const { adapter, support, v2 } = await requireBatchSurface(input.provider);
-  if (!support.cancelSupported) throw new BatchNotSupportedError(input.provider);
-  if (v2) return v2.cancel!(input.batchId);
-  const cancelled = await adapter.cancelBatch!(input.batchId);
-  return {
-    batchId: cancelled.batchId,
-    status: normalizeV1BatchStatus(cancelled.status),
-    counts: null,
-    endedAt: null,
-    expiresAt: null,
-    errorMessage: null,
-  };
+  const { v2 } = await requireBatchSurface(input.provider);
+  if (typeof v2.cancel !== "function") throw new BatchNotSupportedError(input.provider);
+  return v2.cancel(input.batchId);
 }
 
 /** Re-exported for callers that fold a downloaded outcome list into tallies. */

@@ -1,24 +1,20 @@
 /**
- * cinatra#2396 — CORE batch routing: capability probe, v2 preference, the
- * legacy v1 fallback, and the SKEW matrix in both directions.
+ * cinatra#2396, cinatra#5112 — CORE batch routing: the capability probe and the
+ * one surface a batch runs on, the neutral `batchV2` the adapter declares.
  *
  * What each block proves:
- *   - PROBE      — which surface a provider actually offers, including the trap
- *                  that the shipped Anthropic adapter defines all four v1
- *                  methods as THROWING stubs (a presence-only probe would call
- *                  it batch-capable and then feed it OpenAI-canonical bodies).
+ *   - PROBE      — whether a provider offers the neutral surface. The v1 method
+ *                  names alone never count, whichever provider carries them.
  *   - PREFERENCE — an adapter carrying BOTH surfaces is driven through v2, and
  *                  its v1 methods are never touched.
- *   - FALLBACK   — a v1-only adapter still serves the neutral API end to end.
- *   - SKEW       — new-core/old-connector (no `batchV2`) and old-core/new-connector
- *                  (the v1 entry points ignore `batchV2` entirely).
- *   - SEAM       — `outputSchema` is sanitized ONCE, core-side, on BOTH branches.
+ *   - V1 ONLY    — an adapter without `batchV2` is refused and its v1 methods are
+ *                  never called, for every provider alike.
+ *   - SEAM       — `outputSchema` is sanitized ONCE, core-side.
  *   - MIXED      — succeeded/errored/canceled/expired all land, and a partial
  *                  success keeps its successful rows.
  *
- * Harness mirrors `batch-api.test.ts` (the v1 dispatch suite) so the two read
- * as one story; adapters are supplied through the connector-registered surface
- * exactly as in production.
+ * Adapters are supplied through the connector-registered surface exactly as in
+ * production.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -95,18 +91,16 @@ import {
   orchestrateRetrieveBatchV2,
   orchestrateDownloadBatchOutcomesV2,
   orchestrateCancelBatchV2,
-  orchestrateSubmitBatch,
+  BatchNotSupportedError,
   isBatchNotSupportedError,
-  isBatchResultsNotReadyError,
-  isBatchFailedError,
 } from "../index";
 import type { LlmBatchV2Request } from "../index";
 
 // ---------------------------------------------------------------------------
-// Adapter fixtures — the four skew shapes.
+// Adapter fixtures.
 // ---------------------------------------------------------------------------
 
-/** A migrated connector: BOTH surfaces present (v1 untouched, v2 additive). */
+/** A connector carrying BOTH surfaces. */
 function migratedAdapter(provider: string) {
   return {
     provider,
@@ -116,7 +110,7 @@ function migratedAdapter(provider: string) {
   };
 }
 
-/** An OLD connector: only the shipped v1 methods. */
+/** Only the v1 methods, no neutral surface. */
 function legacyAdapter(provider: string) {
   return { provider, defaultModel: `${provider}-default-model`, ...h.v1 };
 }
@@ -153,41 +147,17 @@ describe("probeBatchCapability", () => {
     });
   });
 
-  it("reports version 1 for the legacy OpenAI-canonical adapter", async () => {
-    h.adaptersByProvider.openai = legacyAdapter("openai");
-    expect(await probeBatchCapability("openai")).toEqual({
-      provider: "openai",
-      batchVersion: 1,
-      cancelSupported: true,
-    });
-  });
-
-  it("TRAP: an old Anthropic adapter whose v1 methods only THROW is NOT reported batch-capable", async () => {
-    // The shipped stub shape: all four members exist, each throws
-    // BatchNotSupportedError. Presence alone must not imply capability, or the
-    // bridge would hand Anthropic OpenAI-canonical chat-completions bodies.
-    h.adaptersByProvider.anthropic = {
-      provider: "anthropic",
-      defaultModel: "claude-sonnet-4-6",
-      submitBatch: async () => {
-        throw new Error("unreachable");
-      },
-      retrieveBatch: async () => {
-        throw new Error("unreachable");
-      },
-      downloadBatchResults: async () => {
-        throw new Error("unreachable");
-      },
-      cancelBatch: async () => {
-        throw new Error("unreachable");
-      },
-    };
-    expect(await probeBatchCapability("anthropic")).toEqual({
-      provider: "anthropic",
-      batchVersion: null,
-      cancelSupported: false,
-    });
-  });
+  it.each(["openai", "anthropic", "gemini"] as const)(
+    "the v1 methods alone are NOT a batch surface, whoever carries them (%s)",
+    async (provider) => {
+      h.adaptersByProvider[provider] = legacyAdapter(provider);
+      expect(await probeBatchCapability(provider)).toEqual({
+        provider,
+        batchVersion: null,
+        cancelSupported: false,
+      });
+    },
+  );
 
   it("reports null for an adapter with no batch surface, and for an unresolvable provider", async () => {
     h.adaptersByProvider.gemini = batchlessAdapter("gemini");
@@ -204,7 +174,6 @@ describe("probeBatchCapability", () => {
       ...batchlessAdapter("anthropic"),
       batchV2: { version: 99, submit: h.v2.submit, retrieve: h.v2.retrieve, download: h.v2.download },
     };
-    // No v1 leg either (anthropic is not the canonical v1 provider) ⇒ unsupported.
     expect(await probeBatchCapability("anthropic")).toMatchObject({ batchVersion: null });
   });
 
@@ -280,183 +249,38 @@ describe("core PREFERS v2 when the adapter declares it", () => {
 });
 
 // ---------------------------------------------------------------------------
-// FALLBACK — a v1-only adapter still serves the neutral API
+// V1 ONLY — refused, and never driven
 // ---------------------------------------------------------------------------
-describe("legacy v1 FALLBACK (new core / old connector)", () => {
-  beforeEach(() => {
-    h.adaptersByProvider.openai = legacyAdapter("openai");
-  });
-
-  it("submit renders the canonical body and normalizes the v1 status", async () => {
-    h.v1.submitBatch.mockResolvedValue({
-      batchId: "batch_1",
-      inputFileId: "file_in",
-      status: "validating",
-    });
-    const result = await orchestrateSubmitBatchV2({ provider: "openai", requests: REQUESTS });
-    expect(h.v1.submitBatch).toHaveBeenCalledWith({
-      requests: [
-        {
-          customId: "row-1",
-          body: {
-            model: "openai-default-model",
-            messages: [
-              { role: "system", content: "You are terse." },
-              { role: "user", content: "hi" },
-            ],
-            max_completion_tokens: 4096,
-          },
-        },
-      ],
-    });
-    // "validating" is an OpenAI-only string; the neutral surface never leaks it.
-    expect(result).toEqual({ batchId: "batch_1", status: "in_progress" });
-  });
-
-  it("retrieve normalizes the v1 envelope and reports counts as null", async () => {
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_1",
-      status: "finalizing",
-      inputFileId: "file_in",
-      outputFileId: null,
-      errorFileId: null,
-      completedAt: null,
-      errorMessage: null,
-    });
-    expect(await orchestrateRetrieveBatchV2({ provider: "openai", batchId: "batch_1" })).toEqual({
-      batchId: "batch_1",
-      status: "in_progress",
-      counts: null,
-      endedAt: null,
-      expiresAt: null,
-      errorMessage: null,
-    });
-  });
-
-  it("download merges the OUTPUT and ERROR files into one normalized list", async () => {
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_1",
-      status: "completed",
-      inputFileId: "file_in",
-      outputFileId: "file_out",
-      errorFileId: "file_err",
-      completedAt: "2026-08-04T00:00:00.000Z",
-      errorMessage: null,
-    });
-    h.v1.downloadBatchResults.mockImplementation(async (fileId: string) =>
-      fileId === "file_out"
-        ? [
-            {
-              customId: "row-1",
-              response: { status_code: 200, body: { choices: [{ message: { content: "ok" } }] } },
-              error: null,
-            },
-          ]
-        : [
-            {
-              customId: "row-2",
-              response: null,
-              error: { code: "rate_limit_error", message: "slow down" },
-            },
-          ],
-    );
-
-    const outcomes = await orchestrateDownloadBatchOutcomesV2({
-      provider: "openai",
-      batchId: "batch_1",
-    });
-    expect(h.v1.downloadBatchResults).toHaveBeenCalledWith("file_out");
-    expect(h.v1.downloadBatchResults).toHaveBeenCalledWith("file_err");
-    expect(outcomes.map((o) => [o.customId, o.status])).toEqual([
-      ["row-1", "succeeded"],
-      ["row-2", "errored"],
-    ]);
-  });
-
-  it("download SKIPS a null file id rather than calling with null", async () => {
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_1",
-      status: "completed",
-      inputFileId: "file_in",
-      outputFileId: "file_out",
-      errorFileId: null,
-      completedAt: null,
-      errorMessage: null,
-    });
-    h.v1.downloadBatchResults.mockResolvedValue([]);
-    await orchestrateDownloadBatchOutcomesV2({ provider: "openai", batchId: "batch_1" });
-    expect(h.v1.downloadBatchResults).toHaveBeenCalledTimes(1);
-    expect(h.v1.downloadBatchResults).toHaveBeenCalledWith("file_out");
-  });
-
-  it("download on a still-running batch throws BatchResultsNotReadyError — never an empty list", async () => {
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_1",
-      status: "in_progress",
-      inputFileId: "file_in",
-      outputFileId: null,
-      errorFileId: null,
-      completedAt: null,
-      errorMessage: null,
-    });
-    const err = await orchestrateDownloadBatchOutcomesV2({
-      provider: "openai",
-      batchId: "batch_1",
-    }).catch((e: unknown) => e);
-    expect(isBatchResultsNotReadyError(err)).toBe(true);
-    expect(err).toMatchObject({
-      code: "batch_results_not_ready",
-      provider: "openai",
-      batchId: "batch_1",
-      status: "in_progress",
-    });
-    expect(h.v1.downloadBatchResults).not.toHaveBeenCalled();
-  });
-
-  it("download on a FAILED batch throws the TERMINAL BatchFailedError, not the retryable one", async () => {
-    // A failed batch never acquires outcomes. Raising the not-ready sentinel
-    // here would invite a consumer that recognises it to poll forever.
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_1",
-      status: "failed",
-      inputFileId: "file_in",
-      outputFileId: null,
-      errorFileId: null,
-      completedAt: null,
-      errorMessage: "input file was malformed",
-    });
-    const err = await orchestrateDownloadBatchOutcomesV2({
-      provider: "openai",
-      batchId: "batch_1",
-    }).catch((e: unknown) => e);
-    expect(isBatchFailedError(err)).toBe(true);
-    expect(isBatchResultsNotReadyError(err)).toBe(false);
-    expect(err).toMatchObject({
-      code: "batch_failed",
-      provider: "openai",
-      batchId: "batch_1",
-      reason: "input file was malformed",
-    });
-    expect(h.v1.downloadBatchResults).not.toHaveBeenCalled();
-  });
-
-  it("cancel maps the v1 status and states honestly that counts are unknown", async () => {
-    h.v1.cancelBatch.mockResolvedValue({ batchId: "batch_1", status: "cancelling" });
-    expect(await orchestrateCancelBatchV2({ provider: "openai", batchId: "batch_1" })).toEqual({
-      batchId: "batch_1",
-      status: "canceling",
-      counts: null,
-      endedAt: null,
-      expiresAt: null,
-      errorMessage: null,
-    });
-  });
+describe("an adapter that carries ONLY the v1 methods is refused, never driven", () => {
+  it.each(["openai", "anthropic", "gemini"] as const)(
+    "all four v2 entry points refuse %s and call none of its v1 methods",
+    async (provider) => {
+      h.adaptersByProvider[provider] = legacyAdapter(provider);
+      for (const call of [
+        () => orchestrateSubmitBatchV2({ provider, requests: REQUESTS }),
+        () => orchestrateRetrieveBatchV2({ provider, batchId: "x" }),
+        () => orchestrateDownloadBatchOutcomesV2({ provider, batchId: "x" }),
+        () => orchestrateCancelBatchV2({ provider, batchId: "x" }),
+      ]) {
+        const err = await call().catch((e: unknown) => e);
+        expect(isBatchNotSupportedError(err)).toBe(true);
+        expect(err).toMatchObject({ provider });
+      }
+      for (const fn of Object.values(h.v1)) expect(fn).not.toHaveBeenCalled();
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------
 // NO SURFACE — the unchanged capability-routing signal
 // ---------------------------------------------------------------------------
 describe("a provider with NEITHER surface keeps raising BatchNotSupportedError", () => {
+  it("the error carries its stable code and the provider", () => {
+    const err = new BatchNotSupportedError("gemini");
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toMatchObject({ code: "batch_not_supported", provider: "gemini" });
+  });
+
   it("all four v2 entry points raise the signal a capability router already handles", async () => {
     h.adaptersByProvider.gemini = batchlessAdapter("gemini");
     for (const call of [
@@ -495,28 +319,7 @@ describe("a provider with NEITHER surface keeps raising BatchNotSupportedError",
 });
 
 // ---------------------------------------------------------------------------
-// SKEW — old core / new connector
-// ---------------------------------------------------------------------------
-describe("SKEW: old core / new connector — the v1 entry points ignore batchV2 entirely", () => {
-  it("orchestrateSubmitBatch (v1) still forwards the caller's native body verbatim", async () => {
-    // A migrated connector carries BOTH surfaces. An old core only knows the v1
-    // methods; this asserts those keep their exact shipped behavior — the ABI
-    // guarantee that lets the contract land before any connector release.
-    h.adaptersByProvider.openai = migratedAdapter("openai");
-    const adapterResult = { batchId: "batch_1", inputFileId: "file_in", status: "validating" };
-    h.v1.submitBatch.mockResolvedValue(adapterResult);
-    const requests = [{ customId: "abc", body: { model: "gpt-4o-mini", messages: [] } }];
-
-    const result = await orchestrateSubmitBatch({ provider: "openai", requests });
-
-    expect(h.v1.submitBatch).toHaveBeenCalledWith({ requests });
-    expect(result).toBe(adapterResult);
-    expect(h.v2.submit).not.toHaveBeenCalled();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// SEAM — sanitization happens ONCE, core-side, on BOTH branches
+// SEAM — sanitization happens ONCE, core-side
 // ---------------------------------------------------------------------------
 describe("SCHEMA SANITIZATION at the batch seam (cinatra#2339/#2343)", () => {
   const schema = {
@@ -540,15 +343,14 @@ describe("SCHEMA SANITIZATION at the batch seam (cinatra#2339/#2343)", () => {
     expect(schema.properties.confidence.minimum).toBe(0);
   });
 
-  it("OPENAI v1 bridge: the schema rides through byte-identical (same reference)", async () => {
-    h.adaptersByProvider.openai = legacyAdapter("openai");
-    h.v1.submitBatch.mockResolvedValue({ batchId: "b", inputFileId: "f", status: "validating" });
+  it("a provider without a schema policy receives the caller's schema itself (same reference)", async () => {
+    h.adaptersByProvider.openai = migratedAdapter("openai");
+    h.v2.submit.mockResolvedValue({ batchId: "b", status: "in_progress" });
     await orchestrateSubmitBatchV2({
       provider: "openai",
       requests: [{ ...REQUESTS[0], outputSchema: schema }],
     });
-    const body = h.v1.submitBatch.mock.calls[0][0].requests[0].body;
-    expect(body.response_format.json_schema.schema).toBe(schema);
+    expect(h.v2.submit.mock.calls[0][0].requests[0].outputSchema).toBe(schema);
   });
 });
 
@@ -573,47 +375,5 @@ describe("MIXED-outcome batches", () => {
     expect(
       await orchestrateDownloadBatchOutcomesV2({ provider: "anthropic", batchId: "b1" }),
     ).toEqual(outcomes);
-  });
-
-  it("v1 bridge: PARTIAL SUCCESS keeps its successful rows alongside the failed ones", async () => {
-    h.adaptersByProvider.openai = legacyAdapter("openai");
-    h.v1.retrieveBatch.mockResolvedValue({
-      batchId: "batch_1",
-      status: "completed",
-      inputFileId: "file_in",
-      outputFileId: "file_out",
-      errorFileId: "file_err",
-      completedAt: null,
-      errorMessage: null,
-    });
-    h.v1.downloadBatchResults.mockImplementation(async (fileId: string) =>
-      fileId === "file_out"
-        ? [
-            {
-              customId: "ok-1",
-              response: { status_code: 200, body: { choices: [{ message: { content: "A" } }] } },
-              error: null,
-            },
-            {
-              customId: "bad-2",
-              response: { status_code: 404, body: { error: { code: "model_not_found", message: "nope" } } },
-              error: null,
-            },
-          ]
-        : [{ customId: "bad-3", response: null, error: { code: "server_error", message: "boom" } }],
-    );
-
-    const outcomes = await orchestrateDownloadBatchOutcomesV2({
-      provider: "openai",
-      batchId: "batch_1",
-    });
-    expect(outcomes).toHaveLength(3);
-    const succeeded = outcomes.filter((o) => o.status === "succeeded");
-    expect(succeeded).toHaveLength(1);
-    expect(succeeded[0]).toMatchObject({ customId: "ok-1", text: "A" });
-    expect(outcomes.filter((o) => o.status === "errored").map((o) => o.customId)).toEqual([
-      "bad-2",
-      "bad-3",
-    ]);
   });
 });
