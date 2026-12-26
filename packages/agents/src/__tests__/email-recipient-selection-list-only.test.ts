@@ -15,6 +15,7 @@
  * declares the CRM connector the read needs. The second block below pins those
  * declarations as strictly as the prompt contract is pinned.
  */
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -470,23 +471,57 @@ describe("the recipient selection agent writes its exclusions through objects_up
     expect(edges.filter((e) => e.endsWith("->approval_gate"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
     expect(edges.filter((e) => e.startsWith("review_rows_branch[ok]->"))).toEqual(["review_rows_branch[ok]->approval_gate"]);
     expect(edges.filter((e) => /^approval_gate(?:\[|->)/.test(e))).toEqual(["approval_gate->apply_wrap"]);
-    // Two verdicts show no review, a list without a contact and a list over the offer; for both the pick leaves nobody out.
     const withoutReview = ["review_rows_branch[none]->apply_wrap", "review_rows_branch[over]->apply_wrap"];
     expect(edges.filter((e) => e.endsWith("->apply_wrap")).sort()).toEqual(["approval_gate->apply_wrap", ...withoutReview]);
-    expect((refsOf().apply_pick.output_values as Record<string, string>).verdict).toContain('def picks: if .review != "ok" then [] else');
-    function reachableFromStart(skip?: string) {
-      const reachable = new Set([(oas.start_node as FlowRef).$component_ref]);
-      // Set iteration visits newly added steps once, even if the flow has cycles.
+
+    const program = (refsOf().apply_pick.output_values as Record<string, string>).verdict;
+    function verdict(confirmedRecipients: { contactId?: string }[], review: string, answer = ""): string {
+      const input = JSON.stringify({ data: { confirmedRecipients }, review, answer });
+      return JSON.parse(execFileSync("jq", ["-c", program], { input, encoding: "utf8" }));
+    }
+    const contacts = [{ contactId: "c1" }, { contactId: "c2" }];
+    // No review is shown for a list without a contact (none) and for a list over the offer (over).
+    const none = verdict([{}, {}], "none");
+    const over = verdict(contacts, "over");
+    const ok = verdict(contacts, "ok", JSON.stringify({ selected: [{ id: "c1", title: "Row 1" }] }));
+    expect(none).toBe("unchanged");
+    expect(over).toBe("unchanged");
+    expect(ok).toBe("ok");
+
+    // The branch reads the verdict of the pick and nothing else.
+    expect(dataEdgesInto("apply_branch")).toEqual(["apply_pick.verdict->verdict"]);
+    const mapping = refsOf().apply_branch.mapping as Record<string, string>;
+    const controls = oas.control_flow_connections as ControlEdge[];
+    function applyTargets(value: string) {
+      const branch = mapping[value] ?? "default";
+      return controls
+        .filter((e) => e.from_node.$component_ref === "apply_branch" && e.from_branch === branch)
+        .map((e) => e.to_node.$component_ref);
+    }
+    expect(applyTargets(none)).toEqual(["selection_summary"]);
+    expect(applyTargets(over)).toEqual(["selection_summary"]);
+    expect(applyTargets(ok)).toEqual(["apply"]);
+
+    function walk(first: string, verdicts: string[], skip?: string) {
+      const reachable = new Set([first]);
+      // Only apply_branch is constrained by the computed verdicts.
       for (const step of reachable) {
-        for (const edge of edges) {
-          const [from, to] = edge.split("->");
-          if (from.replace(/\[.*\]$/, "") === step && to !== skip && !withoutReview.includes(edge)) reachable.add(to);
+        const targets = step === "apply_branch"
+          ? verdicts.flatMap(applyTargets)
+          : controls.filter((e) => e.from_node.$component_ref === step).map((e) => e.to_node.$component_ref);
+        for (const target of targets) {
+          if (target !== skip) reachable.add(target);
         }
       }
       return reachable;
     }
-    expect(reachableFromStart()).toContain("apply");
-    expect(reachableFromStart("approval_gate")).not.toContain("apply");
+    const start = (oas.start_node as FlowRef).$component_ref;
+    const all = [ok, none, over];
+    expect(walk(start, all)).toContain("apply");
+    const bypass = walk(start, [none, over], "approval_gate");
+    expect(bypass).toContain("apply_wrap");
+    expect(bypass).not.toContain("apply");
+    expect(walk("selection_summary", all)).not.toContain("apply");
     expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
     expect(JSON.stringify(oas)).not.toContain("email_outreach_recipients_update");
   });
