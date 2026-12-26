@@ -1,3 +1,4 @@
+// red-first-expect: instead of rejecting
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 /**
  * cinatra#5061 — the agent archive import takes a package of ANY vendor scope.
@@ -185,15 +186,19 @@ describe("cinatra#5061 — importAgentTemplateCore takes a package of any vendor
     expect(createInput()?.packageName).toBe(FIRST_PARTY_PKG);
   });
 
-  it("an archive that declares NO name gets no invented scope (never the first-party scope)", async () => {
+  it("an archive that declares NO name gets no invented scope and is refused (cinatra#6311)", async () => {
     // The OAS's own claim is not an identity source either.
-    await importAgentTemplateCore(zip(null, OTHER_SCOPE_PKG), undefined, { redirect: false, status: "published" });
+    await expect(
+      importAgentTemplateCore(zip(null, OTHER_SCOPE_PKG), undefined, { redirect: false, status: "published" }),
+    ).rejects.toThrow(/declares no package name, so no agent is written/);
     expect(compileCalls).toHaveLength(1);
     const compiledAs = compileCalls[0]!.packageName;
     expect(typeof compiledAs).toBe("string");
     expect(String(compiledAs).startsWith("@")).toBe(false);
     expect(scanCalls.map(c => c.packageName)).toEqual([compiledAs]);
-    // The row carries no package name the archive did not declare.
-    expect(createInput()?.packageName ?? null).toBeNull();
+    // cinatra#6311: no agent row is written without a package, on any caller.
+    expect(createTemplate).not.toHaveBeenCalled();
+    expect(updateTemplate).not.toHaveBeenCalled();
+    expect(createVersion).not.toHaveBeenCalled();
   });
 });

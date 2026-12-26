@@ -37,7 +37,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   accounts_update: { resourceType: "entity_account", action: "update", status: "enforced" },
 
   // ───── agent / agents ─────
-  agent_compile:                { resourceType: "agent", action: "update",  status: "enforced" },
   agent_delete:                 { resourceType: "agent", action: "delete",  status: "enforced" },
   agent_export:                 { resourceType: "agent", action: "read",    status: "enforced" },
   agent_get:                    { resourceType: "agent", action: "read",    status: "enforced" },
@@ -45,7 +44,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_list:                   { resourceType: "agent", action: "list",    status: "enforced" },
   agent_registry_list:          { resourceType: "agent", action: "list",    status: "enforced" },
   agent_registry_publish:       { resourceType: "agent", action: "share",   status: "enforced" },
-  agent_save:                   { resourceType: "agent", action: "update",  status: "enforced" },
   agent_source_compile:         { resourceType: "agent", action: "update",  status: "enforced" },
   agent_source_list:            { resourceType: "agent", action: "list",    status: "enforced" },
   agent_source_publish:         { resourceType: "agent", action: "share",   status: "enforced" },
@@ -54,7 +52,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   agent_source_validate:        { resourceType: "agent", action: "read",    status: "enforced" },
   agent_source_write:           { resourceType: "agent", action: "update",  status: "enforced" },
   agent_source_write_files:     { resourceType: "agent", action: "update",  status: "enforced" },
-  agent_template_duplicate:     { resourceType: "agent", action: "create",  status: "enforced" },
   agent_update:                 { resourceType: "agent", action: "update",  status: "enforced" },
   agent_version_diff:           { resourceType: "agent", action: "read",    status: "enforced" },
   agent_version_get:            { resourceType: "agent", action: "read",    status: "enforced" },

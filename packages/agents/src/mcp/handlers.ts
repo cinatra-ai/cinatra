@@ -1,11 +1,9 @@
 import { ARTIFACT_ALLOWED_CINATRA_KEYS } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import { buildAgentInstancePath, buildAgentWorkspacePath } from "@/lib/agent-url";
-import { collectAllPrimitiveHandlers } from "@/lib/primitive-handlers";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz";
 import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
-import { compileWorkflow } from "../compiler";
 import {
   AGENT_RUN_TIMEOUT_MAX_SECONDS,
   WAYFLOW_A2A_TIMEOUT_MS,
@@ -14,9 +12,7 @@ import {
 } from "../wayflow-url";
 import { agentRuntimeNotLoaded, preflightWayflowAgent } from "../wayflow-preflight";
 import {
-  createAgentVersion,
   readAgentVersionsByTemplate,
-  createAgentTemplate,
   readAgentTemplates,
   readAgentTemplateById,
   readAgentRunById,
@@ -61,7 +57,7 @@ import {
   type TriggerActorContext,
   type SetTriggerForActorArgs,
 } from "../trigger-service";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { resumeWayflowUnderPauseClaim, stopRunRespectingPauseClaim } from "../run-resume-under-claim";
 import { readdir, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -233,8 +229,7 @@ import { derivePublishMetadataFromSnapshot } from "../verdaccio/publish-metadata
 import {
   upsertSkill,
   parseFrontmatter,
-  // agent_save and agent_delete hooks.
-  enqueueInlineForAgent,
+  // agent_delete hook.
   cleanupForAgent,
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
@@ -493,260 +488,6 @@ export type PrimitiveRequest<T = Record<string, unknown>> = {
   actor: { actorType: string; source: string; userId?: string; clientId?: string; oboCeiling?: Array<{ tier: "user" | "team" | "organization" | "workspace" | "project"; id: string }> }; // oboCeiling: agent-run-OBO only (W2/#1051); inline union == OboCeilingChain (keeps this frozen leaf import-free)
   mode: string;
 };
-
-// ---------------------------------------------------------------------------
-// agent_compile
-// ---------------------------------------------------------------------------
-
-async function handleAgentBuilderCompile(
-  request: PrimitiveRequest<{
-    sourceNl?: string;
-    executionProvider?: "wayflow"; // LangGraph retired; only "wayflow" accepted
-  }>,
-): Promise<unknown> {
-  const { sourceNl, executionProvider } = request.input;
-  if (!sourceNl || typeof sourceNl !== "string") {
-    return { error: "sourceNl is required." };
-  }
-
-  // LangGraph retired; only "wayflow" accepted (omitted defaults to "wayflow").
-  if (executionProvider !== undefined && executionProvider !== "wayflow") {
-    return {
-      error: `Invalid executionProvider: ${executionProvider}. Must be "wayflow".`,
-    };
-  }
-
-  try {
-    const allHandlers = await collectAllPrimitiveHandlers();
-    const primitiveToolNames = Object.keys(allHandlers);
-    // Best-effort: append external MCP tool names. Failures are logged and skipped
-    // inside fetchExternalMcpToolNames — they never block compilation.
-    const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const externalToolNames = await fetchExternalMcpToolNames();
-    const toolNames = [...primitiveToolNames, ...externalToolNames];
-    const result = await compileWorkflow(sourceNl, toolNames, {
-      executionProvider: executionProvider ?? "wayflow",
-    });
-
-    // compileWorkflow returns a single agentic result.
-    // No narrowing needed — the fields below are always present.
-    return {
-      type: result.type,
-      mode: result.mode,
-      taskSpec: result.taskSpec,
-      inputSchema: result.inputSchema,
-      outputSchema: result.outputSchema,
-      inputSpec: result.inputSpec,
-      outputSpec: result.outputSpec,
-    };
-  } catch (err) {
-    // Catches both LLM errors and the post-generation validation errors from
-    // compileAgenticWorkflow (throws on too-short or ungrounded specs per validation rules).
-    const message = err instanceof Error ? err.message : String(err);
-    // Enrich compile errors with LLM-actionable hints
-    let hint = "";
-    if (message.includes("too short")) {
-      hint = " Hint: retry compile with a more detailed sourceNl that describes what the agent does, what inputs it takes, and what it should produce.";
-    } else if (message.includes("ungrounded")) {
-      hint = " Hint: if the agent uses Cinatra tools, retry with a sourceNl that mentions the specific tool family (e.g. 'use scrape_source_* tools'). If the agent is self-contained (no Cinatra tools), this error should not occur — retry once with the same input.";
-    } else if (message.includes("invalid 'type' value")) {
-      hint = " Hint: the compiler produced an unrecognised agent type. Retry once with the same sourceNl.";
-    }
-    return { error: `Compile failed: ${message}${hint}` };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// agent_save
-// ---------------------------------------------------------------------------
-
-async function handleAgentBuilderSave(
-  request: PrimitiveRequest<{
-    name?: string;
-    description?: string;
-    sourceNl?: string;
-    compiledPlan?: string;
-    inputSchema?: string;
-    outputSchema?: string;
-    approvalPolicy?: string;
-    taskSpec?: string;
-    type?: "leaf" | "proxy" | "orchestrator" | "parallel" | "supervisor" | "iterative" | "flow" | "node";
-  }>,
-): Promise<unknown> {
-  const { name, description, sourceNl, compiledPlan, inputSchema, outputSchema, approvalPolicy, taskSpec, type } = request.input;
-
-  if (!name || typeof name !== "string") return { error: "name is required." };
-  if (!sourceNl || typeof sourceNl !== "string") return { error: "sourceNl is required." };
-  if (!inputSchema || typeof inputSchema !== "string") return { error: "inputSchema is required." };
-
-  // All templates are agentic. taskSpec is required.
-  if (!taskSpec || typeof taskSpec !== "string" || taskSpec.trim().length < 20) {
-    return { error: "taskSpec is required and must be at least 20 characters." };
-  }
-
-  let compiledPlanParsed: unknown;
-  let inputSchemaParsed: Record<string, unknown>;
-  let outputSchemaParsed: Record<string, unknown> | undefined;
-  let approvalPolicyParsed: { steps: Array<{ stepNumber: number; riskClass: string; requiresApproval: boolean }> };
-
-  try {
-    compiledPlanParsed = compiledPlan ? JSON.parse(compiledPlan) : [];
-    inputSchemaParsed = JSON.parse(inputSchema) as Record<string, unknown>;
-    outputSchemaParsed = outputSchema ? (JSON.parse(outputSchema) as Record<string, unknown>) : undefined;
-    approvalPolicyParsed = approvalPolicy
-      ? (JSON.parse(approvalPolicy) as typeof approvalPolicyParsed)
-      : { steps: [] };
-  } catch (err) {
-    return { error: `JSON parse error: ${err instanceof Error ? err.message : String(err)} Hint: inputSchema, outputSchema, compiledPlan, and approvalPolicy must be JSON strings (use JSON.stringify before passing them). compiledPlan should be the string "[]" when not applicable.` };
-  }
-
-  const templateId = randomUUID();
-  const versionId = randomUUID();
-  const contentHash = createHash("sha256").update(compiledPlan ?? taskSpec ?? sourceNl).digest("hex");
-  const orgId = await resolveDefaultOrgId();
-
-  // Thread the actor user id into createAgentTemplate so
-  // derivePackageName produces `@user-<actualUserId>/...` instead of falling
-  // back to "unknown" for every MCP-saved template (which would otherwise
-  // collide globally on duplicate names).
-  const actorUserId =
-    typeof request.actor?.userId === "string" && request.actor.userId.trim().length > 0
-      ? request.actor.userId
-      : undefined;
-
-  try {
-    const template = await createAgentTemplate({
-      id: templateId,
-      orgId: orgId ?? undefined,
-      creatorId: actorUserId,
-      name,
-      description,
-      sourceNl,
-      compiledPlan: compiledPlanParsed as Parameters<typeof createAgentTemplate>[0]["compiledPlan"],
-      inputSchema: inputSchemaParsed,
-      outputSchema: outputSchemaParsed,
-      approvalPolicy: approvalPolicyParsed,
-      taskSpec: taskSpec ?? null,
-      type,
-    });
-
-    // Route agent-template persistence through the
-    // Objects Layer at the MCP-handler boundary so the template lands in Graphiti
-    // (classifier → identity resolver → Graphiti write → shadow-write).
-    // Placement note: the call lives here, not in store.ts:createAgentTemplate,
-    // so it stays observable when tests mock the entire ../src/store module
-    // (see packages/agents/tests/mcp-handlers.test.ts).
-    try {
-      // PrimitiveActorContext requires narrow union types for actorType/source
-      // and forbids null userId; the request.actor envelope here uses loose
-      // strings, so build the actor dynamically and cast at the boundary.
-      // The orgId field is the unsafe-cast extension pattern (Pattern B from
-      // the existing extension pattern) — PrimitiveActorContext does not
-      // declare orgId yet; the consumer reads it via getActorExt in
-      // packages/objects/src/mcp/handlers.ts:41-50.
-      const actorBase: Record<string, unknown> = {
-        actorType: request.actor?.actorType ?? "system",
-        source: request.actor?.source ?? "route",
-        orgId: (request.actor as { orgId?: string | null })?.orgId ?? template.orgId ?? null,
-      };
-      const resolvedUserId = request.actor?.userId ?? template.creatorId ?? undefined;
-      if (resolvedUserId) actorBase.userId = resolvedUserId;
-      const objectsClient = createDeterministicObjectsClient({
-        actor: actorBase as unknown as Parameters<typeof createDeterministicObjectsClient>[0]["actor"],
-      });
-      await objectsClient.save({
-        typeHint: AGENT_TEMPLATE_TYPE_ID,
-        rawData: {
-          ...template,
-          createdAt: template.createdAt.toISOString(),
-          updatedAt: template.updatedAt.toISOString(),
-        },
-      });
-    } catch (err) {
-      // Mirror the fire-and-forget semantics of the legacy shadowUpsertObject
-      // path — do not roll back the Drizzle insert when the Objects Layer
-      // write fails. Log so operators can investigate.
-      // eslint-disable-next-line no-console
-      console.warn("[agents] objectsClient.save failed in handleAgentBuilderSave:", err);
-    }
-
-    void logAuditEvent({
-      actorPrincipalId: request.actor?.userId,
-      actorPrincipalType: (request.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (request.actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: template.id,
-      operation: "create",
-      decision: "allowed",
-      policyVersion: POLICY_VERSION,
-      runId: undefined,
-    });
-
-    const version = await createAgentVersion({
-      id: versionId,
-      templateId,
-      contentHash,
-      snapshot: {
-        compiledPlan: compiledPlanParsed,
-        inputSchema: inputSchemaParsed,
-        outputSchema: outputSchemaParsed ?? null,
-        approvalPolicy: approvalPolicyParsed,
-      },
-    });
-
-    await createAgentTemplateVersionIfChanged(template, {
-      changelogLine: "Initial save",
-      bumpTypeOverride: "patch",
-      createdBy: request.actor?.userId ?? null,
-    });
-
-    // Queue an inline re-evaluation against this newly-saved agent.
-    //
-    // when `template.packageName` is
-    // null/empty (legacy templates predating the packageName
-    // backfill, or rows created via paths that don't populate it), do NOT
-    // silently fall back to `template.id` (a UUID). The matcher keys the
-    // catalog on the canonical `@vendor/name` packageId — falling back to
-    // the UUID enqueues a job that runs, finds no matching catalog entry
-    // (`agents.find(a => a.packageId === uuid)` returns undefined), returns
-    // empty, writes no rows, and SURFACES NO ERROR. Admins see no match
-    // rows for the agent and have no signal why.
-    //
-    // The correct behavior is to emit a structured warning and skip the
-    // enqueue. Skill matching will fan in via the inline-for-skill side
-    // when a skill is installed, or via the next batch run if the admin
-    // backfills the packageName. Failures of the enqueue itself MUST NOT
-    // abort the save — log and continue.
-    if (!template.packageName) {
-      console.warn(
-        JSON.stringify({
-          event: "skill_match_inline_skipped_legacy_template",
-          templateId: template.id,
-          reason: "no_packageName",
-          context: "agent_save",
-        }),
-);
-    } else {
-      try {
-        await enqueueInlineForAgent(template.packageName);
-      } catch (err) {
-        console.warn(
-          `[agents/mcp] enqueueInlineForAgent failed for ${template.packageName}:`,
-          err instanceof Error ? err.message : err,
-);
-      }
-    }
-
-    return {
-      templateId: template.id,
-      versionId: version.id,
-      detailPath: `/agents/builder/${template.id}`,
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { error: `Save failed: ${message}` };
-  }
-}
 
 // ---------------------------------------------------------------------------
 // agent_run
@@ -1615,12 +1356,14 @@ async function handleAgentBuilderUpdate(
     const updated = await updateAgentTemplate(templateId, patch as Parameters<typeof updateAgentTemplate>[1]);
     if (!updated) return { error: `Template not found: ${templateId}` };
 
-    // Mirror the create path — re-save the updated
-    // template through the Objects Layer so Graphiti reflects the latest state.
+    // Re-save the updated template through the Objects Layer so Graphiti
+    // reflects the latest state.
     // objects_save handles upsert via delete-then-recreate internally
     // (see packages/objects/src/mcp/handlers.ts:215-232 and AGENTS.md:28-38).
     try {
-      // See Pattern B note in handleAgentBuilderSave for why actorBase is
+      // PrimitiveActorContext requires narrow union types for actorType/source
+      // and does not declare orgId (Pattern B: the consumer reads it via
+      // getActorExt in packages/objects/src/mcp/handlers.ts), so actorBase is
       // built as Record<string, unknown> and cast to the actor type.
       const actorBase: Record<string, unknown> = {
         actorType: request.actor?.actorType ?? "system",
@@ -2436,57 +2179,6 @@ async function handleAgentBuilderRunsStop(
 }
 
 // ---------------------------------------------------------------------------
-// agent_template_duplicate
-// ---------------------------------------------------------------------------
-
-async function handleAgentBuilderTemplateDuplicate(
-  request: PrimitiveRequest<{ templateId?: string; name?: string }>,
-): Promise<unknown> {
-  const { templateId, name } = request.input;
-  if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
-
-  try {
-    const source = await readAgentTemplateById(templateId);
-    if (!source) return { error: `Template not found: ${templateId}` };
-
-    const orgId = await resolveDefaultOrgId();
-    const newId = randomUUID();
-    const copyName = name && typeof name === "string" ? name : `Copy of ${source.name}`;
-
-    const copy = await createAgentTemplate({
-      id: newId,
-      orgId: orgId ?? undefined,
-      name: copyName,
-      description: source.description ?? undefined,
-      sourceNl: source.sourceNl,
-      compiledPlan: source.compiledPlan,
-      inputSchema: source.inputSchema,
-      outputSchema: source.outputSchema ?? undefined,
-      approvalPolicy: source.approvalPolicy,
-      taskSpec: source.taskSpec,
-      type: source.type,
-      status: "draft",
-    });
-
-    // Copy the latest version snapshot
-    const versions = await readAgentVersionsByTemplate(templateId);
-    if (versions[0]) {
-      await createAgentVersion({
-        id: randomUUID(),
-        templateId: newId,
-        contentHash: versions[0].contentHash,
-        snapshot: versions[0].snapshot,
-      });
-    }
-
-    return { templateId: copy.id, name: copy.name, detailPath: `/agents/builder/${copy.id}` };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { error: `Duplicate failed: ${message}` };
-  }
-}
-
-// ---------------------------------------------------------------------------
 // agent_export
 // ---------------------------------------------------------------------------
 
@@ -2608,6 +2300,7 @@ async function handleAgentBuilderImport(
     // Delegate to importAgentTemplate with redirect: false (MCP handlers must not trigger Next.js redirects) and requireRuntimeMount: false
     // (cinatra#3493: this primitive RESTORES a draft and neither registers nor publishes anything, so it keeps its previous contract on an
     // instance with no agent runtime configured, while the screen’s supplied-install road requires the mount). The upsert-by-packageName path is handled inside importAgentTemplate.
+    // cinatra#6311: an archive without a package name is refused there too, so this tool never writes a row without a package.
     const { importAgentTemplate } = await import("../import-export-actions");
     const result = await importAgentTemplate(zipBase64, name ?? undefined, { redirect: false, requireRuntimeMount: false });
 
@@ -5661,14 +5354,6 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
   // tracks the handler signature automatically; adding a new input field
   // on a handler propagates here without manual sync.
   return {
-    agent_compile: (req) =>
-      handleAgentBuilderCompile(
-        req as Parameters<typeof handleAgentBuilderCompile>[0],
-),
-    agent_save: (req) =>
-      handleAgentBuilderSave(
-        req as Parameters<typeof handleAgentBuilderSave>[0],
-),
     agent_run: (req) =>
       handleAgentBuilderRun(req as Parameters<typeof handleAgentBuilderRun>[0]),
     agent_list: (req) =>
@@ -5704,8 +5389,6 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentBuilderRunsStop(req as Parameters<typeof handleAgentBuilderRunsStop>[0]),
     agent_delete: (req) =>
       handleAgentBuilderDelete(req as Parameters<typeof handleAgentBuilderDelete>[0]),
-    agent_template_duplicate: (req) =>
-      handleAgentBuilderTemplateDuplicate(req as Parameters<typeof handleAgentBuilderTemplateDuplicate>[0]),
     agent_update: (req) =>
       handleAgentBuilderUpdate(req as Parameters<typeof handleAgentBuilderUpdate>[0]),
     agent_export: (req) =>

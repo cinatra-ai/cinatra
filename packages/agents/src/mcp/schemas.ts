@@ -11,27 +11,6 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
-  "agent_compile": {
-    description: "Compile a natural language workflow description into a structured agent definition using available MCP tools.",
-    inputSchema: z.object({
-      sourceNl: z.string().describe("Natural language description of the workflow to compile."),
-      executionProvider: z.enum(["wayflow"]).optional().describe("Execution backend. Only 'wayflow' is accepted because LangGraph is retired. Defaults to 'wayflow'."),
-    }),
-  },
-  "agent_save": {
-    description: "Save a compiled agent definition as a reusable template with a version snapshot.",
-    inputSchema: z.object({
-      name: z.string().describe("Human-readable name for the agent template."),
-      description: z.string().optional().describe("Optional description of what this agent does."),
-      sourceNl: z.string().describe("Original natural language description."),
-      compiledPlan: z.string().optional().describe("JSON string of the compiled CompiledStep[] array. Omit or pass '[]' when not applicable."),
-      inputSchema: z.string().describe("JSON string of the JSON Schema for workflow inputs."),
-      outputSchema: z.string().optional().describe("JSON string of the JSON Schema for workflow outputs."),
-      approvalPolicy: z.string().optional().describe("JSON string of the approval policy for steps."),
-      taskSpec: z.string().optional().describe("Free-form task specification string returned by agent_compile."),
-      type: z.enum(["leaf", "proxy", "orchestrator", "parallel", "supervisor", "iterative", "flow", "node"]).optional().describe("Agent type classification. 'leaf' = executes steps directly (default); 'proxy' = installed external agent package; 'orchestrator' = multi-agent coordinator composed of sub-agents. 'parallel' = fan-out/map-reduce; 'supervisor' = LLM supervisor loop; 'iterative' = refinement loop. 'flow' = WayFlow multi-step orchestrator (OAS 26.1.0+). 'node' = WayFlow single-step node. Defaults to 'leaf'."),
-    }),
-  },
   "agent_run": {
     description:
       "Run an installed Cinatra agent. **Use this as the FIRST ACTION when the user explicitly asks to use, run, invoke, call, or dispatch an agent, or when the user names an agent package (the canonical scoped form looks like '@cinatra-ai/<slug>-agent').** Prefer `packageName`; do NOT call `agent_list` first when the packageName is already present in the prompt. Use `templateId` only when a prior tool result returned a UUID. Exactly one of `packageName` or `templateId` is required; passing both returns `Pass exactly one of templateId or packageName to agent_run.`. When passing `packageName` with a vendor scope that EXACTLY matches this instance's operator-vendor namespace (e.g. `@<your-instance-namespace>/<slug>`), the resolver auto-aliases to the canonical `@cinatra-ai/<slug>` so in-repo agents are reachable regardless of which scope a chat assistant scraped from Verdaccio. Arbitrary third-party scopes are NOT collapsed — `@somevendor/foo` returns `Template not found`. In the source-authoring pipeline this is also the final step: after `agent_source_write` → `agent_source_validate` → `agent_source_compile` → `agent_source_publish`, call `agent_run` to execute the published agent. Returns `{ runId, status, message }` on success — the run is async (BullMQ) — or a structured rejection like `{ code: 'WAYFLOW_AGENT_NOT_REGISTERED' | 'WAYFLOW_NOT_CONFIGURED', error, ... }` when a preflight check rejects dispatch. " +
@@ -181,13 +160,6 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       templateId: z.string().describe("ID of the agent template to delete."),
     }),
   },
-  "agent_template_duplicate": {
-    description: "Duplicate an existing agent template. Creates a new draft copy with the same taskSpec, compiledPlan, and schemas. Optionally provide a new name; defaults to 'Copy of <original name>'.",
-    inputSchema: z.object({
-      templateId: z.string().describe("ID of the template to duplicate."),
-      name: z.string().optional().describe("Name for the new copy. Defaults to 'Copy of <original name>'."),
-    }),
-  },
   "agent_update": {
     description: "Update fields of a saved agent template in place (name, description, taskSpec, sourceNl, status, inputSchema, approvalPolicy, type, executionProvider, agentDependencies). executionProvider only accepts 'wayflow'.",
     inputSchema: z.object({
@@ -218,7 +190,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     }),
   },
   "agent_import": {
-    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
+    description: "Import an agent template from a ZIP archive created by agent_export. The archive must carry a package.json with a scoped package name (an agent is always a package); an archive without one is refused and nothing is written. When the package.json name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
     inputSchema: z.object({
       zipBase64: z.string().describe("Base64-encoded ZIP archive produced by agent_export."),
       name: z.string().optional().describe("Override the agent name on import. If omitted, the original name from the archive is used."),

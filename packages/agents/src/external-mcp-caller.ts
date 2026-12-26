@@ -75,9 +75,8 @@ const EXTERNAL_MCP_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "aut
 
 // ---------------------------------------------------------------------------
 // Per-server wall-clock budget. Unchanged from the pre-migration value: this is
-// a best-effort enrichment on the user-facing `agent_compile` path that walks
-// every enabled global row SEQUENTIALLY, so the budget is what bounds compile
-// latency when a registered server is unreachable or black-holing.
+// a best-effort enrichment that walks every enabled global row SEQUENTIALLY,
+// so the budget is what bounds the caller's latency when a registered server is unreachable or black-holing.
 //
 // What DID change is what the budget covers. It used to bound a single
 // `tools/list` POST and nothing else — in particular NOT the credential step
@@ -104,7 +103,7 @@ const EXTERNAL_MCP_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "aut
 //   connect(transport, { timeout: 1200 })            -> returned after 1202ms
 //
 // Left on `requestInit` alone, an unresponsive registered server would hold
-// `agent_compile` for the SDK's default 60s request timeout instead of 5s. So
+// the caller for the SDK's default 60s request timeout instead of 5s. So
 // the budget is imposed in the two places that ARE honoured:
 //
 //   1. a custom `fetch` that merges the deadline into every HTTP request the
@@ -146,7 +145,7 @@ function budgetedFetch(deadline: AbortSignal): FetchLike {
  * Needed because the credential step is NOT an HTTP call this module makes: it
  * goes through the registry's use-gate into the identity store, which takes no
  * abort signal. Without this race the per-server budget would start only after
- * that step returned, so a stalled identity store would hold `agent_compile`
+ * that step returned, so a stalled identity store would hold the caller
  * open indefinitely — the budget would bound the MCP exchange and nothing else.
  * The abandoned work keeps running to completion in the background; that is
  * safe here because `resolveAuthHeader` catches internally and never rejects.
@@ -213,11 +212,9 @@ async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<st
 // Per-server failures are caught and logged — never thrown.
 // Returns deduplicated string[]; empty array when none are registered or all fail.
 //
-// CONSUMER CONTRACT, unchanged by the cinatra#2218 L2c migration. The sole
-// consumer is `handleAgentBuilderCompile` in `src/mcp/handlers.ts`, which
-// dynamic-imports this function and concatenates its result with the platform
-// primitive names before handing the list to `compileWorkflow`. It depends on
-// exactly three things, all preserved and locked by tests:
+// CONSUMER CONTRACT, unchanged by the cinatra#2218 L2c migration. Its former
+// consumer, the `agent_compile` MCP tool, was removed (cinatra#6311); the
+// contract a consumer may rely on is exactly three things, all locked by tests:
 //
 //   1. a `string[]`, deduplicated, in first-seen order;
 //   2. NEVER throws — a per-server failure is logged and skipped, and an
@@ -269,10 +266,8 @@ export async function fetchExternalMcpToolNames(): Promise<string[]> {
   } catch (err) {
     // Enumerating the rows is a synchronous Postgres read and CAN throw
     // (unreachable database, missing schema). Before this guard the throw
-    // escaped to `handleAgentBuilderCompile`, whose catch turns any throw into
-    // `Compile failed: …` — so an unrelated registry outage failed the compile
-    // outright, contradicting the "never block compilation" intent recorded at
-    // that call site. Degrade the same way a failing server does.
+    // escaped to the caller, so an unrelated registry outage failed it
+    // outright. Degrade the same way a failing server does.
     console.log(
       `[external-mcp-caller] skipping all external servers: ${err instanceof Error ? err.message : String(err)}`,
     );
