@@ -7,7 +7,6 @@ import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz
 import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
 import { compileWorkflow } from "../compiler";
 import {
-  AGENT_RUN_TIMEOUT_MAX_SECONDS,
   WAYFLOW_A2A_TIMEOUT_MS,
   createWayflowFetch,
   resolveWayflowUrl,
@@ -47,8 +46,9 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
-import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
+import { readAgentRunInput, type AgentRunInput } from "../agent-run-input";
+import { startKeyFlow } from "../run-start-creation-preflight";
+import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
@@ -782,51 +782,14 @@ async function readAgentTemplateTrustedUserIds(
 }
 
 async function handleAgentBuilderRun(
-  request: PrimitiveRequest<{
-    templateId?: string;
-    packageName?: string;
-    inputParams?: string;
-    timeoutSeconds?: number;
-    idempotencyKey?: string;
-    startAt?: string;
-  }>,
+  request: PrimitiveRequest<AgentRunInput>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
-
-  // XOR templateId/packageName. Either identifies the
-  // same template, but accepting both silently risks running the wrong agent
-  // if they disagree, and lets clients learn a sloppy contract if they agree.
+  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  // Every rule that needs no store read, before any store read.
+  const read = readAgentRunInput(request.input, request.actor?.userId);
+  if ("error" in read) return read;
+  const inputParamsParsed = read.inputParams;
   const hasTemplateId = typeof templateId === "string" && templateId.length > 0;
-  const hasPackageName = typeof packageName === "string" && packageName.length > 0;
-  if (hasTemplateId && hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  if (!hasTemplateId && !hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  // The optional start key (../run-start-creation-preflight) and start time (../later-start), checked before any store read.
-  const badInput = startKeyInputRefusal(idempotencyKey) ?? startAtInputRefusal(startAt, request.actor?.userId); if (badInput) return badInput;
-
-  let inputParamsParsed: Record<string, unknown> = {};
-  if (inputParams && typeof inputParams === "string") {
-    try {
-      inputParamsParsed = JSON.parse(inputParams) as Record<string, unknown>;
-    } catch {
-      return { error: "inputParams must be a valid JSON string." };
-    }
-  }
-
-  // 24h matches the wayflow batch-LLM SLA ceiling (docker/wayflow/agent_loader.py).
-  if (
-    timeoutSeconds !== undefined &&
-    (!Number.isInteger(timeoutSeconds) ||
-      timeoutSeconds < 1 ||
-      timeoutSeconds > AGENT_RUN_TIMEOUT_MAX_SECONDS)
-) {
-    return {
-      error: `timeoutSeconds must be an integer between 1 and ${AGENT_RUN_TIMEOUT_MAX_SECONDS} (24h).`,
-    };
-  }
 
   const runId = randomUUID();
 
