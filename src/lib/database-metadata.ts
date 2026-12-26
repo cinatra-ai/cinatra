@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { JsonValue } from "@cinatra-ai/sdk-extensions";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
@@ -97,6 +98,49 @@ export function writeMetadataValueIfAbsentInternal(key: string, value: unknown) 
       },
     ],
   });
+}
+
+/**
+ * Set `key` to `next` only if its stored JSON content is `expected`, in one
+ * statement. Null means no row or a stored JSON null, and as `next` it deletes
+ * the row. The same statement deletes the row `mark` when the change took place.
+ */
+export async function compareAndSetMetadataValueInternal(
+  key: string, mark: string, expected: JsonValue, next: JsonValue,
+) {
+  ensurePostgresSchema();
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
+  const values = [key];
+  let text: string;
+  if (expected === null && next === null) {
+    text = `SELECT COALESCE((SELECT CASE WHEN key = $1 THEN value::jsonb = 'null'::jsonb ELSE false END
+                             FROM ${table} WHERE key = $1), true) AS applied`;
+  } else {
+    // CASE keeps the cast away from other keys even on a sequential scan.
+    const match = "key = $1 AND CASE WHEN key = $1 THEN value::jsonb = $2::jsonb ELSE false END";
+    let change: string;
+    if (expected === null) {
+      values.push(JSON.stringify(next), mark);
+      change = `INSERT INTO ${table} AS stored (key, value) VALUES ($1, $2)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                WHERE stored.value::jsonb = 'null'::jsonb`;
+    } else if (next === null) {
+      values.push(JSON.stringify(expected), mark);
+      change = `DELETE FROM ${table} WHERE ${match}`;
+    } else {
+      values.push(JSON.stringify(expected), mark, JSON.stringify(next));
+      change = `UPDATE ${table} SET value = $4 WHERE ${match}`;
+    }
+    text = `WITH changed AS (${change} RETURNING 1),
+                 cleared AS (DELETE FROM ${table} WHERE key = $3 AND EXISTS (SELECT 1 FROM changed))
+            SELECT EXISTS (SELECT 1 FROM changed) AS applied`;
+  }
+  const { runPostgresQueriesAsync } = await import("@/lib/db/pooled");
+  const [result] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text, values }],
+  });
+  return result.rows[0]?.applied === true;
 }
 
 // Atomically update a metadata row's value to `newValue` ONLY when the stored

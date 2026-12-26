@@ -13,12 +13,22 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 // Shared mutable state — hoisted so the vi.mock factories below can close over it.
-const { kv, orgRef } = vi.hoisted(() => ({
+const { kv, orgRef, compare, run } = vi.hoisted(() => ({
+  run: vi.fn(),
+  compare: vi.fn(),
   kv: new Map<string, unknown>(),
   orgRef: { current: null as string | null },
 }));
 
+vi.mock("@/lib/db/pooled", () => ({ runPostgresQueriesAsync: run }));
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: vi.fn() }));
+vi.mock("@/lib/postgres-config", () => ({
+  postgresSchema: "settings_test",
+  getPostgresConnectionString: () => "postgres://stub",
+}));
+
 vi.mock("@/lib/database", () => ({
+  compareAndSetExtensionSetting: compare,
   readConnectorConfigFromDatabase: <T>(id: string, fallback: T): T =>
     kv.has(id) ? (kv.get(id) as T) : fallback,
   writeConnectorConfigToDatabase: (id: string, value: unknown): void => {
@@ -54,7 +64,7 @@ vi.mock("@/lib/instance-secrets", () => ({
   },
 }));
 
-import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { createExtensionHostContext, createNonDefaultVersionHostContext } from "@/lib/extension-host-context";
 
 const PKG = "@cinatra-ai/test-ext";
 const ctx = () => createExtensionHostContext(PKG, ["settings", "secrets"]);
@@ -63,6 +73,74 @@ describe("extension host context — org-scoped settings", () => {
   beforeEach(() => {
     kv.clear();
     orgRef.current = null;
+  });
+
+  it("scopes the setting and fixture mark to the actor", async () => {
+    const { settings } = ctx();
+    compare.mockReset();
+    // red-first-expect: settings.compareAndSet is not a function
+    await expect(settings.compareAndSet!("pref", null, 1)).rejects.toThrow(/organizationId/);
+    expect(compare).not.toHaveBeenCalled();
+
+    orgRef.current = "orgA";
+    const provenance = `ext-fixture-prov:${PKG}:orgA:pref`;
+    kv.set(provenance, true);
+    compare.mockResolvedValueOnce(false).mockResolvedValue(true);
+    expect(await settings.compareAndSet!("pref", 1, null)).toBe(false);
+    expect(compare).toHaveBeenCalledWith(`ext:${PKG}:orgA:pref`, provenance, 1, null);
+    expect(kv.has(provenance)).toBe(true);
+    expect(await settings.compareAndSet!("pref", null, null)).toBe(true);
+    expect(kv.has(provenance)).toBe(true);
+    expect(await settings.compareAndSet!("pref", null, 2)).toBe(true);
+    expect(kv.has(provenance)).toBe(true);
+    expect(compare).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns false without writing for a non-default version's compareAndSet", async () => {
+    orgRef.current = "orgA";
+    compare.mockClear();
+    const { settings } = createNonDefaultVersionHostContext(PKG, ["settings"]);
+    // red-first-expect: settings.compareAndSet is not a function
+    expect(await settings.compareAndSet!("pref", null, 1)).toBe(false);
+    expect(compare).not.toHaveBeenCalled();
+  });
+
+  it("sends one statement with both keys and JSON values bound", async () => {
+    const { compareAndSetMetadataValueInternal } = await import("@/lib/database-metadata");
+    run.mockResolvedValue([{ rows: [{ applied: false }], rowCount: 1 }]);
+    // red-first-expect: compareAndSetMetadataValueInternal is not a function
+    expect(await compareAndSetMetadataValueInternal("pref", "mark", "old", { b: 2, a: 1 })).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    const { queries } = run.mock.calls[0][0];
+    expect(queries).toHaveLength(1);
+    expect(queries[0].values).toEqual(["pref", '"old"', "mark", '{"b":2,"a":1}']);
+    expect(queries[0].text.match(/\$\d+/g)).toEqual(expect.arrayContaining(["$1", "$2", "$3", "$4"]));
+  });
+
+  it("leaves the fixture mark when both arguments are undefined", async () => {
+    orgRef.current = "orgA";
+    const { settings } = ctx();
+    const mark = `ext-fixture-prov:${PKG}:orgA:pref`;
+    kv.set(mark, true);
+    compare.mockResolvedValue(true);
+    // red-first-expect: settings.compareAndSet is not a function
+    expect(await settings.compareAndSet!("pref", undefined!, undefined!)).toBe(true);
+    expect(compare).toHaveBeenLastCalledWith(`ext:${PKG}:orgA:pref`, mark, null, null);
+    expect(kv.has(mark)).toBe(true);
+  });
+
+  it("passes null for undefined arguments and omits undefined members", async () => {
+    orgRef.current = "orgA";
+    const { settings } = ctx();
+    const id = `ext:${PKG}:orgA:pref`;
+    const mark = `ext-fixture-prov:${PKG}:orgA:pref`;
+    const value = Object.assign(Object.create(null), { a: 1, omitted: undefined });
+    compare.mockResolvedValue(true);
+    // red-first-expect: settings.compareAndSet is not a function
+    expect(await settings.compareAndSet!("pref", undefined!, value)).toBe(true);
+    expect(compare.mock.lastCall).toStrictEqual([id, mark, null, { a: 1 }]);
+    expect(await settings.compareAndSet!("pref", value, undefined!)).toBe(true);
+    expect(compare.mock.lastCall).toStrictEqual([id, mark, { a: 1 }, null]);
   });
 
   it("isolates settings across orgs (A's value invisible to B)", async () => {

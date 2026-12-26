@@ -14,6 +14,7 @@ import {
   buildWriteMetadataQuery,
 } from "@/lib/drizzle-store";
 import type { ExtensionLifecycleAuditRow } from "@/lib/drizzle-store";
+import type { JsonValue } from "@cinatra-ai/sdk-extensions";
 import { DEFAULT_OPENAI_MODEL_ID } from "@cinatra-ai/agents/llm-provider-policy";
 // S6 un-fencing (cinatra#2093): global-default eligibility DERIVES from the ABI
 // v2 `defaultCapable` flag. Read from the SDK LEAF (not the agents policy leaf)
@@ -50,6 +51,7 @@ import {
 import {
   buildBumpSkillCatalogGenerationQuery,
   buildCatalogWriteLeaseGuardQuery,
+  compareAndSetMetadataValueInternal,
   compareAndSwapMetadataValueInternal,
   deleteMetadataByPrefixInternal,
   deleteMetadataValueInternal,
@@ -148,11 +150,7 @@ function clonePersistedValue<T>(value: T): T {
 }
 
 function getConnectorConfigCache() {
-  if (!globalThis.__cinatraConnectorConfigCache) {
-    globalThis.__cinatraConnectorConfigCache = new Map<string, ConnectorConfigCacheEntry>();
-  }
-
-  return globalThis.__cinatraConnectorConfigCache;
+  return globalThis.__cinatraConnectorConfigCache ??= new Map<string, ConnectorConfigCacheEntry>();
 }
 
 function readJsonRows(tableName: string) {
@@ -846,6 +844,16 @@ function unsealConnectorConfigForReturn<T>(connectorId: string, value: T): T {
   return unsealSecretFields(connectorId, value).value as T;
 }
 
+export function compareAndSetExtensionSetting(id: `ext:${string}`, provenance: string, expected: JsonValue, next: JsonValue) {
+  const key = `connector_config:${id}`;
+  const mark = `connector_config:${provenance}`;
+  return compareAndSetMetadataValueInternal(key, mark, expected, next).finally(() => {
+    for (const entry of [key, mark]) {
+      try { getConnectorConfigCache().delete(entry); } catch { /* Keep the database result. */ }
+    }
+  });
+}
+
 export function writeConnectorConfigToDatabase(connectorId: string, value: unknown) {
   const cacheKey = `connector_config:${connectorId}`;
   let toPersist = value;
@@ -865,9 +873,7 @@ export function writeConnectorConfigToDatabase(connectorId: string, value: unkno
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }
 
-// Physically delete a single connector-config key (true row removal, NOT a
-// write of JSON "null"). Evicts the cache entry so a stale TTL'd value can't be
-// re-served after deletion.
+// Remove the row and evict its cached value.
 export function deleteConnectorConfig(connectorId: string) {
   const cacheKey = `connector_config:${connectorId}`;
   deleteMetadataValueInternal(cacheKey);
