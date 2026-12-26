@@ -98,11 +98,21 @@ jobs:
       families: ${{ steps.plan.outputs.families }}
       summary: ${{ steps.plan.outputs.summary }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history: the selection is a DIFF against the recorded base
           # commit, and a merge base needs both sides. Same reason (and same
           # cheap-gate shape) as the design-pin-drift job in gates.yml.
+          fetch-depth: 0
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

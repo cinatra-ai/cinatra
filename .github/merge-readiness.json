@@ -59,7 +59,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "actions-pinned-gate / actions-pinned-gate",
@@ -99,7 +99,7 @@
         ".github/workflows/validate-agents.yml"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Agents integration — gated set (+ full-tier report)",
@@ -129,7 +129,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Better Auth schema parity",
@@ -149,7 +149,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Canonical extension invariants",
@@ -189,7 +189,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Create GitHub Release",
@@ -319,7 +319,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Detect CI impact (e2e-app-suites)",
@@ -329,7 +329,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Detect upgrade-relevant changes",
@@ -367,7 +367,7 @@
         ".github/workflows/execution-plane-e2e.yml"
       ],
       "skippable": true,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Execution-plane battery tier",
@@ -485,7 +485,7 @@
         ".github/workflows/extension-conformance-gate.yml"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "Extension-anchor lifecycle DB tests",
@@ -763,7 +763,7 @@
         ".github/workflows/execution-plane-e2e.yml"
       ],
       "skippable": false,
-      "timeoutMinutes": 5
+      "timeoutMinutes": 10
     },
     {
       "context": "RBAC authz unit tests",
@@ -863,7 +863,7 @@
         "**"
       ],
       "skippable": false,
-      "timeoutMinutes": 10
+      "timeoutMinutes": 15
     },
     {
       "context": "Trigger prod deploy in ops",
