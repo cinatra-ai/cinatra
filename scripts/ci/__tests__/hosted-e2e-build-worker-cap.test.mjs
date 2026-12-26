@@ -357,6 +357,7 @@ describe("hosted root-Dockerfile image builds run one page-data worker", () => {
     for (const known of KNOWN_IMAGE_FLOOR) {
       expect(names, `discovery lost "${known}"`).toContain(known);
     }
+    expect(names).not.toContain("hosted-build-size-trial.yml / image / Build image (load for prod-boot e2e)");
   });
 
   it("every exemption still names a discovered build", () => {
