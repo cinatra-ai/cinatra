@@ -153,7 +153,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
-import { ScannerError } from "../extensions/lib/conformance-rules.mjs";
+import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { connectorConnectionDeclarationOf, connectorConnectionProblems } from "../extensions/lib/connector-connection-fields.mjs";
 import { collectPassthroughHostTools, readPassthroughAllowlist } from "../ci/pin-advance-host-tools.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
