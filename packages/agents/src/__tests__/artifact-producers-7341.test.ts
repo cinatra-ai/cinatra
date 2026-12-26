@@ -64,10 +64,116 @@ it("rejects a wrapper containing two models", () => {
   const inner = flow({ start, draft: agent, write: model, end }, ["draft write", "write end"]);
   expect(deriveArtifactProducers(flow({ box: wrap(inner), save: file() }, ["box save"]))).toEqual({});
 });
-it("keeps the span through a branching check and excludes its exit branch", () => {
-  const root = flow({ write: model, check: { component_type: "BranchingNode" }, save: file(), exit: agent },
-    ["write check", "check save"], ["write check", "check save pass", "check exit fail"]);
-  expect(deriveArtifactProducers(root)).toEqual(expected);
+const branch = { component_type: "BranchingNode" };
+const native = { component_type: "LlmNode" };
+const message = { component_type: "OutputMessageNode" };
+const question = { component_type: "InputMessageNode" };
+const publish = { ...message, metadata: { cinatra: { publishes: true } } };
+const read = file("objects_read");
+const refuse = file("run_refuse");
+const boxed = { save: { modelNode: "write", step: "box", artifactNode: "box" } };
+const map = (subflow: object) => ({ component_type: "MapNode", subflow });
+const inner = flow({ start, end }, ["start end"]);
+const line = (middle: object) => flow({ start, write: model, middle, save: file(), end }, ["write save"]);
+const direct = (write: object) => flow({ start, write, save: file(), end }, ["write save"]);
+function checked(exit: object) {
+  return flow({ start, write: model, check: branch, save: file(), exit, end },
+    ["write save"], ["start write", "write check", "check save pass", "check exit fail", "save end", "exit end"]);
+}
+
+// Each column is the expected result for the entire sample at that level.
+const cases: [string, ReturnType<typeof flow>, boolean, boolean, boolean][] = [
+  // Kind                                      Sample                            Top    Flow   Map
+  ["StartNode",                                line(start),                      true,  true,  false],
+  ["EndNode",                                  line(end),                        true,  true,  false],
+  ["FlowNode",                                 line(wrap(inner)),                true,  true,  false],
+  ["BranchingNode",                            checked(message),                 true,  true,  false],
+  ["ApiNode bridge",                           direct(model),                    true,  true,  false],
+  ["LlmNode",                                  direct(native),                   true,  true,  false],
+  ["AgentNode",                                direct(agent),                    true,  true,  false],
+  ["ApiNode filing",                           direct(agent),                    true,  true,  false],
+  ["ApiNode objects_read",                     line(read),                       true,  true,  false],
+  ["ApiNode artifacts_get",                    line(file("artifacts_get")),      true,  true,  false],
+  ["ApiNode artifact_content_read",            line(file("artifact_content_read")), true, true, false],
+  ["PluginTemplateNode", line({ component_type: "PluginTemplateNode" }),         true,  true,  false],
+  ["PluginExtractNode", line({ component_type: "PluginExtractNode" }),           true,  true,  false],
+  ["PluginRegexNode", line({ component_type: "PluginRegexNode" }),               true,  true,  false],
+  ["OutputMessageNode",                        line(message),                    true,  true,  false],
+  ["MapNode",                                  line(map(inner)),                 false, false, false],
+  ["ParallelMapNode", line({ component_type: "ParallelMapNode", subflow: inner }), false, false, false],
+  ["ParallelFlowNode", line({ component_type: "ParallelFlowNode", subflows: [inner] }), false, false, false],
+  ["CatchExceptionNode", line({ component_type: "CatchExceptionNode", flow: inner }), false, false, false],
+  ["PluginCatchExceptionNode", line({ component_type: "PluginCatchExceptionNode", flow: inner }), false, false, false],
+  ["InputMessageNode",                         line(question),                   false, false, false],
+  ["PluginInputMessageNode", line({ component_type: "PluginInputMessageNode" }), false, false, false],
+  ["ApiNode other tool",                       line(refuse),                     false, false, false],
+  ["ApiNode write",                            line(file("objects_save")),       false, false, false],
+  ["ApiNode other URL", line({ ...model, url: "https://example.invalid/api/llm-bridge" }), false, false, false],
+  ["UnknownNode", line({ component_type: "UnknownNode" }),                       false, false, false],
+];
+for (const [kind, sample, top, nested, mapped] of cases) {
+  it.each([
+    { level: "top", document: sample, result: top ? expected : {} },
+    { level: "FlowNode", document: flow({ box: wrap(sample) }, []), result: nested ? boxed : {} },
+    { level: "MapNode", document: flow({ box: map(sample) }, []), result: mapped ? boxed : {} },
+  ])(kind + " in $level", ({ document, result }) => {
+    expect(deriveArtifactProducers(document)).toEqual(result);
+  });
+}
+
+it.each([
+  { action: "refuses", exit: refuse, allowed: true },
+  { action: "asks", exit: question, allowed: false },
+  { action: "publishes", exit: publish, allowed: false },
+  { action: "files", exit: file(), allowed: false },
+  { action: "calls a model", exit: agent, allowed: false },
+])("checks the arm that $action", ({ exit, allowed }) => {
+  expect(deriveArtifactProducers(checked(exit))).toEqual(allowed ? expected : {});
+  expect(deriveArtifactProducers(flow({ box: wrap(checked(exit)) }, []))).toEqual(allowed ? boxed : {});
+});
+it("does not read the name of a map output", () => {
+  const sample = flow({ batch: map(flow({ start, write: model, end }, ["write end"])), save: file() }, ["batch save"]);
+  Object.defineProperty(sample.data_flow_connections[0], "source_output", {
+    get() { throw new Error("unexpected map port lookup"); },
+  });
+  expect(deriveArtifactProducers(sample)).toEqual({});
+});
+it("rejects a tool after filing inside a rerun step", () => {
+  const sample = flow({ start, write: model, save: file(), extra: refuse, end }, ["write save"]);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it.each(["save", "write"])("rejects a second arm leading to %s", target => {
+  const sample = checked(read);
+  sample.control_flow_connections.at(-1)!.to_node = ref(target);
+  expect(deriveArtifactProducers(sample)).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("rejects a loop inside a FlowNode even off the filing path", () => {
+  const sample = checked(read);
+  sample.control_flow_connections.at(-1)!.to_node = ref("exit");
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("allows an optional read that rejoins before the model", () => {
+  const sample = flow({ start, check: branch, read, write: model, save: file(), end }, ["write save"],
+    ["start check", "check read yes", "check write no", "read write", "write save", "save end"]);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(boxed);
+});
+it("allows a read arm to end before the model", () => {
+  const sample = flow({ start, check: branch, read, write: model, save: file(), end }, ["write save"],
+    ["start check", "check read stop", "check write go", "read end", "write save", "save end"]);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(boxed);
+});
+it("rejects an arm bypassing the model on the way to filing", () => {
+  const sample = flow({ start, check: branch, write: model, save: file(), end }, ["write save"],
+    ["start check", "check save skip", "check write go", "write save", "save end"]);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("names a native model call, and counts it between the bridge and filing", () => {
+  // The last model call is the native one: only it and what follows would be rerun.
+  expect(deriveArtifactProducers(flow({ draft: model, write: native, save: file() },
+    ["draft write", "write save"]))).toEqual(expected);
+  expect(deriveArtifactProducers(line(native))).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(line(native)) }, []))).toEqual({});
 });
 it.each([
   { component_type: "InputMessageNode" },
@@ -88,12 +194,12 @@ it("refreshes only the derived entries and ignores a manifest-supplied map", () 
   expect(refreshArtifactProducers(combined, {})).toBe(declared);
   expect(refreshArtifactProducers(serializeLifecycleConfig({ artifactProducers: expected }), {})).toBeNull();
 });
-it("indexes each filing independently and sends all root endpoints", () => {
+it("stops at the first filing and sends its root endpoints", () => {
   const root = flow({ write: model, save: file(), copy: file(), end }, ["write save", "write copy"]);
   const artifactProducers = deriveArtifactProducers(root);
-  expect(artifactProducers).toEqual({ ...expected, copy: { ...expected.save, artifactNode: "copy" } });
+  expect(artifactProducers).toEqual(expected);
   expect(snapshotNodesMetadata({ runId: "run", sourceType: undefined, lifecycleConfig: { artifactProducers } }))
-    .toEqual({ cinatra_snapshot_nodes: ["copy", "save", "write"], cinatra_snapshot_run_id: "run" });
+    .toEqual({ cinatra_snapshot_nodes: ["save", "write"], cinatra_snapshot_run_id: "run" });
 });
 it.each([agent, { component_type: "PluginInputMessageNode" }])("rejects $component_type inside the filing wrapper", extra => {
   const sink = flow({ start, extra, save: file(), end }, ["start save"]);
@@ -136,4 +242,10 @@ it("compiles the projection without a lifecycle declaration", async () => {
     packageName: "sample", oasSourcePath: "/sample/cinatra/oas.json", oasSource: Buffer.from(JSON.stringify(source)),
   });
   expect(result).toMatchObject({ ok: true, value: { artifactProducers: expected } });
+  const blocked = await compileOasAgentJson({
+    packageName: "sample", oasSourcePath: "/sample/cinatra/oas.json",
+    oasSource: Buffer.from(JSON.stringify(source, (key, value) =>
+      key === "url" && value === model.url ? "https://example.invalid/call" : value)),
+  });
+  expect(blocked).toMatchObject({ ok: true, value: { artifactProducers: {} } });
 });
