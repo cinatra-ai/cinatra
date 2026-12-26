@@ -1,12 +1,12 @@
 import type { SecurityContext } from "@cinatra-ai/sdk-dashboard";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { readUserIsPlatformAdmin } from "@/lib/better-auth-db";
-import { readRunIdsForDashboard } from "@/lib/dashboards/readable-run-ids";
-import { withReadableRunsForCube } from "../readable-runs-context";
-
-vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: vi.fn() }));
-vi.mock("@/lib/dashboards/readable-run-ids", () => ({ readRunIdsForDashboard: vi.fn() }));
+const { readUserIsPlatformAdmin, readRunIdsForDashboard } = vi.hoisted(() => ({
+  readUserIsPlatformAdmin: vi.fn(),
+  readRunIdsForDashboard: vi.fn(),
+}));
+vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin }));
+vi.mock("@/lib/dashboards/readable-run-ids", () => ({ readRunIdsForDashboard }));
 vi.mock("../../cubes/runtime-cube-registry", () => ({
   getRuntimeCubeRegistration(cubeId: string) {
     if (cubeId === "run_alias") return { descriptor: { fromTable: "agent_runs" } };
@@ -26,11 +26,15 @@ function context(): SecurityContext {
   };
 }
 
+let withReadableRunsForCube: (ctx: SecurityContext, cubeId: string) => Promise<SecurityContext>;
+
 describe("withReadableRunsForCube", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await expect(import("../readable-runs-context")).resolves.toHaveProperty("withReadableRunsForCube");
+    ({ withReadableRunsForCube } = await import("../readable-runs-context"));
     vi.clearAllMocks();
-    vi.mocked(readUserIsPlatformAdmin).mockResolvedValue(false);
-    vi.mocked(readRunIdsForDashboard).mockResolvedValue(["r1"]);
+    readUserIsPlatformAdmin.mockResolvedValue(false);
+    readRunIdsForDashboard.mockResolvedValue(["r1"]);
   });
 
   it.each(["projects", "team_alias"])("skips run access for %s", async cubeId => {
@@ -69,7 +73,7 @@ describe("withReadableRunsForCube", () => {
   });
 
   it("fails closed for the whole batch when the lookup fails", async () => {
-    vi.mocked(readRunIdsForDashboard).mockRejectedValueOnce(new Error("unavailable"));
+    readRunIdsForDashboard.mockRejectedValueOnce(new Error("unavailable"));
     const ctx = context();
     expect((await withReadableRunsForCube(ctx, "agent_runs")).readableRunIds).toBeUndefined();
     expect((await withReadableRunsForCube(ctx, "run_alias")).readableRunIds).toBeUndefined();

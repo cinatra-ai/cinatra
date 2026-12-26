@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { readRunIdsForDashboard } from "../readable-run-ids";
 
 const agents = vi.hoisted(() => ({
   roleHintsFromActorEnvelope: vi.fn(),
@@ -9,6 +8,8 @@ const agents = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/agents", () => agents);
 
 it("uses each organization's standing and adds personal runs once", async () => {
+  await expect(import("../readable-run-ids")).resolves.toHaveProperty("readRunIdsForDashboard");
+  const { readRunIdsForDashboard } = await import("../readable-run-ids");
   const identity = {
     actorType: "a2a", source: "a2a", userId: "reader", platformRole: "member",
     tokenScopes: ["run.read"],
