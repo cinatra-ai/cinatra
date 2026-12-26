@@ -236,7 +236,7 @@ export type CinatraManifest = {
   providesExternalMcpToolbox?: boolean;
 
   /**
-   * CONNECTOR ONLY, with the three fields below (cinatra#5317): what the host needs
+   * CONNECTOR ONLY, with the four fields below (cinatra#5317): what the host needs
    * to know about this connector's tools and its connection. A value of the wrong
    * form is refused at install; a package of another kind is not read for them.
    *
@@ -259,6 +259,13 @@ export type CinatraManifest = {
    * of this ABI checks the value at install; it does not read it yet.
    */
   connectionKeys?: string[];
+  /**
+   * Connector only. The ids of the sign-in methods whose OAuth client this
+   * connector supplies by registering a provider under the `sign-in-client`
+   * capability. Checked at install and stored on the installation row.
+   * Core does not read them yet (ABI 2.19.0, cinatra#4526).
+   */
+  signInMethods?: string[];
 
   /**
    * Manifest-declared env-override layer (cinatra#982): a map from a

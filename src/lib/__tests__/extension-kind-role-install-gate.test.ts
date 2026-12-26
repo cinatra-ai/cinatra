@@ -10,15 +10,34 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
+import { manifestRuleValues, unknownSignInMethodFindings } from "@/lib/extension-kind-role-install-gate";
 import {
   installExtensionFromRegistry,
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, connectorConnectionProblems, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
+
+// red-first-pin: every sign-in method declared by a bundled connector is known
+it("every sign-in method declared by a bundled connector is known", () => {
+  const declarations = Object.entries(GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);
+  expect(declarations.length).toBeGreaterThan(0);
+  for (const [name, declaration] of declarations) {
+    if (!Object.hasOwn(declaration, "signInMethods")) continue;
+    expect(connectorConnectionProblems({ signInMethods: declaration.signInMethods }, name), name).toEqual([]);
+    expect(unknownSignInMethodFindings(declaration.signInMethods), name).toEqual([]);
+  }
+});
+
+it("reports each unknown sign-in method including inherited names", () => {
+  expect(unknownSignInMethodFindings(["probe-unknown", "constructor"]).map((finding) => finding.detail)).toEqual([
+    '"probe-unknown" is not a sign-in method this Cinatra knows.',
+    '"constructor" is not a sign-in method this Cinatra knows.',
+  ]);
+});
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));

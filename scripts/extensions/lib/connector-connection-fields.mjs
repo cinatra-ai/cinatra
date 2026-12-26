@@ -1,4 +1,4 @@
-// The four optional fields a connector declares about its tools and its
+// The five optional fields a connector declares about its tools and its
 // connection (cinatra#5317), and the ONE rule that judges them:
 //
 //   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
@@ -14,6 +14,9 @@
 //                                       under which the host stores this connector's
 //                                       connections (such as ["exampleMail"]). Core
 //                                       does not read it yet (cinatra#5317, step 4b).
+//   cinatra.signInMethods               a non-empty list of unique sign-in method ids
+//                                       for which this connector supplies the OAuth
+//                                       client under the sign-in-client capability.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)
