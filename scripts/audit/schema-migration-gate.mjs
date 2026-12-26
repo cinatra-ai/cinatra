@@ -38,8 +38,7 @@
 //      drizzle-store.ts into a leaf classify as the no-data-impact move it is
 //      (see the cross-file cancellation in step 2) while a drop hidden inside
 //      a leaf still reds. The same reasoning covers a LOCAL helper of
-//      drizzle-store.ts that the region spreads in (the live
-//      `...buildEmailCorrelationIndexQueries(schemaName),`): its body sits
+//      drizzle-store.ts that the region spreads in. Its body sits
 //      outside both named regions, so it is scoped in as its own region too. A
 //      spread the resolver cannot pin to either form is refused when ADDED,
 //      rather than left as a blind spot.
@@ -603,9 +602,8 @@ export function findDdlLeafModules(content) {
 }
 
 /**
- * Local functions of drizzle-store.ts that the executed-DDL region SPREADS in —
- * `...buildEmailCorrelationIndexQueries(schemaName),` is the live example. Their
- * bodies sit outside both named regions, yet every statement they return is
+ * Local functions of drizzle-store.ts that the executed-DDL region spreads in.
+ * Their bodies sit outside both named regions, yet every statement they return is
  * executed core-store DDL, so they are in-scope regions of this file too.
  * @param {string} content a full drizzle-store.ts revision
  * @returns {Array<{name: string, start: number, end: number}>} 1-based inclusive
@@ -1651,9 +1649,8 @@ const DDL_TARGET_RE =
 
 /**
  * DDL targets written as an OPAQUE interpolation — `ON ${t} (…)` — whose value
- * the gate cannot see a schema position inside. The shipped
- * `buildEmailCorrelationIndexQueries` writes exactly that, and it is fine
- * because `t` is bound to `` `"${escape}"."objects"` ``: the position is visible
+ * the gate cannot see a schema position inside. The gate accepts this form
+ * when `t` is bound to `` `"${escape}"."objects"` ``: the position is visible
  * in the binding. A target bound to something the gate cannot read that way —
  * `const hidden = qi(s) + "." + qi("t")` — hides the schema even though a
  * SIBLING statement in the same builder showed a perfectly good one, which is

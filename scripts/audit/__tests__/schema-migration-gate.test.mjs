@@ -1721,8 +1721,7 @@ test("unverifiedSchemaScopes refuses a schema the gate cannot TRACE to the escap
       assert.deepEqual([...unverifiedSchemaScopes(withForm)], ["gadgetSchemaQueries"], stmt);
     }
 
-    // Binding the qualified name in a way the gate CAN read keeps it traceable —
-    // the shipped buildEmailCorrelationIndexQueries shape.
+    // Binding the qualified name in a way the gate CAN read keeps it traceable.
     const bound = [
       "export function gadgetSchemaQueries(schemaName: string): { text: string }[] {",
       "  const t = `\"${schemaName.replaceAll('\"', '\"\"')}\".\"gadgets\"`;",
@@ -2025,7 +2024,20 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
 });
 
 test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in (the real file has one)", () => {
-  const content = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+  // Made-up text in the form of the schema file. The real file may have a local
+  // helper or none, so nothing is asked of it here.
+  const content = [
+    'import { leafQueries } from "@/lib/leaf-schema";',
+    "export function buildEmailCorrelationIndexQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
+    "  return [",
+    "    ...buildEmailCorrelationIndexQueries(schemaName),",
+    "    ...leafQueries(schemaName),",
+    "  ];",
+    "}",
+  ].join("\n");
   const helpers = findLocalDdlHelpers(content);
   assert.ok(
     helpers.some((h) => h.name === "buildEmailCorrelationIndexQueries"),
