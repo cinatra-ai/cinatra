@@ -4,19 +4,20 @@ import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 
 // cinatra#6472 — what a model step answered, as digests by output name.
-// Match the bridge's run-context client (src/lib/agent-run-context-durable.ts).
+// One call may take as long as a command of the bridge's run-context client
+// (commandTimeout in src/lib/agent-run-context-durable.ts).
 // ioredis 5.11.1 schedules connect, then arms the command timer before socket
 // creation and queueing. It runs through the ready check, queue and EVAL.
 // socketTimeout destroys a silent socket so the client can reconnect.
 //
-// A timeout rejects the caller. The command can still arrive later. A late
-// fill needs its own opening to be last. A late open can clear a newer
-// answer, in which case a reader finds none.
+// A timeout rejects the caller. The command can still arrive later, and after a
+// reconnect ioredis can send it a second time. A late fill needs its own opening
+// to be last. A late open can clear a newer answer; a reader then finds none.
 export const MODEL_STEP_ANSWER_LIMIT_MS = 1_500;
 const ANSWER_TTL_S = 7 * 24 * 3600;
 const ANSWER_DIGEST = /^[0-9a-f]{64}$/;
-/** The form of the ids that randomUUID makes for an opening. */
-const INVOCATION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+/** The form of the ids that randomUUID makes for an opening: version 4, with its variant. */
+const INVOCATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 let client: Redis | undefined;
 
@@ -75,7 +76,11 @@ function answerEntries(value: unknown): [string, string][] | null {
   return entries as [string, string][];
 }
 
-/** Fill once. Nest the outputs so even a lone output named open cannot match an opening. */
+/**
+ * Fill once. False when this opening is not the last one, is gone or was filled already;
+ * also when the reply to a fill was lost and its second sending met the filled
+ * record. The outputs are nested, so no output name makes a filled record look open.
+ */
 export async function rememberModelStepAnswer(
   contextId: string,
   executionAttemptId: string,
@@ -94,7 +99,7 @@ export async function rememberModelStepAnswer(
   return filled === 1;
 }
 
-/** Open, absent, expired or malformed records read as null. */
+/** Open, absent, expired or malformed records read as null. Rejects when the store does not answer. */
 export async function readModelStepAnswer(
   contextId: string,
   executionAttemptId: string,

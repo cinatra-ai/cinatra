@@ -18,6 +18,8 @@ const read = () => readModelStepAnswer(...step);
 let server: net.Server;
 const sockets: net.Socket[] = [];
 const commands: string[] = [];
+/** What the small server holds for the one key of these tests. */
+let record: string;
 
 afterEach(() => {
   __disconnectModelStepAnswer();
@@ -31,7 +33,7 @@ afterEach(() => {
 // These commands have no embedded CRLF. Wait for all the bulk strings,
 // including when a packet ends partway through a command.
 async function listen(mode: "silent" | "ready" | "open" | "recover" | "store") {
-  let record = '{"answers":{}}';
+  record = '{"answers":{}}';
   server = net.createServer((socket) => {
     const connection = sockets.push(socket);
     let pending = "";
@@ -151,6 +153,27 @@ it("cannot fill again with the digest of an output named open", async () => {
   expect(await fill(digest)).toBe(false);
   expect(commands).not.toContain("EVAL");
   expect(await read()).toEqual(new Map([["open", digest]]));
+});
+
+// red-first-expect: Cannot find module
+it("does not fill a filled record again with the id that filled it", async () => {
+  await listen("store");
+  const id = await open();
+  expect(await fill(id)).toBe(true);
+  expect(await rememberModelStepAnswer(...step, id, { draft: "b".repeat(64) })).toBe(false);
+  expect(commands.filter((command) => command === "EVAL")).toHaveLength(2);
+  expect(await read()).toEqual(new Map([["draft", "a".repeat(64)]]));
+});
+
+// red-first-expect: Cannot find module
+it("takes no id that an opening cannot return, even when the record holds it", async () => {
+  await listen("store");
+  for (const id of ["00000000-0000-0000-0000-000000000000", "11111111-1111-1111-8111-111111111111",
+    "11111111-1111-4111-7111-111111111111", "invocation", ""]) {
+    record = JSON.stringify({ open: id });
+    expect(await fill(id), id).toBe(false);
+  }
+  expect(commands).not.toContain("EVAL");
 });
 
 // red-first-expect: Cannot find module

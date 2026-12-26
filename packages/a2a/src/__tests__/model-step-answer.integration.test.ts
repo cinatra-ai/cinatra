@@ -54,7 +54,18 @@ describe("model step answer record (real Redis)", () => {
     expect(await readModelStepAnswer(randomUUID(), "attempt-1", "author")).toBeNull();
     expect(await fill(contextId, await open(contextId), B)).toBe(true);
     expect(await read(contextId)).toBe(B);
-    expect(await redis.ttl(keyOf(contextId))).toBeGreaterThan(0);
+  });
+
+  it("lives seven days from its last write", async () => {
+    const contextId = randomUUID();
+    const week = 7 * 24 * 3600;
+    const invocation = await open(contextId);
+    expect(week - (await redis.ttl(keyOf(contextId)))).toBeLessThan(60);
+    await redis.expire(keyOf(contextId), 100);
+    expect(await fill(contextId, invocation, A)).toBe(true);
+    const left = await redis.ttl(keyOf(contextId));
+    expect(left).toBeLessThanOrEqual(week);
+    expect(week - left).toBeLessThan(60);
   });
 
   // Every order of two invocations in one attempt. A failed write never arrives.
