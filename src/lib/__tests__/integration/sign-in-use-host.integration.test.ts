@@ -159,6 +159,20 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
     expect(await countPeopleWhoOnlySignInThrough("@acme/unusable-connector")).toBe(unusable.length);
   });
 
+  it("counts people with multiple credential rows even when both passwords are usable", async () => {
+    const provider = `acme-${randomUUID().slice(0, 8)}`;
+    const usable = { provider: "credential", password: await hashPassword("test password") };
+    const missing = { provider: "credential" };
+    await person({ provider }, usable, missing);
+    await person({ provider }, missing, usable);
+    await person({ provider }, usable, usable);
+    await person({ provider }, usable);
+
+    await installConnector("@acme/duplicate-connector", provider);
+    const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
+    expect(await countPeopleWhoOnlySignInThrough("@acme/duplicate-connector")).toBe(3);
+  });
+
   async function connectorRegistry(archive = async () => {}) {
     const { extensionRegistry } = await import("@cinatra-ai/extensions");
     const nothing = async () => {};

@@ -39,7 +39,7 @@ export async function countPeopleWhoOnlySignInThrough(packageName: string, insta
   if (methods.length === 0) return 0;
 
   const { betterAuthDb } = await import("@/lib/better-auth-db");
-  // Better Auth can never sign anyone in with a password hash outside this format.
+  // With multiple credential rows, Better Auth may pick one with an unusable password.
   const result = await betterAuthDb.execute<{ people: number }>(sql`
     SELECT count(DISTINCT a."userId")::int AS people
     FROM public."account" a
@@ -47,7 +47,8 @@ export async function countPeopleWhoOnlySignInThrough(packageName: string, insta
       AND NOT EXISTS (
         SELECT 1 FROM public."account" p
         WHERE p."userId" = a."userId" AND p."providerId" = 'credential'
-          AND p."password" ~ '^[^:]+:[0-9a-f]{128}(:|$)'
+        HAVING count(*) = 1
+          AND count(*) FILTER (WHERE p."password" ~ '^[^:]+:[0-9a-f]{128}(:|$)') = 1
       )
   `);
   const people = result.rows[0]?.people;
