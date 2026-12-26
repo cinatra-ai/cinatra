@@ -16,14 +16,8 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 //       ? <payloadText>                                  // legacy: VERBATIM
 //       : JSON.stringify({ text: <payloadText>, attachments });
 //
-// Critical invariants enforced by this helper: the legacy `payloadText` is
-// preserved BYTE-IDENTICAL inside the envelope's `text` field — for renderers
-// that already emit a structured JSON payload (auditor /
-// campaign-recipients / email-drafts / trigger-agent), the existing JSON
-// string ends up nested as a string inside `text`. Downstream WayFlow nodes
-// that re-parse `text` get the SAME shape they got before; the envelope is
-// opt-in opaque to them until they're updated.
-// ---------------------------------------------------------------------------
+// Keep the original payload text intact. A downstream node that parses
+// JSON from the text field must receive the same string with or without attachments.
 
 /** Cap the attachment list to the SAME 20-ref ceiling the
  *  receiving-side parser enforces (`src/app/api/llm-bridge/user-envelope.ts`

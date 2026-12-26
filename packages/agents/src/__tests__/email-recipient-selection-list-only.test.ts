@@ -16,9 +16,14 @@
  * declarations as strictly as the prompt contract is pinned.
  */
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
+import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
+import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
 
 const oasPath = path.resolve(
   __dirname,
@@ -30,7 +35,15 @@ const pkgPath = path.resolve(
 );
 
 const oas = JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>;
-const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name: string; version: string };
+const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+  name: string;
+  version: string;
+  cinatra: {
+    dependencies: Array<Record<string, unknown>>;
+    consumes: Array<Record<string, unknown>>;
+    fieldRenderers?: unknown[];
+  };
+};
 
 // The recipient fetch is the ApiNode `generate`. It is read by its id, not by a
 // word in its prompt: the flow also holds the list-fetch step, whose prompt names
@@ -181,7 +194,7 @@ describe("email-recipient-selection-agent - the list step and the recipients rev
     }
     const text = JSON.stringify(oas);
     expect(text).not.toContain("list-picker");
-    expect(text).not.toContain("campaign-recipients-review");
+    expect(pkg.cinatra.fieldRenderers ?? []).toEqual([]);
   });
 
   it("the CRM's lists are read before the list step, and only a read that is ok reaches it", () => {
@@ -218,17 +231,9 @@ describe("email-recipient-selection-agent - the list step and the recipients rev
   });
 
   it("the package declares the CRM connector its reads need and consumes the CRM reads of its steps", () => {
-    const pkgFull = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
-      name: string;
-      cinatra: {
-        dependencies: Array<Record<string, unknown>>;
-        consumes: Array<Record<string, unknown>>;
-        fieldRenderers: Array<{ id: string }>;
-      };
-    };
     // (The connector is matched by its role, not named: a core test does not name a
     // pinned pack, cinatra#4531.)
-    expect(pkgFull.cinatra.dependencies).toEqual([
+    expect(pkg.cinatra.dependencies).toEqual([
       {
         packageName: expect.stringMatching(/^@[a-z0-9-]+\/crm-connector$/),
         edgeType: "runtime",
@@ -237,14 +242,12 @@ describe("email-recipient-selection-agent - the list step and the recipients rev
         kind: "connector",
       },
     ]);
-    expect(pkgFull.cinatra.consumes).toEqual(
+    expect(pkg.cinatra.consumes).toEqual(
       ["crm_list_search", "crm_list_get", "crm_list_members_get", "crm_contact_get", "crm_account_get"].map((primitive) => ({
         primitive,
         requirement: "required",
       })),
     );
-    // The only field renderer left is the result's `:output` binding.
-    expect(pkgFull.cinatra.fieldRenderers.map((b) => b.id)).toEqual([`${pkgFull.name}:output`]);
   });
 });
 
@@ -346,7 +349,6 @@ describe("email-outreach-agent - embedded recipients-generate subflow", () => {
 // A skill a person assigns to an agent is looked up by the `agent_id` each model
 // step sends (cinatra#6799). The lookup knows an installed agent by its package
 // name and the slug of that name only, so any other id gets no assigned skill.
-// red-first-expect: names an id that is not the package slug
 describe("email-recipient-selection-agent - its steps name the agent by its package slug", () => {
   it("every model step sends the package slug as agent_id, so an assigned skill reaches it", () => {
     const slug = pkg.name.slice(pkg.name.indexOf("/") + 1);
@@ -358,5 +360,85 @@ describe("email-recipient-selection-agent - its steps name the agent by its pack
       const agentId = (node.data as Record<string, unknown>).agent_id;
       expect(agentId, `${id} names an id that is not the package slug`).toBe(slug);
     }
+  });
+});
+
+describe("the pinned flow compiles both gates as choices", () => {
+  it("keeps the selection rules and uses the generic screen", async () => {
+    __resetRegistryCacheForTests();
+    const tempDir = fs.mkdtempSync(path.join(tmpdir(), "choice-gates-"));
+    try {
+      const registryPath = path.join(tempDir, "components.json");
+      fs.writeFileSync(registryPath, JSON.stringify({ components: {} }));
+      const res = await compileOasAgentJson({
+        packageName: pkg.name,
+        oasSourcePath: oasPath,
+        registryPath,
+        executionProvider: "wayflow",
+      });
+      if (!res.ok) throw new Error(res.error);
+      const gates = res.value.approvalPolicy.steps.filter((s) => s.nodeType === "input_message");
+      const byNode = new Map(gates.map((g) => [g.choiceGateNode, g]));
+      expect([...byNode.keys()].sort()).toEqual(["approval_gate", "scope_gate"]);
+
+      for (const [node, expected] of [
+        ["scope_gate", { rowsFrom: "lists", selection: "several", minSelected: 1 }],
+        ["approval_gate", { rowsFrom: "rows", selection: "several", minSelected: 0 }],
+      ] as const) {
+        const gate = byNode.get(node)!;
+        expect(gate.choice, node).toMatchObject(expected);
+        expect(gate.xRenderer, node).toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+        expect(gate.a2uiSurfaceId, node).toBeUndefined();
+        for (const key of ["question", "submitLabel", "emptyText", "errorText"]) {
+          const text = (gate.choice as unknown as Record<string, unknown>)[key];
+          expect(typeof text, `${node} ${key}`).toBe("string");
+          expect((text as string).trim().length, `${node} ${key}`).toBeGreaterThan(0);
+        }
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+      __resetRegistryCacheForTests();
+    }
+  });
+});
+
+describe("the recipient selection agent writes its exclusions through objects_update, read from its pinned flow", () => {
+  it("its apply step is the one write of the flow: a passthrough call of objects_update on the list the agent saved", () => {
+    const steps = refsOf() as Record<string, {
+      component_type: string;
+      data?: { tool?: string; input?: Record<string, unknown> };
+    }>;
+    const passthroughTools = Object.entries(steps)
+      // The refusal steps call run_refuse, which fails the run and writes nothing.
+      .filter(([, node]) => node.component_type === "ApiNode" && typeof node.data?.tool === "string" && node.data.tool !== "run_refuse")
+      .map(([id, node]) => id + ":" + node.data!.tool)
+      .sort();
+    // Besides the read of the saved list and the refusal steps, the one passthrough step is the write, and it names objects_update.
+    expect(passthroughTools).toEqual(["apply:objects_update", "read_recipients:objects_read"]);
+    expect(steps.apply.data?.input).toEqual({ objectId: "{{ listRef }}", data: "{{ patch }}" });
+  });
+
+  it("the write is reached from the recipients review through the apply branch, and the flow names no retired primitive", () => {
+    const edges = controlEdges();
+    const reachable = new Set(["approval_gate"]);
+    // Set iteration visits newly added steps once, even if the flow has cycles.
+    for (const step of reachable) {
+      for (const edge of oas.control_flow_connections as ControlEdge[]) {
+        if (edge.from_node.$component_ref === step) reachable.add(edge.to_node.$component_ref);
+      }
+    }
+    expect(reachable).toContain("apply");
+    expect(edges.filter((e) => e.endsWith("->apply"))).toEqual(["apply_branch[ok]->apply"]);
+    expect(JSON.stringify(oas)).not.toContain("email_outreach_recipients_update");
+  });
+});
+
+describe("the recipients write has no second road (cinatra#4513)", () => {
+  it("no recipients update tool is registered beside the generic objects_update write", () => {
+    const second = Object.keys(AGENT_BUILDER_TOOL_META).filter((name) => name.endsWith("recipients_update"));
+    expect(second, "a second recipients write is registered").toEqual([]);
+    const handlers = Object.keys(createAgentBuilderPrimitiveHandlers());
+    expect(handlers).toContain("agent_list");
+    expect(handlers.filter((name) => name.endsWith("recipients_update"))).toEqual([]);
   });
 });

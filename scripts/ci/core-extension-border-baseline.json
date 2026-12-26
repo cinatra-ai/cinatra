@@ -669,14 +669,6 @@
     },
     {
       "rule": "pack-shaped-core-domain",
-      "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
-      "files": {
-        "packages/agents/src/campaign-recipients-review-renderer.tsx": 669
-      }
-    },
-    {
-      "rule": "pack-shaped-core-domain",
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
@@ -1846,11 +1838,6 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
-    },
-    {
-      "rule": "single-family-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
-      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
       "rule": "single-family-step-kind-in-core",

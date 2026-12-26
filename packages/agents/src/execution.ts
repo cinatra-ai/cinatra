@@ -1978,12 +1978,6 @@ async function resolveWayflowXRenderer(
   //                  (the child's interrupt propagates up; the outer FlowNode must have
   //                  requiresApproval=false so no second orchestrator-level gate is added).
   // Steps can override gateCount explicitly (e.g. split child gates into separate steps).
-  //
-  // Example for email-recipients (Account scope gateCount=1, Recipients gateCount=1):
-  //   step "Account scope"  gateCount=1 → gate  1   shows list-picker
-  //   step "Recipients"     gateCount=1 → gate  2   shows recipients:output
-  // Example for email-drafts (child approval_gate only, outer requiresApproval=false):
-  //   step "Initial emails" gateCount=1 → gate  3   shows drafts:output
   let accumulated = 0;
   for (const step of childSteps) {
     const defaultGateCount = 1;
@@ -2661,19 +2655,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     );
     const interruptPayload = ((task.metadata as { pendingApproval?: unknown } | undefined)?.pendingApproval ?? {}) as Record<string, unknown>;
     console.log(formatWayflowInterruptLog(runId, task, interruptPayload));
-    // HITL renderers resolve campaignId via context.runId (passed
-    // at agentic-run-panel.tsx:378) and a typed-object lookup. We no longer
-    // enrich the HITL SSE payload with a precomputed campaignId.
-    // Surface LLM output text for data-review renderers (e.g. confirmedRecipients).
-    // History is checked FIRST — the last agent/assistant message is the LLM's output
-    // (from the preceding ApiNode such as recipients-generate or drafts-generate).
-    // interruptPayload (task.metadata.pendingApproval) is used as a fallback only when
-    // history is empty. This order matters: InputMessageNode gates propagate StartNode
-    // DFE context inputs through pendingApproval (e.g. agent_run_id, accountScope) which
-    // must NOT override the LLM output text that data-review renderers need to parse.
-    // Checking interruptPayload first would cause the recipients review renderer to
-    // see {agent_run_id, accountScope} instead of the confirmedRecipients JSON, leaving
-    // the list empty even when objects_save also failed.
+    // Prefer the preceding model output. A pending approval can contain
+    // the initial inputs instead of the result of the preceding step.
     // The preceding ApiNode's LLM output (history-derived), if any. Tracked
     // separately (#839) from `interruptOutput` so the enrichedValues merge below
     // can tell whether a parsed `spreadFromOutput` came from history (a real

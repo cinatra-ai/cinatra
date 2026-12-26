@@ -836,12 +836,8 @@ export function createGateValidityStore(): GateValidityStore {
  * verbatim, so a pack declares it in its step's `inputMessageSchema` and no
  * other place has to change.
  *
- * The object-level `required` list is NOT read. Three mid-run gates of the
- * email packs declare `required: ["decision"]`, and no renderer of theirs writes
- * `decision` (the drafts and recipients reviews write `userResponse`, the send
- * confirmation writes `campaignId`). The Continue's payload carries `approved`
- * and `approvedAt` beside what the renderer wrote, so a rule over that list
- * would hold those gates with a Continue that never comes back.
+ * Ignore the object-level required list. Some gates require fields that
+ * the renderer never writes, which would leave Continue disabled.
  *
  * The same reading of "nothing" as the setup road (`isBlankSubValue` in
  * schema-field-renderer.tsx, `isBlankSetupValue` in review-task-actions.ts):

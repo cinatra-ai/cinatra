@@ -237,7 +237,6 @@
       "@cinatra-ai/email-drafting-agent": 4,
       "@cinatra-ai/email-follow-up-agent": 4,
       "@cinatra-ai/email-outreach-agent": 6,
-      "@cinatra-ai/email-recipient-selection-agent": 5,
       "@cinatra-ai/email-test-delivery-agent": 1,
       "@cinatra-ai/list-curator-agent": 2
     },
@@ -479,9 +478,6 @@
     },
     "packages/agents/src/__tests__/read-llm-requirement-from-mount.test.ts": {
       "@cinatra-ai/media-transcript-agent": 1
-    },
-    "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/recommendation-hold-card.test.tsx": {
       "@cinatra-ai/blog-writing-skill": 5

@@ -225,7 +225,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "43917d2eeb59a091e06ace7a277ec309b06a4cf1"
+      "resolvedSha": "aa4918cc9841ef2342ec445b6330980a784a1c48"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",

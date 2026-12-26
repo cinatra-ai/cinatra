@@ -150,10 +150,7 @@ export function registerCampaignContextType(): void {
   });
 }
 
-// @cinatra-ai/campaigns:recipients stores the recipients list persisted by the
-// recipients-generate ApiNode via objects_save and queried by
-// fetchCampaignRecipients. Uses cinatra_agent_run_id-based identityKey so
-// retried saves dedup correctly.
+// The run id identifies the recipients list so retries save it only once.
 export function registerCampaignRecipientsType(): void {
   objectTypeRegistry.register({
     type: "@cinatra-ai/campaigns:recipients",
@@ -181,10 +178,7 @@ export function registerCampaignRecipientsType(): void {
 // Email draft, followup, and send-attempt bundles use static domain-namespaced
 // types instead of `@cinatra-ai/dynamic:*`. They are run-scoped transient
 // product bundles (one per campaign run), so the identity key is the agent run
-// id, mirroring `:recipients`. Generic renderers suffice because the data is
-// read by the email-outreach stage actions and HITL renderers, not edited
-// inline. Existing `@cinatra-ai/dynamic:*` ids remain accepted on READ for
-// compatibility; writes use the static types.
+// id, mirroring `:recipients`.
 // ---------------------------------------------------------------------------
 
 function registerCampaignBundleTypes(): void {

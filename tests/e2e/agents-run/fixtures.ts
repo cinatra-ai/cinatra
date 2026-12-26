@@ -18,11 +18,12 @@
  * have exactly one custom-renderer HITL screen each — enough to prove
  * the harness contract — and expands as more renderers are covered.
  */
+import type { Page } from "@playwright/test";
 import {
   seedApprovedDraftBundle,
   seedCampaignContext,
   seedConfirmedRecipients,
-  seedContactList,
+  seedCrmRecipientList,
   SEED_IDS,
 } from "./seed";
 
@@ -36,9 +37,7 @@ async function seedCampaignContextFromFixture(): Promise<void> {
   await seedCampaignContext(SEED_IDS.campaignContextA);
 }
 
-async function seedContactListFromFixture(): Promise<void> {
-  await seedContactList(SEED_IDS.contactListA);
-}
+const recipientListName = "UAT Recipients — Example";
 
 // cinatra#1796 / #2047 row 8: seedDraftBundleFromFixture /
 // seedFollowupBundleFromFixture — and the two seed-module imports behind them —
@@ -103,6 +102,7 @@ export type HitlScreenSpec =
       kind: "generic-form";
       expectedTitle?: string;
       inputs: Record<string, string>;
+      choices?: string[];
       primaryButtonText?: string;
     };
 
@@ -160,10 +160,9 @@ export type AgentFixture = {
    * skips them).
    *
    * Return shape is the `inputParams` map the run should be created with.
-   * Seed any prerequisite `cinatra.objects` rows inside the same `seedFn`
-   * (see `seedCampaignContext` in `tests/e2e/agents-run/seed.ts`).
+   * Seed local objects and use the signed-in page for CRM prerequisites.
    */
-  seedFn?: () => Promise<Record<string, unknown>>;
+  seedFn?: (context: { page: Page; baseURL: string }) => Promise<Record<string, unknown>>;
 };
 
 /**
@@ -180,8 +179,8 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
   // email-recipient-selection-agent: prereq-seeded fixture. Uses `seedFn`
   // because campaignId is required+hidden in the StartNode metadata
   // (execution.ts:826 skips x-hidden in the setup-loop), so the empty-/new
-  // redirect can't supply it as a HITL gate. seedFn also seeds a
-  // `@cinatra-ai/lists:list` row so the list-picker gate has a list.
+  // redirect can't supply it as a HITL gate. The first choice reads
+  // contact lists through crm_list_search.
   // ---------------------------------------------------------------------
   {
     packageName: "@cinatra-ai/email-recipient-selection-agent",
@@ -189,13 +188,10 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
     slug: "email-recipient-selection-agent",
     classification: "LIVE-RUNNABLE",
     startInputs: {},
-    seedFn: async () => {
-      // seedCampaignContext + seedContactList are static-imported at module
-      // top (Playwright's CJS transform rejects dynamic import() of TS
-      // modules). accountScope intentionally omitted from the return — the
-      // agent's list-picker gate sets the scope from the picked list.
+    seedFn: async ({ page, baseURL }) => {
+      // The first choice sets accountScope.
       await seedCampaignContextFromFixture();
-      await seedContactListFromFixture();
+      await seedCrmRecipientList(page, baseURL, recipientListName);
       return {
         campaignId: SEED_IDS.campaignContextA,
       };
@@ -203,19 +199,14 @@ export const AGENT_FIXTURES: ReadonlyArray<AgentFixture> = [
     hitlScreens: [
       {
         // Gate 1: pick the seeded recipient list.
-        kind: "custom-renderer",
-        xRenderer: "@cinatra-ai/email-outreach-agent:list-picker",
-        action: { listName: "UAT Recipients — Example" },
+        kind: "generic-form",
+        inputs: {},
+        choices: [recipientListName],
       },
       {
-        // Gate 2: the inlined recipient subflow's OWN review gate over the
-        // LLM-selected recipients. cinatra#1796: the reviewer only ever RENDERED
-        // this pause — removing it removed a renderer binding, not the pause
-        // (email-outreach-agent#43, hold decision (a): the flow keeps its own
-        // holds, no manifest checkpoint declared).
-        kind: "custom-renderer",
-        xRenderer: "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-        action: { userResponse: "Approved." },
+        // Leave the exclusions empty to keep all recipients.
+        kind: "generic-form",
+        inputs: {},
       },
     ],
     expectedTerminalStatus: "completed",

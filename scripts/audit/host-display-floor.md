@@ -388,14 +388,6 @@ translator by name (a second table beside this one, a switch); writes into the
 table after its declaration; a new presentation hint type for one step; vendor forms in application pages and direct imports of one
 card component (cinatra#5361).
 
-## The one double reading
-
-The `topLevel` measure of `packages/agents/src/campaign-recipients-review-renderer.tsx`
-repeats the class 3 ceiling of the sibling leg of cinatra#3821 over that
-module. A change that grows one is red in both gates with the same cause, and
-a ratchet of one is a ratchet of both. This gate reads no file of that leg, so
-the two merge in either order.
-
 ## What the gates cannot see
 
 - A host display mounted outside the dispatch consumers' host branches and
