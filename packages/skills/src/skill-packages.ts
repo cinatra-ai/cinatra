@@ -954,20 +954,21 @@ export type SkillCoOwnerRow = {
   grantedAt: Date;
 };
 
-export async function readSkillCoOwners(skillId: string): Promise<SkillCoOwnerRow[]> {
+async function runRows(build: (schema: string) => Array<{ text: string; values: unknown[] }>) {
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
-  const [result] = runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `SELECT skill_id, user_id, granted_by, granted_at
+  return runPostgresQueriesSync({ connectionString, queries: build(schema) });
+}
+
+export async function readSkillCoOwners(skillId: string): Promise<SkillCoOwnerRow[]> {
+  const [result] = await runRows((schema) => [
+    {
+      text: `SELECT skill_id, user_id, granted_by, granted_at
                FROM "${schema.replaceAll('"', '""')}"."skill_co_owners"
                WHERE skill_id = $1
                ORDER BY granted_at ASC`,
-        values: [skillId],
-      },
-    ],
-  });
+      values: [skillId],
+    },
+  ]);
   type Row = { skill_id: string; user_id: string; granted_by: string; granted_at: string | Date };
   const rows = (result?.rows ?? []) as Row[];
   return rows.map((r) => ({
@@ -1021,8 +1022,7 @@ export async function removeSkillCoOwner(
 export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
 
 export async function runSkillGuard(queries: Array<{ text: string; values: unknown[] }>): Promise<void> {
-  const { connectionString, runPostgresQueriesSync } = await rowStore();
-  runPostgresQueriesSync({ connectionString, queries });
+  await runRows(() => queries);
 }
 
 /**
