@@ -82,7 +82,7 @@ jobs:
     # Double-pin per the workflow-pinning convention: the workflow ref (@<sha>) and the
     # `ref` input below are pinned to the SAME cinatra-ai/ci commit, so the gate
     # engine is never pulled from mutable main.
-    uses: cinatra-ai/ci/.github/workflows/doc-code-value-gate.yml@b04160fe6696b25c7229b39a26afd321c92b5dba # v0.1.4-next.b04160f
+    uses: cinatra-ai/ci/.github/workflows/doc-code-value-gate.yml@8f5b5cd906800b6d575a7841b9c4e71f6616a3cc # v0.1.4-next.8f5b5cd
     with:
       config: .github/doc-code-value-gate.config.json
       ref: 83ca29ef8df0a33d11ba02568c61f2fdc56a3eaf # same SHA as the workflow @ref
