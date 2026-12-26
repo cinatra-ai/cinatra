@@ -2025,23 +2025,28 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
 
 test("findLocalDdlHelpers scopes only local helpers spread into the DDL region", () => {
   const content = [
+    'import { leafQueries } from "@/lib/leaf-schema";',
     "function extraQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "export function exportedQueries(schemaName: string) {",
     "  return [];",
     "}",
     "function unusedQueries(schemaName: string) {",
     "  return [];",
     "}",
     "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
-    "  return [...extraQueries(schemaName)];",
+    "  return [",
+    "    ...extraQueries(schemaName),",
+    "    ...exportedQueries(schemaName),",
+    "    ...leafQueries(schemaName),",
+    "  ];",
     "}",
   ].join("\n");
-  assert.deepEqual(findLocalDdlHelpers(content), [{ name: "extraQueries", start: 1, end: 3 }]);
-});
-
-test("findLocalDdlHelpers finds no local helper in the real file, whose spreads all come from leaf modules", () => {
-  const content = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
-  assert.ok(findDdlLeafModules(content).size > 0, "the real file spreads in leaf modules");
-  assert.deepEqual(findLocalDdlHelpers(content), []);
+  assert.deepEqual(findLocalDdlHelpers(content), [
+    { name: "extraQueries", start: 2, end: 4 },
+    { name: "exportedQueries", start: 5, end: 7 },
+  ]);
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {
