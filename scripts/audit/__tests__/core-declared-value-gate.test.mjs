@@ -8,11 +8,15 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 
 const load = () => import("../core-declared-value-gate.mjs");
 const LIST = "scripts/audit/core-declared-value-gate.recorded.json";
 const GATE = "scripts/audit/core-declared-value-gate.mjs";
+const JOBS = "src/lib/background-jobs-names.ts";
+const jobs = (name, schedule = "example-loop-daily") => `export const BACKGROUND_JOB_NAMES = { run: "${name}" };
+export const EXAMPLE_LOOP_JOB_ID = "${schedule}";`;
 const FILE = "src/example.ts";
 const PACK = "@example-org/example-pack";
 const MODEL = "example-model-2";
@@ -69,24 +73,29 @@ function pack(name, cinatra, folder, base) {
 async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
   folder = "example-page-reading", missing, base, dirty = false, files = {},
-  change = "moved", shared = false, missingLock,
+  change = "moved", shared, missingLock, unreadable,
 } = {}) {
   const g = await load();
   const primary = pack(PACK, cinatra, folder, base);
   const other = shared && pack("@example-org/second", manifest, null, base);
-  const locks = (pins) => ({
-    [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [other.after] : [])] },
+  const locks = (pins, second = other?.after) => ({
+    [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
     [DEV]: { packages: missing === "dev" ? pins : [] },
   });
-  const head = { [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks([primary.after]) };
+  const head = { [JOBS]: jobs("example-job"), [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks([primary.after]) };
   let root;
   if (base) {
     const pins = change === "new" ? [] : [change === "unchanged" ? primary.after : primary.before];
-    const before = { ...locks(pins), ...base };
+    const before = { ...locks(pins, shared === "moved" ? other.before : other?.after), ...base };
     if (missingLock) delete before[missingLock];
     const fixture = makeFloorRepo({ base: before, head });
     cleanup.push(fixture.cleanup);
     root = fixture.root;
+    if (unreadable) {
+      // Keep the path in the base tree while withholding its blob.
+      const id = git(root, "rev-parse", `origin/main:${unreadable}`);
+      renameSync(join(root, ".git/objects", id.slice(0, 2), id.slice(2)), join(root, ".git/withheld"));
+    }
   } else {
     root = mkdtempSync(join(tmpdir(), "core-declared-value-"));
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -101,7 +110,6 @@ async function check({
     renameSync(checkout.dir, dest);
   }
   write(root, "package.json", { cinatra: { devExtensions: {} } });
-  write(root, "src/lib/background-jobs-names.ts", 'export const BACKGROUND_JOB_NAMES = { run: "example-job" };');
   write(root, "src/lib/authz/__generated__/inventory.json", { primitives: rows });
   const env = base ? { ...envWithoutBase(), ...PULL_REQUEST_RUN } : envWithoutBase();
   return g.runCheck({ repoRoot: root, env });
@@ -162,7 +170,7 @@ describe("skill names", () => {
   });
 
   it.each([
-    ["reading", false], ["Écrire42", false], ["example-job", false],
+    ["reading", false], ["Écrire42", false], ["example-job", false], ["example-loop-daily", true],
     ["write-report", true], ["write_report", true], ["write report", true],
     ["write.report", true], ["example-job-extra", true],
   ])("checks %s", async (name, match) => {
@@ -240,7 +248,7 @@ describe("reading errors", () => {
 });
 
 describe("against the base branch", () => {
-  const floor = (source, entries = []) => ({ [GATE]: "// fixture", [LIST]: list(entries), [FILE]: source });
+  const floor = (source, entries = []) => ({ [JOBS]: jobs("example-job"), [GATE]: "// fixture", [LIST]: list(entries), [FILE]: source });
   const head = { source: code(MODEL), entries: [entry()] };
 
   it("refuses a new entry in a new file", async () => {
@@ -261,10 +269,15 @@ describe("against the base branch", () => {
     expect(r.ok, text(r)).toBe(true);
   });
 
-  it("accepts the change that introduces the check", async () => {
-    const r = await check({ base: { [FILE]: code() }, ...head });
-    expect(r.ok, text(r)).toBe(true);
-    expect(text(r)).toContain("introduces the check");
+  it.each([
+    ["neither", {}, true, undefined],
+    ["only the gate", { [GATE]: "// base" }, false, GATE],
+    ["only the unreadable list", { [LIST]: list([]) }, false, LIST],
+    ["only the list before growth", { [LIST]: list([]) }, false, undefined],
+  ])("checks introduction when the base holds %s", async (_, base, ok, unreadable) => {
+    const r = await check({ base: { [FILE]: code(), ...base }, ...head, unreadable });
+    expect(r.ok, text(r)).toBe(ok);
+    expect(text(r).includes("introduces the check")).toBe(ok);
   });
 
   it.each([
@@ -277,7 +290,7 @@ describe("against the base branch", () => {
 
   it.each([
     ["unchanged owner", { change: "unchanged" }],
-    ["one unchanged co-owner", { shared: true }],
+    ["one unchanged co-owner", { shared: "unchanged" }],
     ["no owner", { cinatra: {} }],
     ["missing required lock", { missingLock: REQUIRED }],
     ["missing development lock", { missingLock: DEV }],
@@ -289,11 +302,29 @@ describe("against the base branch", () => {
     expect(text(r)).toContain(`model id :: ${FILE} :: ${MODEL} (new)`);
   });
 
-  it("names the moved development pack and the entry for the full tree", async () => {
-    const r = await check({ base: floor(head.source), ...head, missing: "dev" });
-    expect(r.ok, text(r)).toBe(true);
-    expect(text(r)).toContain(`model id :: ${FILE} :: ${MODEL} is judged on the full tree`);
-    expect(text(r)).toContain(PACK);
+  it.each([
+    ["only an unread pack", undefined, head.source],
+    ["a moved owner and an unread pack", "moved", head.source],
+    ["no base match", undefined, code()],
+  ])("refuses a new entry with %s", async (_, shared, source) => {
+    const r = await check({ base: floor(source), ...head, missing: "dev", shared });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`${MODEL} (new)`);
+    const notices = r.lines.filter((line) => line.includes("check out"));
+    expect(notices).toEqual(source === head.source
+      ? [expect.stringContaining(`model id :: ${FILE} :: ${MODEL}: check out the unread packs: ${PACK}`)] : []);
+  });
+
+  it.each([
+    ["a dropped job", jobs(SKILL)],
+    ["a job moved to a schedule id", jobs(SKILL), { [JOBS]: jobs("example-job", SKILL) }],
+    ["an unreadable job file", "const x ="],
+  ])("refuses a skill with %s despite a moved pin", async (_, before, files) => {
+    const source = code(SKILL);
+    const base = { ...floor(source), [JOBS]: before };
+    const r = await check({ base, source, files, entries: [entry(1, SKILL, "skill name")] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`skill name :: ${FILE} :: ${SKILL} (new)`);
   });
 
   it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}`)])(
@@ -319,10 +350,12 @@ describe("against the base branch", () => {
 
 it("holds the recorded list on the repository tree", async () => {
   const g = await load();
-  const r = g.runCheck({ repoRoot: g.REPO_ROOT, env: process.env });
+  const requiredOnly = requiredOnlyTree();
+  const r = g.runCheck({ repoRoot: g.REPO_ROOT, env: requiredOnly ? envWithoutBase() : process.env });
   expect(r.ok, text(r)).toBe(true);
   expect(r.counts.items).toBe(r.counts.recorded);
-  if (!r.notRead.length) {
+  if (!requiredOnly) {
+    expect(r.notRead, text(r)).toEqual([]);
     expect(r.counts.modelIds).toBeGreaterThan(0);
     expect(r.counts.skillNames).toBeGreaterThan(0);
     expect(r.counts.prefixes).toBeGreaterThan(0);

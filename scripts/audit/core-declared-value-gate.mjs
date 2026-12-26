@@ -2,7 +2,8 @@
 // Core repeats no extension model id, skill name or tool prefix (cinatra#7327).
 // See core-declared-value-gate.md for scope and the recorded list.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -11,7 +12,7 @@ import {
   readCoreToolRegistrations, walkProductFiles,
 } from "../ci/core-extension-border-gate.mjs";
 import { LOCK_FILES, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
-import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, readBaseFloor, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { declaredPrefixes } from "./step-tools-provided-gate.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -24,11 +25,32 @@ const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.trim() !== "";
 const read = (root, file) => readFileSync(join(root, file), "utf8");
 
+function jobNames(root) {
+  if (!existsSync(join(root, JOB_NAMES_FILE))) throw new Error(`${JOB_NAMES_FILE} is missing`);
+  return new Set(coreDeclaredJobs(root).filter((j) => j.kind === "job").map((j) => j.name));
+}
+
+function baseJobNames({ repoRoot, ref }) {
+  let root;
+  try {
+    const r = readFileAtBase(repoRoot, ref, JOB_NAMES_FILE);
+    if (!r.ok) return null;
+    root = mkdtempSync(join(tmpdir(), "core-jobs-"));
+    const file = join(root, JOB_NAMES_FILE);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, r.text);
+    return jobNames(root);
+  } catch {
+    return null;
+  } finally {
+    if (root) rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function declarations(root) {
   const pinned = pinnedPacks(root);
   const required = new Set(JSON.parse(read(root, REQUIRED_LOCK)).packages.map((p) => p.packageName));
-  if (!existsSync(join(root, JOB_NAMES_FILE))) throw new Error(`${JOB_NAMES_FILE} is missing`);
-  const jobs = new Set(coreDeclaredJobs(root).map((j) => j.name));
+  const jobs = jobNames(root);
   const models = new Map();
   const skills = new Map();
   const prefixes = new Map();
@@ -182,16 +204,21 @@ function movedPins({ repoRoot, ref }, pinned) {
 }
 
 export function recordedGrowth(base, head, found, lines) {
-  let moved;
+  let moved, jobs;
   function admitted(e) {
     if (!stoodAtBase(base, e)) return false;
-    moved ??= movedPins(base, found.pinned);
+    if (e.kind === "skill name") {
+      if (jobs === undefined) jobs = baseJobNames(base);
+      if (!jobs || jobs.has(e.value)) return false;
+    }
+    if (found.notRead.length) {
+      lines.push(`${TAG} ${keyOf(e)}: check out the unread packs: ${found.notRead.join(", ")}`);
+      return false;
+    }
     const names = (e.kind === "model id" ? found.models : found.skills).get(e.value);
-    if (names) return [...names].every((name) => moved.has(name));
-    const absent = found.notRead.filter((name) => moved.has(name));
-    if (!absent.length) return false;
-    lines.push(`${TAG} ${keyOf(e)} is judged on the full tree (not read: ${absent.join(", ")}).`);
-    return true;
+    if (!names?.size) return false;
+    moved ??= movedPins(base, found.pinned);
+    return [...names].every((name) => moved.has(name));
   }
 
   const before = new Map(base.entries.map((e) => [keyOf(e), e]));
@@ -234,10 +261,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
       parse: (text, context) => ({ ...parseList(text), ...context }),
       grown: (base, head) => recordedGrowth(base, head, found, lines),
     });
-    const absent = (path) => {
-      const r = readFileAtBase(repoRoot, guard.ref, path);
-      return !r.ok && r.reason.includes("is not on the base");
-    };
+    const absent = (path) => readBaseFloor(repoRoot, guard.ref, path, "object").absent === true;
     const first = guard.status === "unreadable" && guard.ref && absent(GATE_REL) && absent(RECORDED_REL);
     if (first) lines.push(`${TAG} floor base guard: the base "${guard.ref}" holds neither the gate nor its list (the change that introduces the check).`);
     else lines.push(...guard.lines);
