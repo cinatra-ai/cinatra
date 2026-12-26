@@ -24,6 +24,15 @@
         "src/index.{ts,tsx,mjs,mts}"
       ]
     },
+    "packages/agents": {
+      "vitest": false,
+      "entry": [
+        "src/index.{ts,tsx,mjs,mts}",
+        "vitest.config.ts",
+        "src/**/__tests__/**/*.test.{ts,tsx}",
+        "src/**/__tests__/__mocks__/**/*.ts"
+      ]
+    },
     "packages/cli": {
       "entry": [
         "src/index.{ts,tsx,mjs,mts}",

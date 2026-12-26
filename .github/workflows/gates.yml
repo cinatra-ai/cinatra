@@ -89,6 +89,7 @@ jobs:
               # the gate's committed-pack-file rule lists the tracked extensions/ files
               - 'extensions/**'
               - 'scripts/audit/**'
+              - '{scripts,tests,vitest}/**'
               # the helper files the border steps import or run outside
               # scripts/audit (cinatra#5431): scripts/ci (the core/extension
               # border gate's lib, the clone action's script), scripts/extensions
@@ -469,6 +470,13 @@ jobs:
         env:
           CORE_EXTENSION_BORDER_BASE: ${{ steps.border-base.outputs.base }}
         run: node scripts/ci/core-extension-border-gate.mjs
+
+      - name: Unused code ratchet
+        env:
+          UNUSED_CODE_RATCHET_BASE: ${{ steps.border-base.outputs.base }}
+        run: |
+          pnpm exec next typegen
+          node scripts/audit/unused-code-ratchet.mjs
 
   # Every pinned design conformance manifest still matches the one that is
   # published. Its OWN job, not a step in `gates`: `gates` is a required
