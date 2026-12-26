@@ -2038,6 +2038,12 @@ test("findLocalDdlHelpers scopes only local helpers spread into the DDL region",
   assert.deepEqual(findLocalDdlHelpers(content), [{ name: "extraQueries", start: 1, end: 3 }]);
 });
 
+test("findLocalDdlHelpers finds no local helper in the real file, whose spreads all come from leaf modules", () => {
+  const content = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+  assert.ok(findDdlLeafModules(content).size > 0, "the real file spreads in leaf modules");
+  assert.deepEqual(findLocalDdlHelpers(content), []);
+});
+
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {
   const withHelper = [
     "function createStoreTables(schemaName: string) {", // 1
