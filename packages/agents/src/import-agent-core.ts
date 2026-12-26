@@ -33,6 +33,7 @@ import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
   readManifestLifecycle,
   serializeLifecycleConfig,
+  refreshArtifactProducers,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { readZipFiles } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
@@ -515,6 +516,11 @@ export async function importAgentTemplateCore(
         );
       }
       if (existing) {
+        const refreshed = refreshArtifactProducers(
+          manifestLifecycleConfig === undefined ? existing.lifecycleConfig : manifestLifecycleConfig,
+          compiled.artifactProducers,
+        );
+        if (refreshed !== undefined) manifestLifecycleConfig = refreshed;
         // The claim rides the WRITE — the authoritative guard, as on the
         // install path.
         // cinatra#3493 — the claim above resolved; the runtime files go in
@@ -646,6 +652,8 @@ export async function importAgentTemplateCore(
     }
 
     // --- Create path ---
+    const refreshed = refreshArtifactProducers(manifestLifecycleConfig, compiled.artifactProducers);
+    if (refreshed !== undefined) manifestLifecycleConfig = refreshed;
     const newId = randomUUID();
 
     // cinatra#3493 — the claim (when this archive carries a package name) was

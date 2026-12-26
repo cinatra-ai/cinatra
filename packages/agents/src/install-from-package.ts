@@ -39,7 +39,7 @@ import {
 } from "./store";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import type { CompiledAgentOas, SiblingLifecycleReading } from "./oas-compiler";
-import { normalizeLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
+import { normalizeLifecycle, refreshArtifactProducers, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
 // cinatra#2616 — the identity claim. `claimAgentTemplateIdentity` carries the
 // WHOLE insert-only-or-owned-update operation, 23505 race classification
 // included, so this primitive and its concurrency proof run the same code.
@@ -1168,12 +1168,9 @@ async function makeInstalledArtifactClaimLookup(
  * keep exactly what the last version-paired write set.
  *
  * LIFECYCLE (cinatra#4264 A1b). `siblingLifecycle` is the compile's OWN
- * sibling read (`reportSiblingLifecycle`), so the column follows the manifest
- * the regenerate check read: a readable manifest with a block re-projects it
- * (`write`), a readable manifest without one clears it (`clear`), and no
- * readable manifest leaves it as it is (`none`; the compile has already checked
- * any stored regenerate list against the new flow, as `retainedRegenerate`). A
- * caller that passes no reading writes no lifecycle column, as before.
+ * sibling read (`reportSiblingLifecycle`). A readable manifest replaces the
+ * declarations. Otherwise the compile checked the retained regenerate list.
+ * The derived entries always follow the flow.
  *
  * Best-effort by contract for a caller that passes no reading: a DB failure
  * here is warned and swallowed, never surfaced as a compile error. A caller
@@ -1187,13 +1184,15 @@ export async function syncCompiledTemplateToDb(
   compiled: CompiledAgentOas,
   siblingLifecycle?: SiblingLifecycleReading,
 ): Promise<void> {
-  const lifecycleConfig =
-    siblingLifecycle?.readable === true
-      ? serializeLifecycleConfig(normalizeLifecycle(siblingLifecycle.lifecycle))
-      : undefined;
   try {
     const template = await readAgentTemplateByPackageName(agentPackageName);
     if (!template) return;
+    const lifecycleConfig = siblingLifecycle?.readable === true
+      ? serializeLifecycleConfig({
+          ...normalizeLifecycle(siblingLifecycle.lifecycle),
+          artifactProducers: compiled.artifactProducers,
+        })
+      : refreshArtifactProducers(template.lifecycleConfig, compiled.artifactProducers);
     await updateAgentTemplate(template.id, {
       approvalPolicy: compiled.approvalPolicy as Parameters<typeof updateAgentTemplate>[1]["approvalPolicy"],
       inputSchema: compiled.inputSchema as Parameters<typeof updateAgentTemplate>[1]["inputSchema"],

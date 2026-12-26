@@ -141,6 +141,16 @@ describe("T6: every resume carries the node list through mintResumeRunTokenMetad
     expect(typeof metadata[CINATRA_RUN_TOKEN_MESSAGE_KEY]).toBe("string");
   });
 
+  it("resumes with derived root steps when there is no declaration", async () => {
+    h.readRun.mockResolvedValue({ id: "R1", templateId: "tmpl-1", sourceType: "agent_builder" });
+    h.readTemplate.mockResolvedValue({ lifecycleConfig: JSON.stringify({
+      artifactProducers: { save: { modelNode: "write", step: "draft", artifactNode: "store" } },
+    }) });
+    const metadata = await mintResumeRunTokenMetadata("R1");
+    expect(metadata[CINATRA_SNAPSHOT_NODES_METADATA_KEY]).toEqual(["draft", "store"]);
+    expect(metadata[CINATRA_SNAPSHOT_RUN_METADATA_KEY]).toBe("R1");
+  });
+
   it("is the token and the answer mark alone without a declaration, and on a repair run", async () => {
     h.readRun.mockResolvedValue({ id: "R1", templateId: "tmpl-1", sourceType: "agent_builder" });
     h.readTemplate.mockResolvedValue({ lifecycleConfig: JSON.stringify({ review: {} }) });

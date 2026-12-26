@@ -86,8 +86,7 @@ export type ResumeRunTokenMetadata = { [key: string]: unknown };
  *
  * cinatra#4264: this is the ONE function all four resume roads call, so it also
  * carries the step-snapshot node list of the run's template (when its stored
- * lifecycle declares `regenerate`, never for a lifecycle repair run). Without a
- * declaration the metadata is the token alone, as before.
+ * lifecycle has declared or derived entries, never for a lifecycle repair run).
  *
  * cinatra#4264 B1b: for the same reason it refuses a Regenerate segment run
  * (or a repair run whose intent cannot be read) BEFORE a credential is

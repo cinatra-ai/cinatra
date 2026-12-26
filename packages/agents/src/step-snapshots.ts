@@ -8,10 +8,10 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 // application's half of recording those inputs:
 //
 //   - NODE LIST. The nodes whose inputs are recorded: the union of `step` and
-//     `artifactNode` over the template's stored `lifecycleConfig.regenerate`,
+//     `artifactNode` over declared and derived lifecycle entries,
 //     deduped and sorted. It rides the run's initial message and every resume
 //     (`mintResumeRunTokenMetadata`) as message metadata, never for a
-//     lifecycle repair run. No declaration -> no key -> the message is
+//     lifecycle repair run. No entries -> no key -> the message is
 //     byte-identical to what it was before this module.
 //   - CLAIMS. The flow runtime (docker/wayflow/step_snapshot.py) serializes a
 //     listed top-level node's resolved input, minus the platform keys and every
@@ -101,14 +101,7 @@ function plainObject(value: unknown): value is Record<string, unknown> {
 // The node list.
 // ---------------------------------------------------------------------------
 
-/**
- * The nodes to record, read from a template's stored lifecycle config (its JSON
- * text, or the parsed object): the union of `step` and `artifactNode` over the
- * `regenerate` entries, deduped and sorted. The `regenerate` key is written by
- * the A1 slice of cinatra#4264 (`serializeLifecycleConfig`); this reader takes
- * the stored shape as it is and needs nothing else of A1. An entry that is not
- * an object with two non-empty string members is skipped; no list -> [].
- */
+/** Sorted root endpoints of declared and flow-derived entries. */
 export function snapshotNodesFromLifecycleConfig(lifecycleConfig: unknown): string[] {
   let parsed: unknown = lifecycleConfig;
   if (typeof lifecycleConfig === "string") {
@@ -119,8 +112,9 @@ export function snapshotNodesFromLifecycleConfig(lifecycleConfig: unknown): stri
     }
   }
   if (!plainObject(parsed)) return [];
-  const list = parsed.regenerate;
-  if (!Array.isArray(list)) return [];
+  const declared = Array.isArray(parsed.regenerate) ? parsed.regenerate : [];
+  const derived = plainObject(parsed.artifactProducers) ? Object.values(parsed.artifactProducers) : [];
+  const list = [...declared, ...derived];
   const nodes = new Set<string>();
   for (const entry of list) {
     if (!plainObject(entry)) continue;
@@ -134,7 +128,7 @@ export function snapshotNodesFromLifecycleConfig(lifecycleConfig: unknown): stri
 /**
  * The message metadata that asks the runtime to record the listed nodes of
  * this run: `{}` for a lifecycle repair run and for a template with no
- * `regenerate` declaration (the message then carries no new key).
+ * declared or derived entries (the message then carries no new key).
  */
 export function snapshotNodesMetadata(input: {
   runId: string;

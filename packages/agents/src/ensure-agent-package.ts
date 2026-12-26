@@ -6,12 +6,14 @@
 // (ensureAgentPackageFromGitFile) resolves the version solely from the sibling
 // package.json#version.
 
+import { deriveArtifactProducers } from "./artifact-producers";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as semver from "semver";
 import { readAgentTemplateByPackageName, setAgentTemplatePackageName } from "./store";
 import {
   normalizeLifecycle,
+  refreshArtifactProducers,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { isReservedWorkspaceSlug } from "./reserved-workspace-slugs";
@@ -663,17 +665,12 @@ export async function ensureAgentPackageFromGitFile(opts: {
     // overwhelmingly common already-current case (the sibling manifest is
     // already read above, so this adds no I/O).
     //
-    // The comparison is only meaningful when a sibling manifest was actually
-    // READ. With none on disk this loader derives no declaration at all, and the
-    // import below is told so (`lifecycleDeclarationAuthoritative: false`), so it
-    // leaves the column untouched — comparing anyway would report permanent
-    // "drift" against a populated row and re-import on EVERY boot without ever
-    // changing it. Treating absent as "nothing to compare" keeps the guard
-    // convergent in both directions (codex round 1).
-    const declaredLifecycleConfig =
-      siblingRead.status === "ok"
-        ? serializeLifecycleConfig(normalizeLifecycle(sibling?.lifecycle))
-        : (existing.lifecycleConfig ?? null);
+    // With no sibling, compare only the flow-derived part of the row.
+    const artifactProducers = deriveArtifactProducers(content);
+    const refreshed = refreshArtifactProducers(existing.lifecycleConfig, artifactProducers);
+    const declaredLifecycleConfig = siblingRead.status === "ok"
+      ? serializeLifecycleConfig({ ...normalizeLifecycle(sibling?.lifecycle), artifactProducers })
+      : refreshed === undefined ? existing.lifecycleConfig ?? null : refreshed;
     if ((existing.lifecycleConfig ?? null) === declaredLifecycleConfig) {
       // cinatra#4264 A1b (review 1): this skip runs no compile, but the OAS on
       // disk may have changed at the same version, and a watcher event reloads

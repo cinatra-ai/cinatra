@@ -5702,7 +5702,7 @@ async function runAgentBuilderExecutionJobInner(
         runToken: runToken.token,
       });
       // cinatra#4264: the nodes whose inputs the runtime records, from the
-      // template's stored `regenerate` declaration. No declaration, or a repair
+      // template's declared and derived entries. No entries, or a repair
       // run: {} (the message metadata then names only the attempt, below).
       // cinatra#4264 B1b: a segment run carries the segment instead (a repair
       // run never records snapshots, so the two never meet).

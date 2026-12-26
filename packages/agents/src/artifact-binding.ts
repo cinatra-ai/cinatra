@@ -787,6 +787,10 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
   [ARTIFACT_PAGE_CAPTURE_TOOL, ["title", "url"]],
 ]);
 
+export function isArtifactFilingTool(tool: unknown): boolean {
+  return typeof tool === "string" && (tool === ARTIFACT_MATERIALIZE_TOOL || FILING_TOOL_REQUIRED_TEXT.has(tool));
+}
+
 /** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
 export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 

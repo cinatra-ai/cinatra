@@ -89,7 +89,7 @@ def read_snapshot_request(message: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(nodes, list) or not isinstance(run_id, str) or not run_id:
         return None
     # Every listed node, never a prefix: the application sends the complete
-    # sorted union its Regenerate entries declare.
+    # sorted union of declared and derived root steps.
     picked = [n for n in nodes if isinstance(n, str) and n]
     if not picked:
         return None

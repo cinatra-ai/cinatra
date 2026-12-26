@@ -92,7 +92,7 @@ export type AgentTemplateInstallSeed = {
   /**
    * The compiled `cinatra.lifecycle` declaration as JSON-as-text (cinatra#2047
    * defect D-1), persisted on `agent_templates.lifecycle_config` exactly as
-   * `trigger_mode`/`gated_steps` are. null when the manifest declares none.
+   * `trigger_mode`/`gated_steps` are. null when there are no declarations or derived entries.
    *
    * Deliberately NOT part of the version `snapshot`: the snapshot feeds the
    * content hash the install path re-derives byte-for-byte across its three
@@ -303,10 +303,11 @@ export async function buildAgentTemplateInstallSeed(input: {
     .update(JSON.stringify(snapshot))
     .digest("hex");
 
-  // The manifest LIFECYCLE declaration (cinatra#2047 D-1), compiled to the
-  // persisted JSON-as-text form. Absent block => null => the column stays NULL
-  // (back-compat with every already-published package).
-  const lifecycleConfig = serializeLifecycleConfig(readManifestLifecycle(input.manifest));
+  // Lifecycle columns are separate from the version snapshot.
+  const lifecycleConfig = serializeLifecycleConfig({
+    ...readManifestLifecycle(input.manifest),
+    artifactProducers: compiled.artifactProducers,
+  });
 
   return {
     name,

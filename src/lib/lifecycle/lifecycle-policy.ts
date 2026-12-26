@@ -191,7 +191,11 @@ export interface CompiledManifestLifecycle {
    * goes into. Unique by `artifactNode`. Checked against the flow at compile
    * time (`checkRegenerateDeclaration`); read with `readRegenerateEntry`. */
   regenerate?: RegenerateEntry[];
+  /** Computed from the flow, keyed by the verified filing node id. */
+  artifactProducers?: ArtifactProducers;
 }
+
+export type ArtifactProducers = Record<string, { modelNode: string; step: string; artifactNode: string }>;
 
 /** One `cinatra.lifecycle.regenerate` entry (cinatra#4264). */
 export interface RegenerateEntry {
@@ -974,8 +978,28 @@ export function serializeLifecycleConfig(
   if (lifecycle.requestedSkips && lifecycle.requestedSkips.length > 0) {
     ordered.requestedSkips = [...lifecycle.requestedSkips];
   }
+  const producers = lifecycle.artifactProducers;
+  if (producers && Object.keys(producers).length) {
+    ordered.artifactProducers = Object.fromEntries(Object.keys(producers).sort().map(id => {
+      const { modelNode, step, artifactNode } = producers[id];
+      return [id, { modelNode, step, artifactNode }];
+    }));
+  }
   if (Object.keys(ordered).length === 0) return null;
   return JSON.stringify(ordered);
+}
+
+/** Refresh only the flow projection when a writer retains the row's declarations.
+ * Undefined means the writer can omit this column from its patch. */
+export function refreshArtifactProducers(
+  stored: string | null | undefined,
+  producers: ArtifactProducers | undefined,
+): string | null | undefined {
+  if (!producers) return undefined;
+  const previous = parseLifecycleConfigText(stored);
+  if (!previous?.artifactProducers && !Object.keys(producers).length) return undefined;
+  const next = serializeLifecycleConfig({ ...previous, artifactProducers: producers });
+  return next === stored ? undefined : next;
 }
 
 /** The RAW `regenerate` value of a stored `lifecycle_config` text, or undefined
@@ -1009,7 +1033,16 @@ export function readStoredRegenerate(raw: string | null | undefined): unknown {
 export function parseLifecycleConfigText(raw: string | null | undefined): CompiledManifestLifecycle | null {
   if (!raw) return null;
   try {
-    return normalizeLifecycle(JSON.parse(raw));
+    const parsed = JSON.parse(raw);
+    const declared = normalizeLifecycle(parsed);
+    const map = parsed?.artifactProducers;
+    if (!map || typeof map !== "object" || Array.isArray(map)) return declared;
+    const entries = Object.entries(map).filter(([id, value]) => {
+      if (!id || !value || typeof value !== "object") return false;
+      const entry = value as Record<string, unknown>;
+      return [entry.modelNode, entry.step, entry.artifactNode].every(v => typeof v === "string" && v.length);
+    });
+    return entries.length ? { ...declared, artifactProducers: Object.fromEntries(entries) as ArtifactProducers } : declared;
   } catch {
     return null;
   }

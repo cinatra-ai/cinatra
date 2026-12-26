@@ -1,4 +1,5 @@
 import "server-only";
+import { deriveArtifactProducers, targetsLlmBridge } from "./artifact-producers";
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -1205,27 +1206,7 @@ export function compareAgentProducesMirror(
 // strips the OAS's LLM preference for any branch routed through a subflow.
 // ---------------------------------------------------------------------------
 
-const LLM_BRIDGE_PATH = "/api/llm-bridge";
 const INJECT_MAX_DEPTH = 16;
-
-/**
- * Accepts:
- *   - "/api/llm-bridge"                       (exact relative form)
- *   - "{{CINATRA_BASE_URL}}/api/llm-bridge"   (template literal — current
- *                                              authored shape across all OAS
- *                                              files; verified against
- *                                              extensions/cinatra-ai/email-drafting-
- *                                              agent and email-outreach-agent)
- *   - any absolute URL ending in "/api/llm-bridge"
- *
- * The `-stream` variant is not supported because that route does not exist.
- */
-function targetsLlmBridge(url: unknown): boolean {
-  if (typeof url !== "string") return false;
-  if (url === LLM_BRIDGE_PATH) return true;
-  if (url.endsWith(`{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`)) return true;
-  return url.endsWith(LLM_BRIDGE_PATH);
-}
 
 /**
  * Recursively walk an OAS Flow document and inject `cinatra_llm` into every
@@ -1509,6 +1490,7 @@ export type CompiledAgentOas = {
   // writers. The list is for a later consumer that is to stop the run in front
   // of each of them until a person decides; nothing reads it to stop a run yet.
   publishingSteps: string[];
+  artifactProducers?: ReturnType<typeof deriveArtifactProducers>;
   // cinatra#4150: the publish card's rows, keyed by declared node id; a node
   // that declares no rows has no key. Persisted to agent_templates.publish_rows
   // by the same writers as publishingSteps.
@@ -3264,6 +3246,8 @@ export async function compileOasAgentJson(opts: {
     }
   }
 
+  const artifactProducers = deriveArtifactProducers(parsed);
+
   // 10a2. The regenerate declaration (cinatra#4264) must fit this flow: the
   // sibling manifest's entries, or, with no readable sibling, the entries the
   // writer retains from the stored row. A failure refuses the compile, so no
@@ -3434,6 +3418,7 @@ export async function compileOasAgentJson(opts: {
       artifactBindings,
       // cinatra#4150 — the nodes declared `publishes: true`.
       publishingSteps: publishing.steps,
+      artifactProducers,
       // cinatra#4150 — the publish card's rows per declared node.
       publishRows: publishRows.rows,
       ...(Object.keys(optionalApiSteps).length > 0 ? { optionalApiSteps } : {}),
