@@ -46,8 +46,10 @@
 //     fetch, as in `{ fetchImpl = globalThis.fetch } = {}`), of `http(s).request` /
 //     `http(s).get`, the argument of the
 //     `new URL(...)` passed straight to `new StreamableHTTPClientTransport(...)`, and of ONE
-//     wrapper hop: a core function that passes its first parameter straight into one of
-//     those calls, matched at a call site by its declared or imported name.
+//     wrapper hop. Resolve the identifier to a local function or const function,
+//     or a direct named or default import of one. Its first parameter must go
+//     straight into one of those calls. Lookup includes shared switch scopes,
+//     for initializers and shadowing by loop and catch bindings.
 //   - The URL forms: a string literal; a template whose head holds the scheme and host; a
 //     template that starts with a substitution of a name that resolves; a same-file const; a
 //     const imported (relative or `@/`) from another core file where it is an exported const
@@ -60,7 +62,7 @@
 //
 // THE SCRIPT RULE (fixed-outside-host-in-script) uses the host reader:
 //   - .mjs/.cjs/.js/.ts/.mts in scripts/, excluding declarations, test paths and stub/ or stubs/
-//   - wrappers from scripts, URL constants from scripts or core
+//   - wrappers and URL constants from scripts or core
 //   - project tooling calls allowed by file and name
 // fetch(url) with a caller's URL passes. fetch("https://api.example.com/v1/items") fails.
 //
@@ -90,7 +92,7 @@
 //   host entries are not compared on that run either. The allow list is not guarded against the base:
 //   reviewers check new dependencies, endpoint files, tooling calls and install scripts.
 //
-// WHAT THE CHECK DOES NOT READ (stated limits, not gaps; the host rule's are its next stage):
+// WHAT THE CHECK DOES NOT READ (stated limits):
 //   - dependency rule: `devDependencies`, `peerDependencies`, `optionalDependencies` and every other field.
 //     No core manifest lists a vendor SDK there today; reading them is a next stage;
 //   - an alias (`"name": "npm:other@1"`, or a `git:`, `file:` or URL value): the check
@@ -101,8 +103,9 @@
 //     under `extensions/` are held by the extension gates), and a manifest nested deeper;
 //   - host rule: a URL returned by a function; a URL in a config object or an environment
 //     default read elsewhere; a host an SDK defaults to (the dependency rule's job);
-//     child-process arguments; browser code; calls through a wrapper more than one hop away
-//     or through other client libraries; a const re-exported or imported from a package name;
+//     child-process arguments; browser code; other client libraries.
+//   - both URL rules: re-exports from other files, package imports, require,
+//     namespace imports and more than one wrapper or import hop;
 //   - deliberate evasion.
 
 import { execFileSync } from "node:child_process";
@@ -348,7 +351,7 @@ export function recordedGrowth(base, head) {
 }
 
 // ---------------------------------------------------------------------------
-// THE HOST RULE (`fixed-outside-host-in-call`, stage 1): core writes no fixed
+// THE HOST RULE (`fixed-outside-host-in-call`, stage 3): core writes no fixed
 // outside URL into a network call. See the header and the documentation for what
 // it reads and does not read.
 
@@ -469,12 +472,7 @@ function findInBindingName(bindingName, name) {
   return null;
 }
 
-/**
- * Where `name` is bound, seen from `node` (lexical walk up the tree). Returns
- * `{ kind: "const", decl }`, `{ kind: "default", init }` (a parameter or
- * destructured field with a default), `{ kind: "import", module, imported }`
- * or null (unbound, or bound in a form the rule does not resolve).
- */
+/** Nearest binding for a URL or wrapper. An unsupported binding stops lookup. */
 function lookupBinding(name, node) {
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (ts.isFunctionLike(cur) && cur.parameters) {
@@ -487,12 +485,19 @@ function lookupBinding(name, node) {
         }
       }
     }
-    const statements = ts.isSourceFile(cur) || ts.isBlock(cur) || ts.isModuleBlock(cur) ? cur.statements : null;
-    if (!statements) continue;
+    const caught = ts.isCatchClause(cur) && cur.variableDeclaration?.name;
+    if (caught && (ts.isIdentifier(caught) ? caught.text === name : findInBindingName(caught, name))) return null;
+    let statements;
+    if (ts.isSourceFile(cur) || ts.isBlock(cur) || ts.isModuleBlock(cur)) statements = cur.statements;
+    else if (ts.isCaseBlock(cur)) statements = cur.clauses.flatMap(c => c.statements);
+    else if ((ts.isForStatement(cur) || ts.isForOfStatement(cur) || ts.isForInStatement(cur)) &&
+             cur.initializer && ts.isVariableDeclarationList(cur.initializer)) statements = [cur.initializer];
+    else continue;
     for (const st of statements) {
-      if (ts.isVariableStatement(st)) {
-        const isConst = isConstList(st.declarationList);
-        for (const d of st.declarationList.declarations) {
+      if (ts.isVariableStatement(st) || ts.isVariableDeclarationList(st)) {
+        const vars = ts.isVariableStatement(st) ? st.declarationList : st;
+        const isConst = isConstList(vars) && !ts.isForOfStatement(cur) && !ts.isForInStatement(cur);
+        for (const d of vars.declarations) {
           if (ts.isIdentifier(d.name)) {
             if (d.name.text === name) return isConst && d.initializer ? { kind: "const", decl: d } : null;
           } else {
@@ -500,7 +505,9 @@ function lookupBinding(name, node) {
             if (el) return isConst && el.initializer ? { kind: "default", init: el.initializer } : null;
           }
         }
-      } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === name) {
+      } else if (ts.isFunctionDeclaration(st) && st.name?.text === name) {
+        if (st.body) return { kind: "function", decl: st }; // an overload signature has no body: read on to the function
+      } else if (ts.isClassDeclaration(st) && st.name?.text === name) {
         return null;
       } else if (ts.isImportDeclaration(st) && ts.isSourceFile(cur) && ts.isStringLiteral(st.moduleSpecifier)) {
         const nb = st.importClause?.namedBindings;
@@ -509,7 +516,7 @@ function lookupBinding(name, node) {
             if (s.name.text === name) return { kind: "import", module: st.moduleSpecifier.text, imported: (s.propertyName ?? s.name).text };
           }
         }
-        if (st.importClause?.name?.text === name) return null;
+        if (st.importClause?.name?.text === name) return { kind: "defaultImport", module: st.moduleSpecifier.text };
         if (nb && ts.isNamespaceImport(nb) && nb.name.text === name) return null;
       }
     }
@@ -610,15 +617,11 @@ function fetchAliases(sf) {
   return out;
 }
 
-/**
- * The URL argument of `node` when it is a call position, else null.
- * `callees` is the set of local names that take a URL first (fetch, its
- * aliases and, at call sites, the wrappers).
- */
-function urlArgument(node, callees) {
+/** Only call sites supply isWrapper, so a wrapper can forward just one hop. */
+function urlArgument(node, callees, isWrapper) {
   if (ts.isCallExpression(node)) {
     const callee = unwrap(node.expression);
-    if (ts.isIdentifier(callee) && callees.has(callee.text)) return node.arguments[0] ?? null;
+    if (ts.isIdentifier(callee) && node.arguments.length && (callees.has(callee.text) || isWrapper?.(callee))) return node.arguments[0];
     if (ts.isPropertyAccessExpression(callee) && isGlobalFetch(callee)) return node.arguments[0] ?? null;
     if (
       ts.isPropertyAccessExpression(callee) &&
@@ -637,34 +640,49 @@ function urlArgument(node, callees) {
   return null;
 }
 
-/** The functions in `sf` that pass their first parameter straight into a call position (one hop). */
-function wrapperNames(sf) {
-  const base = new Set(["fetch", ...fetchAliases(sf)]);
-  const out = new Set();
-  const consider = (name, fn) => {
-    const first = fn.parameters[0];
-    if (!name || !first || !ts.isIdentifier(first.name) || !fn.body) return;
-    const param = first.name.text;
-    let hit = false;
-    const visit = (n) => {
-      if (hit) return;
-      const arg = unwrap(urlArgument(n, base));
-      if (arg && ts.isIdentifier(arg) && arg.text === param) hit = true;
-      else ts.forEachChild(n, visit);
-    };
-    visit(fn.body);
-    if (hit) out.add(name);
-  };
-  const visit = (n) => {
-    if (ts.isFunctionDeclaration(n)) consider(n.name?.text, n);
-    else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
-      const init = unwrap(n.initializer);
-      if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) consider(n.name.text, init);
+function localFunction(binding) {
+  if (binding?.kind === "function") return binding.decl;
+  return binding?.kind === "const" ? unwrap(binding.decl.initializer) : null;
+}
+
+function wrapperDeclaration(id, ctx) {
+  const b = lookupBinding(id.text, id);
+  if (b?.kind !== "import" && b?.kind !== "defaultImport") return localFunction(b);
+  const target = resolveImport(ctx.repoRoot, id.getSourceFile().fileName, b.module, ctx.include);
+  const sf = target && ctx.read(target);
+  if (!sf || (ctx.skipClient && isUseClient(sf))) return null;
+  const name = b.imported ?? "default";
+  for (const st of sf.statements) {
+    if (ts.isExportAssignment(st) && !st.isExportEquals && name === "default") {
+      const e = unwrap(st.expression);
+      return ts.isIdentifier(e) ? localFunction(lookupBinding(e.text, e)) : e;
     }
-    ts.forEachChild(n, visit);
+    if (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      const spec = st.exportClause.elements.find(s => s.name.text === name);
+      if (spec) return localFunction(lookupBinding((spec.propertyName ?? spec.name).text, spec));
+    }
+    if (!st.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    if (ts.isFunctionDeclaration(st) && st.body) {
+      const exported = st.modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword) ? "default" : st.name?.text;
+      if (exported === name) return st;
+    }
+    if (ts.isVariableStatement(st) && isConstList(st.declarationList)) {
+      const d = st.declarationList.declarations.find(d => ts.isIdentifier(d.name) && d.name.text === name);
+      if (d) return unwrap(d.initializer);
+    }
+  }
+  return null;
+}
+
+function forwardsFirstParameter(fn, base) {
+  const first = fn.parameters[0];
+  if (!first || !ts.isIdentifier(first.name) || !fn.body) return false;
+  const visit = (n) => {
+    const arg = unwrap(urlArgument(n, base));
+    if (arg && ts.isIdentifier(arg) && arg.text === first.name.text) return true;
+    return ts.forEachChild(n, visit);
   };
-  visit(sf);
-  return out;
+  return Boolean(visit(fn.body));
 }
 
 const isThisProperty = (e) =>
@@ -710,6 +728,7 @@ function resolveUrl(expr, ctx, rel, depth = 0) {
     return r ? { ...r, origin: r.origin ?? { name: e.text, file: rel } } : null;
   }
   if (b.kind === "default") return resolveUrl(b.init, ctx, rel, depth + 1);
+  if (b.kind !== "import") return null;
   // An import: one hop to an exported const with a string-literal initializer.
   const target = resolveImport(ctx.repoRoot, rel, b.module, ctx.include);
   const tsf = target ? ctx.read(target) : null;
@@ -761,47 +780,29 @@ export function outsideHostOf(text, hostComplete = true) {
 export function scanHosts(repoRoot, { endpointFiles = {}, files, include = isHostScanFile, skipClient = true } = {}) {
   const read = makeReader(repoRoot);
   const scan = files ?? listHostScanFiles(repoRoot);
-  const ctx = { repoRoot, read, include };
-  const texts = new Map();
-  for (const rel of scan) {
-    try {
-      texts.set(rel, readFileSync(join(repoRoot, rel), "utf8"));
-    } catch {
-      /* gone */
-    }
-  }
-  // Pass 1: the wrappers (one hop), by name.
-  const wrappers = new Set();
-  for (const [rel, text] of texts) {
-    if (!text.includes("fetch") && !text.includes("http") && !text.includes(TRANSPORT)) continue;
-    const sf = read(rel);
-    if (!sf || (skipClient && isUseClient(sf))) continue;
-    for (const w of wrapperNames(sf)) wrappers.add(w);
-  }
-  // Pass 2: the call positions and their URLs.
+  const ctx = { repoRoot, read, include, skipClient };
+  const bases = new Map();
+  const baseFor = (sf) => {
+    if (!bases.has(sf)) bases.set(sf, new Set(["fetch", ...fetchAliases(sf)]));
+    return bases.get(sf);
+  };
+  const wrappers = new Map();
+  const isWrapper = (id) => {
+    const fn = wrapperDeclaration(id, ctx);
+    if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false;
+    if (!wrappers.has(fn)) wrappers.set(fn, forwardsFirstParameter(fn, baseFor(fn.getSourceFile())));
+    return wrappers.get(fn);
+  };
   const findings = [];
   let filesRead = 0;
   let exempted = 0;
-  for (const [rel, text] of texts) {
-    const sf0 = read(rel);
-    if (!sf0 || (skipClient && isUseClient(sf0))) continue;
+  for (const rel of scan) {
+    const sf = read(rel);
+    if (!sf || (skipClient && isUseClient(sf))) continue;
     filesRead += 1;
-    const mayCall =
-      text.includes("fetch") || text.includes("http") || text.includes(TRANSPORT) || [...wrappers].some((w) => text.includes(w));
-    if (!mayCall) continue;
-    const sf = sf0;
-    const callees = new Set(["fetch", ...fetchAliases(sf), ...[...wrappers].filter((w) => text.includes(w))]);
-    // A wrapper name counts only when this file declares it or imports it by that name.
-    const local = new Set(["fetch", ...fetchAliases(sf)]);
-    for (const w of wrapperNames(sf)) local.add(w);
-    for (const st of sf.statements) {
-      const nb = ts.isImportDeclaration(st) ? st.importClause?.namedBindings : null;
-      if (!nb || !ts.isNamedImports(nb)) continue;
-      for (const s of nb.elements) if (wrappers.has((s.propertyName ?? s.name).text)) local.add(s.name.text);
-    }
-    for (const c of [...callees]) if (!local.has(c)) callees.delete(c);
+    const callees = baseFor(sf);
     const visit = (n) => {
-      const arg = urlArgument(n, callees);
+      const arg = urlArgument(n, callees, isWrapper);
       if (arg) {
         const r = resolveUrl(arg, ctx, rel);
         const host = r ? outsideHostOf(r.text, r.hostComplete) : null;

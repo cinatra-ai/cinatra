@@ -432,6 +432,53 @@ describe(SCRIPT_RULE, () => {
     expect(failText(r)).not.toContain(failed(HOST_RULE));
   });
 
+  it.each([
+    ["export default function read(u) { return fetch(u) }", "load"],
+    ["export default function(u) { return fetch(u) }", "load"],
+    ["export default u => fetch(u)", "load"],
+    ["export default (function(u) { return fetch(u) })", "load"],
+    ["const read = u => fetch(u); export default read", "load"],
+    ["function read(u) { return fetch(u) } export { read as default }", "load"],
+    ["export const read = u => fetch(u)", "{ read as load }"],
+    ["const inner = function(u) { return fetch(u) }; export { inner as read }", "{ read as load }"],
+  ])("rejects a call through %s", (source, binding) => {
+    const r = check(coreTree({ code: {
+      "scripts/a.mjs": source,
+      [file]: `import ${binding} from "./a.mjs"; load("https://api.example.com/v1/items")`,
+    } }));
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).toContain(`${file}:1 (module) (host api.example.com)`);
+  });
+
+  it.each([
+    [SCRIPT_RULE, file, 'switch (n) { case 1: const base = "https://api.example.com"; fetch(base) }', "base"],
+    [SCRIPT_RULE, file, 'switch (n) { case 1: const base = "https://api.example.com"; default: fetch(base) }', "base"],
+    [SCRIPT_RULE, file, 'for (const base = "https://api.example.com"; ok;) fetch(base)', "base"],
+    [HOST_RULE, "src/b.ts", 'switch (n) { case 1: const base = "https://api.example.com"; fetch(base) }', "base"],
+    [HOST_RULE, "src/b.ts", 'import load from "@/a"; load("https://api.example.com")', "(module)"],
+    [HOST_RULE, "src/b.ts", 'import { typed } from "@/a"; typed("https://api.example.com")', "(module)"],
+    [HOST_RULE, "src/b.ts", 'function get(u: URL): void; function get(u: any) { return fetch(u) } get("https://api.example.com")', "(module)"],
+  ])("%s rejects %s with %s", (rule, path, source, name) => {
+    const r = check(coreTree({ code: { [path]: source, "src/a.ts": "export default u => fetch(u); export function typed(u: string): void; export function typed(u: any) { return fetch(u) }" } }));
+    expect(failText(r)).toContain(failed(rule));
+    expect(failText(r)).toContain(`${path}:1 ${name} (host api.example.com)`);
+  });
+
+  it.each([
+    'import { parse } from "node:url"; parse("https://api.example.com/v1/items")',
+    'import { parse } from "./local.mjs"; parse("https://api.example.com/v1/items")',
+    'import { parse } from "./a.mjs"; function run(parse) { parse("https://api.example.com") }',
+    'const url = "https://api.example.com"; for (const url of urls) fetch(url)',
+    'const url = "https://api.example.com"; try {} catch (url) { fetch(url) }',
+  ])("uses the nearest binding in %s", source => {
+    const r = check(coreTree({ code: {
+      "scripts/a.mjs": "export function parse(u) { return fetch(u) }",
+      "scripts/local.mjs": "export function parse(u) { return u }",
+      "scripts/b.mjs": source,
+    } }));
+    expect(r.ok, failText(r)).toBe(true);
+  });
+
   it("keeps core findings separate", () => {
     const r = check(coreTree({ code: { "src/load.ts": call } }));
     expect(failText(r)).toContain(failed(HOST_RULE));

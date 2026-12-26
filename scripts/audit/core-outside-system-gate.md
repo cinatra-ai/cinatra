@@ -51,16 +51,18 @@ Talking to an outside system is connector work, so a network call in core takes 
 outside URL. The check names no host and holds no list of vendors or words. A URL is
 outside when it is an absolute `http://` or `https://` URL whose host
 
-- contains a dot (a host without a dot is a service name of the deployment and passes), and
+- contains a dot and does not end in one (a host without a dot is a service name of the deployment and passes), and
 - is not loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) and not a literal private
   IPv4 address (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`).
 
-### What the host rule reads
+### Files read by the two URL rules
 
-The check parses each file with the TypeScript parser (the `typescript` package); it does
-not match the source text with regular expressions.
+Both rules parse source files with the TypeScript parser. In a checkout they use
+tracked and untracked non-ignored files that still exist. Elsewhere they walk
+the file system, skipping `node_modules`, `.next` and `dist` except for the
+app entries under `dist` described below.
 
-- **Files.** `.ts`, `.tsx`, `.mts`, `.js` and `.mjs` under `src/**` and `packages/*/src/**`.
+- **Core.** `.ts`, `.tsx`, `.mts`, `.js` and `.mjs` under `src/**` and `packages/*/src/**`.
   Not read: test files, `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, `test(s)`,
   `mock(s)` and `fixture(s)` folders, declarations, `src/lib/generated/**`, and a file whose
   first statement is the `"use client"` directive (browser code). Since stage 3, a route,
@@ -69,33 +71,93 @@ not match the source text with regular expressions.
   `.jsx`) is read whatever its folder is called (`dist` included); only a `__tests__`,
   `__fixtures__`, `__mocks__` or `__stubs__` folder leaves it out
   (`scripts/audit/lib/app-entry-file.mjs`, shared with the other border checks; cinatra#5363).
-- **Call positions.**
-  - the first argument of `fetch` or `globalThis.fetch`, or of a same-file alias:
-    `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`, and
-    (stage 2) a parameter or destructured field whose default is the global fetch
-    (`{ fetchImpl = globalThis.fetch } = {}`, `fetchImpl: typeof fetch = fetch`). An alias is
-    matched by its name in the file;
-  - the first argument of `https.request`, `https.get`, `http.request`, `http.get`;
-  - the argument of the `new URL(...)` that is the direct argument of
-    `new StreamableHTTPClientTransport(...)`;
-  - one wrapper hop: a function declared in core that passes its first parameter straight
-    into one of the calls above (for example `fetchWithTimeout`, or, since stage 2, a
-    download helper that calls its injected `fetchImpl` whose default is the global fetch).
-    Its call sites are call positions too, matched by the declared or imported name.
-- **URL forms.**
-  - a string literal;
-  - a template whose head (the text before the first substitution) holds the scheme and
-    the whole host;
-  - a template that starts with a substitution of a name that resolves to one of these
-    forms;
-  - a name bound to a `const` in the same file;
-  - a name imported (by a relative or `@/` path) from another core file where it is an
-    exported `const` with a string literal (one hop);
-  - the default of a parameter or of a destructured field, when the call uses that name;
-    also a constructor parameter property read as `this.x`.
-- **Judgment.** One recorded entry per file and name: the name of the const that holds the
-  URL, else the name of the enclosing function. A finding without an entry fails. An entry
-  without a finding fails (remove it).
+- **Scripts.** `.mjs`, `.cjs`, `.js`, `.ts` and `.mts` under `scripts/`. Skip declarations,
+  the same test, mock, fixture and stub paths, and also `stub` and `stubs` folders.
+  Both rules treat `.test` and `.spec` before the extension as test files.
+- **Imports.** Core resolves imports in core. Scripts resolve imports in scripts or
+  core. Both follow relative paths and `@/` (under `src/`) to the declaring file.
+  Core skips `"use client"` files for calls and wrappers. The script rule has no such filter.
+
+### Call positions
+
+The tables cover both rules before exemptions and recorded entries. In the examples
+`OUT` means `const OUT = "https://api.example.com"` and `input` is a caller's URL.
+Each row reads the first argument. Fetch aliases match by name within their file.
+
+| Position | Refused | Accepted |
+|---|---|---|
+| Global fetch | `fetch(OUT)` | `fetch(input)` |
+| Qualified fetch | `globalThis.fetch(OUT)` | `globalThis.fetch(input)` |
+| Const alias of either fetch | `const f = fetch; f(OUT)` | `const f = fetch; f(input)` |
+| Const fallback with `??` or `\|\|` | `const f = x ?? globalThis.fetch; f(OUT)` | `const f = x ?? fetch; f(input)` |
+| Parameter default | `(f = fetch) => f(OUT)` | `(f = fetch) => f(input)` |
+| Destructured default | `({f = fetch}) => f(OUT)` | `({f = fetch}) => f(input)` |
+| `http` or `https` request | `https.request(OUT)` | `http.request(input)` |
+| `http` or `https` get | `http.get(OUT)` | `https.get(input)` |
+| URL directly inside the transport | `new StreamableHTTPClientTransport(new URL(OUT))` | `new StreamableHTTPClientTransport(new URL(input))` |
+| One wrapper call | `read(OUT)` | `read(input)` |
+
+### Wrapper forms
+
+The reader looks up the called identifier at the call site. The bound function
+must pass its first parameter directly to a position above other than a wrapper.
+For import rows, the first column shows the declaring file. Each example imports
+from that file (`"./a"`). Local export lists use `const inner = u => fetch(u)`
+or the same declaration named `read`.
+
+| Declaration or export | Refused | Accepted |
+|---|---|---|
+| Local function | `function read(u){fetch(u)} read(OUT)` | `function read(u){fetch(u)} read(input)` |
+| Local const arrow | `const read = u => fetch(u); read(OUT)` | `const read = u => fetch(u); read(input)` |
+| Local const function expression | `const read = function(u){fetch(u)}; read(OUT)` | `const read = function(u){fetch(u)}; read(input)` |
+| `export function read(u){fetch(u)}` | `import {read} from "./a"; read(OUT)` | `import {read} from "./a"; read(input)` |
+| `export const read = u => fetch(u)` or function expression | `import {read as load} from "./a"; load(OUT)` | `import {read as load} from "./a"; load(input)` |
+| `export {read}` | `import {read} from "./a"; read(OUT)` | `import {read} from "./a"; read(input)` |
+| `export {inner as read}` | `import {read} from "./a"; read(OUT)` | `import {read} from "./a"; read(input)` |
+| `export default function read(u){fetch(u)}` (name optional) | `import load from "./a"; load(OUT)` | `import load from "./a"; load(input)` |
+| `export default u => fetch(u)` or function expression | `import load from "./a"; load(OUT)` | `import load from "./a"; load(input)` |
+| `export default inner` | `import load from "./a"; load(OUT)` | `import load from "./a"; load(input)` |
+| `export {inner as default}` | `import load from "./a"; load(OUT)` | `import load from "./a"; load(input)` |
+
+### URL forms
+
+The reader strips parentheses, type assertions, `satisfies` and non-null assertions.
+It follows up to six recursive steps through local values, defaults and templates.
+For a template head the host must end before the substitution, marked by a path,
+query, fragment or port separator.
+
+| Form | Refused | Accepted |
+|---|---|---|
+| String | `fetch("https://api.example.com")` | `fetch("/items")` |
+| Template without substitutions | `` fetch(`https://api.example.com`) `` | `` fetch(`/items`) `` |
+| Template head | `` fetch(`https://api.example.com/${id}`) `` | `` fetch(`/items/${id}`) `` |
+| Leading identifier or `this.x` | `` fetch(`${OUT}/items`) `` | `` fetch(`${input}/items`) `` |
+| Local const | `const u = OUT; fetch(u)` | `const u = input; fetch(u)` |
+| Named import of a directly exported literal const (string or plain template) | `import {OUT as u} from "./a"; fetch(u)` | `import {PATH as u} from "./a"; fetch(u)` with `export const PATH = "/items"` |
+| Parameter default | `(u = OUT) => fetch(u)` | `(u = "/") => fetch(u)` |
+| Destructured default | `({u = OUT}) => fetch(u)` | `({u = "/"}) => fetch(u)` |
+| Constructor parameter property in a class | `constructor(private u = OUT){fetch(this.u)}` | `constructor(private u = "/"){fetch(this.u)}` |
+
+### Binding places
+
+Lookup starts at the use and stops at the nearest binding. In the last three
+rows an outer `const u = OUT` is in scope. Loop and catch variables supply no URL.
+
+| Place | Refused | Accepted |
+|---|---|---|
+| Source file | `const u = OUT; fetch(u)` | `const u = input; fetch(u)` |
+| Block | `{const u = OUT; fetch(u)}` | `{const u = input; fetch(u)}` |
+| Module block | `namespace A {const u = OUT; fetch(u)}` | `namespace A {const u = input; fetch(u)}` |
+| All clauses of one switch | `switch(n){case 1: const u = OUT; default: fetch(u)}` | `switch(n){case 1: const u = input; default: fetch(u)}` |
+| For initializer | `for(const u = OUT; ok;) fetch(u)` | `for(const u = input; ok;) fetch(u)` |
+| Function parameter | `function f(u = OUT){fetch(u)}` | `function f(u){fetch(u)}` |
+| Object or array binding in a const or parameter | `const [u = OUT] = xs; fetch(u)` | `const [u] = xs; fetch(u)` |
+| For of | `for(const x of xs) fetch(u)` | `for(const u of xs) fetch(u)` |
+| For in | `for(const x in xs) fetch(u)` | `for(const u in xs) fetch(u)` |
+| Catch | `try {} catch(x){fetch(u)}` | `try {} catch(u){fetch(u)}` |
+
+A finding uses the call file and the URL constant's name, otherwise the enclosing
+function or `(module)`. A missing or stale host record fails.
 
 ### The product's own services: exempt by file
 
@@ -120,43 +182,28 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 | `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
 | `src/app/configuration/mcp/llm-access/test/route.ts` | `endpoint` (the key check of one LLM vendor; stage 3) | cinatra#5114 |
 
-### Next stage / stated limits of the host rule
+### Limits of both URL rules
 
-- a template whose head ends right at the host, with no slash after it (no such call on
-  main when stage 2 landed);
-- `fetch(new URL("https://..."))` (on main only with relative paths when stage 2 landed);
-- a named import of `request` or `get` from `node:http(s)`;
-- a wrapper imported under another name; a wrapper that wraps its parameter before the
-  call;
+Everything outside the lists above is not read. The main cases are:
+
+- a template whose head ends right at the host, with nothing after it;
+- `fetch(new URL("https://..."))`, and a named import of `request` or `get` from `node:http(s)`;
+- a wrapper or URL constant that is re-exported from another file, or imported by a package
+  name, by `require` or as a namespace;
+- a wrapper bound with `let` or `var`, or one that changes its parameter before the call;
+- a call through more than one wrapper, or through another client library;
 - a URL returned by a function (the archive address built by the skill store's GitHub
-  client, cinatra#5069);
-- a recorded constant pointed at another host keeps its entry;
-- a URL in a config object, or an environment default, read elsewhere;
-- a host an SDK defaults to (the dependency rule's job);
-- child-process arguments;
-- browser code (`"use client"` files);
-- calls through a wrapper more than one hop away, or through other client libraries;
-- a const re-exported, or imported by a package name;
+  client, cinatra#5069), or held in a configuration object;
+- a host an SDK defaults to (the dependency rule's job), and child-process arguments;
+- browser code (`"use client"` files, core rule only);
+- a recorded constant that is pointed at another host keeps its entry;
 - deliberate evasion.
+
+Next stage: shell scripts under `scripts/`; environment defaults for URLs.
 
 ## Repository scripts (`fixed-outside-host-in-script`, stage 1)
 
-The check reads `.mjs`, `.cjs`, `.js`, `.ts` and `.mts` files under `scripts/`.
-It excludes the following paths.
-
-- Declarations (`.d.ts`, `.d.mts`) and files ending in `.test` or `.spec` before the extension.
-- Folders named `__tests__`, `__fixtures__`, `__mocks__` or `__stubs__`.
-- Folders named `test`, `fixture`, `mock` or `stub`, or their plurals. Only the script
-  rule excludes `stub` and `stubs`.
-
-In `scripts/load.js`, `fetch("https://api.example.com/v1/items")` fails.
-Passing the caller's address to `fetch` passes.
-
-Both rules use Git's file list in a checkout and walk the file system elsewhere.
-They share the same call positions, URL forms and definition of an outside host.
-Scripts can import URL constants from scripts or core. Each rule finds wrappers
-only in its own files. A URL held by a const of a `first-party-endpoint-files` file passes
-here too.
+The shared file list and examples above apply. The endpoint file exemption applies here too.
 
 The script rule matches each call by file and name, using the URL constant or
 the enclosing function (`(module)` at top level). A fixed outside URL fails
