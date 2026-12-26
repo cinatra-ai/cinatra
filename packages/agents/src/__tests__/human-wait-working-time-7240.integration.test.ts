@@ -11,7 +11,7 @@
  *   CINATRA_TEST_DB_URL=... pnpm --filter @cinatra-ai/agents test:integration human-wait-working-time-7240
  */
 import { sql } from "drizzle-orm";
-import { rowsOf, type OrgWriteDb, type OrgWriteTx } from "@cinatra-ai/org-write-kernel";
+import { liveAttemptSqlCondition, rowsOf, type OrgWriteDb, type OrgWriteTx } from "@cinatra-ai/org-write-kernel";
 import { simulateArchiveTransition } from "@cinatra-ai/org-write-kernel/testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
@@ -133,6 +133,11 @@ async function authority({ id, attempt }: Run) {
   return mintRunWriteAuthorityForMcp({ runId: id, orgId: ORG, executionAttemptId: attempt });
 }
 
+function liveRunQuery(id: string) {
+  return sql`SELECT r.id FROM ${sql.identifier(TEST_SCHEMA)}.agent_runs r
+    WHERE r.id = ${id} AND ${sql.raw(liveAttemptSqlCondition("r"))} FOR UPDATE`;
+}
+
 async function expectWrite(run: Run) {
   expect((await authority(run))?.can("content.write"), "missing write authority").toBe(true);
 }
@@ -193,8 +198,7 @@ describe.skipIf(!HAS_DB)("human waits preserve working time", () => {
       await tx.execute(sql`SELECT id FROM ${sql.identifier(TEST_SCHEMA)}.agent_runs WHERE id = ${id} FOR UPDATE`);
       expect(await transition.updateAgentRunStatusConditional(id, "pending_approval", "running", undefined, ORG, tx, { pauseFence })).toBe(true);
       if (rollback) throw new Error("undo answer");
-      const live = await tx.execute(sql`SELECT id FROM ${sql.identifier(TEST_SCHEMA)}.agent_runs
-        WHERE id = ${id} AND status = 'running' AND execution_deadline_at > now() FOR UPDATE`);
+      const live = await tx.execute(liveRunQuery(id));
       expect(rowsOf(live), "no live run inside the transaction").toEqual([{ id }]);
     });
     await expect(move(true)).rejects.toThrow("undo answer");
@@ -205,6 +209,26 @@ describe.skipIf(!HAS_DB)("human waits preserve working time", () => {
     await move(false);
     await expectWrite(run);
     expect(before.execution_seconds_left).toBeGreaterThan(0);
+  });
+
+  // red-first-expect: an exhausted run has a limit inside the transaction
+  it("keeps an exhausted run out of the live set while answering", async () => {
+    const run = await dispatch();
+    const { id } = run;
+    await timePasses(id, 2);
+    await park(id);
+    const pauseFence = await claim(id);
+    const { guardedRunWrite } = await import("../org-write-run-seam");
+    await guardedRunWrite(SESSION, { orgId: ORG, runId: id, capability: "run.execute" }, async (tx) => {
+      await tx.execute(sql`SELECT id FROM ${sql.identifier(TEST_SCHEMA)}.agent_runs WHERE id = ${id} FOR UPDATE`);
+      await tx.execute(sql`SELECT pg_sleep(0.05)`);
+      await transition.updateAgentRunStatusConditional(id, "pending_approval", "running", undefined, ORG, tx, { pauseFence });
+      const live = await tx.execute(liveRunQuery(id));
+      expect(rowsOf(live), "an exhausted run has a limit inside the transaction").toEqual([]);
+      const resumed = await tx.execute(sql`SELECT status, execution_deadline_at FROM ${sql.identifier(TEST_SCHEMA)}.agent_runs WHERE id = ${id}`);
+      expect(rowsOf(resumed), "an exhausted run has a limit inside the transaction").toEqual([{ status: "running", execution_deadline_at: null }]);
+    });
+    expect(await authority(run)).toBeUndefined();
   });
 
   // red-first-pin: an attempt already out of time stays out of time

@@ -328,11 +328,13 @@ export async function updateAgentRunStatusConditional(
       // so a second answer (it loses the CAS) adds nothing. No saved seconds, or
       // a wait of another attempt: no deadline, which every reader refuses.
       // clock_timestamp(): this transaction may have waited for a lock.
+      // Zero seconds would give a deadline after this transaction's own now().
       executionSecondsLeft: expectedStatus === "running" && nextStatus === "pending_approval"
         ? sql`GREATEST(EXTRACT(EPOCH FROM (${agentRuns.executionDeadlineAt} - clock_timestamp())), 0)::double precision`
         : null,
       ...(expectedStatus === "pending_approval" && nextStatus === "running"
         ? { executionDeadlineAt: sql`CASE WHEN ${agentRuns.humanWaitAttemptId} = ${agentRuns.executionAttemptId}
+              AND ${agentRuns.executionSecondsLeft} > 0
               THEN clock_timestamp() + make_interval(secs => ${agentRuns.executionSecondsLeft}) END` }
         : {}),
       ...pauseClaimSet(nextStatus, pause),

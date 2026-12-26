@@ -257,6 +257,7 @@ describe("rule 3: the fence", () => {
     expect(set).toHaveProperty("executionSecondsLeft", null);
     expect(String(setValue(set, "executionDeadlineAt")).replace(/\s+/g, " ")).toBe(
       `CASE WHEN ${RUNS}."human_wait_attempt_id" = ${RUNS}."execution_attempt_id" ` +
+        `AND ${RUNS}."execution_seconds_left" > 0 ` +
         `THEN clock_timestamp() + make_interval(secs => ${RUNS}."execution_seconds_left") END`,
     );
   });

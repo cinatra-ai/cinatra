@@ -349,7 +349,7 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // status CAS saves here how many seconds the attempt has left when it begins
   // to wait (running→pending_approval, never below 0); the answer
   // (pending_approval→running) sets execution_deadline_at from them and clears
-  // them. NULL on every other row; an answer that finds none sets no deadline,
+  // them. NULL on every other row. An answer with NULL or 0 sets no deadline,
   // which every reader refuses. While a run waits, its execution_deadline_at
   // still bounds what the attempt may write, but says nothing about the run's
   // end: no recovery may end a waiting run by it.
