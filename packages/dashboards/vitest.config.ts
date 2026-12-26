@@ -118,7 +118,7 @@ export default defineConfig({
     // twin. This registers the NOOP twin per-test without weakening the seam.
     setupFiles: [
       path.join(__dirname, "tests/setup-twin-writer.ts"),
-      path.join(__dirname, "tests/setup-focus-scope-timer.ts"),
+      path.join(root, "vitest/setup-focus-scope-timer.ts"),
     ],
     // `.tsx` covers the React component tests (per-file `@vitest-environment
     // jsdom` pragmas opt those into the DOM environment).
