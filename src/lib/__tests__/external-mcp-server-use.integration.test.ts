@@ -3,10 +3,7 @@ import { NextRequest } from "next/server";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withActorContext } from "@cinatra-ai/llm";
-import {
-  readNangoConnectionByNaturalKey,
-  softDeleteNangoConnection,
-} from "@cinatra-ai/extensions/connection-identity-store";
+import * as identities from "@cinatra-ai/extensions/connection-identity-store";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
@@ -19,8 +16,10 @@ import {
   buildSingleExternalMcpTool,
   deleteExternalMcpServer,
   externalMcpKeylessConnectionId,
+  getExternalMcpServerByIdFresh,
   importExternalMcpApiKeyConnection,
   registerExternalMcpKeylessConnectionIdentity,
+  resolveExternalMcpServerBearer,
   upsertExternalMcpServer,
 } from "@/lib/external-mcp-registry";
 import { fetchExternalMcpToolNames } from "../../../packages/agents/src/external-mcp-caller";
@@ -99,10 +98,10 @@ async function newServer(id: string, keyed: boolean, sharing: Sharing) {
     await registerExternalMcpKeylessConnectionIdentity(connectionId, identity);
   }
   if (sharing === "removed" || sharing === "owner") {
-    const row = await readNangoConnectionByNaturalKey("externalMcp", connectionId);
+    const row = await identities.readNangoConnectionByNaturalKey("externalMcp", connectionId);
     if (!row) throw new Error("Expected a live connection for the server.");
     if (sharing === "removed") {
-      await softDeleteNangoConnection(row.id);
+      await identities.softDeleteNangoConnection(row.id);
     } else {
       await writeExtensionAccessPolicy("connection", row.id, {
         ...defaultAccessPolicyForKind("connection"),
@@ -152,6 +151,46 @@ describe.skipIf(!DB_URL)("registered servers use the connection for the person a
     // The files of this tier share the schema: the address is this file's only.
     writeConnectorConfigToDatabase("mcp_server", {});
     await db?.end();
+  });
+
+  it("reads the key of the connection being decided when the row changes", async () => {
+    // red-first-expect: Expected the original key
+    const server = await newServer(randomUUID(), true, "organization");
+    upsertExternalMcpServer({ ...server, scope: "workspace", allowedCatalogTools: null });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const row = getExternalMcpServerByIdFresh(server.id)!;
+    const other = randomUUID();
+    h.vault.set(other, "other-key");
+    const read = identities.readNangoConnectionByNaturalKey;
+    const spy = vi.spyOn(identities, "readNangoConnectionByNaturalKey").mockImplementationOnce(async (...args) => {
+      const identity = await read(...args);
+      row.nangoConnectionId = other;
+      return identity;
+    });
+    onTestFinished(() => spy.mockRestore());
+    const bearer = await resolveExternalMcpServerBearer(row, { userId: MEMBER, organizationId: OWN });
+    expect(bearer, "Expected the original key").toBe(KEY);
+    expect(row.nangoConnectionId).toBe(other);
+  });
+
+  it("omits only the server whose identity cannot be read", async () => {
+    // red-first-expect: Expected the other servers to remain
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    const failed = ids[1];
+    for (const id of ids) {
+      const server = await newServer(id, false, "unowned");
+      upsertExternalMcpServer({ ...server, scope: "global", allowedCatalogTools: null });
+      onTestFinished(() => deleteExternalMcpServer(id));
+    }
+    const read = identities.readNangoConnectionByNaturalKey;
+    const spy = vi.spyOn(identities, "readNangoConnectionByNaturalKey").mockImplementation(async (key, id) => {
+      if (id === externalMcpKeylessConnectionId(failed)) throw new Error("Identity unavailable");
+      return read(key, id);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const tools = await buildRegisteredExternalMcpServerTools();
+    expect(tools.map((tool) => tool.serverLabel).sort(), "Expected the other servers to remain")
+      .toEqual(ids.filter((id) => id !== failed).map((id) => `external-${id}`).sort());
   });
 
   it.each<[string, string, boolean, Sharing, boolean]>([

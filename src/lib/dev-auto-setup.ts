@@ -51,6 +51,7 @@ import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-
 import {
   devReownRefusedFixtureConnection,
   getDevInstallConnectionOwner,
+  getExternalMcpServerByIdFresh,
   resolveExternalMcpServerBearer,
   type ExternalMcpServerRecord,
   setDevActorForExternalMcp,
@@ -376,6 +377,9 @@ function buildDevSetupContext(packageName: string, isRunning: () => boolean): Ex
   // A boot is nobody's call. Only this hook's own service names the owner
   // of the connections the boot makes, and only while the hook runs.
   const owner = getDevInstallConnectionOwner();
+  const short = packageName.slice(packageName.indexOf("/") + 1).replace(/-connector$/, "");
+  const serverId = `${short}-workspace`;
+  const refusal = "Development setup can only use its own workspace server.";
   return {
     capabilities: {
       // cinatra#5317: a hook changes connections only under a key its connector owns.
@@ -388,7 +392,12 @@ function buildDevSetupContext(packageName: string, isRunning: () => boolean): Ex
             ...(provider.impl as object),
             async resolveBearer(row: ExternalMcpServerRecord) {
               if (!isRunning()) throw new Error("Development setup hook has ended.");
-              return resolveExternalMcpServerBearer(row, { ...owner, authSource: "worker" });
+              // The boot owner applies only to this connector's workspace server.
+              // The stored row determines its scope and connection.
+              if (row.id !== serverId) throw new Error(refusal);
+              const stored = getExternalMcpServerByIdFresh(serverId);
+              if (stored?.scope !== "workspace") throw new Error(refusal);
+              return resolveExternalMcpServerBearer(stored, { ...owner, authSource: "worker" });
             },
           },
         }));

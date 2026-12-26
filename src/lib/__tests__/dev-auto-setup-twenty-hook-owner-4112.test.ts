@@ -16,10 +16,8 @@
 //   - the connection service (Nango): a key store per connection id;
 //   - the connection identity store + the identity seam: live rows unique per
 //     natural key, soft delete, a conflicting owner refused;
-//   - the use gate: allows a connection whose live identity carries the
-//     workspace grant the sanctioned save seeds, for a call of a person in the
-//     connection's organization, supplied explicitly or read by the real
-//     `resolveConnectionCall`;
+//   - the use gate allows the owner or a workspace grant in the same organization.
+//     The call is supplied explicitly or read by the real `resolveConnectionCall`;
 //   - Twenty: `docker exec … generate-api-key` mints a fresh key, the REST
 //     probe answers 200 for a key Twenty knows and 401 otherwise.
 //
@@ -30,7 +28,7 @@
 // them by identity only.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -281,13 +279,14 @@ vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
       }
     },
     enforceConnectionUseForCall: async (input: {
-      identity: { id: string; organizationId: string | null };
+      identity: { id: string; organizationId: string | null; ownerUserId: string };
       call?: { userId: string; organizationId: string };
     }) => {
       const resolveCall = original.resolveConnectionCall as () => Promise<typeof input.call | null>;
       const call = input.call ?? (await resolveCall());
       if (!call) throw new original.ConnectionUseDeniedError({ statusCode: 401, reason: "no_session" });
-      if (call.organizationId !== input.identity.organizationId || !h.grants.has(input.identity.id)) {
+      if (call.organizationId !== input.identity.organizationId ||
+          (call.userId !== input.identity.ownerUserId && !h.grants.has(input.identity.id))) {
         throw Object.create(original.ConnectionUseDeniedError.prototype);
       }
     },
@@ -338,14 +337,14 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   },
 }));
 
-vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  resolveCapabilityProviders: (capability: string) => {
-    if (capability === HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry) return [{ impl: h.surfaces.registry }];
-    if (capability === "nango-system") return [{ impl: h.surfaces.nango }];
-    return [];
-  },
-}));
+vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-capabilities-registry")>();
+  return {
+    ...actual,
+    resolveCapabilityProviders: (capability: string) =>
+      capability === "nango-system" ? [{ impl: h.surfaces.nango }] : actual.resolveCapabilityProviders(capability),
+  };
+});
 
 vi.mock("@/lib/auth", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -398,9 +397,11 @@ let root = "";
 let saved: Record<string, string | undefined> = {};
 const spies: Array<{ mockRestore: () => void }> = [];
 
-beforeAll(() => {
+beforeAll(async () => {
   h.hookPath.value = TWENTY_HOOK_SOURCE;
   root = mkdtempSync(path.join(tmpdir(), "dev-auto-setup-4112-hook-"));
+  // The host services read the repository's own package.json from the root.
+  copyFileSync(path.resolve(__dirname, "../../../package.json"), path.join(root, "package.json"));
   // Discovery reads `<cwd>/extensions/<vendor>/<slug>/package.json`: declare
   // ONLY the Twenty connector, so no other connector's hook runs.
   const pkgDir = path.join(root, "extensions", "cinatra-ai", "twenty-connector");
@@ -409,7 +410,10 @@ beforeAll(() => {
     path.join(pkgDir, "package.json"),
     JSON.stringify({ name: "@cinatra-ai/twenty-connector", cinatra: { devSetup: "./src/dev-setup" } }),
   );
-});
+  // The host services are a large graph: load it once here, so that no boot
+  // spends its own time limit on the first load.
+  await import("@/lib/register-host-connector-services");
+}, 180_000);
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
@@ -468,19 +472,14 @@ async function boot() {
   const reg = await import("@/lib/external-mcp-registry");
   const resolveBearer = vi.spyOn(reg, "resolveExternalMcpServerBearer");
   spies.push(resolveBearer);
-  const published = vi.fn((row: ExternalMcpServerRecord) => reg.resolveExternalMcpServerBearer(row));
+  const { registerHostConnectorServices } = await import("@/lib/register-host-connector-services");
+  const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
+  registerHostConnectorServices();
+  const [provider] = resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+  h.surfaces.registry = provider.impl;
+  const published = vi.spyOn(provider.impl as Registry, "resolveBearer");
+  spies.push(published);
   const nango = await import("@/lib/nango-system");
-  // The same surface `register-host-connector-services.ts` publishes.
-  h.surfaces.registry = {
-    upsertServer: reg.upsertExternalMcpServer,
-    deleteServer: reg.deleteExternalMcpServer,
-    getServerById: reg.getExternalMcpServerById,
-    listServers: reg.listExternalMcpServers,
-    resolveBearer: published,
-    nangoProviderConfigKey: reg.EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
-    devAttachTwentyBearer: (input: { instanceUrl: string; apiKey: string }) =>
-      reg.devAttachTwentyBearerFromMintedKey(input),
-  };
   h.surfaces.nango = {
     isNangoConfigured: nango.isNangoConfigured,
     ensureNangoIntegration: nango.ensureNangoIntegration,
@@ -642,6 +641,51 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     expect(h.twenty.minted).toBe(1);
   });
 
+  it.each(["workspace", "user"] as const)("refuses another %s server of the boot owner before reading its key", async (scope) => {
+    // red-first-expect: Expected the hook to refuse the other server
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+    existingConnection(ADMIN_ID, true);
+    h.db.servers.set("other-workspace", {
+      ...twentyRow(), id: "other-workspace", scope, user_id: scope === "user" ? ADMIN_ID : null,
+      nango_connection_id: "other",
+    });
+    h.identities.push({ ...h.identities[0], id: "other-id", connectionId: "other" });
+    if (scope === "workspace") h.grants.add("other-id");
+    h.nango.set("other", "other-key");
+    const reads = vi.spyOn(h.nango, "get");
+    spies.push(reads);
+    let refusal: unknown;
+    h.inspect = async ({ capabilities }) => {
+      const [provider] = capabilities.resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+      const registry = provider.impl as Registry;
+      await registry.resolveBearer(registry.getServerById("other-workspace")!).catch((err) => { refusal = err; });
+    };
+    await boot();
+    expect(refusal, "Expected the hook to refuse the other server").toBeInstanceOf(Error);
+    expect(reads).not.toHaveBeenCalledWith("other");
+  });
+
+  it("uses the connection stored for the hook's own server", async () => {
+    // red-first-expect: Expected the stored connection
+    h.publicBaseUrl.value = LANE_ADDRESS;
+    seatFirstAdministrator();
+    const key = existingConnection(ADMIN_ID, true);
+    h.identities.push({ ...h.identities[0], id: "other-id", connectionId: "other" });
+    h.nango.set("other", "other-key");
+    let bearer: string | null = null;
+    h.inspect = async ({ capabilities }) => {
+      const [provider] = capabilities.resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+      const registry = provider.impl as Registry;
+      const row = registry.getServerById("twenty-workspace")!;
+      row.nangoConnectionId = "other";
+      bearer = await registry.resolveBearer(row);
+      row.nangoConnectionId = CONNECTION_ID;
+    };
+    await boot();
+    expect(bearer, "Expected the stored connection").toBe(key);
+  });
+
   it("refuses a bearer resolver kept after the hook ends", async () => {
     h.publicBaseUrl.value = LANE_ADDRESS;
     seatFirstAdministrator();
@@ -667,7 +711,8 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     h.inspect = async () => {
       const registry = h.surfaces.registry as Registry;
       const row = registry.getServerById("twenty-workspace")!;
-      await registry.resolveBearer(row).catch((error) => { refusal = error; });
+      await Reflect.apply(registry.resolveBearer, registry, [row, { userId: ADMIN_ID, organizationId: ORG }])
+        .catch((error: unknown) => { refusal = error; });
     };
 
     await boot();

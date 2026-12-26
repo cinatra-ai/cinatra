@@ -18,7 +18,6 @@ import {
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
 import type { LlmMcpServerTool } from "@cinatra-ai/llm";
 import type { ConnectionCall } from "@/lib/connection-use-gate";
-import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 import { listManagedExternalMcpEndpointUrls } from "@/lib/connector-client-providers";
 
 // ---------------------------------------------------------------------------
@@ -444,16 +443,13 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
   return rows.length > 0 ? toRecord(rows[0]) : null;
 }
 
-/** The live identity of a row's connection, or null when none is recorded. A
- * server without a key has its own identity, under the id derived from the row. */
-async function readExternalMcpConnectionIdentity(row: ExternalMcpServerRecord) {
+/** The live identity of a connection, or null when none is recorded. A server
+ * without a key has its own identity, under the id derived from its row. */
+async function readExternalMcpConnectionIdentity(connectionId: string) {
   const { readNangoConnectionByNaturalKey } = await import(
     "@cinatra-ai/extensions/connection-identity-store"
   );
-  return readNangoConnectionByNaturalKey(
-    "externalMcp",
-    row.nangoConnectionId ?? externalMcpKeylessConnectionId(row.id),
-  );
+  return readNangoConnectionByNaturalKey("externalMcp", connectionId);
 }
 
 /** The stored key of a row whose use was decided already. */
@@ -478,17 +474,19 @@ async function readExternalMcpStoredKey(connectionId: string): Promise<string | 
 /**
  * A refusal throws ConnectionUseDeniedError. A saved key requires a live
  * identity. A keyless server follows its sharing when it has an identity.
- * Returns true when the caller may fetch a stored key.
+ * Returns the connection id whose key the caller may fetch, or null.
  */
 async function enforceExternalMcpServerUse(
   row: ExternalMcpServerRecord,
   call?: ConnectionCall,
-): Promise<boolean> {
-  const identity = await readExternalMcpConnectionIdentity(row);
+): Promise<string | null> {
+  // Read once: the decision and the key are for the same connection, also when
+  // the caller's object changes while the decision is made.
+  const { id, nangoConnectionId: connectionId } = row;
+  const identity = await readExternalMcpConnectionIdentity(connectionId ?? externalMcpKeylessConnectionId(id));
   const source = "external-mcp-registry";
   if (!identity) {
-    const connectionId = row.nangoConnectionId;
-    if (!connectionId) return false;
+    if (!connectionId) return null;
     const { requireConnectionCall, refuseConnectionForCall } = await import("@/lib/connection-use-gate");
     const asked = { connectorKey: "externalMcp", connectionId, source };
     return refuseConnectionForCall({
@@ -499,7 +497,7 @@ async function enforceExternalMcpServerUse(
   }
   const { enforceConnectionUseForCall } = await import("@/lib/connection-use-gate");
   await enforceConnectionUseForCall({ identity, call, source });
-  return Boolean(row.nangoConnectionId) && isNangoConfigured();
+  return connectionId && isNangoConfigured() ? connectionId : null;
 }
 
 /**
@@ -511,9 +509,9 @@ async function offeredServerHeaders(
   row: ExternalMcpServerRecord,
   isProxyMode: boolean,
 ): Promise<Record<string, string> | undefined> {
-  const usable = await enforceExternalMcpServerUse(row);
-  if (isProxyMode || !usable) return undefined;
-  const bearer = await readExternalMcpStoredKey(row.nangoConnectionId!);
+  const connectionId = await enforceExternalMcpServerUse(row);
+  if (isProxyMode || !connectionId) return undefined;
+  const bearer = await readExternalMcpStoredKey(connectionId);
   return bearer ? { Authorization: `Bearer ${bearer}` } : undefined;
 }
 
@@ -539,9 +537,8 @@ export async function resolveExternalMcpServerBearer(
   row: ExternalMcpServerRecord,
   call?: ConnectionCall,
 ): Promise<string | null> {
-  return (await enforceExternalMcpServerUse(row, call))
-    ? readExternalMcpStoredKey(row.nangoConnectionId!)
-    : null;
+  const connectionId = await enforceExternalMcpServerUse(row, call);
+  return connectionId ? readExternalMcpStoredKey(connectionId) : null;
 }
 
 /**
@@ -1144,10 +1141,11 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
       try {
         headers = await offeredServerHeaders(row, isProxyMode);
       } catch (err) {
-        if (!isConnectionUseDeniedError(err)) throw err;
-        // This caller may not use the server's connection: the server is
-        // left out for this call, the others stay.
-        console.warn(`[external-mcp-registry] skipping ${row.label} — ${(err as Error).message}`);
+        // Its use was refused or could not be decided: this server is left out
+        // for this call, the others stay.
+        console.warn(
+          `[external-mcp-registry] skipping ${row.label} — ${err instanceof Error ? err.message : String(err)}`,
+        );
         continue;
       }
 

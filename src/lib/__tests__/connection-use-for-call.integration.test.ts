@@ -6,13 +6,17 @@
  * point it has in the product:
  *   - a chat, a step of an agent run and an outside client call a tool of the
  *     MCP server over its HTTP handler, with a signed token of their own kind;
- *   - a connector's queued or timed job goes through the worker's dispatch;
+ *   - a connector queues a timed job through its jobs port for worker dispatch;
+ *   - a recurring trigger starts a new run through the release worker;
  *   - a signed-in person has the session of the request.
  *
- * Real: the token checks, memberships, teams, the identity row, the access
- * policy, the decision and its audit rows. Replaced: the session cookie, the
- * fetch of the token issuer's public keys, and React's per-render cache, which
- * here never forgets.
+ * The jobs port, dispatch, trigger release, run creation and execution enqueue
+ * are real, as are token checks, memberships, teams, policies and audit rows.
+ * The queue keeps BullMQ entries in memory and Redis acknowledges the release
+ * flag.
+ * The test delivers jobs and supplies the running step and token in place of
+ * the agent runtime. It also supplies the session, issuer's public keys and
+ * a React cache that never forgets.
  *
  * The database is the suite's own (vitest/integration/7169.global-setup.ts).
  */
@@ -21,8 +25,35 @@ import { Client } from "pg";
 import { z } from "zod";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+type Entry = { name: string; data: { runId?: string }; id: string };
 const h = vi.hoisted(() => ({
   session: null as null | { principalId: string; organizationId: string },
+  queue: [] as Entry[],
+}));
+
+vi.mock("bullmq", async (original) => ({
+  ...(await original<object>()),
+  Queue: class {
+    constructor(_name: string, readonly opts: { connection: unknown }) {}
+    async waitUntilReady() {}
+    async add(name: string, data: unknown, opts: { jobId?: string }) {
+      const entry = { name, data: JSON.parse(JSON.stringify(data)), id: opts.jobId ?? randomUUID() };
+      h.queue.push(entry);
+      return entry;
+    }
+    async removeJobScheduler() {}
+    async upsertJobScheduler() {}
+  },
+  Worker: class {
+    on() { return this; }
+    async waitUntilReady() {}
+  },
+}));
+vi.mock("ioredis", () => ({
+  default: class {
+    on() { return this; }
+    async set() { return "OK"; }
+  },
 }));
 
 vi.mock("react", async (original) => ({
@@ -45,6 +76,7 @@ vi.mock("@/lib/auth-session", async (original) => ({
 }));
 
 import { createMcpServerMount } from "@cinatra-ai/mcp-server";
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import { coreDelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/core-delegated-chat-surface";
 import { createRunStepToolPolicy, isRunExecutedSourceCurrent } from "@cinatra-ai/agents/store";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
@@ -54,13 +86,15 @@ import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-acces
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { issueAgentRunMcpActorToken, verifyAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
 import { auth } from "@/lib/auth";
-import { attachActorContextToJobData, runJobHandlerWithActorContext } from "@/lib/background-jobs";
+import { __dispatchBackgroundJobForS2Tests } from "@/lib/background-jobs";
 import { issueChatMcpActorToken, verifyChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
 import * as gate from "@/lib/connection-use-gate";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import { registerExtensionJobAccess } from "@/lib/extension-job-access";
-import { dispatchPackageJob } from "@/lib/extension-job-dispatch";
+import { registerExtensionJobDispatch } from "@/lib/extension-job-dispatch";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { firstScheduleId } from "../../../packages/agents/src/trigger-job-id";
 import { outwardActionPolicyDdlSql } from "../../../migrations/core/core__0132_run-outward-action-policy-and-resume-claim.mjs";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -169,27 +203,40 @@ function outsideClientToken(userId: string): string {
   return `${input}.${sign(null, Buffer.from(input), issuer.privateKey).toString("base64url")}`;
 }
 
-/** Runs `ask` as a tool call of a step of a run that belongs to the person. */
-async function inAgentRun(who: Person, ask: Ask): Promise<Answer> {
-  const [attempt, contextId] = [randomUUID(), randomUUID()];
-  lastRun = randomUUID();
-  const policy = createRunStepToolPolicy({ contextId, rawSource: FLOW });
+async function insertRun(who: Person): Promise<string> {
+  const runId = randomUUID();
   await db.query(
-    `INSERT INTO "${SCHEMA}".agent_runs (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id)
-     VALUES ($1, 'fixture-agent', $2, 'running', '{}', $3, $4, $5)`,
-    [lastRun, who.orgId, who.userId, attempt, contextId],
+    `INSERT INTO "${SCHEMA}".agent_runs (id, template_id, org_id, status, input_params, run_by)
+     VALUES ($1, $2, $3, 'armed', '{}', $4)`,
+    [runId, `fixture-agent-${who.orgId}`, who.orgId, who.userId],
   );
+  return runId;
+}
+
+/** Stand in for the running step. Both callers take the person from the run row. */
+async function askFromRun(runId: string, ask: Ask): Promise<Answer> {
+  const [attempt, contextId] = [randomUUID(), randomUUID()];
+  lastRun = runId;
+  const policy = createRunStepToolPolicy({ contextId, rawSource: FLOW });
+  const { rows } = await db.query(
+    `UPDATE "${SCHEMA}".agent_runs SET status = 'running', execution_attempt_id = $2, a2a_context_id = $3
+     WHERE id = $1 RETURNING run_by, org_id`,
+    [runId, attempt, contextId],
+  );
+  if (!rows[0]?.run_by) throw new Error(`Run ${runId} has no run_by`);
+  const { run_by: userId, org_id: orgId } = rows[0];
   await db.query(
     `INSERT INTO "${SCHEMA}".agent_run_outward_action_policies (run_id, org_id, execution_attempt_id, policy)
      VALUES ($1, $2, $3, $4)`,
-    [lastRun, who.orgId, attempt, JSON.stringify(policy)],
+    [runId, orgId, attempt, JSON.stringify(policy)],
   );
   const token = issueAgentRunMcpActorToken({
-    ...who,
+    userId,
+    orgId,
     delegation: "agent_run",
-    runId: lastRun,
+    runId,
     platformRole: "member",
-    oboCeiling: [{ tier: "organization", id: who.orgId }],
+    oboCeiling: [{ tier: "organization", id: orgId }],
     executionAttemptId: attempt,
     verifiedStepId: STEP,
     verifiedExecutedSource: {
@@ -204,24 +251,49 @@ async function inAgentRun(who: Person, ask: Ask): Promise<Answer> {
   return overMcp(token, ask);
 }
 
-/** Runs `ask` as the worker of a job that the person queued. */
+/** Runs `ask` as a tool call of a step of a run that belongs to the person. */
+async function inAgentRun(who: Person, ask: Ask): Promise<Answer> {
+  return askFromRun(await insertRun(who), ask);
+}
+
+const deliver = (entry: Entry) => __dispatchBackgroundJobForS2Tests(entry as never);
+
+/** Runs `ask` in the run that a tick of the person's schedule starts. */
+async function inScheduledRun(who: Person, ask: Ask): Promise<Answer> {
+  const runId = await insertRun(who);
+  const scheduleId = firstScheduleId(runId);
+  await db.query(
+    `INSERT INTO "${SCHEMA}".agent_run_triggers (run_id, trigger_type, cron_expression, enabled, job_scheduler_id)
+     VALUES ($1, 'recurring', '0 9 * * *', true, $2)`,
+    [runId, scheduleId],
+  );
+  // The real release handler launches the copy and queues its execution.
+  const start = h.queue.length;
+  await deliver({ name: "agent-run-trigger-release", data: { runId }, id: `repeat:${scheduleId}:${Date.now()}` });
+  const execution = h.queue.slice(start).find((entry) => entry.name === "agent-builder-execution");
+  const copyId = execution?.data.runId;
+  if (!copyId || copyId === runId) throw new Error("The schedule did not queue a new run.");
+  return askFromRun(copyId, ask);
+}
+
+/** Runs `ask` as the worker of a timed job. The queue attaches the person. */
 async function asJob(who: Person, ask: Ask): Promise<Answer> {
   let answer: Answer | undefined;
-  const name = `${PACKAGE}/ask`;
-  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("@cinatra-ai/host:extension-job-workers")] = new Map([
-    [name, { packageName: PACKAGE, handler: async () => void (answer = await ask()) }],
-  ]);
-  const data = attachActorContextToJobData(
-    {},
+  const jobs = createExtensionHostContext(PACKAGE, ["jobs"]).jobs;
+  jobs.registerWorker("ask", async () => { answer = await ask(); });
+  const { id } = await withActorContext(
     {
       principalType: "HumanUser",
       principalId: who.userId,
       organizationId: who.orgId,
       authSource: "ui",
       policyVersion: "test",
-    } as never,
+    },
+    () => jobs.enqueue("ask", {}, { delay: 60_000 }),
   );
-  await runJobHandlerWithActorContext(data, () => dispatchPackageJob({ name, data } as never, "job-1"));
+  const entry = h.queue.find((job) => job.id === id);
+  if (!entry) throw new Error("The connector did not queue its job.");
+  await deliver(entry);
   return answer!;
 }
 
@@ -242,12 +314,12 @@ const CALLERS: Array<[string, { ofRun: boolean; ask: (who: Person, ask: Ask) => 
     { ofRun: false, ask: (who, ask) => overMcp(issueChatMcpActorToken({ ...who, platformRole: "member" } as never), ask) },
   ],
   [
-    // The person the run belongs to is judged, also when a schedule started
-    // it. The scope a run is limited to is not read here.
+    // A direct run and a scheduled copy each use their own stored owner.
     "an agent run",
     { ofRun: true, ask: inAgentRun },
   ],
   ["a connector's queued or timed job", { ofRun: false, ask: asJob }],
+  ["an agent run that a schedule started", { ofRun: true, ask: inScheduledRun }],
   [
     // Its token names the person only: the organization is the one the person
     // is a member of, and none for a person of several.
@@ -358,11 +430,16 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
       randomUUID(), TEAM, TEAM_MEMBER,
     ]);
 
-    await db.query(
-      `INSERT INTO "${SCHEMA}".agent_templates (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy)
-       VALUES ('fixture-agent', 'Fixture', '@fixture/agent', '', '{}', '{}', '{}', '{}')`,
-    );
+    for (const org of [OWN, OTHER]) {
+      await db.query(
+        `INSERT INTO "${SCHEMA}".agent_templates (id, name, package_name, source_nl, compiled_plan, input_schema,
+          output_schema, approval_policy, org_id, owner_level, owner_id)
+         VALUES ($1, 'Fixture', $2, '', '[]', '{}', '{}', '{}', $3, 'organization', $3)`,
+        [`fixture-agent-${org}`, `@fixture/agent-${org}`, org],
+      );
+    }
     registerExtensionJobAccess();
+    registerExtensionJobDispatch();
     // No development bypass: every token is checked.
     vi.stubEnv("A2A_DEV_BYPASS", "false");
     vi.stubEnv("BETTER_AUTH_URL", ORIGIN);
@@ -389,6 +466,7 @@ describe.skipIf(!DB_URL)("who may use a saved connection", () => {
 
   beforeEach(() => {
     h.session = null;
+    h.queue.length = 0;
     // The decision for a call exists; without it nothing below is asked.
     expect(gate).toHaveProperty("enforceConnectionUseForCall");
   });
