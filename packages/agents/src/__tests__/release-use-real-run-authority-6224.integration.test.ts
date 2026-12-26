@@ -54,7 +54,8 @@ let mint: typeof import("@/lib/org-write/run-authority-mint");
 let context: typeof import("@cinatra-ai/mcp-server");
 
 /** A running run with its bound flow, one item it made, and a publish card a person released. */
-async function seedRun(org = ORG): Promise<Run> {
+const rows = [{ label: "Title", input: "title" }, { label: "Page", kind: "artifacts", input: "pages" }] as const;
+async function seedRun(org = ORG, source: "dispatch" | "template" | "unknown" | "park" = "dispatch"): Promise<Run> {
   const [id, ctx, attempt] = [`run-${randomUUID()}`, `ctx-${randomUUID()}`, randomUUID()];
   await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_deadline_at)
     VALUES ($1, 'tpl-6224', $2, 'running', '{}', 'user-6224', $3, $4, now() + interval '1 hour')`, [id, org, attempt, ctx]);
@@ -67,9 +68,18 @@ async function seedRun(org = ORG): Promise<Run> {
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
     VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, org, itemId, resourceId, id]);
   const { decision } = await decisions.insertParkedDecision({ orgId: org, runId: id, nodeId: STEP, gateTaskId: `task-${randomUUID()}`, a2aContextId: ctx,
-    declaredRows: [{ label: "Title", input: "title" }, { label: "Page", kind: "artifacts", input: "pages" }] as never,
+    declaredRows: source === "dispatch" || source === "park" ? rows : null,
     surfacedValues: { title: "A released title", pages: [{ artifactId: itemId, representationRevisionId: revisionId }] } });
-  await decisions.decide(decision.id, { from: "parked", to: "released", actor: "person-1" } as never);
+  if (source !== "park") {
+    const template = source === "template" ? await (await import("../store")).readAgentTemplateById("tpl-6224") : null;
+    const declared = decisions.publishCardRowsOf(decision, template?.publishRows);
+    if (source === "template") {
+      expect(declared).toEqual(rows);
+      expect(await decisions.publishDecisionItemsShown({ run: { id, orgId: org }, decision, declared })).toEqual({ shown: true });
+    }
+    await decisions.decide(decision.id, { from: "parked", to: "released", actor: "person-1",
+      ...(source === "template" ? { releasedRows: declared } : {}) });
+  }
   return { id, org, decision: decision.id, item: { itemId, revisionId }, proof: { contextId: ctx, stepId: STEP, executionAttemptId: attempt,
     sourceSha256: policy.sourceSha256, executedSourceSha256: policy.executedSourceSha256, declarationSourceSha256: policy.declarationSourceSha256 } };
 }
@@ -125,6 +135,10 @@ beforeAll(async () => {
     await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [org]);
     await admin.query(`UPDATE public."organization" SET "archivedAt" = NULL WHERE id = $1`, [org]);
   }
+  await admin.query(`INSERT INTO ${S}.agent_templates
+    (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, publish_rows)
+    VALUES ('tpl-6224', $1, 'organization', $1, 'seed', 'seed', '[]', '{}', '{}', '@example/page', $2)`,
+    [ORG, JSON.stringify({ [STEP]: rows })]);
   serde = await import("../agent-run-serde");
   decisions = await import("../publish-decision-store");
   dbMod = await import("../db");
@@ -146,6 +160,113 @@ describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority
       SELECT $1, org_id, artifact_id, resource_id, revision + 1, form FROM ${S}."representation" WHERE id = $2`,
       [`rev-${randomUUID()}`, run.item.revisionId]);
   }
+
+  // Pins decide's declared_rows write and decisionRevisionsCurrent in both delivery paths.
+  it.each(["call", "job"])("keeps the template rows at release and refuses a replaced %s", async (path) => {
+    const run = await seedRun(ORG, "template");
+    const job = { runId: run.id, orgId: ORG, publishDecisionId: run.decision };
+    await host.assertJobCarriedDecision(job);
+    await replace(run);
+    if (path === "call") expect((await use("the call of a model step", run)).answer).toBe("action_bound_item_not_drawn");
+    else await expect(host.assertJobCarriedDecision(job)).rejects.toMatchObject({ code: "job_decision_not_released" });
+    expect((await decisions.readDecisionForRunNode(run.id, STEP))?.declaredRows).toEqual(rows);
+    expect(await uses(run)).toBe(0);
+  });
+
+  // Pins decisionRevisionsCurrent's distinction between unknown and empty declarations.
+  it("refuses a release with unknown rows", async () => {
+    const run = await seedRun(ORG, "unknown");
+    expect(await decisions.readDecisionOfRun(run.id, run.decision)).toBeNull();
+    expect((await use("the call of a model step", run)).answer).toBe("action_bound_item_not_drawn");
+  });
+
+  // Pins readRunDecisionItemsUsed's historical targets and consumedAt.
+  it("reports the original item and use time after replacement", async () => {
+    const { readRunDecisionItemsUsed } = await import("../run-action-decision-consumption");
+    const run = await seedRun();
+    expect((await use("a call whose arguments the host fills", run)).answer).toBe("used");
+    const result = await admin.query(`SELECT consumed_at FROM ${S}.artifact_review_action_consumptions WHERE run_id = $1`, [run.id]);
+    await replace(run);
+    expect((await readRunDecisionItemsUsed({ orgId: ORG, runId: run.id, stepId: STEP })).items).toEqual([
+      { artifactId: run.item.itemId, representationRevisionId: run.item.revisionId, used: true,
+        usedAt: result.rows[0].consumed_at.toISOString() },
+    ]);
+  });
+
+  // Pins selection of the governing stop separately from the row and card revision predicates.
+  it.each(["node", "latest", "open", "row", "card", "settled", "ended"])("reads a replaced stop for %s", async (reader) => {
+    const run = await seedRun(ORG, "park");
+    await replace(run);
+    const decision = (await decisions.readDecisionForRunNode(run.id, STEP))!;
+    const args = { run: { id: run.id, orgId: ORG }, decision, declared: rows };
+    switch (reader) {
+      case "node": expect(decision.id).toBe(run.decision); break;
+      case "latest": expect((await decisions.readLatestDecisionForRun(run.id))?.id).toBe(run.decision); break;
+      case "open": expect((await decisions.readOpenDecisionForRun(run.id))?.id).toBe(run.decision); break;
+      case "row": expect((await decisions.publishRowItemsShown({ ...args, input: "pages" })).shown).toBe(false); break;
+      case "card": expect((await decisions.publishDecisionItemsShown(args)).shown).toBe(false); break;
+      case "settled":
+        await decisions.decide(run.decision, { from: "parked", to: "declined", actor: "person-1" });
+        expect((await decisions.listSettledWithWaitingRun(100)).map(d => d.id)).toContain(run.decision);
+        break;
+      case "ended":
+        await admin.query(`UPDATE ${S}.agent_runs SET status = 'failed' WHERE id = $1`, [run.id]);
+        expect((await decisions.listParkedOfEndedRuns(100)).map(d => d.id)).toContain(run.decision);
+    }
+  });
+
+  // Pins the newest card, island row lookup, island target proof and governing step resolution.
+  it.each(["card state", "island rows", "island subject", "governing step"])("reads %s after replacement", async (reader) => {
+    const run = await seedRun(ORG, "park");
+    const who = { actor: { actorType: "human" as const, source: "ui" as const, userId: "user-6224" }, roleHints: { actorOrganizationId: ORG } };
+    const island = await import("../publish-decision-island-subject");
+    const subject = () => island.readPublishDecisionIslandSubject({ runId: run.id, decisionId: run.decision, input: "pages", who });
+    if (reader === "island subject") expect(await subject()).toMatchObject({ decided: false });
+    await replace(run);
+    if (reader === "island subject") expect(await subject()).toBeNull();
+    if (reader === "island rows") expect(await island.readPublishDecisionIslandRows({ runId: run.id, who }))
+      .toEqual({ decisionId: run.decision, inputs: ["pages"] });
+    if (reader === "card state") {
+      const record = await (await import("../store")).readAgentRunById(run.id);
+      const { publishDecisionCardStateForRun } = await import("../publish-decision-card-core");
+      expect(await publishDecisionCardStateForRun(record!, who)).toMatchObject({ state: "pending", decisionId: run.decision });
+    }
+    if (reader === "governing step") {
+      const { readGoverningPublishDecision } = await import("../publish-decision-actions");
+      expect((await readGoverningPublishDecision(run.id, STEP))?.id).toBe(run.decision);
+    }
+  });
+
+  // Pins readUnusedReleasedDecisionId's first-call fields.
+  it("keeps the unused decision name after replacement", async () => {
+    const run = await seedRun();
+    await replace(run);
+    expect(await decisions.readUnusedReleasedDecisionId(run.id)).toBe(run.decision);
+  });
+
+  // Pins insertParkedDecision's existing stop lookup.
+  it("keeps the recorded stop on redelivery after replacement", async () => {
+    const run = await seedRun(ORG, "park");
+    const stop = (await decisions.readOpenDecisionForRun(run.id))!;
+    await replace(run);
+    const again = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId: STEP,
+      gateTaskId: stop.gateTaskId, a2aContextId: stop.a2aContextId, declaredRows: [], surfacedValues: {} });
+    expect(again.decision).toMatchObject({ id: run.decision, declaredRows: rows, surfacedValues: stop.surfacedValues });
+  });
+
+  // Pins assertBoundItemDrawn at consumption after a successful argument read.
+  it("refuses an item replaced between fill and use", async () => {
+    const run = await seedRun();
+    const frame = { runId: run.id, orgId: run.org, userId: "user-6224", verifiedStepId: STEP, verifiedExecutedSource: run.proof,
+      verifiedPublishDecisionId: run.decision, orgWriteAuthority: await authorityOf(run) };
+    await context.mcpRequestContextStorage.run(frame as never, async () => {
+      const args = await host.prepareDeclaredRunToolArguments(TOOL, run.item, { outward: OUTWARD as never });
+      await replace(run);
+      const checked = host.checkOutwardRunAction({ frame, toolName: TOOL, owner: OWNER, subject: OUTWARD.subject, args });
+      await expect(host.consumeOutwardRunAction(checked)).rejects.toMatchObject({ code: "action_bound_item_not_drawn" });
+    });
+    expect(await uses(run)).toBe(0);
+  });
 
   // Pins the numeric successor predicate and the subjectless consumption check.
   it.each(Object.keys(ROADS))("refuses a replaced release without consumption on %s", async (road) => {

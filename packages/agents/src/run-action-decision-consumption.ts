@@ -72,7 +72,7 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { isDeepStrictEqual } from "node:util";
 import { isHostPassthroughUrl } from "./artifact-binding";
@@ -842,8 +842,8 @@ type ItemsUsedReader = Pick<typeof db, "select">;
  *   - `run_decision_step_invalid`: the step id is not a name;
  *   - `run_decision_not_released`: the run's current attempt has no released decision of that step in the run's
  *     organization (a step that is not a publishing step has none).
- * The items are those of every artifacts row the card draws whose items are shown (`publishRowItemsShown`, the card's
- * and the release's one answer), over the decision's kept rows, at most the card's item cap per row.
+ * Read the released card in recorded order, including revisions replaced after use.
+ * The card's item cap applies to each row.
  */
 export async function readRunDecisionItemsUsed(input: { orgId: string; runId: string; stepId: unknown },
   executor: ItemsUsedReader = db): Promise<RunDecisionItemsUsed> {
@@ -868,10 +868,8 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   const items: Array<{ artifactId: string; representationRevisionId: string; key: string }> = [];
   const seen = new Set<string>();
   for (const rowInput of drawn) {
-    const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
-      item: "available",
-      executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"],
-      // Report the items a pinned-text call could use under the stored release basis.
+    const shown = await publishRowItemsRecorded({ run: { id: runId, orgId }, decision, declared, input: rowInput,
+      executor: executor as Parameters<typeof publishRowItemsRecorded>[0]["executor"],
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });

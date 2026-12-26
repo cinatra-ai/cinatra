@@ -65,10 +65,8 @@ function q(): string {
  * Every non-transaction transition is a SINGLE conditional-CAS statement run
  * autocommit — its own fresh READ COMMITTED snapshot, the exact semantics the
  * schedule-dedupe "separate statement reads the winner under a fresh snapshot"
- * comment relies on. A `transaction` batch (only reconcile's two-statement
- * re-arm/fail sweep) checks a client out of the pool and brackets it in
- * BEGIN…COMMIT (ROLLBACK on throw) so both sweeps commit atomically —
- * preserving the sync bridge's `transaction: true` semantics exactly.
+ * comment relies on. A transaction batch uses a single client for the
+ * cancellation and its following read or claim, or the two lease updates.
  */
 async function run(queries: QueryInput[], transaction = false): Promise<QueryResult[]> {
   ensurePostgresSchema();
@@ -145,6 +143,28 @@ function statusContext(row: PublicationOperationRow): PublicationStatusContext {
 }
 
 // ---------------------------------------------------------------------------
+function pinMatches(current: boolean, id = "op.pinned_representation_revision_id", org = "op.org_id", artifact = "op.artifact_id"): string {
+  return `EXISTS (
+    SELECT 1 FROM "${q()}"."representation"
+    WHERE representation.id = ${id} AND representation.org_id = ${org}
+      AND representation.artifact_id = ${artifact}
+      AND (${currentRepresentationSql(postgresSchema)}) = ${current ? "TRUE" : "FALSE"}
+  )`;
+}
+
+const currentPin = () => pinMatches(true);
+
+/** Finalize pending work in the same scope as the delivery or lock read. */
+function cancelReplaced(scope: string, values: unknown[]): QueryInput {
+  return {
+    text: `UPDATE "${q()}"."artifact_publication_operations" AS op
+      SET state = 'cancelled', cancellation_generation = cancellation_generation + 1,
+          error = 'revision_replaced', settled_at = now(), updated_at = now()
+      WHERE state = 'pending' ${scope} AND ${pinMatches(false)}`,
+    values,
+  };
+}
+
 // schedule (create) — pins a captured revision, locks the artifact
 // ---------------------------------------------------------------------------
 
@@ -152,16 +172,13 @@ export type SchedulePublicationInput = {
   orgId: string;
   artifactId: string;
   objectTypeId: string;
-  /** The exact captured representation revision to publish. MUST already exist
-   * (representation capture must exist for a type before the ledger can pin it);
-   * verified unless `skipRepresentationCheck` is set. */
+  /** The captured revision must be current when the operation is inserted. */
   pinnedRepresentationRevisionId: string;
   destination: PublicationDestination;
   /** When the operation becomes due. Omit / null ⇒ "publish now" (immediately due). */
   dueAt?: Date | string | null;
   createdBy?: string | null;
-  /** Escape hatch for tests / callers that pin a non-representation resource.
-   * Production draftable publishing always leaves this false. */
+  /** Omit the preliminary replay lookup. The insert always checks the revision. */
   skipRepresentationCheck?: boolean;
 };
 
@@ -228,8 +245,9 @@ export async function schedulePublication(
             (id, org_id, artifact_id, object_type_id, pinned_representation_revision_id,
              destination_connector, destination_account, destination_ref, due_at, state,
              attempt, idempotency_key, cancellation_generation, created_by)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, now()),
-             'pending', 0, $10, 0, $11)
+          SELECT $1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, now()),
+             'pending', 0, $10, 0, $11
+          WHERE ${pinMatches(true, "$5", "$2", "$3")}
           ON CONFLICT (org_id, idempotency_key) WHERE state <> 'cancelled' DO NOTHING
           RETURNING ${COLS}`,
         values: [
@@ -253,20 +271,28 @@ export async function schedulePublication(
       inserted = true;
       break;
     }
-    // Conflict: the winning schedule is committed. Read it under a fresh snapshot.
-    const selRes = await run([
+    // A conflicting schedule is visible in a fresh snapshot. A replaced pin ends the scheduling attempt.
+    const [, existing] = await run([
+      cancelReplaced("AND org_id = $1 AND idempotency_key = $2", [input.orgId, idempotencyKey]),
       {
-        text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations"
-          WHERE org_id = $1 AND idempotency_key = $2 AND state <> 'cancelled' LIMIT 1`,
+        text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations" AS op
+          WHERE org_id = $1 AND idempotency_key = $2 AND state <> 'cancelled'
+            AND (state <> 'pending' OR ${currentPin()}) LIMIT 1`,
         values: [input.orgId, idempotencyKey],
       },
-    ]);
-    const selRow = selRes?.[0]?.rows?.[0] as Row | undefined;
+    ], true);
+    const selRow = existing?.rows[0];
     if (selRow) {
       operation = mapRow(selRow);
       inserted = false;
+    } else {
+      const [pin] = await run([{
+        text: `SELECT ${pinMatches(true, "$1", "$2", "$3")} AS current_pin`,
+        values: [input.pinnedRepresentationRevisionId, input.orgId, input.artifactId],
+      }]);
+      if (!pin?.rows[0]?.current_pin) throw new Error("revision_replaced");
+      // A concurrent cancellation freed the slot. Retry the current pin.
     }
-    // else: the slot was freed by a concurrent cancel between the two reads — retry.
   }
   if (operation == null) {
     throw new Error(
@@ -297,23 +323,20 @@ export async function claimDueOperation(input: {
   operationId: string;
   expectedGeneration: number;
 }): Promise<PublicationOperationRow | null> {
-  const res = await run([
+  const values = [input.operationId, input.orgId, input.expectedGeneration];
+  const [, claim] = await run([
+    cancelReplaced("AND id = $1 AND org_id = $2 AND cancellation_generation = $3", values),
     {
       text: `UPDATE "${q()}"."artifact_publication_operations" AS op
         SET state = 'running', attempt = attempt + 1, started_at = now(), updated_at = now()
         WHERE id = $1 AND org_id = $2 AND state = 'pending'
           AND cancellation_generation = $3 AND due_at <= now()
-          AND EXISTS (
-            SELECT 1 FROM "${q()}"."representation"
-            WHERE representation.id = op.pinned_representation_revision_id
-              AND representation.org_id = op.org_id AND representation.artifact_id = op.artifact_id
-              AND ${currentRepresentationSql(postgresSchema)}
-          )
+          AND ${currentPin()}
         RETURNING ${COLS}`,
-      values: [input.operationId, input.orgId, input.expectedGeneration],
+      values,
     },
-  ]);
-  const raw = res?.[0]?.rows?.[0] as Row | undefined;
+  ], true);
+  const raw = claim?.rows?.[0] as Row | undefined;
   return raw ? mapRow(raw) : null;
 }
 
@@ -437,10 +460,10 @@ export async function retryFailedPublication(input: {
   const max = input.maxAttempts ?? DEFAULT_MAX_PUBLICATION_ATTEMPTS;
   const res = await run([
     {
-      text: `UPDATE "${q()}"."artifact_publication_operations"
+      text: `UPDATE "${q()}"."artifact_publication_operations" AS op
         SET state = 'pending', started_at = NULL, settled_at = NULL, error = NULL,
             updated_at = now()
-        WHERE id = $1 AND org_id = $2 AND state = 'failed' AND attempt < $3
+        WHERE id = $1 AND org_id = $2 AND state = 'failed' AND attempt < $3 AND ${currentPin()}
         RETURNING ${COLS}`,
       values: [input.operationId, input.orgId, max],
     },
@@ -474,18 +497,18 @@ export async function reconcileStalePublications(input: {
     [
       {
         // Re-arm the ones with attempts remaining.
-        text: `UPDATE "${q()}"."artifact_publication_operations"
+        text: `UPDATE "${q()}"."artifact_publication_operations" AS op
           SET state = 'pending', started_at = NULL, updated_at = now()
-          WHERE ${staleWhere} AND attempt < $2
+          WHERE ${staleWhere} AND attempt < $2 AND ${currentPin()}
           RETURNING id`,
         values: [input.leaseMs, max, ...orgValues],
       },
       {
-        // Fail the exhausted ones.
-        text: `UPDATE "${q()}"."artifact_publication_operations"
+        // A timed-out delivery with no current pin also requires explicit recovery.
+        text: `UPDATE "${q()}"."artifact_publication_operations" AS op
           SET state = 'failed', error = 'reconcile: delivery lease timed out',
               settled_at = now(), updated_at = now()
-          WHERE ${staleWhere} AND attempt >= $2
+          WHERE ${staleWhere} AND (attempt >= $2 OR NOT ${currentPin()})
           RETURNING id`,
         values: [input.leaseMs, max, ...orgValues],
       },
@@ -523,14 +546,15 @@ export async function listPublicationOperationsForArtifact(
   orgId: string,
   artifactId: string,
 ): Promise<PublicationOperationRow[]> {
-  const res = await run([
+  const [, history] = await run([
+    cancelReplaced("AND org_id = $1 AND artifact_id = $2", [orgId, artifactId]),
     {
       text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations"
         WHERE org_id = $1 AND artifact_id = $2 ORDER BY created_at DESC`,
       values: [orgId, artifactId],
     },
-  ]);
-  return ((res?.[0]?.rows ?? []) as Row[]).map(mapRow);
+  ], true);
+  return ((history?.rows ?? []) as Row[]).map(mapRow);
 }
 
 /** Due pending operations, oldest-due first — the delivery scanner's seam.
@@ -543,13 +567,14 @@ export async function listDuePublicationOperations(input: {
   const orgClause = input.orgId ? `AND org_id = $2` : "";
   const values: unknown[] = [limit];
   if (input.orgId) values.push(input.orgId);
-  const res = await run([
+  const [, due] = await run([
+    cancelReplaced(input.orgId ? "AND org_id = $1" : "", input.orgId ? [input.orgId] : []),
     {
-      text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations"
-        WHERE state = 'pending' AND due_at <= now() ${orgClause}
+      text: `SELECT ${COLS} FROM "${q()}"."artifact_publication_operations" AS op
+        WHERE state = 'pending' AND due_at <= now() ${orgClause} AND ${currentPin()}
         ORDER BY due_at ASC LIMIT $1`,
       values,
     },
-  ]);
-  return ((res?.[0]?.rows ?? []) as Row[]).map(mapRow);
+  ], true);
+  return ((due?.rows ?? []) as Row[]).map(mapRow);
 }

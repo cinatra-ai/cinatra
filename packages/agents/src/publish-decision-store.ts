@@ -76,7 +76,7 @@ export interface PublishDecisionRow {
   a2aContextId: string | null;
   status: PublishDecisionStatus;
   surfacedValues: Record<string, unknown>;
-  /** The rows the template declared for this node at the park; null = not recorded (an older row). */
+  /** The card declarations captured at park or release. Null means they are unknown. */
   declaredRows: PublishDeclaredRow[] | null;
   /** The run's reset generation at the park; -1 = an ended attempt; null = a row older than the column (read as 0). */
   runGeneration: number | null;
@@ -346,6 +346,8 @@ export interface DecideInput {
   /** cinatra#5649: only a release carries it: the rule of the review fence the release passed on, read in the same
    *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. */
   releaseBasis?: PublishReleaseBasis;
+  /** Card declarations resolved during approval when dispatch recorded none. */
+  releasedRows?: readonly PublishDeclaredRow[];
   /** Wins only while no newer decision of the same run exists and the row belongs to the run's current attempt, checked in
    *  the same UPDATE: a decision of an ended attempt never stops the attempt a retry started. */
   newestOnly?: boolean;
@@ -437,6 +439,9 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
       .update(agentRunPublishDecisions)
       .set({ status: input.to, decidedBy: actor, decidedAt: sql`now()`, decisionNote: note,
         ...(pauseGeneration !== null ? { releasedPauseGeneration: pauseGeneration } : {}),
+        ...(input.to === "released" && input.releasedRows !== undefined
+          ? { declaredRows: sql`coalesce(${agentRunPublishDecisions.declaredRows}, ${JSON.stringify(input.releasedRows)})` }
+          : {}),
         // cinatra#5649: the release's basis, in the releasing UPDATE; written only from `parked`, so never changed.
         ...(input.to === "released" ? { releaseBasis: input.releaseBasis ?? "own_review" } : {}) })
       .where(and(eq(agentRunPublishDecisions.id, decisionId), eq(agentRunPublishDecisions.status, "parked"),
@@ -846,7 +851,8 @@ async function currentPublishTargets(orgId: string, targets: readonly ArtifactRe
 export async function decisionRevisionsCurrent(orgId: string, decision: PublishDecisionRow, reader: RevisionReader): Promise<boolean> {
   const targets: ArtifactReviewTarget[] = [];
   let valid = true;
-  publishDecisionCardRows(decision.declaredRows ?? [], decision.surfacedValues, (_row, raw) => {
+  if (decision.declaredRows === null) return false;
+  publishDecisionCardRows(decision.declaredRows, decision.surfacedValues, (_row, raw) => {
     // A row that names no item has nothing that could be replaced.
     if (Array.isArray(raw) && raw.length === 0) return null;
     const parsed = normalizeReviewTargets(raw);
@@ -905,8 +911,7 @@ export async function readRevisionsMadeByRun(input: {
 // callers: the release action has proven its decider before it asks.
 // ---------------------------------------------------------------------------
 
-/** The rows the publish card draws for a decision: the rows it kept at its park, or, for a decision older than that
- *  record (declaredRows null), the template's current rows for the decision's node, as the card reads them. */
+/** Use the recorded card declarations, resolving the template for a park without a dispatch snapshot. */
 export function publishCardRowsOf(
   decision: { declaredRows: readonly PublishRowDeclaration[] | null; nodeId: string },
   templateRows: PublishRowsMap | null | undefined,
@@ -954,14 +959,10 @@ export type PublishRowItemsInput = {
  * Does the publish card draw the items of the artifacts row over `input`? Shown only when the card declares an
  * artifacts row over that input, the decision is of the run's organization (or names none), the decision's frozen value
  * for that input (own key) is a valid target list (1 to 50, deduped, every entry well formed), and every target's
- * revision was made by this run in its organization or the whole row is admitted by review. Each requested pin
- * must still be current. A failed read hides the row.
+ * revision was made by this run in its organization or the whole row is admitted by review. This proof includes
+ * historical revisions. A failed read hides the row.
  */
-export async function publishRowItemsShown(args: PublishRowItemsInput & {
-  input: string;
-  /** After release, calls and usage reports address individual items of the approved row. */
-  item?: ArtifactReviewTarget | "available";
-}): Promise<PublishRowItemsShown> {
+export async function publishRowItemsRecorded(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
   const { run, decision, declared, input, executor, elsewhere } = args;
   if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
   if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
@@ -983,12 +984,22 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & {
     if (!Array.isArray(admitted) || !targets.targets.every((t) => admitted.some((a) =>
       a.artifactId === t.artifactId && a.representationRevisionId === t.representationRevisionId))) return unavailable;
   }
+  return made ? { shown: true, targets: targets.targets } : { shown: true, targets: targets.targets, from: "earlier-reviews" };
+}
+
+/** A named call checks its item. A card checks the entire row. */
+export async function publishRowItemsShown(args: PublishRowItemsInput & {
+  input: string;
+  item?: ArtifactReviewTarget;
+}): Promise<PublishRowItemsShown> {
+  const recorded = await publishRowItemsRecorded(args);
+  if (!recorded.shown) return recorded;
   const { item } = args;
-  const requested = item && item !== "available" ? targets.targets.filter(t =>
-    t.artifactId === item.artifactId && t.representationRevisionId === item.representationRevisionId) : targets.targets;
-  const current = await currentPublishTargets(run.orgId, requested, executor);
-  if (!current.length || (item !== "available" && current.length !== requested.length)) return unavailable;
-  return made ? { shown: true, targets: current } : { shown: true, targets: current, from: "earlier-reviews" };
+  const requested = item ? recorded.targets.filter(t =>
+    t.artifactId === item.artifactId && t.representationRevisionId === item.representationRevisionId) : recorded.targets;
+  const current = await currentPublishTargets(args.run.orgId, requested, args.executor);
+  if (!current.length || current.length !== requested.length) return { shown: false, reason: "revisions_not_made_by_run" };
+  return { ...recorded, targets: current };
 }
 
 /**

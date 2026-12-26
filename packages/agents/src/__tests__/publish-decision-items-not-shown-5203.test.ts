@@ -264,11 +264,16 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
     expect(released()).toHaveLength(1);
     expect(revs.readers).toEqual([]);
-    // No rows kept and none on the template: nothing to draw, released as before.
-    vi.clearAllMocks();
-    useDecision(decision({ declaredRows: null, surfacedValues: {} }));
-    decisions.decide.mockImplementation(async (id: string, change: { to: string }) => ({ outcome: "won", decision: decision({ id, status: change.to }) }));
+  });
+
+  // Pins approveWith's unknown declaration refusal and the template rows passed to decide.
+  it("requires a known card and records the template declarations used at release", async () => {
+    useDecision(decision({ declaredRows: null }));
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
+    expect(released()).toHaveLength(0);
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...TEMPLATE, publishRows: { publish: [ARTIFACTS_ROW] } });
     expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    expect(decisions.decide).toHaveBeenCalledWith("d1", expect.objectContaining({ releasedRows: [ARTIFACTS_ROW] }), expect.anything());
   });
 });
 

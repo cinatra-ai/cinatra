@@ -718,11 +718,13 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         if (locked?.resetGeneration !== generation || (target.runGeneration ?? generation) !== generation) return null;
         // cinatra#5649: which rule of the fence holds for the card this Allow answers, with the person who answers it;
         // a decision released before keeps the basis it recorded.
+        if (target.declaredRows === null && (!answerOn || template.publishRows == null)) return ITEMS_NOT_SHOWN;
+        const declared = publishCardRowsOf(target, template.publishRows);
         const basis = await reviewFenceBasis({
           runId: run.id, orgId: run.orgId, generation, executor: tx, releaseBasis: target.releaseBasis ?? null,
           items: {
             releaser: deciderId,
-            card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+            card: async () => ({ declared, surfacedValues: target.surfacedValues }),
           },
         });
         if (basis === null) return null;
@@ -733,14 +735,14 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         const items = await publishDecisionItemsShown({
           run: { id: run.id, orgId: run.orgId },
           decision: target,
-          declared: publishCardRowsOf(target, template.publishRows),
+          declared,
           executor: tx,
           // Recheck the items as the decider under the same review basis as the fence.
           elsewhere: () => cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis,
             items: {
               releaser: deciderId,
-              card: async () => ({ declared: publishCardRowsOf(target, template.publishRows), surfacedValues: target.surfacedValues }),
+              card: async () => ({ declared, surfacedValues: target.surfacedValues }),
             },
           }),
         });
@@ -749,6 +751,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         // items approved in an earlier run records that basis in the same write too (a release that names none is one
         // on the run's own review, the fence's other rule).
         return decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation,
+          ...(target.declaredRows === null ? { releasedRows: declared } : {}),
           ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}), ...answerOn.guard }, tx);
       });
       if (answer === null) {
@@ -1153,7 +1156,7 @@ export async function publishCallAllowed(
         // or waits for this claim and lands after it (the call was admitted while the run ran). Not a read-then-act.
         if (!locked || locked.status !== "running") return false;
         const current = await readDecisionForRunNode(run.id, step, tx);
-        if (!current || current.id !== row.id || current.status !== "released") return false;
+        if (!current || current.id !== row.id || current.status !== "released" || current.declaredRows === null) return false;
         if (current.runGeneration != null && current.runGeneration !== locked.resetGeneration) return false;
         if (!(await reviewFenceHolds({
           runId: run.id, orgId: locked.orgId, generation: current.runGeneration ?? locked.resetGeneration, executor: tx,

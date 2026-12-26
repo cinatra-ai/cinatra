@@ -112,8 +112,92 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constraints)", () => {
-  // Pins claimDueOperation's current representation predicate in the pending-to-running update.
-  it("leaves a scheduled revision pending without an attempt when a successor exists", async () => {
+  const intent = (a: ReturnType<typeof freshArtifact>) => ({
+    orgId: ORG, artifactId: a.artifactId, objectTypeId: a.objectTypeId,
+    pinnedRepresentationRevisionId: a.revisionId, destination: DEST,
+  });
+  function replace(artifactId: string) {
+    sql(`INSERT INTO "${S()}"."representation" (id, org_id, artifact_id, resource_id, revision, form)
+         VALUES ($1, $2, $3, $4, 2, 'file')`, [nextId("rev"), ORG, artifactId, nextId("res")]);
+  }
+
+  // Pins the pending cancellation UPDATE and the due predicate before LIMIT.
+  it("lists and claims a current operation behind 100 replaced pending operations", async () => {
+    const old = freshArtifact();
+    const good = freshArtifact();
+    sql(`INSERT INTO "${S()}".artifact_publication_operations
+      (id, org_id, artifact_id, object_type_id, pinned_representation_revision_id,
+       destination_connector, due_at, state, attempt, idempotency_key, cancellation_generation)
+      SELECT $1::text || n, $2, $1, $3, $4, 'test', now() - interval '2 days', 'pending', 0, $1::text || n, 0
+      FROM generate_series(1,100) n`, [old.artifactId, ORG, old.objectTypeId, old.revisionId]);
+    replace(old.artifactId);
+    const { operation } = await ledger.schedulePublication({ ...intent(good), dueAt: new Date(Date.now() - 86400000) });
+    expect((await ledger.listDuePublicationOperations({ orgId: ORG }))[0]?.id).toBe(operation.id);
+    expect((await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 }))?.state).toBe("running");
+    expect(sql(`SELECT count(*)::int AS n FROM "${S()}".artifact_publication_operations
+      WHERE artifact_id = $1 AND state = 'cancelled' AND error = 'revision_replaced'
+        AND cancellation_generation = 1 AND settled_at IS NOT NULL`, [old.artifactId]).rows[0]).toEqual({ n: 100 });
+  });
+
+  // Pins the current pin in schedule's INSERT.
+  it("does not schedule an already replaced revision", async () => {
+    const a = freshArtifact();
+    replace(a.artifactId);
+    await expect(ledger.schedulePublication(intent(a))).rejects.toThrow("revision_replaced");
+    expect(await ledger.listPublicationOperationsForArtifact(ORG, a.artifactId)).toEqual([]);
+  });
+
+  // Pins the duplicate schedule lookup for a replaced pending intent.
+  it("retires a replaced pending intent on a repeated schedule", async () => {
+    const a = freshArtifact();
+    const { operation } = await ledger.schedulePublication(intent(a));
+    replace(a.artifactId);
+    await expect(ledger.schedulePublication(intent(a))).rejects.toThrow("revision_replaced");
+    expect((await ledger.getPublicationOperation(ORG, operation.id))?.state).toBe("cancelled");
+  });
+
+  // Pins the artifact-scoped cancellation before the lock read, even before due time.
+  it("removes the draft lock for a replaced future operation", async () => {
+    const a = freshArtifact();
+    await ledger.schedulePublication({ ...intent(a), dueAt: new Date(Date.now() + 3600000) });
+    replace(a.artifactId);
+    const { deriveLockState } = await import("@/lib/objects/draftable-lock-gate");
+    expect(deriveLockState(await ledger.listPublicationOperationsForArtifact(ORG, a.artifactId))).toBeNull();
+  });
+
+  // Pins settlement and explicit cancellation of work already claimed.
+  it.each(["success", "failure"])("settles an in-flight %s after replacement", async (outcome) => {
+    const a = freshArtifact();
+    const { operation } = await ledger.schedulePublication(intent(a));
+    const key = { orgId: ORG, operationId: operation.id, expectedGeneration: 0 };
+    await ledger.claimDueOperation(key);
+    replace(a.artifactId);
+    if (outcome === "success") {
+      expect(await ledger.settlePublicationSucceeded({ ...key, receipt: { externalId: "sent" } }))
+        .toMatchObject({ state: "succeeded", receipt: { externalId: "sent" } });
+    } else {
+      expect(await ledger.settlePublicationFailed({ ...key, error: "failed" })).toMatchObject({ state: "failed" });
+      expect(await ledger.cancelPublication(key)).toMatchObject({ state: "cancelled" });
+    }
+  });
+
+  // Pins the retry and lease re-arm predicates and the receipt reader's historical lookup.
+  it.each(["retry", "reconcile", "receipt"])("keeps delivery history after replacement for %s", async (reader) => {
+    const a = freshArtifact();
+    const { operation } = await ledger.schedulePublication(intent(a));
+    const key = { orgId: ORG, operationId: operation.id, expectedGeneration: 0 };
+    expect((await ledger.claimDueOperation(key))?.state).toBe("running");
+    if (reader === "retry") await ledger.settlePublicationFailed({ ...key, error: "failed" });
+    if (reader === "receipt") await ledger.settlePublicationSucceeded({ ...key, receipt: { externalId: "sent" } });
+    replace(a.artifactId);
+    if (reader === "retry") expect(await ledger.retryFailedPublication(key)).toBeNull();
+    if (reader === "reconcile") await ledger.reconcileStalePublications({ orgId: ORG, leaseMs: 0 });
+    expect(await ledger.getPublicationOperation(ORG, operation.id)).toMatchObject(reader === "receipt"
+      ? { state: "succeeded", receipt: { externalId: "sent" } } : { state: "failed" });
+  });
+
+  // Pins claimDueOperation's cancellation and current representation predicate.
+  it("cancels a replaced scheduled revision without an attempt", async () => {
     const { artifactId, revisionId, objectTypeId } = freshArtifact();
     const { operation } = await ledger.schedulePublication({
       orgId: ORG, artifactId, objectTypeId, pinnedRepresentationRevisionId: revisionId, destination: DEST,
@@ -121,7 +205,7 @@ describe.skipIf(!HAS_REAL_DB)("publication-operation ledger (real DB + constrain
     sql(`INSERT INTO "${S()}"."representation" (id, org_id, artifact_id, resource_id, revision, form)
          VALUES ($1, $2, $3, $4, 2, 'file')`, [nextId("rev"), ORG, artifactId, nextId("res")]);
     expect(await ledger.claimDueOperation({ orgId: ORG, operationId: operation.id, expectedGeneration: 0 })).toBeNull();
-    expect(await ledger.getPublicationOperation(ORG, operation.id)).toMatchObject({ state: "pending", attempt: 0 });
+    expect(await ledger.getPublicationOperation(ORG, operation.id)).toMatchObject({ state: "cancelled", attempt: 0, error: "revision_replaced" });
   });
 
   it("schedule 'publish now' pins the revision, is immediately due, and locks the artifact", async () => {
