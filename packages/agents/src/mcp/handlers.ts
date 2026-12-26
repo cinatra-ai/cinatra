@@ -246,6 +246,7 @@ import { describeStartedRun } from "../run-status";
 // Legacy session-based callers (UI server actions, route handlers) are gated
 // by resolveOrgIdFromSession and resolveIsPlatformAdminFromSession.
 import { AuthzError, can } from "@/lib/authz";
+import { decideAgentStart } from "../agent-start-access";
 import type { ResourceRef } from "@/lib/authz";
 // Sealed-room read filter gate. Imported from the dedicated sealed-room module,
 // not from any resolver module. 404-hides when
@@ -724,35 +725,6 @@ async function handleAgentBuilderSave(
 // agent_run
 // ---------------------------------------------------------------------------
 
-/**
- * The agent's own trusted parties for the start check: the user owner of a
- * user-level agent, its creator, its installer and its co-owners. Mirrors the
- * owner / installer / co-owner parties of the agent's published access. A
- * failed read of the install records admits nobody extra (fail closed): those
- * callers still pass when the agent's execute policy admits them.
- */
-async function readAgentTemplateTrustedUserIds(
-  template: Pick<AgentTemplateRecord, "id" | "ownerLevel" | "ownerId" | "creatorId">,
-): Promise<string[]> {
-  const ids = new Set<string>();
-  if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
-  if (template.creatorId) ids.add(template.creatorId);
-  try {
-    const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
-      "@cinatra-ai/extensions/permissions-store"
-    );
-    const [installedBy, coOwners] = await Promise.all([
-      readExtensionInstalledBy("agent_template", template.id),
-      readExtensionCoOwners("agent_template", template.id),
-    ]);
-    if (installedBy) ids.add(installedBy);
-    for (const row of coOwners) if (row.userId) ids.add(row.userId);
-  } catch {
-    // Fail closed: no extra trusted parties.
-  }
-  return [...ids];
-}
-
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<{
     templateId?: string;
@@ -869,70 +841,29 @@ async function handleAgentBuilderRun(
   if (startRefusal && idempotencyKey === undefined) return startRefusal;
   // The standing of the actor's OWN user, read from the store (never a cookie).
   const roles = await resolveStartProbeRoleHints(actor, organizationId);
-  // The probe stands for a run that does not exist yet, so the caller is not
-  // its owner for this check: `templateExecuteProbe` makes enforceRunAccess
-  // apply the agent's own execute policy and admit directly only the agent's
-  // trusted parties (owner, installer, creator, co-owners).
-  const probeRun = {
-    id: "probe",
-    runBy: actor.userId ?? null,
-    orgId: organizationId,
-    authPolicy: template.agentAuthPolicy ?? null,
-    effectivePolicy: template.agentAuthPolicy ?? null,
-    coOwnerUserIds: [] as string[],
-    templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
-  };
-  try {
-    await enforceRunAccess(probeRun, actor, "execute", roles);
-  } catch (executeErr) {
-    if (executeErr instanceof AuthzError) {
-      // ADDITIVE project-scoped agent
-      // access. Ownership-based execute was denied; before failing, check
-      // whether the caller reaches this agent template via a project_access
-      // grant on a project the template is bound to (project_agent_template_
-      // bindings). This NEVER removes owner access — it only adds a grant
-      // source. Requires write+ on the bound project for execute.
-      let projectGranted = false;
-      try {
-        const grants = (actor as { projectGrants?: { projectId: string; effectiveRole: "read" | "write" | "admin" | "owner"; accessSource: string }[] }).projectGrants ?? [];
-        if (grants.length > 0 && actor.platformRole !== "platform_admin") {
-          const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
-          const decision = await resolveAgentProjectAccess(resolvedTemplateId, { projectGrants: grants }, { minRole: "write" });
-          if (decision.granted) {
-            projectGranted = true;
-            void logAuditEvent({
-              actorPrincipalId: actor.userId,
-              actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-              authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-              resourceType: "agent_run",
-              resourceId: undefined,
-              operation: "create",
-              decision: "allowed",
-              policyVersion: POLICY_VERSION,
-              metadata: { via: "project_access", projectId: decision.viaProjectId, role: decision.role },
-            });
-          }
-        }
-      } catch {
-        projectGranted = false;
-      }
-      if (!projectGranted) {
-        void logAuditEvent({
-          actorPrincipalId: actor.userId,
-          actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-          authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
-          resourceType: "agent_run",
-          resourceId: undefined,
-          operation: "create",
-          decision: "denied",
-          policyVersion: POLICY_VERSION,
-        });
-        return authzErrorToResponse(executeErr, `Template not found: ${identifierForError}`);
-      }
-    } else {
-      throw executeErr;
-    }
+  // The one decision about who may start an agent (../agent-start-access): the
+  // agent's trusted people, its own execute policy, or a write role in a project
+  // the agent is bound to. The launch below asks it again for a stored setting.
+  // As before, a project counts for this tool only when the call carries the grant.
+  const carried = (actor as { projectGrants?: Parameters<typeof decideAgentStart>[0]["carried"] }).projectGrants ?? [];
+  const start = await decideAgentStart({ template, actor, roles, orgId: organizationId, carried });
+  const auditStart = (decision: "allowed" | "denied", metadata?: Record<string, unknown>) =>
+    void logAuditEvent({
+      actorPrincipalId: actor.userId,
+      actorPrincipalType: (actor.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+      authSource: (actor.source as AuditEventInput["authSource"]) ?? "mcp",
+      resourceType: "agent_run",
+      resourceId: undefined,
+      operation: "create",
+      decision,
+      policyVersion: POLICY_VERSION,
+      ...(metadata ? { metadata } : {}),
+    });
+  if (!start.allowed) {
+    auditStart("denied");
+    return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
   }
+  if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
   // Full project binding via the canonical `requireAccess` primitive: the
   // contract is an explicit grant for the template (above, by either road) AND

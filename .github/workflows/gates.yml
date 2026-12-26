@@ -89,6 +89,7 @@ jobs:
               # the gate's committed-pack-file rule lists the tracked extensions/ files
               - 'extensions/**'
               - 'scripts/audit/**'
+              - '{scripts,tests,vitest}/**/*.{ts,tsx,mjs,mts,js}'
               # the helper files the border steps import or run outside
               # scripts/audit (cinatra#5431): scripts/ci (the core/extension
               # border gate's lib, the clone action's script), scripts/extensions
@@ -140,9 +141,20 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history: the touch-ratchet gates below diff against the PR base.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -369,10 +381,20 @@ jobs:
     # minutes, rounded up) + the 5-minute margin.
     timeout-minutes: 28
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history: the border floors are compared with the base branch
           # (the two base-guard steps at the end of this job).
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
           persist-credentials: false
 
@@ -470,6 +492,15 @@ jobs:
           CORE_EXTENSION_BORDER_BASE: ${{ steps.border-base.outputs.base }}
         run: node scripts/ci/core-extension-border-gate.mjs
 
+      # Use the merge group or PR base SHA, or the pre-push SHA on main.
+      # A moving branch can lose baseline entries after the merge commit is built.
+      - name: Unused code ratchet
+        env:
+          UNUSED_CODE_RATCHET_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || 'origin/main' }}
+        run: |
+          pnpm exec next typegen
+          node scripts/audit/unused-code-ratchet.mjs
+
   # Every pinned design conformance manifest still matches the one that is
   # published. Its OWN job, not a step in `gates`: `gates` is a required
   # context, and cinatra#3057 lands this warn-first — a red here must be
@@ -481,10 +512,20 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history: the trigger rule diffs the touched paths (and the
           # CHANGED PIN ENTRIES) against the PR base.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -538,10 +579,20 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history: the trigger rule diffs the touched paths against
           # the PR base, same as design-pin-drift.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -625,10 +676,20 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           # Full history: the trigger rule diffs the touched paths against
           # the PR base, same as design-pin-drift.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
+        with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
