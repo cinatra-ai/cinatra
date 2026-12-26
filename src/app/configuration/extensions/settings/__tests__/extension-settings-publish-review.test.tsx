@@ -219,6 +219,7 @@ describe("Publish on marketplace goes through review (cinatra#6601)", () => {
     expect(mocks.redirect).toHaveBeenCalledWith(SUBMISSIONS_PATH);
   });
 
+  // red-first-expect: promise rejected "Error: The marketplace submission of
   it("a refused submission returns an error without redirecting or publishing directly", async () => {
     mocks.submitExtensionForReviewAction.mockResolvedValue({ ok: false, code: "credentials-missing" });
     const publish = publishActionOf(await loadPage());
