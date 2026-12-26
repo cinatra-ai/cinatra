@@ -322,10 +322,10 @@ describe("D3: a personal run's next run starts at the personal launcher (cinatra
 
 describe.each(["stopped card", "inline pause"])("resume from the %s", (surface) => {
   it.each([
-    [DECISION_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL],
-    [CHOICE_STOP_RESUME_REFUSAL, CHOICE_STOP_RESUME_REFUSAL],
-    ["other error", "Could not resume this run. Try again or start fresh."],
-  ])("shows the expected toast for %s", async (error, message) => {
+    ["a step that waited for a decision", DECISION_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL],
+    ["a step that waited for a pick", CHOICE_STOP_RESUME_REFUSAL, CHOICE_STOP_RESUME_REFUSAL],
+    ["another error", "other error", "Could not resume this run. Try again or start fresh."],
+  ])("shows the expected toast for %s", async (_stop, error, message) => {
     vi.mocked(resumeStoppedOrchestratorAction).mockResolvedValueOnce({ ok: false, error });
     const props = stepperProps({
       initialStatus: surface === "inline pause" ? "running" : "stopped",
