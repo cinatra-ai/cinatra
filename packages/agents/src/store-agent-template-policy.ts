@@ -18,11 +18,14 @@ export async function updateAgentTemplateAuthPolicy(
   id: string,
   policy: AgentAuthPolicy | null,
 ): Promise<void> {
-  await db
+  const written = await db
     .update(agentTemplates)
     .set({
       agentAuthPolicy: policy ? JSON.stringify(policy) : null,
       updatedAt: new Date(),
     })
-    .where(eq(agentTemplates.id, id));
+    .where(eq(agentTemplates.id, id))
+    .returning({ id: agentTemplates.id });
+  // No row written is no write (cinatra#7093): the caller reports the save as failed.
+  if (written.length === 0) throw new Error(`agent template ${id} is gone: its access was not written`);
 }
