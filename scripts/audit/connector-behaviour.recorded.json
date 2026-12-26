@@ -1,0 +1,934 @@
+{
+  "note": "For each connector named in pressed, this file records save and disconnect attempts in a test installation. A change of scripts/audit/connector-behaviour.recorded.json is a change of behaviour and needs a maintainer's approval.",
+  "pressed": {
+    "@cinatra-ai/anthropic-connector": {
+      "key field": "apiKey",
+      "save": "saveConnection",
+      "disconnect": "clearConnection"
+    },
+    "@cinatra-ai/apify-connector": {
+      "key field": "apiKey",
+      "save": "saveConnection",
+      "disconnect": "clearConnection"
+    },
+    "@cinatra-ai/apollo-connector": {
+      "key field": "apiKey",
+      "save": "saveConnection",
+      "disconnect": "clearConnection"
+    },
+    "@cinatra-ai/gemini-connector": {
+      "key field": "apiKey",
+      "save": "saveConnection",
+      "disconnect": "clearConnection"
+    },
+    "@cinatra-ai/openai-connector": {
+      "key field": "apiKey",
+      "save": "saveConnection",
+      "disconnect": "clearConnection"
+    }
+  },
+  "connectors": {
+    "@cinatra-ai/anthropic-connector": {
+      "administrator": {
+        "first save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Anthropic connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "anthropic: lastSavedAt",
+            "anthropic: lastSavedAt"
+          ],
+          "settings removed": [],
+          "connection id": "the fixed one",
+          "scope": "the whole installation",
+          "saved connections": [
+            "claude: the fixed one"
+          ],
+          "the service holds": [
+            "claude: the fixed one, first key"
+          ]
+        },
+        "second save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Anthropic connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "anthropic: lastSavedAt",
+            "anthropic: lastSavedAt"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "claude: the fixed one"
+          ],
+          "the service holds": [
+            "claude: the fixed one, second key"
+          ]
+        },
+        "second save by another administrator": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Anthropic connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "anthropic: lastSavedAt",
+            "anthropic: lastSavedAt"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "claude: the fixed one"
+          ],
+          "the service holds": [
+            "claude: the fixed one, second key"
+          ]
+        },
+        "save that the connection service refuses": {
+          "anything changed": "no",
+          "answered as": "refused",
+          "answer": [
+            "status 500",
+            "error: The connection service refused the key., not shown"
+          ],
+          "message shown": "Something went wrong.",
+          "kind of message": "error",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "claude: the fixed one"
+          ],
+          "the service holds": [
+            "claude: the fixed one, first key"
+          ]
+        },
+        "disconnect": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: cleared"
+          ],
+          "message shown": "Anthropic connection cleared.",
+          "kind of message": "warning",
+          "the form then shows": [
+            "not connected",
+            "the key field is empty"
+          ],
+          "opened again, the form shows": [
+            "not connected",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "anthropic: emptied"
+          ],
+          "settings removed": [
+            "anthropic: lastSavedAt"
+          ],
+          "connection id": "none",
+          "scope": "none",
+          "saved connections": [],
+          "the service holds": []
+        },
+        "disconnect by another administrator": "the same as by the first administrator"
+      },
+      "member": {
+        "first save": "denied",
+        "second save over their own connection": "no connection of their own",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied",
+        "disconnect of their own connection": "no connection of their own"
+      },
+      "nobody signed in": {
+        "first save": "denied",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied"
+      }
+    },
+    "@cinatra-ai/apify-connector": {
+      "administrator": {
+        "first save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Apify connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [
+            "removed apify-connector"
+          ],
+          "settings written": [
+            "apify: lastValidatedAt, nangoConnectionId, username"
+          ],
+          "settings removed": [],
+          "connection id": "the fixed one",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apify: the fixed one"
+          ],
+          "the service holds": [
+            "apify: the fixed one, first key"
+          ]
+        },
+        "second save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Apify connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [
+            "removed apify-connector"
+          ],
+          "settings written": [
+            "apify: lastValidatedAt, nangoConnectionId, username"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apify: the fixed one"
+          ],
+          "the service holds": [
+            "apify: the fixed one, second key"
+          ]
+        },
+        "second save by another administrator": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Apify connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [
+            "removed apify-connector"
+          ],
+          "settings written": [
+            "apify: lastValidatedAt, nangoConnectionId, username"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apify: the fixed one"
+          ],
+          "the service holds": [
+            "apify: the fixed one, second key"
+          ]
+        },
+        "save that the connection service refuses": {
+          "anything changed": "no",
+          "answered as": "refused",
+          "answer": [
+            "status 500",
+            "error: The connection service refused the key., not shown"
+          ],
+          "message shown": "Something went wrong.",
+          "kind of message": "error",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apify: the fixed one"
+          ],
+          "the service holds": [
+            "apify: the fixed one, first key"
+          ]
+        },
+        "disconnect": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: cleared"
+          ],
+          "message shown": "Apify connection cleared.",
+          "kind of message": "warning",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [
+            "removed apify-connector"
+          ],
+          "settings written": [
+            "apify: emptied"
+          ],
+          "settings removed": [
+            "apify: lastValidatedAt, nangoConnectionId, username"
+          ],
+          "connection id": "none",
+          "scope": "none",
+          "saved connections": [],
+          "the service holds": []
+        },
+        "disconnect by another administrator": "the same as by the first administrator"
+      },
+      "member": {
+        "first save": "denied",
+        "second save over their own connection": "no connection of their own",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied",
+        "disconnect of their own connection": "no connection of their own"
+      },
+      "nobody signed in": {
+        "first save": "denied",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied"
+      }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "administrator": {
+        "first save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Apollo connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          ],
+          "settings removed": [],
+          "connection id": "the fixed one",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apollo: the fixed one"
+          ],
+          "the service holds": [
+            "apollo: the fixed one, first key"
+          ]
+        },
+        "second save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Apollo connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apollo: the fixed one"
+          ],
+          "the service holds": [
+            "apollo: the fixed one, second key"
+          ]
+        },
+        "second save by another administrator": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Apollo connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apollo: the fixed one"
+          ],
+          "the service holds": [
+            "apollo: the fixed one, second key"
+          ]
+        },
+        "save that the connection service refuses": {
+          "anything changed": "no",
+          "answered as": "refused",
+          "answer": [
+            "status 500",
+            "error: The connection service refused the key., not shown"
+          ],
+          "message shown": "Something went wrong. The Apollo API key was validated live before saving — a rejected key leaves any prior connection unchanged.",
+          "kind of message": "error",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "apollo: the fixed one"
+          ],
+          "the service holds": [
+            "apollo: the fixed one, first key"
+          ]
+        },
+        "disconnect": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: cleared"
+          ],
+          "message shown": "Apollo connection cleared.",
+          "kind of message": "warning",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "apollo: emptied"
+          ],
+          "settings removed": [
+            "apollo: lastValidatedAt, peopleSearchAvailable, peopleSearchCheckedAt, peopleSearchDetail"
+          ],
+          "connection id": "none",
+          "scope": "none",
+          "saved connections": [],
+          "the service holds": []
+        },
+        "disconnect by another administrator": "the same as by the first administrator"
+      },
+      "member": {
+        "first save": "denied",
+        "second save over their own connection": "no connection of their own",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied",
+        "disconnect of their own connection": "no connection of their own"
+      },
+      "nobody signed in": {
+        "first save": "denied",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied"
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "administrator": {
+        "first save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Gemini connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "gemini: lastSavedAt"
+          ],
+          "settings removed": [],
+          "connection id": "the fixed one",
+          "scope": "the whole installation",
+          "saved connections": [
+            "gemini: the fixed one"
+          ],
+          "the service holds": [
+            "gemini: the fixed one, first key"
+          ]
+        },
+        "second save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Gemini connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "gemini: lastSavedAt"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "gemini: the fixed one"
+          ],
+          "the service holds": [
+            "gemini: the fixed one, second key"
+          ]
+        },
+        "second save by another administrator": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "Gemini connection saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "gemini: lastSavedAt"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "gemini: the fixed one"
+          ],
+          "the service holds": [
+            "gemini: the fixed one, second key"
+          ]
+        },
+        "save that the connection service refuses": {
+          "anything changed": "no",
+          "answered as": "refused",
+          "answer": [
+            "status 500",
+            "error: The connection service refused the key., not shown"
+          ],
+          "message shown": "Something went wrong.",
+          "kind of message": "error",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "gemini: the fixed one"
+          ],
+          "the service holds": [
+            "gemini: the fixed one, first key"
+          ]
+        },
+        "disconnect": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: cleared"
+          ],
+          "message shown": "Gemini connection cleared.",
+          "kind of message": "warning",
+          "the form then shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "opened again, the form shows": [
+            "the form shows no connection state",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "gemini: emptied"
+          ],
+          "settings removed": [
+            "gemini: lastSavedAt"
+          ],
+          "connection id": "none",
+          "scope": "none",
+          "saved connections": [],
+          "the service holds": []
+        },
+        "disconnect by another administrator": "the same as by the first administrator"
+      },
+      "member": {
+        "first save": "denied",
+        "second save over their own connection": "no connection of their own",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied",
+        "disconnect of their own connection": "no connection of their own"
+      },
+      "nobody signed in": {
+        "first save": "denied",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied"
+      }
+    },
+    "@cinatra-ai/openai-connector": {
+      "administrator": {
+        "first save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "OpenAI settings saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [
+            {
+              "title": "OpenAI connected",
+              "body": "OpenAI API was successfully connected.",
+              "kind": "success",
+              "link": "/configuration/llm"
+            }
+          ],
+          "tool servers changed": [],
+          "settings written": [
+            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          ],
+          "settings removed": [],
+          "connection id": "the fixed one",
+          "scope": "the whole installation",
+          "saved connections": [
+            "openai: the fixed one"
+          ],
+          "the service holds": [
+            "openai: the fixed one, first key"
+          ]
+        },
+        "second save": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "OpenAI settings saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [
+            {
+              "title": "OpenAI connected",
+              "body": "OpenAI API was successfully connected.",
+              "kind": "success",
+              "link": "/configuration/llm"
+            }
+          ],
+          "tool servers changed": [],
+          "settings written": [
+            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "openai: the fixed one"
+          ],
+          "the service holds": [
+            "openai: the fixed one, second key"
+          ]
+        },
+        "second save by another administrator": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: saved"
+          ],
+          "message shown": "OpenAI settings saved.",
+          "kind of message": "success",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [
+            {
+              "title": "OpenAI connected",
+              "body": "OpenAI API was successfully connected.",
+              "kind": "success",
+              "link": "/configuration/llm"
+            }
+          ],
+          "tool servers changed": [],
+          "settings written": [
+            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          ],
+          "settings removed": [],
+          "connection id": "the same",
+          "scope": "the whole installation",
+          "saved connections": [
+            "openai: the fixed one"
+          ],
+          "the service holds": [
+            "openai: the fixed one, second key"
+          ]
+        },
+        "save that the connection service refuses": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: savedWithoutConnectionService"
+          ],
+          "message shown": "The OpenAI API key was validated and saved, but the connection-service copy did not complete and the remote state could not be confirmed. OpenAI works now; check the connection service and save the key again so the copy is re-made and verified.",
+          "kind of message": "warning",
+          "the form then shows": [
+            "connected",
+            "the key field still holds the key"
+          ],
+          "opened again, the form shows": [
+            "connected",
+            "the key field is empty"
+          ],
+          "notifications": [
+            {
+              "title": "OpenAI connected — connection-service copy not confirmed",
+              "body": "The OpenAI API key was validated and saved on this instance, so OpenAI is usable now. Copying it to the connection service did not complete, and the remote state could not be confirmed — this instance now holds no verified connection-service credential for OpenAI, and an unverified remote copy may or may not remain. Reason: The connection service refused the key.. Check the connection service, then save the key again so the copy is re-made and verified.",
+              "kind": "warning",
+              "link": "/configuration/llm"
+            }
+          ],
+          "tool servers changed": [],
+          "settings written": [
+            "openai_connection: apiKey, availableModels, defaultModel, lastValidatedAt, promptCachingEnabled, serviceTier"
+          ],
+          "settings removed": [],
+          "connection id": "none",
+          "scope": "none",
+          "saved connections": [],
+          "the service holds": []
+        },
+        "disconnect": {
+          "anything changed": "yes",
+          "answered as": "done",
+          "answer": [
+            "status 200",
+            "result: banner: cleared"
+          ],
+          "message shown": "The saved OpenAI API key was removed.",
+          "kind of message": "warning",
+          "the form then shows": [
+            "not connected",
+            "the key field is empty"
+          ],
+          "opened again, the form shows": [
+            "not connected",
+            "the key field is empty"
+          ],
+          "notifications": [],
+          "tool servers changed": [],
+          "settings written": [
+            "openai_connection: availableModels, defaultModel, promptCachingEnabled, serviceTier"
+          ],
+          "settings removed": [
+            "openai_connection: apiKey, lastValidatedAt"
+          ],
+          "connection id": "none",
+          "scope": "none",
+          "saved connections": [],
+          "the service holds": []
+        },
+        "disconnect by another administrator": "the same as by the first administrator"
+      },
+      "member": {
+        "first save": "denied",
+        "second save over their own connection": "no connection of their own",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied",
+        "disconnect of their own connection": "no connection of their own"
+      },
+      "nobody signed in": {
+        "first save": "denied",
+        "save over an administrator's connection": "denied",
+        "disconnect of an administrator's connection": "denied"
+      }
+    }
+  }
+}
