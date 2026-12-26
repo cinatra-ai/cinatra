@@ -628,7 +628,7 @@ CHILD_PACKAGE = "@example-org/child-agent"
 RUN_ID = "cinatra_run_id"
 
 
-def _nested_parent() -> Dict[str, Any]:
+def _nested_parent(*, inline_child=False, has_id=True) -> Dict[str, Any]:
     parent = _slim_spec([], consumer_inputs=[], package_name="@example-org/parent-agent")
     parent = json.loads(json.dumps(parent).replace('"work"', '"child_flow"'))
     child = _slim_spec([_slot("childSlot", selectionMode="autonomous")], package_name=CHILD_PACKAGE)
@@ -642,9 +642,11 @@ def _nested_parent() -> Dict[str, Any]:
     refs["child"] = json.loads(text)
     refs["child_flow"] = {
         "component_type": "FlowNode", "id": "child_flow", "name": "Run child",
-        "subflow": {"$component_ref": "child"},
+        "subflow": refs.pop("child") if inline_child else {"$component_ref": "child"},
         "metadata": {"cinatra": {"packageName": CHILD_PACKAGE}},
     }
+    if not has_id:
+        del refs["child_flow"]["id"]
     return parent
 
 
@@ -666,19 +668,146 @@ def test_nested_slot_receives_hidden_run_id() -> None:
     assert RUN_ID in refs["start"]["metadata"]["cinatra"]["hidden"]
 
 
-def test_run_id_passes_through_two_levels() -> None:
-    parent = _nested_parent()
+def _ref(key):
+    return {"$component_ref": key}
+
+
+def _outer(inline=False, forwarded=False):
+    middle = _nested_parent()
+    middle.pop("agentspec_version")
+    middle["id"] = "middle"
+    if forwarded:
+        middle["data_flow_connections"].append({
+            "component_type": "DataFlowEdge", "name": "author_run",
+            "source_node": _ref("start"), "source_output": RUN_ID,
+            "destination_node": _ref("child_flow"), "destination_input": RUN_ID,
+        })
+        for owner in (middle, middle["$referenced_components"]["start"]):
+            owner["inputs"].append({"title": RUN_ID, "type": "string", "default": ""})
     outer = _slim_spec([], consumer_inputs=[], package_name="@example-org/outer-agent")
+    text = json.dumps(outer)
+    for name in ("start", "work", "end"):
+        text = text.replace(f'"{name}"', f'"outer_{name}"')
+    outer = json.loads(text)
     outer["id"] = "outer"
-    outer["$referenced_components"][parent["id"]] = parent
-    outer["$referenced_components"]["work"] = {
-        "component_type": "FlowNode", "id": "work", "subflow": parent["id"],
+    refs = outer["$referenced_components"]
+    if not inline:
+        refs["middle"] = middle
+    refs["outer_work"] = {
+        "component_type": "FlowNode", "id": "outer_work", "name": "Run middle",
+        "subflow": middle if inline else _ref("middle"),
     }
-    outer["nodes"][1] = "work"
-    composed, _ = inject_context_subflows(outer, "t")
-    assert ("start", RUN_ID, "work", RUN_ID) in _data_edges(composed)
-    inner = composed["$referenced_components"][parent["id"]]
+    return outer
+
+
+def _twice():
+    parent = _nested_parent()
+    refs = parent["$referenced_components"]
+    refs["again"] = {**refs["child_flow"], "id": "again", "name": "Run again"}
+    parent["nodes"].insert(2, _ref("again"))
+    control = parent["control_flow_connections"]
+    control[1]["from_node"] = _ref("again")
+    control.append({
+        "component_type": "ControlFlowEdge", "name": "repeat",
+        "from_node": _ref("child_flow"), "to_node": _ref("again"),
+    })
+    data = parent["data_flow_connections"]
+    data[1]["source_node"] = _ref("again")
+    data.append({**data[0], "name": "second_brief", "destination_node": _ref("again")})
+    return parent
+
+
+def test_run_id_passes_through_two_levels() -> None:
+    composed, _ = inject_context_subflows(_outer(), "t")
+    assert ("outer_start", RUN_ID, "outer_work", RUN_ID) in _data_edges(composed)
+    inner = composed["$referenced_components"]["middle"]
     assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(inner)
+
+
+def test_existing_forwarding_edge_still_needs_outer_run_id() -> None:
+    outer = _outer(forwarded=True)
+    composed, _ = inject_context_subflows(outer, "t")
+    assert ("outer_start", RUN_ID, "outer_work", RUN_ID) in _data_edges(composed)
+    assert _run_edges(composed["$referenced_components"]["middle"]) == _run_edges(
+        outer["$referenced_components"]["middle"]
+    )
+
+
+@pytest.mark.parametrize("source,output", [("start", "brief"), ("end", RUN_ID)])
+def test_author_supplied_run_id_stops_at_middle(source, output) -> None:
+    outer = _outer(forwarded=True)
+    edge = _run_edges(outer["$referenced_components"]["middle"])[0]
+    edge.update(source_node=_ref(source), source_output=output)
+    composed, _ = inject_context_subflows(outer, "t")
+    # The author supplies the value here, so no outer input feeds it.
+    assert _run_edges(composed) == []
+    assert _run_edges(composed["$referenced_components"]["middle"]) == [edge]
+
+
+def test_inline_child_inherits_package_and_run_id() -> None:
+    parent = _nested_parent(inline_child=True)
+    composed, report = inject_context_subflows(parent, "t")
+    assert report[0]["packageName"] == CHILD_PACKAGE
+    assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(composed)
+
+
+def test_inline_middle_uses_outer_registry() -> None:
+    outer = _outer(inline=True)
+    refs = outer["$referenced_components"]
+    middle = refs["outer_work"]["subflow"]
+    del middle["id"]
+    refs.update(middle.pop("$referenced_components"))
+    refs.update(refs["child"].pop("$referenced_components"))
+    composed, report = inject_context_subflows(outer, "t")
+    assert report[0]["slot"] == "childSlot"
+    assert ("outer_start", RUN_ID, "outer_work", RUN_ID) in _data_edges(composed)
+    inner = composed["$referenced_components"]["outer_work"]["subflow"]
+    assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(inner)
+
+
+@pytest.mark.parametrize("other", [
+    _ref("middle"),
+    {"component_type": "Flow", "id": "middle", "nodes": []},
+])
+def test_inline_flow_does_not_share_callers_by_id(other) -> None:
+    outer = _outer(inline=True)
+    outer["nodes"].append({"component_type": "MapNode", "subflow": other})
+    composed, _ = inject_context_subflows(outer, "t")
+    assert ("outer_start", RUN_ID, "outer_work", RUN_ID) in _data_edges(composed)
+
+
+def test_run_edge_name_is_unique_across_flows() -> None:
+    parent = _nested_parent()
+    name = f"child_flow_dfe_{RUN_ID}"
+    parent["$referenced_components"]["child"]["control_flow_connections"][0]["name"] = name
+    composed, _ = inject_context_subflows(parent, "t")
+    assert _run_edges(composed)[0]["name"] == name + "_"
+
+
+def test_two_calls_in_one_flow() -> None:
+    composed, _ = inject_context_subflows(_twice(), "t")
+    for node in ("child_flow", "again"):
+        assert ("start", RUN_ID, node, RUN_ID) in _data_edges(composed)
+
+
+def test_two_calling_flows_share_a_child() -> None:
+    outer = _outer()
+    refs = outer["$referenced_components"]
+    refs["again"] = {**refs["middle"]["$referenced_components"]["child_flow"], "id": "again"}
+    outer["nodes"].append(_ref("again"))
+    composed, _ = inject_context_subflows(outer, "t")
+    assert ("outer_start", RUN_ID, "again", RUN_ID) in _data_edges(composed)
+    assert ("outer_start", RUN_ID, "outer_work", RUN_ID) in _data_edges(composed)
+    assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(
+        composed["$referenced_components"]["middle"]
+    )
+
+
+def test_one_unsupported_caller_refuses_both() -> None:
+    parent = _twice()
+    parent["$referenced_components"]["again"]["component_type"] = "MapNode"
+    with pytest.raises(ContextInjectionError, match="childSlot.*run id.*MapNode again"):
+        inject_context_subflows(parent, "t")
 
 
 def test_existing_run_id_edge_is_untouched() -> None:
@@ -700,7 +829,128 @@ def test_map_node_cannot_feed_nested_context() -> None:
         inject_context_subflows(parent, "t")
 
 
-def test_nested_context_receives_run_id_at_runtime(monkeypatch) -> None:
+def test_listed_flow_node_without_id_gets_run_id_by_key() -> None:
+    composed, _ = inject_context_subflows(_nested_parent(has_id=False), "t")
+    assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(composed)
+
+
+@pytest.mark.parametrize("has_id", [True, False])
+def test_flow_node_must_be_addressable(has_id) -> None:
+    parent = _nested_parent(has_id=has_id)
+    parent["nodes"][1] = parent["$referenced_components"].pop("child_flow")
+    label = "child_flow" if has_id else "without an id"
+    with pytest.raises(ContextInjectionError, match=rf"childSlot.*run id.*FlowNode {label}.*\$referenced_components"):
+        inject_context_subflows(parent, "t")
+
+
+def test_inline_declaring_flow_needs_an_id() -> None:
+    parent = _nested_parent()
+    refs = parent["$referenced_components"]
+    child = refs.pop("child")
+    del child["id"]
+    refs["child_flow"]["subflow"] = child
+    with pytest.raises(ContextInjectionError, match="childSlot.*run id.*Flow without an id"):
+        inject_context_subflows(parent, "t")
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("inline_child", [False, True])
+@pytest.mark.parametrize("kind,field", [
+    ("MapNode", "subflow"), ("ParallelMapNode", "subflow"),
+    ("ParallelFlowNode", "subflows"), ("CatchExceptionNode", "subflow"),
+    ("ExtendedMapNode", "flow"), ("ExtendedParallelMapNode", "flow"),
+    ("ExtendedParallelFlowNode", "flows"), ("PluginRetryNode", "flow"),
+    ("PluginCatchExceptionNode", "flow"), ("PluginFlowContextProvider", "flow"),
+    ("UnknownNode", "nested"), ("FlowNode", "other"),
+])
+def test_unsupported_flow_holders(kind, field, inline, inline_child) -> None:
+    parent = _nested_parent()
+    refs = parent["$referenced_components"]
+    child = refs.pop("child") if inline_child else _ref("child")
+    node = refs.pop("child_flow")
+    del node["subflow"]
+    node["component_type"] = kind
+    node[field] = [child] if field in ("subflows", "flows") else child
+    if not inline:
+        refs["child_flow"] = node
+    entry = node if inline else _ref("child_flow")
+    if kind == "PluginFlowContextProvider":
+        parent["component_type"] = "ExtendedFlow"
+        parent["nodes"].pop(1)
+        parent["context_providers"] = [entry]
+    else:
+        parent["nodes"][1] = entry
+    with pytest.raises(ContextInjectionError, match=f"childSlot.*run id.*{kind} child_flow"):
+        inject_context_subflows(parent, "t")
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("agent_kind", ["Agent", "ExtendedAgent"])
+@pytest.mark.parametrize("wrapper,field", [
+    (None, None), ("SpecializedAgent", "agent"), ("Swarm", "first_agent"),
+    ("Swarm", "relationships"), ("ManagerWorkers", "group_manager"),
+    ("ManagerWorkers", "workers"),
+])
+def test_agent_held_flows_are_refused(inline, agent_kind, wrapper, field) -> None:
+    parent = _nested_parent()
+    refs = parent["$referenced_components"]
+
+    def component(kind, key, **fields):
+        value = {"component_type": kind, "id": key, **fields}
+        if inline:
+            return value
+        refs[key] = value
+        return _ref(key)
+
+    child = refs.pop("child") if inline else _ref("child")
+    agent = component(agent_kind, "agent", flows=[child])
+    if wrapper:
+        value = [[agent]] if field == "relationships" else [agent] if field == "workers" else agent
+        agent = component(wrapper, "wrapper", **{field: value})
+    del refs["child_flow"]
+    parent["nodes"][1] = component("AgentNode", "child_flow", agent=agent)
+    with pytest.raises(ContextInjectionError, match="childSlot.*run id.*AgentNode child_flow"):
+        inject_context_subflows(parent, "t")
+
+
+def test_circular_call_is_refused() -> None:
+    outer = _outer()
+    middle = outer["$referenced_components"]["middle"]
+    middle["$referenced_components"]["loop"] = {
+        "component_type": "FlowNode", "id": "loop", "subflow": _ref("middle"),
+    }
+    middle["nodes"].append(_ref("loop"))
+    with pytest.raises(ContextInjectionError, match="childSlot.*run id.*FlowNode loop.*circular"):
+        inject_context_subflows(outer, "t")
+
+
+def test_unreachable_child_is_untouched() -> None:
+    parent = _nested_parent()
+    parent["nodes"].pop(1)
+    parent["metadata"]["unused"] = _ref("child_flow")
+    composed, report = inject_context_subflows(parent, "t")
+    assert composed == parent
+    assert report == []
+
+
+def test_inline_map_above_middle_is_refused() -> None:
+    outer = _outer(inline=True)
+    node = outer["$referenced_components"].pop("outer_work")
+    node["component_type"] = "MapNode"
+    outer["nodes"][1] = node
+    with pytest.raises(ContextInjectionError, match="childSlot.*run id.*MapNode outer_work"):
+        inject_context_subflows(outer, "t")
+
+
+@pytest.mark.parametrize("build,count", [
+    (_nested_parent, 1),
+    pytest.param(lambda: _nested_parent(inline_child=True), 1, id="inline-child"),
+    pytest.param(lambda: _nested_parent(has_id=False), 1, id="flow-node-without-id"),
+    pytest.param(lambda: _outer(forwarded=True), 1, id="forwarded"),
+    pytest.param(lambda: _outer(inline=True), 1, id="inline-middle"),
+    (_twice, 2),
+])
+def test_nested_context_receives_run_id_at_runtime(monkeypatch, build, count) -> None:
     pytest.importorskip("wayflowcore")
     import asyncio
     import threading
@@ -716,7 +966,8 @@ def test_nested_context_receives_run_id_at_runtime(monkeypatch) -> None:
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            received[self.path] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.setdefault(self.path, []).append(body)
             reply = {
                 "/api/context-resolve": {
                     "selectionMode": "autonomous", "resolutionMode": "accumulate",
@@ -733,7 +984,7 @@ def test_nested_context_receives_run_id_at_runtime(monkeypatch) -> None:
             self.end_headers()
             self.wfile.write(data)
 
-    composed, _ = inject_context_subflows(_nested_parent(), "t")
+    composed, _ = inject_context_subflows(build(), "t")
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         flow = AgentSpecLoader().load_json(json.dumps(composed).replace("{{CINATRA_BASE_URL}}", url))
@@ -743,10 +994,11 @@ def test_nested_context_receives_run_id_at_runtime(monkeypatch) -> None:
             asyncio.run(conversation.execute_async())
         finally:
             server.shutdown()
-    body = received["/api/context-resolve"]
-    assert body["parentRunId"] == "run-made-up"
-    assert body["parentPackageName"] == CHILD_PACKAGE
-    assert "/api/context-finalize" in received
+    assert len(received["/api/context-resolve"]) == count
+    for body in received["/api/context-resolve"]:
+        assert body["parentRunId"] == "run-made-up"
+        assert body["parentPackageName"] == CHILD_PACKAGE
+    assert len(received["/api/context-finalize"]) == count
 
 
 def test_nested_definition_injection_with_referencer_package() -> None:

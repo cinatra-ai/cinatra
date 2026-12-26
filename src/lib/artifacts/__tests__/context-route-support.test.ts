@@ -66,6 +66,20 @@ describe("readContextSlotsOfRunFlow", () => {
     expect(readContextSlotsOfRunFlow(flow, names)).toEqual([slot({ slotId: "one" })]);
   });
 
+  const inlineCaller = (packageName = slotPackageName) => ({
+    ...caller("one", packageName), subflow: definition("one"),
+  });
+
+  it("reads slots from a flow held in place by its owner", () => {
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes: [inlineCaller()] }, names))
+      .toEqual([slot({ slotId: "one" })]);
+  });
+
+  it("excludes inline flows with the same id and different owners", () => {
+    const nodes = [inlineCaller(), inlineCaller("@example-org/other-agent")];
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names)).toEqual([]);
+  });
+
   it("includes both definitions owned by one package", () => {
     const nodes = [...flow.nodes, definition("two"), caller("two")];
     expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names))

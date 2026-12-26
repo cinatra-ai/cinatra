@@ -442,11 +442,9 @@ function indexFlowDefinitions(oas: Record<string, unknown>, slotId?: string) {
       }
     }
 
-    const subflow = rec["subflow"];
-    const componentRef =
-      typeof subflow === "object" && subflow !== null
-        ? (subflow as Record<string, unknown>)["$component_ref"]
-        : null;
+    const subflow = rec["subflow"] as Record<string, unknown> | undefined;
+    const componentRef = subflow?.["$component_ref"] ??
+      (subflow && isStrictFlowCarrier(subflow) ? subflow["id"] : undefined);
     if (
       typeof componentRef === "string" &&
       typeof cin?.["packageName"] === "string"
