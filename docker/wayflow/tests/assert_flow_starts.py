@@ -5,12 +5,14 @@ import asyncio
 from contextlib import contextmanager, redirect_stdout
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from unittest.mock import patch
 
@@ -18,6 +20,8 @@ TESTS = Path(__file__).resolve().parent
 CONTROL = TESTS / "fixtures/flow_start_control.json"
 OAS = "cinatra/oas.json"
 PACKAGE = Path("/package")
+START_SECONDS = 120
+TEMPLATE_SECONDS = 20
 FAULT = "The check could not run. This is a fault on our side, not in your package."
 
 
@@ -27,6 +31,10 @@ def refusals(node, loop=None):
 
     if isinstance(node, (nodes.Call, nodes.CallBlock)):
         yield "a call"
+    if isinstance(node, nodes.Filter) and node.name not in node.environment.filters:
+        yield f"an unknown filter '{node.name}'"
+    if isinstance(node, nodes.Test) and node.name not in node.environment.tests:
+        yield f"an unknown test '{node.name}'"
     if loop is not None and isinstance(node, (nodes.Getattr, nodes.Getitem)):
         if isinstance(node.node, nodes.Name) and node.node.name == "loop":
             if isinstance(node, nodes.Getattr):
@@ -55,7 +63,7 @@ def refusals(node, loop=None):
         yield from refusals(child, loop)
 
 
-def check_templates(tree):
+def start_and_record(tree):
     from wayflowcore._utils._templating_helpers import RestrictedSandboxedEnvironment as Sandbox
 
     texts = {}
@@ -73,18 +81,22 @@ def check_templates(tree):
     ):
         # asyncio.run would wait for the open lifespan to end.
         started, answer = asyncio.new_event_loop().run_until_complete(start(tree))
+    return started, answer, texts
 
+
+def check_templates(texts):
     findings = []
     for text, env in sorted(texts.items()):
         reasons = set()
         try:
             parsed = env.parse(text)
             reasons.update(refusals(parsed))
-            env.from_string(text)
+            if not reasons:
+                env.from_string(text)
         except Exception as exc:
             reasons.add(f"{type(exc).__name__}: {exc}")
         findings.extend(f"{reason} in the template: {text[:160]}" for reason in sorted(reasons))
-    return {"started": started, "answer": answer, "templates": findings}
+    return findings
 
 
 async def start(tree):
@@ -128,6 +140,8 @@ async def start(tree):
 
 
 def inside(mode, source):
+    begin = time.monotonic()
+    stdout = sys.stdout
     log = io.StringIO()
     try:
         with redirect_stdout(log), tempfile.TemporaryDirectory() as tmp:
@@ -138,15 +152,22 @@ def inside(mode, source):
             shutil.copyfile(CONTROL if control else source / OAS, target / OAS)
             if not control and (source / "package.json").is_file():
                 shutil.copyfile(source / "package.json", target / "package.json")
-            result = check_templates(tree)
+            started, answer, texts = start_and_record(tree)
+            elapsed = time.monotonic() - begin
+            if not started and not answer:
+                answer = next(
+                    (line for line in log.getvalue().splitlines() if "[agent_loader] skipping " in line),
+                    log.getvalue().strip(),
+                )
+            print(json.dumps({"started": started, "answer": answer, "seconds": elapsed}),
+                  file=stdout, flush=True)
+
+            begin = time.monotonic()
+            templates = check_templates(texts)
+            elapsed = time.monotonic() - begin
+            print(json.dumps({"templates": templates, "seconds": elapsed}), file=stdout, flush=True)
     finally:
         sys.stderr.write(log.getvalue())
-    if not result["started"] and not result["answer"]:
-        result["answer"] = next(
-            (line for line in log.getvalue().splitlines() if "[agent_loader] skipping " in line),
-            log.getvalue().strip(),
-        )
-    print(json.dumps(result))
 
 
 def one_line(text):
@@ -174,9 +195,39 @@ def fault(reason, build_output=b"", runtime_output=b""):
 
 
 def result_fields(pairs):
-    if len(pairs) != 3:
-        raise ValueError("Expected three fields")
-    return dict(pairs)
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field")
+    return fields
+
+
+def read_line(line, keys):
+    data = json.loads(line.decode("utf-8"), object_pairs_hook=result_fields)
+    if not isinstance(data, dict) or data.keys() != keys:
+        raise ValueError("Unexpected fields")
+    seconds = data["seconds"]
+    if type(seconds) not in (int, float) or seconds < 0 or not math.isfinite(seconds):
+        raise ValueError("Invalid duration")
+    return data
+
+
+def read_result(stdout, timed_out):
+    if timed_out:
+        first, newline, _ = (stdout or b"").partition(b"\n")
+        if not newline:
+            return None, None
+    else:
+        first, second = (stdout or b"").splitlines()
+    start = read_line(first, {"started", "answer", "seconds"})
+    if not isinstance(start["started"], bool) or not isinstance(start["answer"], str):
+        raise ValueError("Invalid start")
+    if timed_out:
+        return start, None
+    reading = read_line(second, {"templates", "seconds"})
+    entries = reading["templates"]
+    if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+        raise ValueError("Invalid templates")
+    return start, reading
 
 
 def probe(run, image, package=None):
@@ -191,8 +242,13 @@ def probe(run, image, package=None):
     if package is not None:
         command.extend(["--mount", f"type=bind,src={package},dst={PACKAGE},readonly"])
     command.extend([image, "python", "/app/tests/assert_flow_starts.py", "--inside", mode])
+    timeout = START_SECONDS if package is None else START_SECONDS + TEMPLATE_SECONDS
     try:
-        result = run(command, capture_output=True, timeout=120)
+        result = run(command, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        if package is None:
+            raise
+        result = exc
     finally:
         # A timeout stops the Docker client. The container can still be running.
         try:
@@ -200,18 +256,13 @@ def probe(run, image, package=None):
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Removing the {mode} container timed out.") from exc
 
-    if result.returncode:
+    timed_out = isinstance(result, subprocess.TimeoutExpired)
+    if not timed_out and result.returncode:
         raise ContainerFault(f"The {mode} container exited with status {result.returncode}.", result.stderr)
     try:
-        data = json.loads(result.stdout.decode("utf-8", errors="replace"), object_pairs_hook=result_fields)
-    except (ValueError, RecursionError):
-        data = None
-    if not (isinstance(data, dict) and data.keys() == {"started", "answer", "templates"}
-            and isinstance(data["started"], bool) and isinstance(data["answer"], str)
-            and isinstance(data["templates"], list)
-            and all(isinstance(entry, str) for entry in data["templates"])):
-        raise ContainerFault(f"The {mode} container returned no readable result.", result.stderr)
-    return data
+        return read_result(result.stdout, timed_out)
+    except (ValueError, RecursionError, OverflowError) as exc:
+        raise ContainerFault(f"The {mode} container returned no readable result.", result.stderr) from exc
 
 
 def finding(enforce, message):
@@ -247,25 +298,26 @@ def host(package, enforce=True, run=subprocess.run):
                 return fault("Docker returned no image ID.", output)
 
         try:
-            control = probe(run, image)
+            control, reading = probe(run, image)
         except subprocess.TimeoutExpired:
             return fault("The control exceeded 120 seconds.", output)
         if not control["started"]:
             return fault("The control failed to start. " + control["answer"], output)
-        if control["templates"]:
-            return fault("The runtime refused a control template. " + control["templates"][0], output)
-        try:
-            result = probe(run, image, package)
-        except subprocess.TimeoutExpired:
-            return finding(enforce, "the flow did not start within 120 seconds.")
+        if reading["templates"]:
+            return fault("The runtime refused a control template. " + reading["templates"][0], output)
+        result, reading = probe(run, image, package)
     except ContainerFault as exc:
         return fault(str(exc), output, exc.stderr)
     except (OSError, RuntimeError) as exc:
         return fault(str(exc), output)
 
+    if result is None or result["seconds"] > START_SECONDS:
+        return finding(enforce, f"the flow did not start within {START_SECONDS} seconds.")
     if not result["started"]:
         return finding(enforce, "the flow does not start. The runtime answered: " + escape(result["answer"]))
-    templates = result["templates"]
+    if reading is None or reading["seconds"] > TEMPLATE_SECONDS:
+        return finding(enforce, f"the flow starts, but its templates could not be read within {TEMPLATE_SECONDS} seconds.")
+    templates = reading["templates"]
     if templates:
         for entry in templates[:10]:
             finding(enforce, "the runtime refuses a template when it is rendered: " + escape(entry))
