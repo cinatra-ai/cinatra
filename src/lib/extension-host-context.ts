@@ -926,13 +926,13 @@ function makeCallPrimitive(
 type StoredFileRequest = Parameters<NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]>>[0];
 
 /** The extension's request as it is at the call, each field read once: the extension can change its object while the
- *  read waits. One that cannot be read becomes an empty request, which the read refuses. */
-function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest {
+ *  read waits. Only unreadable fields leave us without a copy. */
+function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest | undefined {
   try {
-    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input;
-    return { artifactId, representationRevisionId, mimeTypes: [...mimeTypes], maxBytes };
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input ?? {};
+    return { artifactId, representationRevisionId, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : [], maxBytes };
   } catch {
-    return {} as StoredFileRequest;
+    return undefined;
   }
 }
 

@@ -795,6 +795,10 @@ type RequestFields = Partial<Record<keyof StoredFileRequest, unknown>>;
 /** The request of the call: the item it names, and the checked request or its refusal. */
 type TakenRequest = { namedId?: string; checked: CheckedRequest | StoredFileRefusal };
 
+const unreadableRequest = (): TakenRequest => ({
+  checked: new StoredFileRefusal("invalid-request", "the request could not be read."),
+});
+
 /** Read the caller's request once, before anything is waited for. Never throws. */
 function takeRequest(input: StoredFileRequest): TakenRequest {
   let fields: RequestFields;
@@ -802,7 +806,7 @@ function takeRequest(input: StoredFileRequest): TakenRequest {
     const { artifactId, representationRevisionId, mimeTypes, maxBytes } = (input ?? {}) as RequestFields;
     fields = { artifactId, representationRevisionId, maxBytes, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : null };
   } catch {
-    return { checked: new StoredFileRefusal("invalid-request", "the request could not be read.") };
+    return unreadableRequest();
   }
   const { artifactId } = fields;
   const named = typeof artifactId === "string" && artifactId.trim() !== "" ? { namedId: artifactId } : {};
@@ -1024,7 +1028,13 @@ export async function readStoredFileForRun(input: {
   /** Why the caller itself gives nothing; it is recorded like every other refusal. */
   refusal?: StoredFileRefusal;
 }): Promise<StoredFile> {
-  const { namedId, checked } = takeRequest(input.request);
+  return readTakenRequest(input, takeRequest(input.request));
+}
+
+async function readTakenRequest(
+  input: { runId: string; reader: StoredFileReader; refusal?: StoredFileRefusal },
+  { namedId, checked }: TakenRequest,
+): Promise<StoredFile> {
   const known: KnownRun = { runId: input.runId };
   const reader = { ...input.reader };
   const record = async (decision: "allowed" | "denied", facts: Record<string, unknown>) => {
@@ -1047,12 +1057,12 @@ export async function readStoredFileForRun(input: {
     });
   };
   try {
-    const refused = input.refusal ?? (checked instanceof StoredFileRefusal ? checked : null);
-    if (refused) {
+    if (input.refusal) throw input.refusal;
+    if (checked instanceof StoredFileRefusal) {
       await liveRun(known);
-      throw refused;
+      throw checked;
     }
-    const { file, objectType } = await admittedBytes(known, checked as CheckedRequest);
+    const { file, objectType } = await admittedBytes(known, checked);
     await record("allowed", {
       objectType,
       representationRevisionId: file.representationRevisionId,
@@ -1097,7 +1107,8 @@ async function verifiedRunOfCall(): Promise<string | null> {
 export async function readStoredFileForCall(input: {
   reader: StoredFileReader;
   registered: boolean;
-  request: StoredFileRequest;
+  /** Absent only when the host could not read the fields. */
+  request: StoredFileRequest | undefined;
 }): Promise<StoredFile> {
   const { reader, request } = input;
   const refusal = input.registered
@@ -1108,5 +1119,5 @@ export async function readStoredFileForCall(input: {
   if (runId === null) {
     throw refusal ?? new StoredFileRefusal("no-run", "a file is handed to a tool only during an agent run.");
   }
-  return readStoredFileForRun({ runId, reader, request, refusal });
+  return readTakenRequest({ runId, reader, refusal }, request === undefined ? unreadableRequest() : takeRequest(request));
 }

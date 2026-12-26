@@ -88,6 +88,7 @@ vi.mock("@/lib/extension-migration-host", () => ({
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ listInstalledExtensions: async () => [] }));
 
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import { readStoredFileForRun, StoredFileRefusal, type StoredFileRequest } from "@/lib/artifacts/extension-artifact-reads";
 import { createExtensionHostContext, createExtensionProbeHostContext } from "@/lib/extension-host-context";
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 import { reactivateBundledFallbackInProcess } from "@/lib/static-bundle-loader";
@@ -173,13 +174,44 @@ describe("the run of the call", () => {
     expect(h.audit.mock.calls[0]![0]).toMatchObject({ resourceId: "pic-1" });
   });
 
-  it.each([["null", null], ["one that throws", { get artifactId(): string { throw new Error("own text"); } }]])(
-    "refuses a request it cannot read (%s), and records it",
-    async (_name, request) => {
-      await expect(ask(registered(), agentRun("run-1"), request)).rejects.toMatchObject({ code: "invalid-request" });
-      expect(h.audit.mock.calls.map(([e]) => [e.decision, e.metadata.reason])).toEqual([["denied", "invalid-request"]]);
-    },
-  );
+  const noTypes = { artifactId: REQUEST.artifactId, maxBytes: REQUEST.maxBytes };
+  it.each([
+    ["missing", noTypes],
+    ["text", { ...REQUEST, mimeTypes: "image/png" }],
+  ])("records the item even when the media types are %s", async (_name, request) => {
+    await expect(ask(registered(), agentRun("run-1"), request)).rejects.toMatchObject({ code: "invalid-request" });
+    expect(h.audit.mock.calls.map(([e]) => [e.decision, e.resourceId, e.metadata.reason])).toEqual([
+      ["denied", "pic-1", "invalid-request"],
+    ]);
+  });
+
+  it.each([
+    ["null", null],
+    ["unreadable field", { ...REQUEST, get maxBytes(): number { throw new Error("own text"); } }],
+    ["no item", { mimeTypes: REQUEST.mimeTypes, maxBytes: REQUEST.maxBytes }],
+    ["blank item", { ...REQUEST, artifactId: " " }],
+    ["blank version", { ...REQUEST, representationRevisionId: " " }],
+    ["no media types", noTypes],
+    ["empty list", { ...REQUEST, mimeTypes: [] }],
+    ["wildcard", { ...REQUEST, mimeTypes: ["image/*"] }],
+    ["no limit", { artifactId: REQUEST.artifactId, mimeTypes: REQUEST.mimeTypes }],
+    ["zero limit", { ...REQUEST, maxBytes: 0 }],
+  ])("answers and records a broken request as the direct read does (%s)", async (_name, request) => {
+    const direct = readStoredFileForRun({
+      runId: "run-1", reader: { packageName: CONNECTOR, version: "2.0.0" }, request: request as StoredFileRequest,
+    });
+    const refusal = await direct.catch((e: unknown) => e);
+    if (!(refusal instanceof StoredFileRefusal)) throw new Error("expected a stored-file refusal");
+    expect(refusal.code).toBe("invalid-request");
+    const records = () => h.audit.mock.calls.map(([e]) => [e.decision, e.resourceId, e.metadata.reason]);
+    const expected = records();
+    expect(expected).toHaveLength(1);
+    h.audit.mockClear();
+    await expect(ask(registered(), agentRun("run-1"), request)).rejects.toMatchObject({
+      code: refusal.code, message: refusal.message,
+    });
+    expect(records()).toEqual(expected);
+  });
 
   it("is not there for a connector that did not request the mcp port", () => {
     expect(() => createExtensionHostContext(CONNECTOR, ["capabilities"]).mcp.readStoredFile).toThrow(/mcp/);
@@ -196,6 +228,21 @@ describe("only a registered extension reads", () => {
     expect(h.audit.mock.calls.map(([e]) => e)).toEqual([
       expect.objectContaining({ decision: "denied", runId: "run-1", organizationId: "org-a", resourceId: "pic-1",
         metadata: expect.objectContaining({ reader: CONNECTOR, reason: "not-registered" }) }),
+    ]);
+  });
+
+  it.each([
+    ["ended", { status: "completed", orgId: "org-b", runBy: "person-2" }],
+    ["gone", null],
+  ])("records the registration refusal when the run is %s", async (_name, run) => {
+    h.readRun.mockResolvedValue(run);
+    await expect(ask(createExtensionHostContext(CONNECTOR, ["mcp"]))).rejects.toMatchObject(NOT_REGISTERED);
+    expect(h.readRun).toHaveBeenCalledTimes(1);
+    expect(h.openRange).not.toHaveBeenCalled();
+    expect(h.audit.mock.calls.map(([e]) => e)).toEqual([
+      expect.objectContaining({ decision: "denied", runId: "run-1", resourceId: "pic-1",
+        organizationId: run?.orgId, actorPrincipalId: run?.runBy,
+        metadata: expect.objectContaining({ reason: "not-registered" }) }),
     ]);
   });
 
