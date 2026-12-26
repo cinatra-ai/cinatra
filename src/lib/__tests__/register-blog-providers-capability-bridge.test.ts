@@ -63,8 +63,8 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
     activateBlogFacade();
   });
 
-  it("a connector self-registered under the 'blog-connector' capability becomes visible via the facade", () => {
-    registerCapabilityProvider("blog-connector", {
+  it("a connector self-registered under the 'blog-provider' capability becomes visible via the facade", () => {
+    registerCapabilityProvider("blog-provider", {
       packageName: "@v/x-connector",
       impl: fakeBlogConnector("x"),
     });
@@ -72,7 +72,7 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
   });
 
   it("teardown (invalidateProvidersForPackage) removes it from the facade immediately", () => {
-    registerCapabilityProvider("blog-connector", {
+    registerCapabilityProvider("blog-provider", {
       packageName: "@v/x-connector",
       impl: fakeBlogConnector("x"),
     });
@@ -80,11 +80,11 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
     expect(listInstalledBlogConnectors().map((c) => c.definition.connectorId)).not.toContain("x");
   });
 
-  it("a malformed impl registered under 'blog-connector' is filtered out by the structural guard (list unchanged)", () => {
+  it("a malformed impl registered under 'blog-provider' is filtered out by the structural guard (list unchanged)", () => {
     const before = listInstalledBlogConnectors()
       .map((c) => c.definition.connectorId)
       .sort();
-    registerCapabilityProvider("blog-connector", {
+    registerCapabilityProvider("blog-provider", {
       packageName: "@v/bad-connector",
       impl: { not: "a blog connector" },
     });
@@ -111,15 +111,8 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
     expect(listInstalledBlogConnectors().map((c) => c.definition.connectorId)).toContain("site-n");
   });
 
-  it("the facade at the pinned commit lists a slot connector once, and on one id under both keys the `blog-provider` one wins", () => {
+  it("the facade lists a connector registered through the SDK slot exactly once", () => {
     registerBlogConnectorViaProvider(fakeBlogConnector("site-c") as never);
     expect(listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-c")).toHaveLength(1);
-
-    const current = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "current" } };
-    const older = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "older" } };
-    registerCapabilityProvider("blog-connector", { packageName: "@v/older-site-d", impl: older });
-    registerCapabilityProvider("blog-provider", { packageName: "@v/current-site-d", impl: current });
-    const listed = listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-d");
-    expect(listed.map((c) => c.definition.name)).toEqual(["current"]);
   });
 });

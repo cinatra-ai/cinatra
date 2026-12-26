@@ -69,10 +69,10 @@ describe("identity-coupling-gate — capability re-declaration findings", () => 
   });
 
   it("does NOT flag a host-owned id that is not an SDK capability value", () => {
-    // @cinatra-ai/host:* services and host-local capabilities (e.g. blog-connector)
+    // @cinatra-ai/host:* services and host-local capabilities
     // are not SDK-owned constants — never flagged.
-    const code = `registerCapabilityProvider("blog-connector", p);\nresolveCapabilityProviders("@cinatra-ai/host:email-routing");`;
-    expect(capabilityRedeclarationFindings("src/lib/register-blog-providers.ts", code, sdkValues)).toEqual([]);
+    const code = `registerCapabilityProvider("example-host-service", p);\nresolveCapabilityProviders("@cinatra-ai/host:email-routing");`;
+    expect(capabilityRedeclarationFindings("src/lib/register-example-service.ts", code, sdkValues)).toEqual([]);
   });
 
   it("the REAL host src/ tree re-declares NONE of the SDK capability ids (end-state — actual tree scan)", () => {
