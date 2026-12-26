@@ -52,17 +52,11 @@
     "packages/agents/src/__tests__/wayflow-health.red.test.ts": "needs WAYFLOW_HEALTH_URL or LOCAL_WAYFLOW (a live WayFlow)"
   },
   "files": {
-    "packages/agents/src/__tests__/agent-hitl-screen-card-idea-hold-3035.test.tsx": "cinatra#4853",
-    "packages/agents/src/__tests__/agent-hitl-screen-card-idea-row-type-3035.test.tsx": "cinatra#4853",
-    "packages/agents/src/__tests__/agentic-run-panel.idea-step-holds-continue-3035.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/agentic-run-panel.placeholder-through-working-moment.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/artifact-binding-fanout.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/auditor-subflow-parity.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/blog-idea-selection-binding.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/context-restoration-oas.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/context-selector-renderer-id-resolution.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/context-selector-renderer.test.tsx": "cinatra#4853",
-    "packages/agents/src/__tests__/email-drafting-auditor-wiring.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/email-outreach-agent-followup-cleanup.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/email-outreach-explicit-context-selection-agent-runtime-invariant.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/email-recipient-selection-list-only.test.ts": "cinatra#4853",
@@ -76,7 +70,6 @@
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/recipients-review-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/renderer-loader-run-access-audit.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/run-page-idea-step-holds-continue-3035.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/source-oas-cinatra-llm-injection.test.ts": "cinatra#4853"
   }
 }

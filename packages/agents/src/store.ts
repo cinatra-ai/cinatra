@@ -4006,7 +4006,6 @@ export { CINATRA_EXPECTED_SOURCE_MESSAGE_KEY } from "./agent-run-serde";
 export {
   readAgentTemplateOrigin,
   updateAgentTemplateOrigin,
-  updateAgentTemplateVisibility,
 } from "./agent-template-identity";
 
 // #3745 public package subpath remains ./store; no held export-map edit.
