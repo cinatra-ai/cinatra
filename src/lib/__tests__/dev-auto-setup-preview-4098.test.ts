@@ -346,6 +346,71 @@ describe("dev setup ports", () => {
     await checkStartedCalls(true);
   });
 
+  async function checkQueuedCalls(throws: boolean) {
+    const url = `ext:${FAKE_PACKAGE}:org-1:url`;
+    const token = `ext-secret:${FAKE_PACKAGE}:org-1:token`;
+    const stored = encryptSecret("sample", token);
+    h.config.set(token, stored);
+    let write: Promise<void> | undefined;
+    let remove: Promise<void> | undefined;
+    runDevSetup.mockImplementationOnce(({ settings, secrets }) => {
+      void settings?.set("url", "first");
+      queueMicrotask(() => {
+        write = settings?.set("url", "late");
+        remove = secrets?.delete("token");
+      });
+      if (throws) throw new Error("hook failed");
+      return done;
+    });
+
+    const result = await runDevAutoSetup();
+    both(runDevSetup.mock.calls[0][0]);
+    expect(result.hooks[0].status.status).toBe(throws ? "error" : done.status);
+    await expect(write).rejects.toThrow(ended);
+    await expect(remove).rejects.toThrow(ended);
+    expect(h.config).toEqual(new Map<string, unknown>([[token, stored], [url, "first"]]));
+  }
+
+  it("both ports refuse queued calls when a synchronous hook returns", async () => {
+    await checkQueuedCalls(false);
+  });
+
+  it("both ports refuse queued calls when a synchronous hook throws", async () => {
+    await checkQueuedCalls(true);
+  });
+
+  it("the host finishes the first write and refuses a later reaction to the hook promise", async () => {
+    let second: Promise<void> | undefined;
+    runDevSetup.mockImplementationOnce(({ settings }) => {
+      const answer = Promise.resolve().then(() => {
+        void settings?.set("url", "first");
+        return done;
+      });
+      // Attach after the host has subscribed.
+      queueMicrotask(() => {
+        void answer.then(() => {
+          second = settings?.set("url", "second");
+        });
+      });
+      return answer;
+    });
+
+    const result = await runDevAutoSetup();
+    both(runDevSetup.mock.calls[0][0]);
+    expect(result.hooks[0].status).toEqual(done);
+    expect(h.config.get(`ext:${FAKE_PACKAGE}:org-1:url`)).toBe("first");
+    await expect(second).rejects.toThrow(ended);
+  });
+
+  it("the host calls the answer's own then once and gets the status", async () => {
+    const then = vi.fn((resolve: (status: typeof done) => void) => resolve(done));
+    runDevSetup.mockImplementationOnce(() => ({ status: "skipped" as const, reason: "pending", then }));
+    const result = await runDevAutoSetup();
+    both(runDevSetup.mock.calls[0][0]);
+    expect(then).toHaveBeenCalledTimes(1);
+    expect(result.hooks[0].status).toEqual(done);
+  });
+
   it("a continuation cannot start another call while the host waits", async () => {
     let second: Promise<void> | undefined;
     runDevSetup.mockImplementationOnce(({ settings }) => {

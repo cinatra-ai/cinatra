@@ -24,6 +24,7 @@ import "@/lib/register-connection-ownership-readers";
 // `@cinatra-ai/email-connector` (the host itself used to violate the boundary).
 
 import type {
+  ExtensionDevSetupStatus,
   ExtensionHostContext,
   HostLoggerPort,
   HostRuntimePort,
@@ -1009,10 +1010,11 @@ function makeNango(packageName: string): ExtensionHostContext["nango"] {
  * The settings and secrets ports for one run of a connector's dev setup hook
  * (cinatra#5574). The caller opens them only on a development or preview boot,
  * for the install owner's organization; environment overrides are not applied.
- * When the caller has the hook's answer or its error, it awaits `end()`: new
- * calls are refused, and the calls already started are finished. A hook that
- * never returns keeps its ports. A call that fails is named in the log by
- * package only, and never becomes an unhandled rejection.
+ * When the hook returns a status or throws, both ports close in that same step.
+ * If it returns a promise, they close in the host's first step after it settles.
+ * The host waits for calls already started to finish. Both ports refuse every
+ * later call. A hook that never answers keeps its ports.
+ * The host logs failed calls by package only and handles their rejections.
  */
 export function openDevSetupPorts(packageName: string, organizationId: string) {
   const settings = makeSettings(packageName, {}, async () => organizationId);
@@ -1040,9 +1042,25 @@ export function openDevSetupPorts(packageName: string, organizationId: string) {
   return {
     settings: { get: wrap(settings.get), set: wrap(settings.set), delete: wrap(settings.delete) },
     secrets: { get: wrap(secrets.get), set: wrap(secrets.set), delete: wrap(secrets.delete) },
-    async end() {
-      ended = true;
-      await Promise.allSettled(pending);
+    run(hook: () => ExtensionDevSetupStatus | PromiseLike<ExtensionDevSetupStatus>) {
+      return new Promise<ExtensionDevSetupStatus>((resolve, reject) => {
+        function finish(status: ExtensionDevSetupStatus) {
+          ended = true;
+          resolve(status);
+        }
+        function fail(error: unknown) {
+          ended = true;
+          reject(error);
+        }
+        try {
+          const answer = hook();
+          const then = "then" in answer ? answer.then : undefined;
+          if (typeof then === "function") Reflect.apply(then, answer, [finish, fail]);
+          else finish(answer as ExtensionDevSetupStatus);
+        } catch (error) {
+          fail(error);
+        }
+      }).finally(() => Promise.allSettled(pending));
     },
   };
 }

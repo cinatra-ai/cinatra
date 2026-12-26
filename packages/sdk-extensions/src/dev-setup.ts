@@ -128,9 +128,10 @@ export type ExtensionDevSetupCapabilities = {
  * manifest requests it in `cinatra.requestedHostPorts`. Check for each port
  * you need and report a missing port in the hook status.
  *
- * Once the host has the hook's answer or its error, both ports refuse new calls,
- * and the host waits for the calls already started. A hook that never returns
- * keeps its ports.
+ * When the hook returns a status or throws, both ports close in that same step.
+ * If it returns a promise, they close in the host's first step after it settles.
+ * The host waits for calls already started to finish. Both ports refuse every
+ * later call. A hook that never answers keeps its ports.
  * Extensions that need these ports declare an `sdkAbiRange` from 2.23.0 on.
  */
 export type ExtensionDevSetupContext = {

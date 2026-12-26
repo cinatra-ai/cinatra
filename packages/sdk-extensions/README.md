@@ -157,10 +157,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   a malformed event and counts it in its log (cinatra#5066).
 - **`2.23.0`** — added optional `settings` and `secrets` ports to
   `ExtensionDevSetupContext`. They serve the install owner's organization
-  (cinatra#5574). Once the host has the hook's answer or its error, both ports refuse
-  new calls, and the host waits for the calls already started. A hook that never
-  returns keeps its ports. The host prints text from `log` and the hook's
-  status as written, so keep secrets out of both.
+  (cinatra#5574). When the hook returns a status or throws, both ports close in
+  that same step. If it returns a promise, they close in the host's first step
+  after it settles. The host waits for calls already started to finish. Both
+  ports refuse every later call. A hook that never answers keeps its ports.
+  The host prints text from `log` and the hook's status as written, so keep
+  secrets out of both.
 
 ### ABI-evolution policy
 

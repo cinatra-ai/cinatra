@@ -460,13 +460,13 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
       const ctx = buildDevSetupContext(ext.packageName);
       const owner = getDevInstallConnectionOwner();
       const ports = owner && openDevSetupPorts(ext.packageName, owner.organizationId);
-      try {
+      if (ports) {
         const requested = STATIC_EXTENSION_MANIFEST[ext.packageName]?.requestedHostPorts;
-        if (ports && requested?.includes("settings")) ctx.settings = ports.settings;
-        if (ports && requested?.includes("secrets")) ctx.secrets = ports.secrets;
+        if (requested?.includes("settings")) ctx.settings = ports.settings;
+        if (requested?.includes("secrets")) ctx.secrets = ports.secrets;
+        status = await ports.run(() => mod.runDevSetup(ctx));
+      } else {
         status = await mod.runDevSetup(ctx);
-      } finally {
-        await ports?.end();
       }
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a
