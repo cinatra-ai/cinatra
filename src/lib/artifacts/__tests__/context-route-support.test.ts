@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
   normalizeProjectId,
+  readContextSlotsOfRunFlow,
   buildSlotMeta,
   computeAutonomousSelectedRefs,
   computeRouteSelectedRefs,
@@ -42,6 +43,44 @@ function slot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
     ...over,
   };
 }
+
+describe("readContextSlotsOfRunFlow", () => {
+  const runPackageName = "@example-org/parent-agent";
+  const slotPackageName = "@example-org/child-agent";
+  const names = { runPackageName, slotPackageName };
+  const definition = (id: string) => ({
+    id, nodes: [], metadata: { cinatra: { contextSlots: [slot({ slotId: id })] } },
+  });
+  const caller = (id: string, packageName = slotPackageName) => ({
+    subflow: { $component_ref: id }, metadata: { cinatra: { packageName } },
+  });
+  const flow = { ...definition("root"), nodes: [caller("one"), definition("one")] };
+
+  it("reads only root slots for the run package", () => {
+    expect(readContextSlotsOfRunFlow(flow, { runPackageName, slotPackageName: runPackageName }))
+      .toEqual([slot({ slotId: "root" })]);
+  });
+
+  it("reads the nested owner's slots", () => {
+    expect(readContextSlotsOfRunFlow(flow, names)).toEqual([slot({ slotId: "one" })]);
+  });
+
+  it("includes both definitions owned by one package", () => {
+    const nodes = [...flow.nodes, definition("two"), caller("two")];
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names))
+      .toEqual([slot({ slotId: "one" }), slot({ slotId: "two" })]);
+  });
+
+  it("excludes a definition referenced by two packages", () => {
+    const nodes = [...flow.nodes, caller("one", "@example-org/other-agent")];
+    expect(readContextSlotsOfRunFlow({ ...flow, nodes }, names)).toEqual([]);
+  });
+
+  it("excludes another package's definition", () => {
+    expect(readContextSlotsOfRunFlow(flow, { runPackageName, slotPackageName: "@example-org/other-agent" }))
+      .toEqual([]);
+  });
+});
 
 describe("normalizeProjectId", () => {
   it("maps empty / whitespace / non-string to undefined; preserves a real id", () => {

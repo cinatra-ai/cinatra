@@ -1,9 +1,7 @@
 import "server-only";
 
-import {
-  readAgentContextSlotsFromOas,
-  type AgentContextSlot,
-} from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { readContextSlotsOfRunFlow } from "./context-route-support";
+import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import {
   effectiveAssignmentScopes,
   resolveAssignmentScopeChain,
@@ -172,6 +170,7 @@ export async function planAllocationForGate(
   input: {
     actor: ActorContext;
     runId: string;
+    runPackageName: string;
     trustedSlotPackageName: string;
     projectId: string | undefined;
     /** The run's frozen assignment scopes (its snapshot and durable
@@ -182,10 +181,13 @@ export async function planAllocationForGate(
 ): Promise<GateAllocation> {
   // Read the manifest FIRST, on every call: its digest is part of the gate's
   // identity, so a declaration that moved cannot be served from the memo.
-  const oas = await readInstalledOasForPackage(input.trustedSlotPackageName);
+  const oas = await readInstalledOasForPackage(input.runPackageName);
   // A manifest that declares nothing still plans — to an empty allocation with
   // its own stable token, which is a perfectly good thing to compare.
-  const slots = oas ? readAgentContextSlotsFromOas(oas) : [];
+  const slots = oas ? readContextSlotsOfRunFlow(oas, {
+    runPackageName: input.runPackageName,
+    slotPackageName: input.trustedSlotPackageName,
+  }) : [];
   const key = gateCacheKey({ ...input, manifestDigest: computeContextManifestDigest(slots) });
   const now = Date.now();
   if (!options.fresh) {

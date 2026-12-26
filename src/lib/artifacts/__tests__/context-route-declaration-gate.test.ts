@@ -54,12 +54,13 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
 vi.mock("../context-mcp", () => ({ getInstalledExtensionDescriptors: () => [] }));
 vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 
-const { deriveContextRouteContext } = await import("../context-route-io");
+const { deriveContextRouteContext, loadTrustedSlot } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 const { computeContextAttestationV2 } = await import("../context-attestation");
 
 const PARENT_PKG = "@cinatra-ai/parent-agent";
 const CHILD_PKG = "@cinatra-ai/child-agent";
+const ACCEPTED = ["@cinatra-ai/brand-voice-artifact"];
 const SLOT = "ideaContext";
 const NODE = `ctx-${SLOT}-resolve_context`;
 const CTX_ID = "ctx-run-1";
@@ -86,9 +87,10 @@ function slimParentOasFile(): string {
             contextSlots: [
               {
                 slotId: SLOT,
-                acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+                acceptedArtifactExtensions: ACCEPTED,
                 selectionMode: "interactive",
                 resolutionMode: "accumulate",
+                maxItems: 3,
               },
             ],
           },
@@ -164,6 +166,50 @@ beforeEach(() => {
   resolveAgentRunMcpActor.mockResolvedValue({ platformRole: "member" });
   readAgentRunByContextId.mockResolvedValue(RUN);
   readAgentRunById.mockResolvedValue(RUN);
+});
+
+describe("trusted slots in a composed run", () => {
+  it("reads the embedded slot with only the parent installed", async () => {
+    expect(await loadTrustedSlot(PARENT_PKG, CHILD_PKG, SLOT)).toMatchObject({
+      slotId: SLOT, maxItems: 3,
+    });
+  });
+
+  it("keeps the embedded bounds when a different child is installed", async () => {
+    const dir = join(MOUNT_ROOT, "cinatra-ai", "child-agent", "cinatra");
+    const child = JSON.parse(slimParentOasFile()).$referenced_components["child-agent-subflow"];
+    child.metadata.cinatra.contextSlots[0].maxItems = 9;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "oas.json"), JSON.stringify(child));
+    try {
+      expect((await loadTrustedSlot(CHILD_PKG, CHILD_PKG, SLOT)).maxItems).toBe(9);
+      expect((await loadTrustedSlot(PARENT_PKG, CHILD_PKG, SLOT)).maxItems).toBe(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores declarations, flow and bounds in the request", async () => {
+    readAgentRunByTokenHash.mockResolvedValue(RUN);
+    const contextSlots = [{
+      slotId: SLOT, acceptedArtifactExtensions: ["@example-org/other-artifact"],
+      selectionMode: "autonomous", resolutionMode: "override", maxItems: 99,
+    }];
+    const body = {
+      ...composedBody(), contextSlots, minItems: 10, maxItems: 99,
+      flow: { metadata: { cinatra: { contextSlots } } },
+    };
+    const ctx = await deriveContextRouteContext(
+      req(attestedHeaders({ "x-cinatra-run-token": "raw-token" })), body, "resolve",
+    );
+    expect(ctx.trustedPackageName).toBe(PARENT_PKG);
+    expect(ctx.trustedSlotPackageName).toBe(CHILD_PKG);
+    expect(await loadTrustedSlot(ctx.trustedPackageName, ctx.trustedSlotPackageName, body.slotId))
+      .toEqual({
+        slotId: SLOT, acceptedArtifactExtensions: ACCEPTED,
+        selectionMode: "interactive", resolutionMode: "accumulate", maxItems: 3,
+      });
+  });
 });
 
 describe("declaration re-anchor is gated on the run-token path (route level)", () => {

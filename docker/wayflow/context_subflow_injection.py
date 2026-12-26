@@ -8,6 +8,9 @@ together with the server routes it calls (/api/context-resolve,
 (src/lib/artifacts/context-attestation.ts — the declaration re-anchor keys
 off the SAME deterministic id grammar rendered here).
 
+For nested context steps, each enclosing FlowNode receives the run id
+from its parent flow's StartNode.
+
 Replaces the hand-copied per-agent subflow (``context-<slotId>-subflow`` +
 the ``author-placed-context-resolution-for-<slotId>`` marker FlowNode) whose
 copied grammar had no generator, validator, or lint — an authoring error
@@ -429,6 +432,26 @@ def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
     return slots
 
 
+def _flow_definitions(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    definitions = [doc]
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if _is_flow_definition(node):
+            definitions.append(node)
+        for value in node.values():
+            walk(value)
+
+    for value in doc.values():
+        walk(value)
+    return definitions
+
+
 def _find_declaration_carriers(
     doc: Dict[str, Any],
 ) -> List[Tuple[Dict[str, Any], Any]]:
@@ -452,23 +475,8 @@ def _find_declaration_carriers(
             seen.add(id(node))
             carriers.append((node, raw))
 
-    def walk(node: Any) -> None:
-        if isinstance(node, list):
-            for item in node:
-                walk(item)
-            return
-        if not isinstance(node, dict):
-            return
-        if _is_flow_definition(node):
-            consider(node)
-        for value in node.values():
-            walk(value)
-
-    # The root document is itself the top-level Flow definition.
-    if isinstance(doc, dict):
-        consider(doc)
-    for value in doc.values():
-        walk(value)
+    for definition in _flow_definitions(doc):
+        consider(definition)
     return carriers
 
 
@@ -915,6 +923,80 @@ def _receive_in_child(
     )
 
 
+def _feed_nested_run_id(doc: Dict[str, Any], definition: Dict[str, Any], slot_id: str) -> None:
+    """Follow callers up to the root, stopping at existing run id edges."""
+    callers: Dict[str, list] = {}
+    names = set()
+    for parent in _flow_definitions(doc):
+        refs = parent.get("$referenced_components")
+        nodes = parent.get("nodes")
+        if not isinstance(refs, dict) or not isinstance(nodes, list):
+            continue
+        for key in ("control_flow_connections", "data_flow_connections"):
+            edges = parent.get(key)
+            if isinstance(edges, list):
+                names.update(
+                    e["name"] for e in edges
+                    if isinstance(e, dict) and isinstance(e.get("name"), str)
+                )
+        for entry in nodes:
+            node_id = _component_ref(entry)
+            node = refs.get(node_id) if node_id is not None else entry
+            if not isinstance(node, dict):
+                continue
+            target = _component_ref(node.get("subflow"))
+            if target is not None:
+                callers.setdefault(target, []).append((parent, node_id or node.get("id"), node))
+
+    pending = [definition]
+    seen = set()
+    title = "cinatra_run_id"
+    while pending:
+        child = pending.pop()
+        if child is doc or id(child) in seen:
+            continue
+        seen.add(id(child))
+        for parent, node_id, node in callers.get(child["id"], []):
+            kind = node.get("component_type")
+            if kind != "FlowNode":
+                raise ContextInjectionError(
+                    f"The context step for slot {slot_id} cannot get the run id through {kind} {node_id}."
+                )
+            edges = parent.setdefault("data_flow_connections", [])
+            refs = parent["$referenced_components"]
+            start_id = _component_ref(parent.get("start_node"))
+            start = refs.get(start_id)
+            if not isinstance(edges, list):
+                raise ContextInjectionError("The parent flow needs a data_flow_connections array.")
+            if any(
+                _component_ref(edge.get("destination_node")) == node_id
+                and edge.get("destination_input") == title
+                for edge in edges if isinstance(edge, dict)
+            ):
+                continue
+            if not isinstance(node_id, str) or not isinstance(start, dict):
+                raise ContextInjectionError(f"The context step for slot {slot_id} needs a parent StartNode and a FlowNode id.")
+            _ensure_input(parent, start, title, None, f"parent of {node_id}")
+            inputs = node.get("inputs")
+            if isinstance(inputs, list) and not any(
+                isinstance(i, dict) and i.get("title") == title for i in inputs
+            ):
+                inputs.append({"title": title, "type": "string", "default": ""})
+            name = f"{node_id}_dfe_{title}"
+            while name in names:
+                name += "_"
+            names.add(name)
+            edges.append({
+                "component_type": "DataFlowEdge",
+                "name": name,
+                "source_node": {"$component_ref": start_id},
+                "source_output": title,
+                "destination_node": {"$component_ref": node_id},
+                "destination_input": title,
+            })
+            pending.append(parent)
+
+
 def _inject_into_definition(
     doc: Dict[str, Any],
     definition: Dict[str, Any],
@@ -975,6 +1057,8 @@ def _inject_into_definition(
     if not pending:
         return []
 
+    if definition is not doc:
+        _feed_nested_run_id(doc, definition, pending[0]["slotId"])
     owner_package = _resolve_owner_package(doc, definition, def_label)
 
     refs = definition.get("$referenced_components")

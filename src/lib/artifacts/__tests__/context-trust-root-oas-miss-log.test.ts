@@ -113,7 +113,7 @@ async function expectOasMissing(promise: Promise<unknown>): Promise<string> {
 
 describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC4)", () => {
   it("names the resolved extension data root and the probed runtime mount", async () => {
-    await expectOasMissing(loadTrustedSlot(MISS_PKG, "anySlot"));
+    await expectOasMissing(loadTrustedSlot(MISS_PKG, MISS_PKG, "anySlot"));
     const line = missLine();
     expect(line).toContain(`pkg=${MISS_PKG}`);
     expect(line).toContain("reason=not_found");
@@ -127,7 +127,7 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
   it("names BOTH roots when the dev gate is open", async () => {
     vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
     vi.stubEnv("NODE_ENV", "development");
-    await expectOasMissing(loadTrustedSlot(MISS_PKG, "anySlot"));
+    await expectOasMissing(loadTrustedSlot(MISS_PKG, MISS_PKG, "anySlot"));
     const line = missLine();
     expect(line).toContain("probed=2");
     expect(line).toContain(`runtime-mount=${JSON.stringify(MOUNT_ROOT)}`);
@@ -135,7 +135,7 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
   });
 
   it("distinguishes an UNREADABLE installed OAS and names the file", async () => {
-    await expectOasMissing(loadTrustedSlot("@cinatra-ai/corrupt-agent", "anySlot"));
+    await expectOasMissing(loadTrustedSlot("@cinatra-ai/corrupt-agent", "@cinatra-ai/corrupt-agent", "anySlot"));
     const line = missLine();
     expect(line).toContain("reason=unreadable");
     expect(line).toContain(
@@ -144,7 +144,7 @@ describe("context trust-root OAS miss — server-log legibility (cinatra#2297 AC
   });
 
   it("keeps filesystem paths OUT of the error the route returns to callers", async () => {
-    const message = await expectOasMissing(loadTrustedSlot(MISS_PKG, "anySlot"));
+    const message = await expectOasMissing(loadTrustedSlot(MISS_PKG, MISS_PKG, "anySlot"));
     // The route body is `{ error: code, message }` — this message is caller-visible.
     expect(message).toContain(MISS_PKG);
     expect(message).not.toContain(MOUNT_ROOT);

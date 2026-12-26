@@ -624,6 +624,131 @@ def test_no_start_successors_fails() -> None:
 # ---------------------------------------------------------------------------
 
 
+CHILD_PACKAGE = "@example-org/child-agent"
+RUN_ID = "cinatra_run_id"
+
+
+def _nested_parent() -> Dict[str, Any]:
+    parent = _slim_spec([], consumer_inputs=[], package_name="@example-org/parent-agent")
+    parent = json.loads(json.dumps(parent).replace('"work"', '"child_flow"'))
+    child = _slim_spec([_slot("childSlot", selectionMode="autonomous")], package_name=CHILD_PACKAGE)
+    child.pop("agentspec_version")
+    child["id"] = "child"
+    del child["metadata"]["cinatra"]["packageName"]
+    text = json.dumps(child)
+    for name in ("start", "end"):
+        text = text.replace(f'"{name}"', f'"child_{name}"')
+    refs = parent["$referenced_components"]
+    refs["child"] = json.loads(text)
+    refs["child_flow"] = {
+        "component_type": "FlowNode", "id": "child_flow", "name": "Run child",
+        "subflow": {"$component_ref": "child"},
+        "metadata": {"cinatra": {"packageName": CHILD_PACKAGE}},
+    }
+    return parent
+
+
+def _run_edges(flow):
+    return [edge for edge in flow["data_flow_connections"]
+            if edge["destination_input"] == RUN_ID]
+
+
+def test_nested_slot_receives_hidden_run_id() -> None:
+    parent = _nested_parent()
+    node = parent["$referenced_components"]["child_flow"]
+    node["inputs"] = copy.deepcopy(parent["inputs"])
+    composed, _ = inject_context_subflows(parent, "t")
+    assert len(_run_edges(composed)) == 1
+    assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(composed)
+    refs = composed["$referenced_components"]
+    for owner in (composed, refs["start"], refs["child_flow"]):
+        assert {"title": RUN_ID, "type": "string", "default": ""} in owner["inputs"]
+    assert RUN_ID in refs["start"]["metadata"]["cinatra"]["hidden"]
+
+
+def test_run_id_passes_through_two_levels() -> None:
+    parent = _nested_parent()
+    outer = _slim_spec([], consumer_inputs=[], package_name="@example-org/outer-agent")
+    outer["id"] = "outer"
+    outer["$referenced_components"][parent["id"]] = parent
+    outer["$referenced_components"]["work"] = {
+        "component_type": "FlowNode", "id": "work", "subflow": parent["id"],
+    }
+    outer["nodes"][1] = "work"
+    composed, _ = inject_context_subflows(outer, "t")
+    assert ("start", RUN_ID, "work", RUN_ID) in _data_edges(composed)
+    inner = composed["$referenced_components"][parent["id"]]
+    assert ("start", RUN_ID, "child_flow", RUN_ID) in _data_edges(inner)
+
+
+def test_existing_run_id_edge_is_untouched() -> None:
+    parent = _nested_parent()
+    parent["data_flow_connections"].append({
+        "component_type": "DataFlowEdge", "name": "author_run",
+        "source_node": "start", "source_output": "brief",
+        "destination_node": "child_flow", "destination_input": RUN_ID,
+    })
+    composed, _ = inject_context_subflows(parent, "t")
+    assert _run_edges(composed) == _run_edges(parent)
+    assert composed["inputs"] == parent["inputs"]
+
+
+def test_map_node_cannot_feed_nested_context() -> None:
+    parent = _nested_parent()
+    parent["$referenced_components"]["child_flow"]["component_type"] = "MapNode"
+    with pytest.raises(ContextInjectionError, match="childSlot.*run id.*MapNode"):
+        inject_context_subflows(parent, "t")
+
+
+def test_nested_context_receives_run_id_at_runtime(monkeypatch) -> None:
+    pytest.importorskip("wayflowcore")
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from wayflowcore.agentspec import AgentSpecLoader
+    from wayflowcore.steps import ApiCallStep
+
+    request = ApiCallStep._execute_request
+    while getattr(request, "__cinatra_patched__", False):
+        request = request.__wrapped__
+    monkeypatch.setattr(ApiCallStep, "_execute_request", request)
+    received = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received[self.path] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            reply = {
+                "/api/context-resolve": {
+                    "selectionMode": "autonomous", "resolutionMode": "accumulate",
+                    "candidates": [], "slotMeta": {}, "selectedRefs": [],
+                    "plannedRefs": [], "allocationToken": "made-up",
+                },
+                "/api/context-finalize": {"contextSlotBindings": []},
+                "/api/llm-bridge": {"result": "done"},
+            }[self.path]
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    composed, _ = inject_context_subflows(_nested_parent(), "t")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        flow = AgentSpecLoader().load_json(json.dumps(composed).replace("{{CINATRA_BASE_URL}}", url))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            conversation = flow.start_conversation({"brief": "test", RUN_ID: "run-made-up"})
+            asyncio.run(conversation.execute_async())
+        finally:
+            server.shutdown()
+    body = received["/api/context-resolve"]
+    assert body["parentRunId"] == "run-made-up"
+    assert body["parentPackageName"] == CHILD_PACKAGE
+    assert "/api/context-finalize" in received
+
+
 def test_nested_definition_injection_with_referencer_package() -> None:
     child = _slim_spec([_slot("childSlot")], consumer_inputs=["contextSlotBindings"])
     child["id"] = "child-agent-subflow"

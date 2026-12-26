@@ -172,12 +172,12 @@ async function expectRouteError(p: Promise<unknown>, status: number, code: strin
 
 describe("loadTrustedSlot — multi-vendor front door (cinatra#1196)", () => {
   it("resolves an operator-vendor agent's installed OAS (no oas_missing on vendor scope alone)", async () => {
-    const s = await loadTrustedSlot(OPERATOR_LEAF_PKG, OPERATOR_SLOT);
+    const s = await loadTrustedSlot(OPERATOR_LEAF_PKG, OPERATOR_LEAF_PKG, OPERATOR_SLOT);
     expect(s.slotId).toBe(OPERATOR_SLOT);
   });
 
   it("resolves the first-party same-slug agent's OWN OAS (no regression)", async () => {
-    const s = await loadTrustedSlot(FIRST_PARTY_LEAF_PKG, FIRST_PARTY_SLOT);
+    const s = await loadTrustedSlot(FIRST_PARTY_LEAF_PKG, FIRST_PARTY_LEAF_PKG, FIRST_PARTY_SLOT);
     expect(s.slotId).toBe(FIRST_PARTY_SLOT);
   });
 
@@ -186,12 +186,12 @@ describe("loadTrustedSlot — multi-vendor front door (cinatra#1196)", () => {
     // slot_missing (not a resolve of the other vendor's file) proves which
     // installed OAS was read.
     await expectRouteError(
-      loadTrustedSlot(OPERATOR_LEAF_PKG, FIRST_PARTY_SLOT),
+      loadTrustedSlot(OPERATOR_LEAF_PKG, OPERATOR_LEAF_PKG, FIRST_PARTY_SLOT),
       404,
       "slot_missing",
     );
     await expectRouteError(
-      loadTrustedSlot(FIRST_PARTY_LEAF_PKG, OPERATOR_SLOT),
+      loadTrustedSlot(FIRST_PARTY_LEAF_PKG, FIRST_PARTY_LEAF_PKG, OPERATOR_SLOT),
       404,
       "slot_missing",
     );
@@ -199,7 +199,7 @@ describe("loadTrustedSlot — multi-vendor front door (cinatra#1196)", () => {
 
   it("an uninstalled vendor still fails closed with oas_missing", async () => {
     await expectRouteError(
-      loadTrustedSlot("@ghost-vendor/leaf-agent", OPERATOR_SLOT),
+      loadTrustedSlot("@ghost-vendor/leaf-agent", "@ghost-vendor/leaf-agent", OPERATOR_SLOT),
       404,
       "oas_missing",
     );
@@ -207,7 +207,7 @@ describe("loadTrustedSlot — multi-vendor front door (cinatra#1196)", () => {
 
   it("a malformed package name still fails closed with oas_missing", async () => {
     await expectRouteError(
-      loadTrustedSlot("@acme-operator/leaf-agent/../escape", OPERATOR_SLOT),
+      loadTrustedSlot("@acme-operator/leaf-agent/../escape", "@acme-operator/leaf-agent/../escape", OPERATOR_SLOT),
       404,
       "oas_missing",
     );
