@@ -68,7 +68,14 @@ const {
   readTrustedStepToolDeclarationMock,
   readTrustedOptionalStepToolLimitMock,
   listAgentRunServedToolNamesMock,
-  openFiledAnswerMock,
+  openModelStepAnswerMock,
+  filedAnswerOutputsMock,
+  publishMock,
+  inlineMock,
+  edgeMock,
+  skillActorMock,
+  assignedMock,
+  personalMock,
   rememberFiledAnswerMock,
 } = vi.hoisted(() => ({
   runResolvedSkillAwareDeterministicLlmTaskMock: vi.fn<
@@ -114,12 +121,21 @@ const {
   readTrustedStepToolDeclarationMock: vi.fn(),
   readTrustedOptionalStepToolLimitMock: vi.fn(),
   listAgentRunServedToolNamesMock: vi.fn(async (_runId: string): Promise<string[]> => []),
-  openFiledAnswerMock: vi.fn(async (_input: Record<string, unknown>): Promise<string | null> => null),
+  openModelStepAnswerMock: vi.fn(async () => "invocation-1"),
+  filedAnswerOutputsMock: vi.fn((): string[] => []),
+  publishMock: vi.fn(async () => true),
+  inlineMock: vi.fn(async () => ({ exposure: [], dropped: [], systemContext: "" })),
+  edgeMock: vi.fn(async () => null),
+  skillActorMock: vi.fn(async () => undefined),
+  assignedMock: vi.fn(async (): Promise<string[]> => []),
+  personalMock: vi.fn(async () => null),
   rememberFiledAnswerMock: vi.fn(async (_input: Record<string, unknown>): Promise<void> => {}),
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@cinatra-ai/a2a", () => ({ openModelStepAnswer: openModelStepAnswerMock }));
 vi.mock("@cinatra-ai/llm", () => ({
+  deliverInjectedSkillsInline: inlineMock,
   runResolvedSkillAwareDeterministicLlmTask:
     runResolvedSkillAwareDeterministicLlmTaskMock,
   resolveProviderAdapter: resolveProviderAdapterMock,
@@ -143,7 +159,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: (...args: unknown[]) => readCurrentRunStepToolPolicyMock(...args),
   readTrustedStepToolDeclaration: readTrustedStepToolDeclarationMock,
   readTrustedOptionalStepToolLimit: readTrustedOptionalStepToolLimitMock,
-  openFiledAnswer: openFiledAnswerMock,
+  filedAnswerOutputs: filedAnswerOutputsMock,
   rememberFiledAnswer: rememberFiledAnswerMock,
 }));
 vi.mock("@/lib/agent-run-context-durable", () => ({
@@ -157,11 +173,12 @@ vi.mock("@/lib/a2a-auth", () => ({
   })),
 }));
 vi.mock("@cinatra-ai/skills", () => ({
-  resolveDeclaredSkillEdgeForExtensionDir: vi.fn(async () => null),
-  getCustomSkillForCurrentUserAndAgent: vi.fn(async () => null),
+  resolveDeclaredSkillEdgeForExtensionDir: edgeMock,
+  getCustomSkillForCurrentUserAndAgent: personalMock,
 }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSelectedSkillRevisions: () => [] }));
 vi.mock("@/lib/agents-store", () => ({
-  getAssignedSkillIdsForAgent: vi.fn(async () => []),
+  getAssignedSkillIdsForAgent: assignedMock,
 }));
 vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
   issueAgentRunMcpActorToken: issueAgentRunMcpActorTokenMock,
@@ -170,6 +187,7 @@ vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
 vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedToolNames: listAgentRunServedToolNamesMock }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
+  resolveAssignedSkillsActorForRun: skillActorMock,
 }));
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
@@ -177,7 +195,7 @@ vi.mock("@cinatra-ai/agents", async () => {
   // as the route (this file records them below), as in production.
   const policy = await import("../../../../../packages/agents/src/llm-provider-policy");
   return {
-    publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
+    publishCallAllowed: publishMock, // cinatra#4150: no publish decision holds this run
     readAgentRunByContextId: readAgentRunByContextIdMock,
     readAgentRunById: readAgentRunByIdMock,
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
@@ -285,7 +303,6 @@ const SOURCE = {
 };
 const ATTEMPT = "attempt-1";
 const VERIFIED_SOURCE = Object.freeze({ contextId: CTX, stepId: NODE, executionAttemptId: ATTEMPT, ...SOURCE });
-const STALE = () => Object.assign(new Error("step_tool_run_source_inactive"), { code: "step_tool_run_source_inactive" });
 const REFUSED = { error: "Executing source could not be verified", code: "run_source_mismatch" };
 const PROBE = { id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy };
 
@@ -313,12 +330,12 @@ function stepHeaders(opts: { ctx?: string; node?: string; key?: string; expiry?:
 }
 
 /** The source-bound pair the runtime signs over the step, its task's attempt and the executing source. */
-function sourceHeaders(opts: { ctx?: string; node?: string; key?: string; attempt?: string } = {}) {
+function sourceHeaders(opts: { ctx?: string; node?: string; key?: string; attempt?: string; ttlSeconds?: number } = {}) {
   const ctx = opts.ctx ?? CTX;
   const node = opts.node ?? NODE;
   const key = opts.key ?? ATTEST_KEY;
   const attempt = opts.attempt ?? ATTEMPT;
-  const expiry = Math.floor(Date.now() / 1000) + 300;
+  const expiry = Math.floor(Date.now() / 1000) + (opts.ttlSeconds ?? 300);
   const { sourceSha256, executedSourceSha256, declarationSourceSha256 } = SOURCE;
   const sig = createHmac("sha256", key)
     .update(`s2\n${ctx}\n${node}\n${attempt}\n${sourceSha256}\n${executedSourceSha256}\n${declarationSourceSha256}\n${expiry}`)
@@ -347,7 +364,6 @@ function makeReq(body: Record<string, unknown>, headers: Record<string, string>)
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  resolveConfiguredLlmRuntimeMock.mockReset();
   process.env.CINATRA_BRIDGE_TOKEN = BRIDGE_TOKEN;
   process.env.BETTER_AUTH_SECRET = AUTH_SECRET;
   process.env.CINATRA_CONTEXT_ATTEST_KEY = ATTEST_KEY;
@@ -771,14 +787,11 @@ describe("the model bridge offers a run-bound step its default tools whatever it
   }
 
   // (b17) The step's `metadata.cinatra.tools` is not read: the call keeps the default offer.
-  // red-first-expect: to be called 2 times
   it("a verified source-bound step whose flow lists tools keeps every tool, and its list is not read", async () => {
     readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "declared", tools: ["mail_send"] });
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
-    expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(2);
-    expect(readCurrentRunStepToolPolicyMock).toHaveBeenNthCalledWith(1, RUN.id, RUN.orgId, VERIFIED_SOURCE);
-    expect(readCurrentRunStepToolPolicyMock).toHaveBeenNthCalledWith(2, RUN.id, RUN.orgId, VERIFIED_SOURCE);
+    expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
     expect(readTrustedStepToolDeclarationMock).not.toHaveBeenCalled();
     expect(dispatchInput().stepToolPolicy).toEqual({ kind: "undeclared" });
   });
@@ -874,57 +887,31 @@ describe("the model bridge offers a run-bound step its default tools whatever it
     expect(dispatchInput()).not.toHaveProperty("stepToolPolicy");
   });
 
-  type ReadPoint = "entry" | "before provider";
-  async function refusedTextCall(error: Error, point: ReadPoint) {
-    if (point === "entry") {
-      readCurrentRunStepToolPolicyMock.mockRejectedValue(error);
-    } else {
-      resolveConfiguredLlmRuntimeMock.mockImplementationOnce(async () => {
-        readCurrentRunStepToolPolicyMock.mockRejectedValue(error);
-        return { provider: "openai" as const };
-      });
-    }
-    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
-    if (point === "entry") expect(resolveConfiguredLlmRuntimeMock).toHaveBeenCalledTimes(0);
-    else expect(resolveConfiguredLlmRuntimeMock).toHaveBeenCalled();
-    expect(res.status).toBe(403);
-    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
-    return res.text();
-  }
-
   // (b21)
-  // red-first-expect: to be called +0 times
-  it("a text call whose source is stale at entry is refused before runtime resolution", async () => {
-    expect(JSON.parse(await refusedTextCall(STALE(), "entry"))).toEqual(REFUSED);
-  });
-
-  // red-first-pin: a text call whose source goes stale during runtime resolution is refused before the model
-  it("a text call whose source goes stale during runtime resolution is refused before the model", async () => {
-    expect(JSON.parse(await refusedTextCall(STALE(), "before provider"))).toEqual(REFUSED);
+  it("a verified source that is no longer current when the policy is read is refused with the fixed 403 before any provider", async () => {
+    readCurrentRunStepToolPolicyMock.mockRejectedValue(
+      Object.assign(new Error("step_tool_run_source_inactive"), { code: "step_tool_run_source_inactive" }));
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "Executing source could not be verified", code: "run_source_mismatch" });
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
   });
 
   // (b22)
-  async function expectPrivateStoreFailure(point: ReadPoint) {
+  it("a store failure of the policy read answers the fixed 403 and never returns or logs the store's text", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      const text = await refusedTextCall(new Error('relation "secret_table" does not exist'), point);
-      expect(JSON.parse(text)).toEqual(REFUSED);
+      readCurrentRunStepToolPolicyMock.mockRejectedValue(new Error('relation "secret_table" does not exist'));
+      const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+      const text = await res.text();
+      expect(res.status).toBe(403);
+      expect(JSON.parse(text)).toEqual({ error: "Executing source could not be verified", code: "run_source_mismatch" });
       expect(text).not.toContain("secret_table");
-      expect(errors.mock.calls.flat().map(String).join(" ")).not.toContain("secret_table");
       expect(JSON.stringify(errors.mock.calls)).not.toContain("secret_table");
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
     } finally {
       errors.mockRestore();
     }
-  }
-
-  // red-first-expect: to be called +0 times
-  it("a store failure at entry refuses the text call without returning or logging the store's text", async () => {
-    await expectPrivateStoreFailure("entry");
-  });
-
-  // red-first-pin: a store failure after runtime resolution refuses the text call without returning or logging the store's text
-  it("a store failure after runtime resolution refuses the text call without returning or logging the store's text", async () => {
-    await expectPrivateStoreFailure("before provider");
   });
 });
 
@@ -939,21 +926,19 @@ function setupMedia() {
     generateFromMediaFile: vi.fn(async () => ({ text: "transcript" })),
     deleteFile: vi.fn(async () => undefined),
   };
-  const clip = () => new Response(new Uint8Array(64), { status: 200, headers: { "content-type": "audio/mpeg" } });
   let fetchSpy: ReturnType<typeof vi.spyOn> | undefined;
   beforeEach(() => {
     resolveProviderAdapterMock.mockImplementation(async () => gemini);
-    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => clip());
+    fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(new Uint8Array(64), { status: 200, headers: { "content-type": "audio/mpeg" } }));
   });
   afterEach(() => {
     fetchSpy?.mockRestore();
     gemini.generate.mockReset();
-    gemini.uploadFile.mockReset();
     gemini.generateFromMediaFile.mockReset();
-    readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: "bound-source-under-test" });
     resolveProviderAdapterMock.mockImplementation(async (provider: LlmProviderId) => ({ provider }));
   });
-  return { MEDIA, gemini, clip };
+  return { MEDIA, gemini };
 }
 
 // The media roads reach the provider without the text road's
@@ -962,59 +947,34 @@ function setupMedia() {
 // a run re-dispatched since the entry check is refused with the fixed 403.
 describe("the model bridge's media roads read the current source before each provider call", () => {
   const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
-  const { MEDIA, gemini, clip } = setupMedia();
-  const nativeUrl = "https://media.example.com/watch?v=abc";
-  const fileUrl = "https://example.com/clip.mp3";
+  const { MEDIA, gemini } = setupMedia();
+  const STALE = () => Object.assign(new Error("step_tool_run_source_inactive"), { code: "step_tool_run_source_inactive" });
 
-  async function expectMediaRefusal(url: string) {
-    const res = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url } },
+  // (b23)
+  it("a native-URL call of a run whose source is no longer current is refused with the fixed 403 before the provider", async () => {
+    readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
+    const res = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://media.example.com/watch?v=abc" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual(REFUSED);
+    expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
     expect(gemini.generate).not.toHaveBeenCalled();
-    expect(gemini.uploadFile).not.toHaveBeenCalled();
-    expect(gemini.generateFromMediaFile).not.toHaveBeenCalled();
-    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
-  }
-
-  // red-first-expect: to be called +0 times
-  it.each(["native-URL", "file"])("a %s call whose source is stale at entry is refused before adapter lookup", async (road) => {
-    readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
-    await expectMediaRefusal(road === "file" ? fileUrl : nativeUrl);
-    expect(resolveProviderAdapterMock).toHaveBeenCalledTimes(0);
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
-
-  // (b23)
-  // red-first-pin: a native-URL call whose source goes stale during adapter lookup is refused before generation
-  it("a native-URL call whose source goes stale during adapter lookup is refused before generation", async () => {
-    resolveProviderAdapterMock.mockImplementation(async () => {
-      readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
-      return gemini;
-    });
-    await expectMediaRefusal(nativeUrl);
-    expect(resolveProviderAdapterMock).toHaveBeenCalled();
-    expect(readCurrentRunStepToolPolicyMock).toHaveBeenLastCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
   });
 
   // (b24)
-  // red-first-pin: a file call whose source goes stale during the media fetch is refused before the upload
-  it("a file call whose source goes stale during the media fetch is refused before the upload", async () => {
-    vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
-      readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
-      return clip();
-    });
-    await expectMediaRefusal(fileUrl);
-    expect(globalThis.fetch).toHaveBeenCalled();
+  it("a file call of a run whose source is no longer current is refused before the upload", async () => {
+    readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
+    const res = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://example.com/clip.mp3" } },
+      { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual(REFUSED);
+    expect(gemini.uploadFile).not.toHaveBeenCalled();
+    expect(gemini.generateFromMediaFile).not.toHaveBeenCalled();
   });
 
   // (b25)
-  // red-first-pin: a file call whose run is re-dispatched after the upload is refused before the provider transcribes it
   it("a file call whose run is re-dispatched after the upload is refused before the provider transcribes it", async () => {
-    gemini.uploadFile.mockImplementationOnce(async () => {
-      readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
-      return { id: "files/abc" };
-    });
+    readCurrentRunStepToolPolicyMock.mockResolvedValueOnce({ source: "bound-source-under-test" }).mockRejectedValueOnce(STALE());
     const res = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://example.com/clip.mp3" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(403);
@@ -1025,41 +985,23 @@ describe("the model bridge's media roads read the current source before each pro
   });
 
   // (b26)
-  // red-first-expect: to deeply equal
   it("a media call of a run whose source stays current reaches the provider after each read", async () => {
-    const order: string[] = [];
-    readCurrentRunStepToolPolicyMock.mockImplementation(async () => {
-      order.push("read");
-      return { source: "bound-source-under-test" };
-    });
-    gemini.generate.mockImplementationOnce(async () => {
-      order.push("native");
-      return { text: "transcript" };
-    });
-    gemini.uploadFile.mockImplementationOnce(async () => {
-      order.push("upload");
-      return { id: "files/abc" };
-    });
-    gemini.generateFromMediaFile.mockImplementationOnce(async () => {
-      order.push("transcribe");
-      return { text: "transcript" };
-    });
     const yt = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://media.example.com/watch?v=abc" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(yt.status).toBe(200);
-    // The first read is at entry, the rest just before each provider call.
-    expect(order).toEqual(["read", "read", "native"]);
-    order.length = 0;
+    expect(gemini.generate).toHaveBeenCalledTimes(1);
+    expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
     const file = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://example.com/clip.mp3" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(file.status).toBe(200);
-    expect(order).toEqual(["read", "read", "upload", "read", "transcribe"]);
+    expect(gemini.generateFromMediaFile).toHaveBeenCalledTimes(1);
+    expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(2);
   });
 
   // (b27) cinatra#5113: the media roads are chosen by the declaration, so a
   // provider that declares media_input under another provider id gets the same
   // reads before each provider call and the same refusal.
-  // red-first-pin: a declared media provider under another provider id takes the media road and is refused after the upload when its run is re-dispatched
   it("a declared media provider under another provider id takes the media road and is refused after the upload when its run is re-dispatched", async () => {
     const generatedOpenAi = (await generatedLlmProviderDeclarationEntries()).filter(
       (e) => e.declaration.provider === "openai",
@@ -1081,31 +1023,20 @@ describe("the model bridge's media roads read the current source before each pro
     };
     resolveProviderAdapterMock.mockImplementation((async () => declared) as never);
     try {
-      // Count only the fresh reads on either side of the upload.
-      vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
-        readCurrentRunStepToolPolicyMock.mockClear();
-        return clip();
-      });
-      declared.uploadFile.mockImplementationOnce(async () => {
-        readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
-        return { id: "made-up-file-ref" };
-      });
+      readCurrentRunStepToolPolicyMock.mockResolvedValueOnce({ source: "bound-source-under-test" }).mockRejectedValueOnce(STALE());
       const res = await POST(makeReq(
         { user: "t", cinatra_llm: { preferredProvider: "openai", capabilityRequired: "media_input" }, media: { url: "https://example.com/clip.mp3" } },
         { ...RUN_BOUND, ...sourceHeaders() }));
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual(REFUSED);
-      expect(globalThis.fetch).toHaveBeenCalled();
-      expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledBefore(declared.uploadFile);
-      expect(readCurrentRunStepToolPolicyMock.mock.calls).toEqual([
-        [RUN.id, RUN.orgId, VERIFIED_SOURCE],
-        [RUN.id, RUN.orgId, VERIFIED_SOURCE],
-      ]);
+      expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(2);
+      expect(readCurrentRunStepToolPolicyMock).toHaveBeenNthCalledWith(2, RUN.id, RUN.orgId, VERIFIED_SOURCE);
       expect(declared.uploadFile).toHaveBeenCalledTimes(1);
       expect(declared.generateFromMediaFile).not.toHaveBeenCalled();
       expect(declared.deleteFile).toHaveBeenCalledTimes(1);
       expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
     } finally {
+      readCurrentRunStepToolPolicyMock.mockReset();
       clearMadeUp();
       recordLlmProviderDeclarations(generatedOpenAi);
     }
@@ -1115,11 +1046,13 @@ describe("the model bridge's media roads read the current source before each pro
 // Leave the module registry as this file found it.
 afterAll(() => {
   vi.doUnmock("server-only");
+  vi.doUnmock("@cinatra-ai/a2a");
   vi.doUnmock("@cinatra-ai/llm");
   vi.doUnmock("@cinatra-ai/agents/store");
   vi.doUnmock("@/lib/agent-run-context-durable");
   vi.doUnmock("@/lib/a2a-auth");
   vi.doUnmock("@cinatra-ai/skills");
+  vi.doUnmock("@/lib/run-selected-skill-revisions");
   vi.doUnmock("@/lib/agents-store");
   vi.doUnmock("@/lib/agent-run-mcp-actor-token");
   vi.doUnmock("@/lib/agent-run-actor-resolve");
@@ -1132,49 +1065,78 @@ afterAll(() => {
 describe("the answer of a model step is recorded for the step that files it", () => {
   const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
   beforeEach(() => {
-    openFiledAnswerMock.mockReset().mockResolvedValue("invocation-1");
+    filedAnswerOutputsMock.mockReturnValue(["draft"]);
+    openModelStepAnswerMock.mockReset().mockResolvedValue("invocation-1");
     rememberFiledAnswerMock.mockReset().mockResolvedValue(undefined);
     runResolvedSkillAwareDeterministicLlmTaskMock.mockClear();
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: '{"draft":"the text"}', artifacts: [] });
   });
 
   // red-first-expect: to be called with arguments
-  it("hands over the run, the proven step, the bound source and the answer, and answers the step unchanged", async () => {
+  it("hands over the context, the proven step, the bound source and the answer, and answers the step unchanged", async () => {
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ draft: "the text" });
-    expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id,
+    expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", contextId: CTX,
       executionAttemptId: ATTEMPT, stepId: NODE, invocation: "invocation-1", answer: { draft: "the text" } });
   });
 
-  // red-first-expect: to be called with arguments
-  it("opens the record before the model is reached", async () => {
-    await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
-    expect(openFiledAnswerMock).toHaveBeenCalledWith({ source: "bound-source-under-test", runId: RUN.id, executionAttemptId: ATTEMPT, stepId: NODE });
-    expect(openFiledAnswerMock).toHaveBeenCalledBefore(runResolvedSkillAwareDeterministicLlmTaskMock);
+  // The opening removes an earlier answer, so only a call whose signature and expiry hold may send it.
+  async function expectRefusedUnopened(headers: Record<string, string>) {
+    expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...headers }))).status).toBe(403);
+    expect(openModelStepAnswerMock).not.toHaveBeenCalled();
+    expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
+  }
+
+  // red-first-pin: a source-bound call without a signature opens nothing
+  it("a source-bound call without a signature opens nothing", async () => {
+    await expectRefusedUnopened({ ...sourceHeaders(), "x-cinatra-step-attestation": "" });
   });
 
-  // red-first-expect: expected 200 to be 503
-  it("does not ask the model when the record cannot be opened, since an earlier answer may still stand", async () => {
-    openFiledAnswerMock.mockRejectedValue(new Error("the record store is down under test"));
-    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
-    expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ code: "filed_answer_unavailable" });
-    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+  // red-first-pin: a source-bound call signed with another key opens nothing
+  it("a source-bound call signed with another key opens nothing", async () => {
+    await expectRefusedUnopened(sourceHeaders({ key: "wrong" }));
+  });
+
+  // red-first-pin: a source-bound call whose signature is for another step opens nothing
+  it("a source-bound call whose signature is for another step opens nothing", async () => {
+    await expectRefusedUnopened({ ...sourceHeaders({ node: "other-step" }), "x-cinatra-step-node": NODE });
+  });
+
+  // red-first-pin: a source-bound call whose signature expired opens nothing
+  it("a source-bound call whose signature expired opens nothing", async () => {
+    await expectRefusedUnopened(sourceHeaders({ ttlSeconds: -3600 }));
+  });
+
+  // red-first-pin: a source-bound call without bridge authorization opens nothing
+  it("a source-bound call without bridge authorization opens nothing", async () => {
+    await expectRefusedUnopened({ ...sourceHeaders(), "x-cinatra-bridge-token": "" });
+  });
+
+  // red-first-expect: to be called 1 times
+  it("a signed call that is refused for its body has opened the record and fills nothing", async () => {
+    const res = await POST(makeReq({ user: 1 }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(400);
+    expect(openModelStepAnswerMock).toHaveBeenCalledTimes(1);
     expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
   });
 
-  // red-first-pin: records nothing for a step whose answer no step files
-  it("records nothing for a step whose answer no step files", async () => {
-    openFiledAnswerMock.mockResolvedValue(null);
-    expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }))).status).toBe(200);
+  // red-first-expect: to be called with arguments
+  it("a failed opening leaves a step whose answer nobody files unchanged", async () => {
+    filedAnswerOutputsMock.mockReturnValue([]);
+    openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ draft: "the text" });
+    expect(openModelStepAnswerMock).toHaveBeenCalledWith(CTX, ATTEMPT, NODE);
     expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
   });
 
   // red-first-pin: records nothing for a call without a verified source
   it("records nothing for a call without a verified source", async () => {
+    expect((await POST(makeReq({ user: "hi" }, RUN_BOUND))).status).toBe(200);
     expect((await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...stepHeaders() }))).status).toBe(200);
-    expect(openFiledAnswerMock).not.toHaveBeenCalled();
+    expect(openModelStepAnswerMock).not.toHaveBeenCalled();
     expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
   });
 
@@ -1207,12 +1169,12 @@ describe("the answer of a model step is recorded for the step that files it", ()
   });
 
   describe("media answers", () => {
-    const { MEDIA, gemini, clip } = setupMedia();
+    const { MEDIA, gemini } = setupMedia();
     const nativeUrl = "https://media.example.com/watch?v=abc";
     const fileUrl = "https://example.com/clip.mp3";
     const ask = (url: string) => POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url }, completed_error_codes: ["EMPTY"] },
       { ...RUN_BOUND, ...sourceHeaders() }));
-    const record = { source: "bound-source-under-test", runId: RUN.id, executionAttemptId: ATTEMPT, stepId: NODE };
+    const record = { source: "bound-source-under-test", contextId: CTX, executionAttemptId: ATTEMPT, stepId: NODE };
 
     // red-first-expect: to be called with arguments
     it("records the native-URL text after the model answers", async () => {
@@ -1226,16 +1188,38 @@ describe("the answer of a model step is recorded for the step that files it", ()
 
     const roads = ["native URL", "file", "general"] as const;
     type Road = (typeof roads)[number];
-    const request = (road: Road) => road === "general"
-      ? POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }))
-      : ask(road === "file" ? fileUrl : nativeUrl);
+    const request = (road: Road) => makeReq(road === "general" ? { user: "hi" } : {
+      user: "t", agent_id: "record-test", cinatra_llm: MEDIA, media: { url: road === "file" ? fileUrl : nativeUrl },
+    }, { ...RUN_BOUND, ...sourceHeaders() });
+
+    // red-first-expect: to be called 1 times
+    it.each(roads)("opens once before reading the body on the %s road and fills that invocation", async (road) => {
+      const req = request(road);
+      const body = vi.spyOn(req, "json");
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(openModelStepAnswerMock).toHaveBeenCalledTimes(1);
+      expect(openModelStepAnswerMock).toHaveBeenCalledWith(CTX, ATTEMPT, NODE);
+      expect(openModelStepAnswerMock).toHaveBeenCalledBefore(body);
+      expect(rememberFiledAnswerMock).toHaveBeenCalledExactlyOnceWith({ ...record, invocation: "invocation-1", answer: await res.json() });
+    });
+
+    // red-first-expect: expected 200 to be 503
+    it.each(roads)("a failed opening stops the %s road before any provider operation", async (road) => {
+      openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
+      const res = await POST(request(road));
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ code: "filed_answer_unavailable" });
+      for (const operation of [gemini.uploadFile, gemini.generate, gemini.generateFromMediaFile,
+        runResolvedSkillAwareDeterministicLlmTaskMock, rememberFiledAnswerMock]) expect(operation).not.toHaveBeenCalled();
+    });
 
     // One step's record: opening clears it, and only the last invocation can write it.
     function stepRecord() {
       let count = 0;
       let current: string;
       let answer: unknown;
-      openFiledAnswerMock.mockImplementation(async () => {
+      openModelStepAnswerMock.mockImplementation(async () => {
         answer = undefined;
         current = String(++count);
         return current;
@@ -1246,87 +1230,104 @@ describe("the answer of a model step is recorded for the step that files it", ()
       return () => answer;
     }
 
-    function pause() {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      assignedMock.mockResolvedValue([]);
+    });
+
+    const rows = roads.flatMap((road) => [
+      "body", "token", "run", "context", "source proof", "publish", "dispatch",
+      ...(road === "general" ? ["runtime"] : ["adapter probe", "adapter", "skill template", "skill edge"]),
+      "injected skills",
+      ...(road === "general" ? [] : ["assignment actor", "assignments", "personal skill", "inline delivery"]),
+      ...(road === "file" ? ["fetch", "stream", "upload source", "upload"] : []),
+      "model source", "opening reply",
+      ...(road === "general" ? ["environment template", "environment sources", "execution binding"] : []),
+      "model", "fill",
+    ].flatMap((point) => ["succeeds", "fails"].map((outcome) => ({ road, point, outcome }))));
+
+    // red-first-expect: to deeply equal
+    it.each(rows)("keeps B's answer when A waits at $point on the $road road and $outcome", async ({ road, point, outcome }) => {
+      const stored = stepRecord();
       const reached = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
-      return {
-        reached: reached.promise,
-        wait: () => { reached.resolve(); return resume.promise; },
-        resume: resume.resolve,
-      };
-    }
-
-    // red-first-expect: to deeply equal
-    it.each(["succeeds", "fails"])("keeps the newer answer when transcription after a slow upload %s", async (outcome) => {
-      const stored = stepRecord();
-      const upload = pause();
-      gemini.uploadFile.mockImplementationOnce(async () => {
-        await upload.wait();
-        return { id: "files/older" };
+      const req = request(road);
+      const dispatch = await import("../_llm-dispatch");
+      const skills = await import("@cinatra-ai/skills/injection");
+      const sources = await import("@/lib/execution/resolve-run-environment-sources");
+      const execution = await import("@/lib/execution/resolve-run-execution-binding");
+      const body = req.json.bind(req);
+      const model = road === "general" ? runResolvedSkillAwareDeterministicLlmTaskMock
+        : road === "file" ? gemini.generateFromMediaFile : gemini.generate;
+      let answeringB = false;
+      const fail = outcome === "fails";
+      model.mockImplementation(async () => {
+        if (!answeringB && fail && point !== "fill") throw new Error("model failed");
+        const text = answeringB ? "newer" : "older";
+        return { text: road === "general" ? JSON.stringify({ text }) : text, artifacts: [] };
       });
-      gemini.generateFromMediaFile.mockResolvedValueOnce({ text: "newer" });
-      if (outcome === "fails") gemini.generateFromMediaFile.mockRejectedValueOnce(new Error("transcription failed"));
-      else gemini.generateFromMediaFile.mockResolvedValueOnce({ text: "older" });
 
-      const older = ask(fileUrl);
-      await upload.reached;
-      const newer = await ask(fileUrl);
-      const duringUpload = stored();
-      upload.resume();
-      const result = await older;
-      expect(await newer.json()).toEqual({ text: "newer" });
-      expect(result.status).toBe(outcome === "fails" ? 500 : 200);
-      if (outcome === "succeeds") expect(await result.json()).toEqual({ text: "older" });
-      expect(duringUpload).toEqual({ text: "newer" });
-      expect(stored()).toEqual({ text: "newer" });
-    });
-
-    // red-first-expect: to deeply equal
-    it.each(roads)("keeps the newer answer when an older %s call waits before its provider check", async (road) => {
-      const stored = stepRecord();
-      const early = pause();
-      if (road === "general") {
-        resolveConfiguredLlmRuntimeMock.mockImplementationOnce(async () => {
-          await early.wait();
-          return { provider: "openai" as const };
+      assignedMock.mockResolvedValue(["test-skill"]);
+      // Keep the real implementations behind the module spies.
+      function spy(module: object, key: string) {
+        const target = module as Record<string, (...args: unknown[]) => unknown>;
+        const original = target[key]!;
+        return vi.spyOn(target, key).mockImplementation(original);
+      }
+      const doubles: Record<string, unknown> = {
+        body: vi.spyOn(req, "json").mockImplementation(body),
+        token: readAgentRunByTokenHashMock, run: readAgentRunByIdMock, context: readAgentRunByContextIdMock,
+        "source proof": verifyRunExecutedSourceMock, publish: publishMock,
+        dispatch: spy(dispatch, "resolveCinatraLlmDispatch"),
+        runtime: resolveConfiguredLlmRuntimeMock,
+        "adapter probe": resolveProviderAdapterMock, adapter: resolveProviderAdapterMock,
+        "skill template": readAgentTemplateByIdMock, "skill edge": edgeMock,
+        "assignment actor": skillActorMock, assignments: assignedMock, "personal skill": personalMock,
+        "injected skills": spy(skills, "resolveInjectedSkillSet"), "inline delivery": inlineMock,
+        fetch: globalThis.fetch, stream: spy(dispatch, "streamFetchWithSizeCap"),
+        "upload source": readCurrentRunStepToolPolicyMock, upload: gemini.uploadFile,
+        "model source": readCurrentRunStepToolPolicyMock,
+        "environment template": readAgentTemplateByIdMock,
+        "environment sources": spy(sources, "resolveRunEnvironmentSources"),
+        "execution binding": spy(execution, "resolveRunExecutionBinding"),
+        model, fill: rememberFiledAnswerMock,
+      };
+      if (point === "opening reply") {
+        // The store has taken A's opening. Hold its reply until B has filled.
+        const open = openModelStepAnswerMock.getMockImplementation()!;
+        openModelStepAnswerMock.mockImplementationOnce(async () => {
+          const id = await open();
+          await resume.promise;
+          return id;
         });
-        runResolvedSkillAwareDeterministicLlmTaskMock
-          .mockResolvedValueOnce({ text: '{"text":"newer"}', artifacts: [] })
-          .mockResolvedValueOnce({ text: '{"text":"older"}', artifacts: [] });
+        filedAnswerOutputsMock.mockImplementationOnce(() => { reached.resolve(); return ["draft"]; });
       } else {
-        if (road === "file") {
-          vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
-            await early.wait();
-            return clip();
-          });
-        } else {
-          resolveProviderAdapterMock.mockImplementationOnce(async () => {
-            await early.wait();
-            return gemini;
-          });
-        }
-        const generate = road === "file" ? gemini.generateFromMediaFile : gemini.generate;
-        generate.mockResolvedValueOnce({ text: "newer" }).mockResolvedValueOnce({ text: "older" });
+        const double = doubles[point] as import("vitest").Mock<(...args: unknown[]) => Promise<unknown>>;
+        const call = double.getMockImplementation()!;
+        if (point === "adapter" || (road === "file" && point === "model source")) double.mockImplementationOnce(call);
+        double.mockImplementationOnce(async (...args) => {
+          reached.resolve();
+          await resume.promise;
+          if (fail && point === "fill") throw new Error("fill failed");
+          return call(...args);
+        });
       }
 
-      const older = request(road);
-      await early.reached;
-      const newer = await request(road);
-      const whileWaiting = stored();
-      early.resume();
-      expect(await (await older).json()).toEqual({ text: "older" });
+      const older = POST(req);
+      const paused = await Promise.race([reached.promise.then(() => true), older.then(() => false)]);
+      answeringB = true;
+      const newer = await POST(request(road));
+      const during = stored();
+      answeringB = false;
+      resume.resolve();
+      const result = await older;
       expect(await newer.json()).toEqual({ text: "newer" });
-      expect(whileWaiting).toEqual({ text: "newer" });
+      expect(during).toEqual({ text: "newer" });
+      expect(openModelStepAnswerMock).toHaveBeenCalledTimes(2);
+      expect(paused).toBe(true);
+      expect(result.status).toBe(fail && point !== "fill" ? 500 : 200);
+      if (result.ok) expect(await result.json()).toEqual({ text: "older" });
       expect(stored()).toEqual({ text: "newer" });
-    });
-
-    // red-first-expect: to be called 1 times
-    it.each(roads)("opens exactly once on the %s road and records with that invocation", async (road) => {
-      const res = await request(road);
-      expect(res.status).toBe(200);
-      expect(openFiledAnswerMock).toHaveBeenCalledTimes(1);
-      expect(rememberFiledAnswerMock).toHaveBeenCalledTimes(1);
-      expect(rememberFiledAnswerMock).toHaveBeenCalledWith({ ...record, invocation: "invocation-1", answer: await res.json() });
     });
 
     // red-first-pin: records nothing for a declared failure on the native-URL road
@@ -1346,7 +1347,7 @@ describe("the answer of a model step is recorded for the step that files it", ()
     // red-first-pin: records nothing when the read after the upload is refused
     it("records nothing when the read after the upload is refused", async () => {
       gemini.uploadFile.mockImplementationOnce(async () => {
-        readCurrentRunStepToolPolicyMock.mockRejectedValue(STALE());
+        readCurrentRunStepToolPolicyMock.mockRejectedValue(new Error("stale"));
         return { id: "files/abc" };
       });
       expect((await ask(fileUrl)).status).toBe(403);

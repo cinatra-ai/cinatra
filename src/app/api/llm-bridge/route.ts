@@ -1,5 +1,6 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { openFiledAnswer, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
+import { openModelStepAnswer } from "@cinatra-ai/a2a";
+import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
 import "server-only";
 
@@ -1283,8 +1284,9 @@ function toPersonalDelta(
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
+  opening: Promise<string | null> | undefined,
 ): Promise<{ refused: Response; stepToolPolicy?: undefined } |
-  { refused: null; stepToolPolicy: StepToolReading | undefined }> {
+  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
   let source: string;
@@ -1295,42 +1297,27 @@ async function readRunPolicyBeforeProvider(
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
   }
-  return { refused: null, stepToolPolicy };
+  if (!filedAnswerOutputs(source, verifiedExecutedSource.stepId).length) return { refused: null, stepToolPolicy };
+  const invocation = await opening;
+  if (!invocation) {
+    return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
+  }
+  return { refused: null, stepToolPolicy, filed: { source, invocation } };
 }
 
 type FiledAnswer = { source: string; invocation: string };
 
-async function openFiledAnswerAtEntry(
-  run: { id: string; orgId?: string | null },
-  verifiedExecutedSource: VerifiedExecutedRunSource,
-): Promise<{ refused: Response; filed?: undefined } | { refused: null; filed?: FiledAnswer }> {
-  let source: string;
-  try {
-    ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
-  } catch {
-    return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
-  }
-  try {
-    const { executionAttemptId, stepId } = verifiedExecutedSource;
-    const invocation = await openFiledAnswer({ source, runId: run.id, executionAttemptId, stepId });
-    return { refused: null, ...(invocation === null ? {} : { filed: { source, invocation } }) };
-  } catch {
-    return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
-  }
-}
-
 // cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
 // record that cannot be written does not fail this step: the filing step then finds none and is refused.
 async function recordFiledAnswer(
-  run: { id: string } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
   filed: FiledAnswer | undefined,
   answer: unknown,
 ): Promise<void> {
-  if (!run || !verifiedExecutedSource || !filed || answer === undefined) return;
+  if (!verifiedExecutedSource || !filed || answer === undefined) return;
   try {
-    const { executionAttemptId, stepId } = verifiedExecutedSource;
-    await rememberFiledAnswer({ ...filed, runId: run.id, executionAttemptId, stepId, answer });
+    const { contextId, executionAttemptId, stepId } = verifiedExecutedSource;
+    await rememberFiledAnswer({ ...filed, contextId, executionAttemptId, stepId, answer });
   } catch {
     console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
   }
@@ -1353,6 +1340,32 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // Dual auth: bridge token (WayFlow TS) OR Bearer JWT (Python containers).
   let bridgeActorContext: ActorContext | undefined;
   const isBridgeAuthorized = isAuthorizedBridgeRequest(req);
+  const a2aContextId = req.headers.get("x-cinatra-a2a-context-id");
+  // A blank key is no key (cinatra#4154), for `s1` and `s2`, as on the passthrough road.
+  const attestKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  const stepAttestKey = attestKey && attestKey.trim() !== "" ? attestKey : null;
+  const hasSourceHeaders = req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
+      req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null;
+  const sourceAttestation = isBridgeAuthorized && hasSourceHeaders
+    ? verifySourceBoundRunStep({ key: stepAttestKey,
+      contextId: a2aContextId, node: req.headers.get(RUN_STEP_NODE_HEADER),
+      executionAttemptId: req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER),
+      attestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER),
+      sourceSha256: req.headers.get(RUN_RAW_SOURCE_HEADER),
+      executedSourceSha256: req.headers.get(RUN_EXECUTED_SOURCE_HEADER),
+      declarationSourceSha256: req.headers.get(RUN_DECLARATION_SOURCE_HEADER) })
+    : null;
+  // cinatra#6472: the store's last opening owns the record. Send it before ANY await,
+  // even the body read, or a slower call can erase a newer answer. The signature and its
+  // expiry were verified just above, without a wait: no other call opens or clears a record.
+  // A call refused from here on has cleared the step's earlier answer, and that is right:
+  // the runtime asked the step again, so it no longer goes on with that answer.
+  // Only the fill waits for the bound flow. A step nobody files is opened and never filled.
+  const opening = sourceAttestation
+    ? openModelStepAnswer(sourceAttestation.contextId, sourceAttestation.executionAttemptId, sourceAttestation.stepId)
+        .catch(() => null)
+    : undefined;
+
   if (!isBridgeAuthorized) {
     const jwtAuthed = await verifyLangGraphBridgeToken(req);
     if (!jwtAuthed.ok) {
@@ -1483,7 +1496,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // bindings must never disagree. The header itself stays on the wire — other
   // surfaces (the passthrough / auditor bridge-run binding) and the #907
   // per-node context attestation still require it.
-  const a2aContextId = req.headers.get("x-cinatra-a2a-context-id");
   let runFromContextId: Awaited<ReturnType<typeof readAgentRunByContextId>> =
     null;
   let contextIdUnresolved = false;
@@ -1562,9 +1574,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // token that resolves no run, or a bearer caller) is refused the same way:
   // the runtime sends source headers only with the run token, as on the
   // passthrough road, where every source-header call is verified.
-  // A blank key is no key (cinatra#4154), for `s1` and `s2`, as on the passthrough road.
-  const attestKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
-  const stepAttestKey = attestKey && attestKey.trim() !== "" ? attestKey : null;
   let verifiedStepId =
     runFromToken && a2aContextId && runFromContextId?.id === runFromToken.id
       ? (verifyRunStepAttestation({
@@ -1575,20 +1584,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }) ?? undefined)
       : undefined;
 
-  let filed: FiledAnswer | undefined;
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
   // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
   // takes a claim below must name it (cinatra#6042).
   let verifiedPublishDecisionId: string | undefined;
-  if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
-      req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
-    const sourceAttestation = verifySourceBoundRunStep({ key: stepAttestKey,
-      contextId: a2aContextId, node: req.headers.get(RUN_STEP_NODE_HEADER),
-      executionAttemptId: req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER),
-      attestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER),
-      sourceSha256: req.headers.get(RUN_RAW_SOURCE_HEADER),
-      executedSourceSha256: req.headers.get(RUN_EXECUTED_SOURCE_HEADER),
-      declarationSourceSha256: req.headers.get(RUN_DECLARATION_SOURCE_HEADER) });
+  if (hasSourceHeaders) {
     try {
       if (!runFromToken || !sourceAttestation || !runFromToken.orgId || runFromContextId?.id !== runFromToken.id) throw new Error("source_binding_invalid");
       verifiedExecutedSource = await verifyRunExecutedSource(runFromToken.id, runFromToken.orgId, sourceAttestation);
@@ -1605,12 +1605,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } catch {
       return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
     }
-
-    // cinatra#6472: the last opening owns the record. Open once before any further wait,
-    // or a slow older call can erase a newer answer when it resumes.
-    const opened = await openFiledAnswerAtEntry(runFromToken, verifiedExecutedSource);
-    if (opened.refused) return opened.refused;
-    filed = opened.filed;
   } else if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
       req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
     // A decision is signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
@@ -1786,7 +1780,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     if (isNativelyRead) {
       // Native-URL branch — the URL goes unread to the provider's text
       // adapter.generate path, which reads it itself.
-      const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource, opening);
       if (nativeUrlRead.refused) return nativeUrlRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generate({
@@ -1805,7 +1799,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
       const answer = { text: nativeUrlText };
-      await recordFiledAnswer(runFromToken, verifiedExecutedSource, filed, answer);
+      await recordFiledAnswer(verifiedExecutedSource, nativeUrlRead.filed, answer);
       return NextResponse.json(answer);
     }
 
@@ -1910,7 +1904,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
     const filename =
       body.media.url.split("/").pop()?.split("?")[0] || "media-input";
-    const uploadRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+    const uploadRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource, opening);
     if (uploadRead.refused) return uploadRead.refused;
     const fileRef = await adapter.uploadFile({
       content: streamResult.bytes,
@@ -1921,7 +1915,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     try {
       // fileRef.id is the provider's own file reference from uploadFile;
       // the same adapter's generateFromMediaFile accepts it as mediaFileUri.
-      const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource, opening);
       if (fileRead.refused) return fileRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generateFromMediaFile!({
@@ -1941,7 +1935,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
       const answer = { text: fileText };
-      await recordFiledAnswer(runFromToken, verifiedExecutedSource, filed, answer);
+      await recordFiledAnswer(verifiedExecutedSource, fileRead.filed, answer);
       return NextResponse.json(answer);
     } finally {
       if (adapter.deleteFile) {
@@ -2263,7 +2257,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
     // inside an optional step, which keeps its list (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource);
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, opening);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
@@ -2780,7 +2774,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     } catch {
       answer = skillSelection ? { output: text, skillSelection } : { output: text };
     }
-    await recordFiledAnswer(runForPorts, verifiedExecutedSource, filed, answer);
+    await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, answer);
     return NextResponse.json(answer);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal server error";

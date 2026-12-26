@@ -31,9 +31,9 @@ vi.mock("../../../../../../packages/agents/src/store", () => ({
   readAgentRunById: async () => h.run,
   readRunCoOwners: async () => [],
   transitionRunStatus: async () => undefined,
+  filedAnswerOutputs: () => [],
   verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
-  openFiledAnswer: async () => null,
   readTrustedStepToolDeclaration: () => ({ kind: "undeclared" }),
   assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
 }));
@@ -89,7 +89,7 @@ vi.mock("@/lib/agent-run-context-durable", () => ({
 }));
 vi.mock("@/lib/agent-run-mcp-actor-token", () => ({ issueAgentRunMcpActorToken: () => "obo-token" }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({ resolveAgentRunMcpActor: async () => null }));
-vi.mock("@cinatra-ai/a2a", () => ({ resolveLatestWayflowGateTaskId: async () => null }));
+vi.mock("@cinatra-ai/a2a", () => ({ openModelStepAnswer: async () => "invocation", resolveLatestWayflowGateTaskId: async () => null }));
 vi.mock("@cinatra-ai/mcp-server", async () => {
   const actual = await vi.importActual<typeof import("@cinatra-ai/mcp-server/request-context")>("@cinatra-ai/mcp-server/request-context");
   return { mcpRequestContextStorage: actual.mcpRequestContextStorage };
