@@ -1037,6 +1037,17 @@ describe("the XV.1 row anchors", () => {
       .filter((el) => el.hasAttribute("data-conformance-id"))
       .map((el) => el.getAttribute("data-conformance-id"));
 
+  it.each([true, false])("shows the review above any labeled rows and holds Allow (text %s)", async (text) => {
+    stateMock.mockImplementation(async () => ({ ...PENDING, rows: [{ ...ITEMS, label: null }, ...(text ? [TEXT] : [])] }));
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    const panel = root.querySelector('[data-conformance-id="publish-row-items"]')!;
+    expect(panel.closest("dl")).toBeNull();
+    expect(panel.querySelector("dt,dd")).toBeNull();
+    expect(root.querySelectorAll("dl")).toHaveLength(text ? 1 : 0);
+    expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
+  });
+
   it("a text, a list and an items row each carry their own anchor, under the rows anchor, in the declared order", async () => {
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [TEXT, LIST, ITEMS] }));
     const root = await rootOf(mountOn("chat_thread", okDoor()));

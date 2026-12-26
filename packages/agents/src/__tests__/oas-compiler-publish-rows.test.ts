@@ -260,6 +260,12 @@ describe("cinatra#4150 W4 — four rows, the text kind and the list row", () => 
         flowWith({ publish: publishNode({ publishes: true, publishRows: [row] }, { inputs: [...INPUTS, { title, type: "array" }] }) }),
         ["publish"],
       );
+    it("reserves the reviewed items input even when the node declares it", () => {
+      const input = "cinatra_reviewed_items";
+      expect(withInput(input, { ...ARTIFACTS, input }).ok).toBe(false);
+      expect(withInput(input, { label: "Title", input }).ok).toBe(false);
+    });
+
     const TOO_LONG = /^PUBLISH_ROWS_MALFORMED: node "publish" metadata\.cinatra\.publishRows\[0\]\.input of an artifacts row must name an input of at most 128 characters \(128 bytes\)$/;
 
     it("a 129-character input is refused at compile time, with the codec's own bound", () => {

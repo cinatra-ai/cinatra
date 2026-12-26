@@ -262,7 +262,7 @@ describe("cinatra#4893: an item approved in the run's own review", () => {
 });
 
 describe("cinatra#4893: the card, Allow and the outward call give the same answer", () => {
-  const card = () => readPublishDecisionIslandSubject({ runId: "run-1", decisionId: "d1", input: "picture",
+  const card = (input = "picture") => readPublishDecisionIslandSubject({ runId: "run-1", decisionId: "d1", input,
     who: { actor: { actorType: "human" as const, source: "ui" as const, userId: "user-a" } } });
 
   // Each position is one microsecond. The seam exposes the reviews in opening order.
@@ -315,6 +315,22 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
     toolName: "example_write_with_file", subject: PICTURE, fromRow: { heading: { input: "title" } },
   } as unknown as Parameters<typeof readBoundRunActionValues>[0], { contentFromRevision: true });
   const callPinned = () => call(PICTURE, { perItem: true, contentFromRevision: true });
+
+  it("reads the reviewed items through the island, Allow and a call bound to the title", async () => {
+    const input = "cinatra_reviewed_items";
+    const declaredRows = [{ kind: "artifacts", input }, ROWS[0]];
+    const surfacedValues = { [input]: [PICTURE], title: "Hello" };
+    const parked = decision({ declaredRows, surfacedValues });
+    decisions.readOpenDecisionForRun.mockResolvedValue(parked);
+    decisions.readLatestDecisionForRun.mockResolvedValue(parked);
+    expect((await card(input))?.targets).toEqual([PICTURE]);
+    expect(await allow()).toMatchObject({ ok: true });
+    const released = h.tables.get("agent_run_publish_decisions")![0]!;
+    released.declaredRows = JSON.stringify(declaredRows);
+    released.surfacedValues = JSON.stringify(surfacedValues);
+    await expect(fillPinned()).resolves.toEqual({ heading: "Hello" });
+    expect(await callPinned()).toBe("sent");
+  });
 
   it("fills a pinned-text call and serves it once under an own_review release", async () => {
     expect((await card())?.targets).toEqual([PICTURE]);

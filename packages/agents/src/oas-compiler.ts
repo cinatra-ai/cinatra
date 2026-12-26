@@ -83,6 +83,7 @@ import {
   PUBLISH_ROW_INPUT_MAX,
   PUBLISH_ROW_LABEL_MAX,
   PUBLISH_ROWS_MAX,
+  REVIEWED_ITEMS_INPUT,
   isPublishRowField,
   isPublishRowInput,
   isPublishRowLabel,
@@ -2007,7 +2008,7 @@ export function collectPublishRows(
       if (!isPublishRowLabel(label)) {
         return { ok: false, error: `PUBLISH_ROWS_MALFORMED: ${where}.label must be one line of 1 to ${PUBLISH_ROW_LABEL_MAX} characters with no leading or trailing space` };
       }
-      if (typeof input !== "string" || !titles.has(input)) {
+      if (typeof input !== "string" || input === REVIEWED_ITEMS_INPUT || !titles.has(input)) {
         return { ok: false, error: `PUBLISH_ROWS_UNKNOWN_INPUT: ${where}.input does not name an input of the node` };
       }
       // The decision store freezes no declaration whose input is empty or longer, so such a row would compile and then

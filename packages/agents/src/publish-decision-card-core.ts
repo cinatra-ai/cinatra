@@ -109,7 +109,7 @@ async function cardStateForRun(
     const ref = targets.ok
       ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input })
       : null;
-    return { kind: "artifacts", label: row.label, ref, islandSrc: null };
+    return { kind: "artifacts", label: row.label ?? null, ref, islandSrc: null };
   };
   const common = {
     runId: run.id,

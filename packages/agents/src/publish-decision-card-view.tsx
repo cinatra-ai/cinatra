@@ -4,8 +4,9 @@
 // THE PUBLISH CARD (cinatra#4150 part 7a-1b). Design 635da007, specs/app-lifecycle-cards.html: XV (the card, its
 // two controls and its three settled readings) and IV.1 (pending, loading, restricted, no longer open).
 //
-// One card for every publishing agent: the question, the agent's display name, the rows the agent declared (label
-// over value, read only), the optional note, Do not publish and Publish. The state comes from the ONE authorized read
+// One card for every publishing agent: the question, the agent's display name, the items the person approved in this run
+// (cinatra#7458), the rows the agent declared (label over value, read only), the optional note, Do not allow and Allow.
+// The state comes from the ONE authorized read
 // (publish-decision-card-core.ts): a cookie host calls the session action, a host that declares a credential (the
 // site widget) reads the broker route with that credential. The read sends no decision. A read that fails keeps the
 // last authorized answer, and a card with no answer draws NO DOM, so a run with no open decision draws nothing.
@@ -304,7 +305,7 @@ type ItemsReadingSink = (key: string, reading: ItemsReading | null) => void;
 
 const ALLOW_WAITS = "Allow waits until the items are shown.";
 
-/** One read-only row (cinatra#4150 W4): its label over its value, as the design draws it (XV.1). Each kind carries its own
+/** One read-only row (cinatra#4150 W4): its optional label over its value, as the design draws it (XV.1). Each kind carries its own
  * conformance anchor on the row (publish-row-text, publish-row-list, publish-row-items; an artifacts row that could not be
  * shown carries publish-row-items-refused), so a capture can count what the page drew. The value is a text row's value, a
  * list row's compact table with a line that says how many records it does not draw (every cell is plain text), or an
@@ -527,20 +528,21 @@ function ArtifactsRow({
     onReading(readingKey, reading);
   }, [onReading, readingKey, reading]);
   useEffect(() => () => onReading(readingKey, null), [onReading, readingKey]);
+  const Value = row.label === null ? "div" : "dd";
   if (row.ref === null || src === null) {
     return (
       <div className="min-w-0" data-conformance-id="publish-row-items-refused">
-        <dt className={KICK}>{row.label}</dt>
-        <dd className="text-xs text-muted-foreground" data-publish-row-kind="artifacts" data-publish-row-unavailable="">
+        {row.label !== null && <dt className={KICK}>{row.label}</dt>}
+        <Value className="text-xs text-muted-foreground" data-publish-row-kind="artifacts" data-publish-row-unavailable="">
           These items could not be shown.
-        </dd>
+        </Value>
       </div>
     );
   }
   return (
     <div className="min-w-0" data-conformance-id={empty ? "publish-row-items-empty" : "publish-row-items"}>
-      <dt className={KICK}>{row.label}</dt>
-      <dd className="mt-1 min-w-0 max-w-full" data-publish-row-kind="artifacts">
+      {row.label !== null && <dt className={KICK}>{row.label}</dt>}
+      <Value className={row.label === null ? "min-w-0 max-w-full" : "mt-1 min-w-0 max-w-full"} data-publish-row-kind="artifacts">
         <ReviewTargetFrame
           headers={null}
           islandSrc={src}
@@ -549,7 +551,7 @@ function ArtifactsRow({
           onSettledEmpty={onSettledEmpty}
           onLoadState={setFrameState}
         />
-      </dd>
+      </Value>
     </div>
   );
 }
@@ -653,9 +655,15 @@ export function PublishDecisionCard({
   // ALLOW WAITS FOR THE ITEMS (cinatra#5203, XV.1). On an open decision a person may decide on, Allow is live only when
   // every items row has drawn all its items; a row that has not reported yet counts as still loading. A row with no
   // address, a panel that stayed empty and a panel that did not load also say why. Do not allow is never held.
+  const panel = state.rows[0]?.label === null ? state.rows[0] : null;
+  const labeled = panel ? state.rows.slice(1) : state.rows;
+  const drawRow = (row: PublishDecisionCardRow, index: number) => {
+    const key = String(index);
+    return <PublishRow key={key} readingKey={key} onReading={reportReading} row={row} onRetry={reload} />;
+  };
   const itemsKeys =
     state.state === "pending" && state.mayDecide
-      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [`${i}-${row.label}`] : []))
+      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [String(i)] : []))
       : [];
   const itemsReads = itemsKeys.map((key) => itemsReadings[key] ?? "loading");
   const itemsWait = itemsReads.some((reading) => reading !== "shown");
@@ -730,11 +738,14 @@ export function PublishDecisionCard({
           </p>
         </div>
         {state.rows.length > 0 ? (
-          <dl className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
-            {state.rows.map((row, i) => (
-              <PublishRow key={`${i}-${row.label}`} readingKey={`${i}-${row.label}`} onReading={reportReading} row={row} onRetry={reload} />
-            ))}
-          </dl>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
+            {panel && drawRow(panel, 0)}
+            {labeled.length > 0 && (
+              <dl className="grid grid-cols-[minmax(0,1fr)] gap-2">
+                {labeled.map((row, i) => drawRow(row, panel ? i + 1 : i))}
+              </dl>
+            )}
+          </div>
         ) : null}
         {pending ? (
           <div className="px-3.5 pb-3">

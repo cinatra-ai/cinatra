@@ -440,6 +440,18 @@ describe("a decision's rows are the ones its template declared at the park (revi
     expect((await read() as { rows: unknown }).rows).toEqual([]);
   });
 
+  it("addresses the frozen reviewed items without a heading", async () => {
+    const input = "cinatra_reviewed_items";
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [{ kind: "artifacts", input }],
+      surfacedValues: { [input]: [{ artifactId: "art-1", representationRevisionId: "rev-1" }] },
+    }));
+    const card = await read();
+    if (card.state !== "pending") throw new Error("expected a pending card");
+    expect(card.rows).toEqual([{ kind: "artifacts", label: null, ref: expect.any(String), islandSrc: null }]);
+    expect(decodePublishDecisionIslandRef((card.rows[0] as { ref: string }).ref)).toEqual({ runId: "run-1", decisionId: "d1", input });
+  });
+
   // cinatra#4738: the artifacts row a decision kept at its park draws with its island ref, whatever the template now says.
   it("a stored artifacts row draws with the decision's island ref after the template drops it", async () => {
     storeMock.readAgentTemplateById.mockResolvedValue(RECOMPILED);

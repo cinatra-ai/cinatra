@@ -107,6 +107,7 @@ const STARTED = new Date("2026-11-20T10:00:00Z");
 const REASON = "No approved review came before this change outside Cinatra.";
 
 type Review = {
+  reviewTaskId?: string; targets?: { artifactId: string; representationRevisionId: string }[];
   id?: string; status: string; disposition: string | null; createdAt: Date; resolvedBy?: string | null; runGeneration?: number | null;
   fingerprint?: string | null; successorGateId?: string | null;
 };
@@ -161,11 +162,13 @@ const at = (minutes: number) => new Date(STARTED.getTime() + minutes * 60_000);
 let gateSeq = 0;
 const gateId = () => `gate-${++gateSeq}`;
 const approved = (minutes: number, resolvedBy = "user-reviewer", runGeneration: number | null = 0): Review =>
-  ({ id: gateId(), status: "resolved", disposition: "approve", createdAt: at(minutes), resolvedBy, runGeneration, fingerprint: HUMAN_DECISION, successorGateId: null });
+  ({ id: gateId(), reviewTaskId: "review", targets: [{ artifactId: "post", representationRevisionId: "v1" }],
+    status: "resolved", disposition: "approve", createdAt: at(minutes), resolvedBy, runGeneration, fingerprint: HUMAN_DECISION, successorGateId: null });
 /** A review settled changes requested; `successor` is the gate its repair recorded as the successor (none: no repair
  *  of it has finished). */
 const changesRequested = (minutes: number, runGeneration: number | null = 0, successor?: Review): Review =>
-  ({ id: gateId(), status: "resolved", disposition: "changes_requested", createdAt: at(minutes), runGeneration, fingerprint: HUMAN_DECISION, successorGateId: successor?.id ?? null });
+  ({ id: gateId(), reviewTaskId: "review", targets: [{ artifactId: "post", representationRevisionId: "v1" }],
+    status: "resolved", disposition: "changes_requested", createdAt: at(minutes), runGeneration, fingerprint: HUMAN_DECISION, successorGateId: successor?.id ?? null });
 
 const transitions = () =>
   (storeMock.transitionRunStatus.mock.calls as unknown as Array<[string, string, string, { error?: string; completedAt?: Date } | undefined]>)
@@ -221,6 +224,13 @@ describe("a publish card opens only after an approved review earlier in the same
     await reachPublishGate();
     expect(listReviews).toHaveBeenCalledWith("run-4762");
     expectStoppedWithoutWriting();
+  });
+
+  it("fails without parking when the approved items cannot be read after the fence", async () => {
+    listReviews.mockResolvedValueOnce([approved(5)]).mockRejectedValueOnce(new Error("read failed"));
+    await reachPublishGate();
+    expect(transitions()).toEqual([{ from: "running", to: "failed", error: "publish_review_unread: the review before the publish could not be read" }]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 
   it("a declined review ends the run the same way, even beside an approved one", async () => {

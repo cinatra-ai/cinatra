@@ -1028,6 +1028,7 @@ describe("the decision keeps the rows its template declared at the park (review 
   // columns, never cut down to a text row (which would draw a list as nothing and an artifacts row as nothing).
   it("keeps a list row's columns and an artifacts row's kind, at the park and through the dispatched plan", async () => {
     const KINDED = [
+      { kind: "artifacts", input: "cinatra_reviewed_items" },
       { label: "Title", input: "title" },
       { kind: "list", label: "Recipients", input: "people", columns: [{ label: "Name", field: "name" }] },
       { kind: "artifacts", label: "Proposed page", input: "page" },
@@ -1042,6 +1043,7 @@ describe("the decision keeps the rows its template declared at the park (review 
     for (const bad of [
       [{ kind: "chart", label: "Title", input: "title" }],
       [{ kind: "list", label: "Recipients", input: "people", columns: [] }],
+      [{ kind: "artifacts", input: "page" }],
       [{ kind: "artifacts", label: "Proposed page", input: "page", targets: [] }],
     ]) {
       expect(await codeOf(insertParkedDecision({ ...PARK, declaredRows: bad as never }))).toBe("invalid-input");

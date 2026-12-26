@@ -217,7 +217,9 @@ const transitions = () =>
 
 // cinatra#4762: a publish card opens only after an approved review earlier in the run; these cases hold one
 // (publish-gate-review-before-4762.test.ts drives the cases without one).
-const listReviews = vi.fn(async (_runId: string) => [{ id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-01-01"), fingerprint: "a".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
+const reviewed = [{ artifactId: "post", representationRevisionId: "v1" }];
+const reviewedRow = { kind: "artifacts", input: "cinatra_reviewed_items" };
+const listReviews = vi.fn(async (_runId: string) => [{ id: "gate-1", reviewTaskId: "review", targets: reviewed, status: "resolved", disposition: "approve", createdAt: new Date("2026-01-01"), fingerprint: "a".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
 const hasPendingProducedReview = vi.fn(async () => false);
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
@@ -260,8 +262,8 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
       nodeId: "publish",
       gateTaskId: TASK,
       a2aContextId: CONTEXT,
-      surfacedValues: SURFACED,
-      declaredRows: [{ label: "Title", input: "title" }],
+      surfacedValues: { ...SURFACED, cinatra_reviewed_items: reviewed },
+      declaredRows: [reviewedRow, { label: "Title", input: "title" }],
       // cinatra#4762: the row is written only while the run is still at the attempt that reached the gate.
       attemptGeneration: 0,
     });
@@ -283,7 +285,7 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     expect((storeMock.transitionRunStatus.mock.calls[0] as unknown[])[3]).toEqual({ attemptGeneration: 0, pauseTaskId: TASK });
   });
 
-  it("the decision keeps the rows of the plan the attempt was DISPATCHED with, never the live template's (review finding 2)", async () => {
+  it("freezes the dispatched rows and falls back to the template only for a missing declaration", async () => {
     // The live template was recompiled after the dispatch: it now labels the node's input differently and adds a row.
     bindTemplate({
       ...makeTemplate(["publish"]),
@@ -292,21 +294,24 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     decisions.readDispatchedPublishRows.mockResolvedValue([{ label: "Title", input: "title" }]);
     await pause(sign(GATE));
     expect(decisions.readDispatchedPublishRows).toHaveBeenCalledWith("run-pub-1", "publish");
-    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: [{ label: "Title", input: "title" }] }));
-    // The dispatched plan declares no rows for the node: an empty declaration is recorded, never the live template's.
+    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: [reviewedRow, { label: "Title", input: "title" }] }));
+    // The dispatched plan declares no rows for the node: only the reviewed items are recorded, never the live template's.
     decisions.readDispatchedPublishRows.mockResolvedValue([]);
     await pause(sign(GATE));
-    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: [] }));
-    // No recorded dispatch rows, or a read that faults, records nothing (null), and the park still goes on.
-    for (const read of [async () => null, async () => { throw new Error("run store down"); }]) {
-      vi.clearAllMocks();
-      decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: parkedRow() });
-      storeMock.transitionRunStatus.mockResolvedValue(undefined);
-      decisions.readDispatchedPublishRows.mockImplementation(read);
-      await pause(sign(GATE));
-      expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: null }));
-      expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
-    }
+    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({ declaredRows: [reviewedRow] }));
+    vi.clearAllMocks();
+    decisions.readDispatchedPublishRows.mockResolvedValue(null);
+    await pause(sign(GATE));
+    expect(decisions.insertParkedDecision).toHaveBeenLastCalledWith(expect.objectContaining({
+      declaredRows: [reviewedRow, { label: "Headline", input: "title" }, { label: "Body", input: "body" }],
+    }));
+    expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
+
+    vi.clearAllMocks();
+    decisions.readDispatchedPublishRows.mockRejectedValueOnce(new Error("run store down"));
+    await pause(sign(GATE));
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+    expect(transitions()).toEqual([{ from: "running", to: "failed", error: "publish_review_unread: the review before the publish could not be read" }]);
   });
 
   it("a gate task whose stop a retry's reset already ended with its attempt fails the run, never wedges it running", async () => {
@@ -406,13 +411,13 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     ["a JSON array", "[1,2]"],
     ["a JSON string", '"the post"'],
     ["no text part", null],
-  ])("%s surfaces no values: the row is written with an empty object", async (_label, text) => {
+  ])("%s surfaces no values beyond the reviewed items", async (_label, text) => {
     const run = makeRun();
     const signed = pausedTask(sign(GATE));
     const parts = text === null ? [] : [{ kind: "text", text }];
     const task = { ...signed, history: [{ ...signed.history[0]!, parts }] };
     await handleWayflowTaskState({ authority: AUTHORITY, runId: run.id, run, fromStatus: "running", task });
-    expect(decisions.insertParkedDecision).toHaveBeenCalledWith(expect.objectContaining({ surfacedValues: {} }));
+    expect(decisions.insertParkedDecision).toHaveBeenCalledWith(expect.objectContaining({ surfacedValues: { cinatra_reviewed_items: reviewed } }));
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
   });
 
@@ -577,7 +582,7 @@ describe("a stop whose surfaced values are over the record's cap ends the run fa
   });
 
   it("at the cap the decision is recorded; one byte over writes no record and fails the run publish_decision_too_large", async () => {
-    const filler = 64 * 1024 - JSON.stringify({ what: "" }).length;
+    const filler = 64 * 1024 - JSON.stringify({ what: "", cinatra_reviewed_items: reviewed }).length;
     await drive(JSON.stringify({ what: "x".repeat(filler) }));
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);

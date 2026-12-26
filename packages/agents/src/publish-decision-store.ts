@@ -21,6 +21,7 @@ import { db } from "./db";
 import {
   declaredPublishRowsFor,
   isPublishRowDeclaration,
+  REVIEWED_ITEMS_INPUT,
   isPublishRowInput,
   publishDecisionCardRows,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
@@ -53,8 +54,7 @@ export const PUBLISH_DECISION_MAX_SURFACED_BYTES = 64 * 1024;
 export const PUBLISH_DECISION_MAX_DECLARED_ROWS = 32;
 export const PUBLISH_DECISION_MAX_DECLARED_TEXT = PUBLISH_ROW_INPUT_MAX;
 
-/** One row the template declared for a publishing node: the pack's label over one of the node's inputs, in one of the
- *  shapes the compiler writes (a text row, a list row with its columns, or an artifacts row; publish-decision-card.ts). */
+/** One frozen card row, including the application's reviewed items. */
 export type PublishDeclaredRow = PublishRowDeclaration;
 
 export class PublishDecisionError extends Error {
@@ -75,7 +75,7 @@ export interface PublishDecisionRow {
   a2aContextId: string | null;
   status: PublishDecisionStatus;
   surfacedValues: Record<string, unknown>;
-  /** The rows the template declared for this node at the park; null = not recorded (an older row). */
+  /** The rows frozen at the park, or null when no declaration was recorded. */
   declaredRows: PublishDeclaredRow[] | null;
   /** The run's reset generation at the park; -1 = an ended attempt; null = a row older than the column (read as 0). */
   runGeneration: number | null;
@@ -152,7 +152,7 @@ function deserialize(row: StoredRow): PublishDecisionRow {
  *  its own transaction): throws a malformed-row PublishDecisionError for every row this module cannot read. */
 export const decodeStoredPublishDecision: (row: StoredRow) => PublishDecisionRow = deserialize;
 
-/** A declaration as plain rows in a shape the compiler writes (isPublishRowDeclaration: a text, list or artifacts row),
+/** A declaration as plain rows, including the optional reviewed items row,
  *  each label and input within the caps; null for any other shape. A row is copied field by field, so the stored text
  *  holds only the fields its shape names. */
 function declaredRowsOf(value: unknown): PublishDeclaredRow[] | null {
@@ -160,8 +160,13 @@ function declaredRowsOf(value: unknown): PublishDeclaredRow[] | null {
   const rows: PublishDeclaredRow[] = [];
   for (const row of value as unknown[]) {
     if (!isPlainObject(row) || !isPublishRowDeclaration(row)) return null;
+    if (row.input === REVIEWED_ITEMS_INPUT) {
+      if (rows.length !== 0) return null;
+      rows.push({ kind: "artifacts", input: REVIEWED_ITEMS_INPUT });
+      continue;
+    }
     const { label, input } = row;
-    if (label.length === 0 || label.length > PUBLISH_DECISION_MAX_DECLARED_TEXT || !isPublishRowInput(input)) return null;
+    if (!label || label.length > PUBLISH_DECISION_MAX_DECLARED_TEXT || !isPublishRowInput(input)) return null;
     if (row.kind === "list") {
       rows.push({ kind: "list", label, input, columns: row.columns.map(({ label: l, field }) => ({ label: l, field })) });
     } else if (row.kind === "artifacts") {
@@ -218,7 +223,7 @@ export interface InsertParkedDecisionInput {
   gateTaskId: string;
   a2aContextId: string | null;
   surfacedValues: Record<string, unknown>;
-  /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded. */
+  /** The complete card declaration, or null when no declaration was recorded. */
   declaredRows?: ReadonlyArray<PublishDeclaredRow> | null;
   /** cinatra#4762: the reset generation of the attempt that reached the stop. The insert lands only while the run is at
    *  it and held at a gate (running or pending_approval), checked under a share lock on the run row in the insert's own

@@ -120,8 +120,8 @@ export function laterDeclaredPause(gates: readonly GateTime[], reviewTaskId: str
 // ---------------------------------------------------------------------------
 
 /** One review of a run, as the gate seam's listReviews answers it. */
-export type ReviewOfRun = {
-  id: string; status: string; disposition: string | null; createdAt?: Date; runGeneration: number | null;
+export type ReviewOfRun = GateTime & {
+  id: string; status: string; disposition: string | null; runGeneration: number | null;
   fingerprint?: string | null; resolvedBy?: string | null; successorGateId?: string | null;
   reproducedGeneration?: number | null;
   orgId?: string; targets?: readonly ArtifactReviewTarget[];
@@ -152,12 +152,16 @@ export async function reviewsOfAttempt(runId: string, generation: number, execut
   return attemptStatus(await reviewSeam().listReviews(runId, ...via(executor)), generation);
 }
 
-function attemptStatus(rows: ReviewOfRun[], generation: number) {
+function attemptReviews(rows: ReviewOfRun[], generation: number) {
   const all = rows.map((g) =>
     Number.isSafeInteger(g.reproducedGeneration) && g.runGeneration != null && (g.reproducedGeneration as number) > g.runGeneration
       ? { ...g, runGeneration: g.reproducedGeneration as number } : g);
-  if (all.some((g) => g.runGeneration == null && g.status !== "resolved")) return { own: true, approved: false };
-  const reviews = all.filter((g) => (g.runGeneration ?? 0) === generation || (g.runGeneration == null && g.disposition !== "approve"));
+  return all.filter((g) => (g.runGeneration ?? 0) === generation ||
+    (g.runGeneration == null && (g.status !== "resolved" || g.disposition !== "approve")));
+}
+
+function attemptStatus(rows: ReviewOfRun[], generation: number) {
+  const reviews = attemptReviews(rows, generation);
   return { own: reviews.length > 0, approved: approvedSet(reviews) };
 }
 
@@ -165,20 +169,75 @@ function attemptStatus(rows: ReviewOfRun[], generation: number) {
 function approvedSet(reviews: ReviewOfRun[]): boolean {
   if (!reviews.some(personApproved)) return false;
   const byId = new Map(reviews.map((g) => [g.id, g] as const));
-  const cleared = (g: ReviewOfRun): boolean => {
-    // Follow the successors; a successor seen again (a malformed lineage) clears nothing.
-    const seen = new Set<string>([g.id]);
-    for (let at = g; ;) {
-      const next = typeof at.successorGateId === "string" ? byId.get(at.successorGateId) : undefined;
-      if (!next || seen.has(next.id)) return false;
-      if (personApproved(next)) return true;
-      if (next.status !== "resolved" || next.disposition !== "changes_requested") return false;
-      seen.add(next.id);
-      at = next;
-    }
-  };
   return reviews.every((g) => g.status === "resolved" && (g.disposition === "approve" ||
-    (g.disposition === "changes_requested" && cleared(g))));
+    (g.disposition === "changes_requested" && approvedSuccessor(g, byId) !== null)));
+}
+
+function approvedSuccessor(g: ReviewOfRun, byId: Map<string, ReviewOfRun>): ReviewOfRun | null {
+  const seen = new Set<string>();
+  let at: ReviewOfRun | undefined = g;
+  while (at && !seen.has(at.id)) {
+    if (personApproved(at)) return at;
+    if (at.status !== "resolved" || at.disposition !== "changes_requested" || !at.successorGateId) return null;
+    seen.add(at.id);
+    at = byId.get(at.successorGateId);
+  }
+  return null;
+}
+
+/**
+ * cinatra#7458: the items the publish card shows for a run with an approved review of its own: every approved item of the
+ * LAST review step of the attempt, in the order of its gates (the seam returns gates in creation order). A gate settled
+ * changes requested stands for the items of its approved successor, in its own place. An empty list when the step declares
+ * an items row of its own and every readable item of it was approved in the attempt. Null (no card opens) when an item was
+ * not approved, a target list or the order of the steps cannot be read, or there are too many items.
+ */
+export function reviewedPublishItems(rows: ReviewOfRun[], generation: number, declared: readonly PublishRowDeclaration[],
+  surfaced: Record<string, unknown>): ArtifactReviewTarget[] | null {
+  const reviews = attemptReviews(rows, generation);
+  if (!approvedSet(reviews)) return null;
+  const byId = new Map(reviews.map((g) => [g.id, g]));
+  const successors = new Set(reviews.filter((g) => g.disposition === "changes_requested").map((g) => g.successorGateId));
+  type Step = { time: string | null; items: Map<string, ArtifactReviewTarget> };
+  const steps = new Map<string, Step>();
+  const approved = new Set<string>();
+  for (const gate of reviews) {
+    if (successors.has(gate.id)) continue;
+    const end = approvedSuccessor(gate, byId);
+    if (!end) continue;
+    const read = normalizeReviewTargets(end.targets);
+    if (!read.ok || typeof gate.reviewTaskId !== "string" || !gate.reviewTaskId) return null;
+    const base = baseReviewTaskId(gate.reviewTaskId);
+    if (!base) return null;
+    const time = timeKey(gate);
+    const step = steps.get(base) ?? { time, items: new Map<string, ArtifactReviewTarget>() };
+    if (time === null || step.time === null) step.time = null;
+    else if (time > step.time) step.time = time;
+    for (const target of read.targets) {
+      const key = reviewTargetKey(target);
+      approved.add(key);
+      step.items.set(key, target);
+    }
+    steps.set(base, step);
+  }
+
+  if (!approved.size) return null;
+  const ownRows = declared.filter(isArtifactsRow);
+  if (ownRows.length) {
+    for (const row of ownRows) {
+      const read = normalizeReviewTargets(surfaced[row.input]);
+      if (read.ok && read.targets.some((target) => !approved.has(reviewTargetKey(target)))) return null;
+    }
+    return [];
+  }
+  const times = new Set<string>();
+  let last: Step | undefined;
+  for (const step of steps.values()) {
+    if (steps.size > 1 && (!step.time || times.has(step.time))) return null;
+    if (step.time) times.add(step.time);
+    if (!last || (step.time && last.time && step.time > last.time)) last = step;
+  }
+  return last && last.items.size <= MAX_REVIEW_TARGETS ? [...last.items.values()] : null;
 }
 
 /** The publish card a reading is asked about, and who answers it. */

@@ -22,8 +22,12 @@ export type PublishListRowDeclaration = {
   readonly input: string;
   readonly columns: readonly PublishRowColumn[];
 };
+/** The input the application freezes the reviewed items under (cinatra#7458). Reserved: no flow can set or declare it. */
+export const REVIEWED_ITEMS_INPUT = "cinatra_reviewed_items";
 /** An artifacts row: the input holds a list of `{artifactId, representationRevisionId}` (the shape a review gate pins). */
-export type PublishArtifactsRowDeclaration = { readonly kind: "artifacts"; readonly label: string; readonly input: string };
+export type PublishArtifactsRowDeclaration =
+  | { readonly kind: "artifacts"; readonly label: string; readonly input: string }
+  | { readonly kind: "artifacts"; readonly label?: never; readonly input: typeof REVIEWED_ITEMS_INPUT };
 export type PublishRowDeclaration = PublishTextRowDeclaration | PublishListRowDeclaration | PublishArtifactsRowDeclaration;
 /** The rows of every declared node, by node id: what the compiler writes and the store reads back. */
 export type PublishRowsMap = Readonly<Record<string, readonly PublishRowDeclaration[]>>;
@@ -72,7 +76,7 @@ export type PublishDecisionCardListRow = { kind: "list"; label: string; columns:
  * the ref cannot be minted: the card then says the items could not be shown), and the server-minted island address for a
  * host that proves itself with its own credential (null on a cookie host). Neither carries a target id: the island
  * reads the targets from the decision itself. */
-export type PublishDecisionCardArtifactsRow = { kind: "artifacts"; label: string; ref: string | null; islandSrc: string | null };
+export type PublishDecisionCardArtifactsRow = { kind: "artifacts"; label: string | null; ref: string | null; islandSrc: string | null };
 export type PublishDecisionCardRow = PublishDecisionCardTextRow | PublishDecisionCardListRow | PublishDecisionCardArtifactsRow;
 
 const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -96,9 +100,10 @@ export function declaredPublishRowsFor(
 }
 
 /** One stored row in a shape the compiler writes (oas-compiler.ts collectPublishRows): a text row (exactly a string label
- * and a string input, the reading it has always had), an artifacts row (exactly kind, label and input, under the label
- * rule) or a list row (exactly kind, label, input and 1 to 4 columns of a label and a field, no field shown twice). The
- * template column reader and the decision store read rows through this one check. */
+ * and a string input), an artifacts row (exactly kind, label and input, under the label rule) or a list row (exactly kind,
+ * label, input and 1 to 4 columns of a label and a field, no field shown twice). The application's own reviewed items row
+ * (cinatra#7458) is the only one without a label: exactly kind and the reserved input. The template column reader and the
+ * decision store read rows through this one check. */
 export function isPublishRowDeclaration(row: unknown): row is PublishRowDeclaration {
   const isObject = (o: unknown): o is Record<string, unknown> => !!o && typeof o === "object" && !Array.isArray(o);
   const keysAre = (o: object, keys: string) => Object.keys(o).sort().join(",") === keys;
@@ -106,7 +111,9 @@ export function isPublishRowDeclaration(row: unknown): row is PublishRowDeclarat
     Array.isArray(columns) && columns.length >= 1 && columns.length <= PUBLISH_ROW_COLUMNS_MAX &&
     columns.every((c: unknown) => isObject(c) && keysAre(c, "field,label") && isPublishRowLabel(c.label) && isPublishRowField(c.field)) &&
     new Set(columns.map((c: { field: string }) => c.field)).size === columns.length;
-  if (!isObject(row) || typeof row.input !== "string" || typeof row.label !== "string") return false;
+  if (!isObject(row) || typeof row.input !== "string") return false;
+  if (row.input === REVIEWED_ITEMS_INPUT) return hasExactlyOwnKeys(row, ["input", "kind"]) && row.kind === "artifacts";
+  if (typeof row.label !== "string") return false;
   if (keysAre(row, "input,label")) return true;
   if (keysAre(row, "input,kind,label")) return row.kind === "artifacts" && isPublishRowLabel(row.label);
   return keysAre(row, "columns,input,kind,label") && row.kind === "list" && isPublishRowLabel(row.label) && isColumns(row.columns);
@@ -193,6 +200,7 @@ export function publishDecisionCardRows(
       if (drawn) rows.push(drawn);
       continue;
     }
+    if (label === undefined) continue;
     if (kind === "list") {
       const list = row as PublishListRowDeclaration;
       if (!Array.isArray(raw)) continue;
@@ -235,7 +243,7 @@ function parseRow(row: unknown): PublishDecisionCardRow | null {
     const label = row.label;
     const ref = row.ref;
     const islandSrc = row.islandSrc;
-    if (!isPublishRowLabel(label)) return null;
+    if (label !== null && !isPublishRowLabel(label)) return null;
     if (ref !== null && !(isText(ref) && ISLAND_REF.test(ref))) return null;
     if (islandSrc !== null && !(isText(islandSrc) && islandSrc.length > 0 && islandSrc.length <= PUBLISH_ARTIFACTS_ISLAND_SRC_MAX)) {
       return null;
@@ -268,12 +276,13 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
   if (d.state === "none") return PUBLISH_DECISION_CARD_NONE;
   if (!isText(d.runId) || d.runId.length === 0 || !isText(d.agentName) || !Array.isArray(d.rows)) return null;
   const rows: PublishDecisionCardRow[] = [];
-  if (d.rows.length > PUBLISH_ROWS_MAX) return null;
+  if (d.rows.length > PUBLISH_ROWS_MAX + 1) return null;
   for (const row of d.rows as unknown[]) {
     const parsed = parseRow(row);
-    if (parsed === null) return null;
+    if (parsed === null || (parsed.label === null && rows.length !== 0)) return null;
     rows.push(parsed);
   }
+  if (rows.length > PUBLISH_ROWS_MAX && rows[0]?.label !== null) return null;
   const common = { runId: d.runId, agentName: d.agentName, rows };
   switch (d.state) {
     case "pending":

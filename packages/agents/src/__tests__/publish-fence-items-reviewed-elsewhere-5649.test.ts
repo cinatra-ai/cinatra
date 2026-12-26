@@ -86,7 +86,10 @@ const A1 = { artifactId: "art-1", representationRevisionId: "rev-1a" };
 const A2 = { artifactId: "art-2", representationRevisionId: "rev-2a" };
 const ROWS = [{ kind: "artifacts", label: "Emails", input: "bodies" }];
 
-type OwnReview = { id: string; status: string; disposition: string | null; runGeneration: number | null; fingerprint?: string | null; resolvedBy?: string | null };
+type OwnReview = {
+  id: string; status: string; disposition: string | null; runGeneration: number | null; fingerprint?: string | null; resolvedBy?: string | null;
+  reviewTaskId?: string; createdAt?: Date; createdAtMicros?: string; targets?: typeof A1[]; successorGateId?: string; reproducedGeneration?: number;
+};
 const own = { reviews: [] as OwnReview[] };
 
 /** The run's own reviews and its pending outputs are stubbed; the items read and the read check stay the bound ones. */
@@ -241,6 +244,87 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     storeMock.readAgentTemplateById.mockResolvedValue(template);
     decisions.readDispatchedPublishRows.mockResolvedValue(ROWS);
     decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked" } });
+  });
+
+  const gate = (id: string, reviewTaskId: string, targets: typeof A1[], time = 1) => ({
+    id, reviewTaskId, targets, createdAt: new Date(time), runGeneration: 0,
+    status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-a",
+  });
+  const row = { kind: "artifacts", input: "cinatra_reviewed_items" };
+  const park = async (values: unknown, generation = 0) => {
+    await holdRunAtPublishGate({ run: { ...runRecord, resetGeneration: generation }, fromStatus: "running",
+      task: gateTask(values), claim, authority: { orgId: ORG } as never });
+    return decisions.insertParkedDecision.mock.calls[0]?.[0];
+  };
+
+  it("freezes the last step in gate order before template text and replaces a supplied list", async () => {
+    const title = { input: "title", label: "Title" };
+    decisions.readDispatchedPublishRows.mockResolvedValue(null);
+    storeMock.readAgentTemplateById.mockResolvedValue({ ...template, publishRows: { [NODE]: [title] } });
+    own.reviews = [
+      { ...gate("a", "first", [A1]), createdAtMicros: "1001" },
+      { ...gate("b", "last#1", [A2]), createdAtMicros: "1002" },
+      { ...gate("c", "last#2", [A2, A1]), createdAtMicros: "1003" },
+    ];
+    expect(await park({ title: "Post", cinatra_reviewed_items: [A1] })).toMatchObject({
+      declaredRows: [row, title], surfacedValues: { title: "Post", cinatra_reviewed_items: [A2, A1] },
+    });
+  });
+
+  it("uses the approved successor in its original slot and skips an earlier attempt", async () => {
+    decisions.readDispatchedPublishRows.mockResolvedValue([]);
+    const revised = { ...A1, representationRevisionId: "new" };
+    own.reviews = [
+      { ...gate("a", "step#1", [A1]), disposition: "changes_requested", successorGateId: "c", runGeneration: 1 },
+      { ...gate("b", "step#2", [A2]), reproducedGeneration: 1 },
+      { ...gate("c", "repair", [revised], 2), runGeneration: 1 },
+      gate("old", "other", [A1], 3),
+    ];
+    expect(await park({}, 1)).toMatchObject({ declaredRows: [row], surfacedValues: { cinatra_reviewed_items: [revised, A2] } });
+  });
+
+  it("uses the last step by date even when a repair of the first step finished later", async () => {
+    decisions.readDispatchedPublishRows.mockResolvedValue([]);
+    own.reviews = [
+      { ...gate("a", "one", [A1]), disposition: "changes_requested", successorGateId: "c" },
+      gate("b", "two", [A2], 2),
+      gate("c", "repair", [A1], 3),
+    ];
+    expect(await park({})).toMatchObject({ declaredRows: [row], surfacedValues: { cinatra_reviewed_items: [A2] } });
+  });
+
+  it.each([
+    [gate("a", "one", [A1]), gate("b", "two", [A2])],
+    [gate("a", "one", [])],
+    [gate("a", "one", [{ ...A1, artifactId: "" }])],
+    [gate("a", "one#1", Array.from({ length: 50 }, (_, i) => ({ ...A1, artifactId: String(i) }))), gate("b", "one#2", [A2])],
+  ].map((reviews) => ({ reviews })))("stops without a decision for an unreadable step %#", async ({ reviews }) => {
+    decisions.readDispatchedPublishRows.mockResolvedValue([]);
+    own.reviews = reviews;
+    await park({});
+    expect(statusMoves()).toEqual([["stopped", REASON]]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+  });
+
+  it.each([[A2, A1], [A1], ["unreadable"]].map((bodies) => ({ bodies })))("keeps the agent row for $bodies", async ({ bodies }) => {
+    own.reviews = [gate("a", "one", [A1]), gate("b", "two", [A2], 2)];
+    const decision = await park({ bodies, cinatra_reviewed_items: [A2] });
+    expect(decision.declaredRows).toEqual(ROWS);
+    expect(decision.surfacedValues).toEqual({ bodies });
+  });
+
+  it.each([A2, { ...A1, representationRevisionId: "other" }])("stops an unapproved revision %j", async (item) => {
+    own.reviews = [gate("a", "one", [A1])];
+    await park({ bodies: [A1, item] });
+    expect(statusMoves()).toEqual([["stopped", REASON]]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+  });
+
+  it("drops the reserved input on an earlier review", async () => {
+    fake.gates.push(approved(A1));
+    const decision = await park({ bodies: [A1], cinatra_reviewed_items: [A2] });
+    expect(decision.surfacedValues).toEqual({ bodies: [A1] });
+    expect(decision.declaredRows).toEqual(ROWS);
   });
 
   it("opens the card of a run with no review of its own when its items were approved in an earlier run", async () => {

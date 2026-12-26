@@ -142,6 +142,7 @@ describe("the list row (W4)", () => {
   });
 
   it.each([
+    ["an input instead of a label", { kind: "artifacts", input: "other", ref: null, islandSrc: null }],
     ["an artifacts row that carries targets and no ref", { kind: "artifacts", label: "Page", targets: [] }],
     ["a text row that carries a kind", { kind: "text", label: "Title", value: "x" }],
     ["a list row with no items", { ...LIST_ROW, items: [] }],
@@ -162,7 +163,7 @@ describe("the list row (W4)", () => {
 describe("the row cap on the transport and the own-kind reading (pre-2)", () => {
   const TEXT = { label: "Title", value: "x" };
 
-  it("four transported rows parse; five are unreadable", () => {
+  it("four labeled rows parse and five are unreadable", () => {
     expect(parsePublishDecisionCardState({ ...COMMON, state: "expired", rows: [TEXT, TEXT, TEXT, LIST_ROW] })).not.toBeNull();
     expect(parsePublishDecisionCardState({ ...COMMON, state: "expired", rows: [TEXT, TEXT, TEXT, TEXT, LIST_ROW] })).toBeNull();
   });
@@ -206,6 +207,12 @@ describe("the row cap on the transport and the own-kind reading (pre-2)", () => 
 describe("the artifacts row (C1b)", () => {
   const REF = "Abc_123-xyz";
   const ARTIFACTS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  it("allows four labeled rows beside the review panel", () => {
+    const rows = [{ ...ARTIFACTS_ROW, label: null }, ...Array(PUBLISH_ROWS_MAX).fill(COMMON.rows[0])];
+    const state = { state: "pending", ...COMMON, rows, decisionId: "d1", mayDecide: true };
+    expect(parsePublishDecisionCardState(state)).toEqual(state);
+  });
+
   const DECL = { kind: "artifacts", label: "Proposed page", input: "reviewTargets" } as const;
 
   it.each([
@@ -256,7 +263,7 @@ describe("the artifacts row (C1b)", () => {
     const seen: unknown[] = [];
     const rows = publishDecisionCardRows(decls, surfaced, (row, raw) => {
       seen.push([row, raw]);
-      return { kind: "artifacts", label: row.label, ref: REF, islandSrc: null };
+      return { kind: "artifacts", label: row.label ?? null, ref: REF, islandSrc: null };
     });
     expect(rows).toEqual([{ label: "Title", value: "About us" }, ARTIFACTS_ROW]);
     expect(seen).toEqual([[DECL, surfaced.reviewTargets]]);
