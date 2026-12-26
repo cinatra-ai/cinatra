@@ -277,7 +277,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (the root integration tiers it names) and
      `required-only-root-integration-files.list.json` (the root test files a
      full-tree step runs one by one, each with the environment of the step it
-     declares), both in "Presence-degraded root integration suites". A file
+     declares). Each sorted list alternates between "Presence-degraded root
+     integration suites, shard 1 of 2 (required-only universe)" and
+     "Presence-degraded root integration suites, shard 2 of 2 (required-only
+     universe)". "Presence-degraded root integration suites (required-only
+     universe)" gathers both. A file
      added to a list, or to a package, tier or test file that the base
      already lists, fails, and a listed file that passes fails; a package or
      tier the base lists cannot leave. A package, tier or test file that the
