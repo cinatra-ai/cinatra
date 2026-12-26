@@ -484,6 +484,9 @@ export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 /** The method of the objects provider that writes an object row. `registerObjectType` and `registerSyncAdapter` write none. */
 export const OBJECTS_PROVIDER_WRITE_METHOD = "saveObject";
 
+/** The method of the objects provider that writes a text the caller composes into the organization's knowledge graph. */
+export const OBJECTS_PROVIDER_EPISODE_METHOD = "addGraphitiEpisodeForObject";
+
 /**
  * The recorded object writes of connectors (cinatra#4529): `"<packageName>:<posix-relative-path>"`
  * to the number of `saveObject` uses the file has today. The list ONLY SHRINKS:
@@ -1697,6 +1700,29 @@ export function objectWriteLines(rel, text, label = rel) {
       isAssignmentTarget(node.parent)
     ) {
       add(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return lines;
+}
+
+/**
+ * The lines on which the code file `rel` writes a text into the knowledge graph:
+ * a call written as `<value>.addGraphitiEpisodeForObject(...)` or
+ * `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the value
+ * is not `this` or `super`. No other appearance of the name is read.
+ */
+export function episodeWriteLines(rel, text, label = rel) {
+  if (!text.includes(OBJECTS_PROVIDER_EPISODE_METHOD)) return [];
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
+  const lines = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === OBJECTS_PROVIDER_EPISODE_METHOD) {
+      const { expression: value, name } = node.expression;
+      const own = value.kind === ts.SyntaxKind.ThisKeyword || value.kind === ts.SyntaxKind.SuperKeyword;
+      if (!own) lines.push(sf.getLineAndCharacterOfPosition(name.getStart(sf)).line + 1);
     }
     ts.forEachChild(node, visit);
   };

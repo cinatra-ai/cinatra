@@ -274,9 +274,12 @@ export function clearGoogleOAuthNangoSyncMarker(): void {
   deleteConnectorConfig(NANGO_SYNC_MARKER_KEY);
 }
 
-/** INTERNAL (shared with ./disconnect): single-sourced writer for the stored
- * `google_oauth` settings row — not part of the public facade. */
-export function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
+/** INTERNAL (for ./disconnect): forget the stored client. */
+export function deleteStoredGoogleOAuthSettings(): void {
+  deleteConnectorConfig("google_oauth");
+}
+
+function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
   writeConnectorConfigToDatabase("google_oauth", value);
 }
 
@@ -479,8 +482,8 @@ export async function saveGoogleOAuthSettings(input: {
  *
  * The credential row IS the version: a save that no longer owns it is stale and
  * says nothing. This also stops an in-flight save from resurrecting a marker
- * that `clearGoogleOAuthConnection` just cleared, because disconnect rewrites
- * the row too.
+ * that `clearGoogleOAuthConnection` just cleared, because disconnect removes
+ * the row.
  *
  * Residual: this is a read-then-write, so a cross-process interleave can still
  * leave a marker stale or absent. Neither loses credentials, and a stale marker

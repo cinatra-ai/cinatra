@@ -1207,11 +1207,20 @@ as `@cinatra-ai/host:objects-integration`.
   the type, external id and name of an outside system's record, not authored
   content.
 - *What it does not read.* A method name put together at run time; a write in
-  another package the connector depends on; the provider's
-  `addGraphitiEpisodeForObject`; and an application MCP tool a connector calls.
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
   A connector that names the provider and also calls its own client's
   `saveObject` with a request the file does not show is refused: rename that
   method.
+
+The same rule refuses a text the connector writes into the organization's
+knowledge graph through that provider, in the same packages and files.
+
+- *Which positions.* A call written as `<value>.addGraphitiEpisodeForObject(...)`
+  or `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the
+  value is not `this` or `super`. Such a call is never recorded.
+- *Next stage.* The name in quotes, and the method cast, assigned or
+  destructured.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
@@ -1520,8 +1529,8 @@ uses, 3 `undeclaredToolOwnerDeps` (`list-curator-agent` declares
 `crm_account_get`, `crm_list_create` and `crm_list_member_add` as required in
 its `cinatra.consumes`; the inventory records them for the CRM connector,
 which the agent does not declare). 4 declared uses are printed as "owner not
-recorded" (`artifact_content_read`, `email_outreach_send_initial_start`,
-`email_outreach_send_initial_status`).
+recorded" (`artifact_content_read` and the start and status tools of the campaign send,
+which core deleted since, cinatra#4860).
 
 The owner is where the tool is registered, not which pack it needs at run
 time. Some tools are registered by core but work only when a pack is
@@ -2646,7 +2655,7 @@ defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
 Each finding names the pinned package(s) whose words it carries
-(`gmail-sender (@cinatra-ai/gmail-connector)`), so the ledger keeps such a
+(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
 pack in the universe after it leaves the locks and the row stays until the
 kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
 gate's ledger, each naming the issue that removes it; the ledger's `rules`
@@ -2661,7 +2670,7 @@ retired only by a change to the guard itself. A listed rule whose rows all
 leave is a full shrink and stays listed, so it can never gain a row again;
 removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
-words match no pack (`final-list-review`, `send-confirmation`) is not seen.
+words match no pack (`final-list-review`) is not seen.
 
 **Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
 gate has the rule `pack-identity-outside-product-roots`. It runs the identity

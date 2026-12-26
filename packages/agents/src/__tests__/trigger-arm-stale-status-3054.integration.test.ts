@@ -81,6 +81,7 @@ import { requireAuthSession } from "@/lib/auth-session";
 import {
   armRunScheduleForActor,
   ARM_SCHEDULE_REFUSALS,
+  setRunTriggerForActor,
   type TriggerActorContext,
 } from "../trigger-service";
 import { setRunTrigger } from "../run-actions";
@@ -118,21 +119,19 @@ function laterToday(): string {
   return new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 16);
 }
 
-function schedulerIdFor(runId: string): string {
-  return `trigger-release-${runId}`;
+/** The jobs on the queue that could still release this run. Each has an id of its own. */
+async function schedulersFor(runId: string) {
+  const runtime = await ensureBackgroundJobRuntime();
+  const jobs = await runtime.queue.getJobs(["delayed", "waiting", "prioritized"]);
+  return jobs.filter((job) => job?.name === "agent-run-trigger-release" && job.data?.runId === runId);
 }
 
-/** Is a job that could still release this run sitting on the queue? */
 async function liveSchedulerFor(runId: string): Promise<boolean> {
-  const runtime = await ensureBackgroundJobRuntime();
-  const job = await runtime.queue.getJob(schedulerIdFor(runId));
-  return Boolean(job);
+  return (await schedulersFor(runId)).length > 0;
 }
 
 async function removeSchedulerFor(runId: string): Promise<void> {
-  const runtime = await ensureBackgroundJobRuntime();
-  const job = await runtime.queue.getJob(schedulerIdFor(runId)).catch(() => null);
-  await job?.remove().catch(() => {});
+  for (const job of await schedulersFor(runId).catch(() => [])) await job.remove().catch(() => {});
 }
 
 /** A fresh run parked exactly where the card's Confirm finds one. */
@@ -275,17 +274,15 @@ describe("cinatra#3054 — an arm whose run moved on leaves no live scheduler", 
 
     expect(result.ok).toBe(false);
     expect((await readAgentRunById(runId))?.status).toBe("stopped");
-    // The orphan the cancel could not take down is NAMEABLE and DEAD: the row
-    // carries its id and reads stopped, so nothing reports the schedule as
-    // armed and the first tick to arrive tears the scheduler down.
-    const row = await readRunTriggerByRunId(runId);
-    expect(row?.jobSchedulerId).toBe(schedulerIdFor(runId));
-    expect(row?.stoppedAt).toBeInstanceOf(Date);
-    expect(row?.enabled).toBe(false);
+    // The orphan the cancel could not take down is DEAD: no row names it, so
+    // nothing reports the schedule as armed (cinatra#6981).
+    expect(await readRunTriggerByRunId(runId)).toBeNull();
+    const [orphan] = await schedulersFor(runId);
+    expect(orphan?.id).toEqual(expect.any(String));
 
     // And the tick that does arrive releases nothing.
     const enqueues = await executionEnqueues();
-    await runAgentRunTriggerReleaseJob({ runId }, "job-3054-orphan");
+    await runAgentRunTriggerReleaseJob({ runId }, orphan.id!);
     expect(enqueues.newRunIds()).not.toContain(runId);
     expect((await readAgentRunById(runId))?.status).toBe("stopped");
     enqueues.spy.mockRestore();
@@ -349,7 +346,7 @@ describe("cinatra#3054 — an arm whose run moved on leaves no live scheduler", 
       cronExpression: null,
       timezone: "UTC",
       enabled: true,
-      jobSchedulerId: schedulerIdFor(runId),
+      jobSchedulerId: `trigger-release-${runId}`,
     });
 
     const enqueues = await executionEnqueues();
@@ -358,5 +355,93 @@ describe("cinatra#3054 — an arm whose run moved on leaves no live scheduler", 
     expect(enqueues.newRunIds()).not.toContain(runId);
     expect((await readAgentRunById(runId))?.status).toBe("stopped");
     enqueues.spy.mockRestore();
+  }, 90_000);
+
+  it("a new time replaces the job, and a start now that fails gives the schedule back -6981", async () => {
+    const runId = await runWaitingAtItsScheduleMoment();
+    const at = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const ask = (hours: number) =>
+      setRunTriggerForActor(ACTOR, { runId, triggerType: "scheduled", scheduledAt: at(hours), timezone: "UTC" });
+    const jobIds = async () => (await schedulersFor(runId)).map((job) => job.id);
+
+    expect(await ask(2)).toMatchObject({ ok: true });
+    const first = await jobIds();
+    expect(await ask(3)).toMatchObject({ ok: true });
+    const row = await readRunTriggerByRunId(runId);
+    expect(await jobIds()).toEqual([row?.jobSchedulerId]);
+    expect(first).not.toContain(row?.jobSchedulerId);
+
+    // The run cannot be handed to the worker: it goes back to wait, with its schedule.
+    const runtime = await ensureBackgroundJobRuntime();
+    const add = runtime.queue.add.bind(runtime.queue);
+    const spy = vi.spyOn(runtime.queue, "add").mockImplementation(((name: string, ...rest: [never, never]) =>
+      name === "agent-builder-execution" ? Promise.reject(new Error("the queue did not take it")) : add(name, ...rest)) as never);
+    expect(await setRunTriggerForActor(ACTOR, { runId, triggerType: "immediate" })).toMatchObject({ ok: false });
+    spy.mockRestore();
+    expect((await readAgentRunById(runId))?.status).toBe("armed");
+    expect(await readRunTriggerByRunId(runId)).toMatchObject({
+      triggerType: "scheduled",
+      scheduledAt: row?.scheduledAt,
+      jobSchedulerId: row?.jobSchedulerId,
+      releasedAt: null,
+    });
+
+    // And that schedule starts the run.
+    const enqueues = await executionEnqueues();
+    await runAgentRunTriggerReleaseJob({ runId }, row!.jobSchedulerId!);
+    expect((await readAgentRunById(runId))?.status).toBe("queued");
+    expect(enqueues.newRunIds()).toContain(runId);
+    enqueues.spy.mockRestore();
+  }, 90_000);
+
+  it("the queue's own name for a time of a recurring schedule starts a copy, until the schedule is replaced -6981", async () => {
+    const runId = await runWaitingAtItsScheduleMoment();
+    const ask = (cronExpression: string) =>
+      setRunTriggerForActor(ACTOR, { runId, triggerType: "recurring", cronExpression, timezone: "UTC" });
+    expect(await ask("0 9 * * 1")).toMatchObject({ ok: true });
+    const [first] = await schedulersFor(runId);
+    expect(await ask("0 9 * * 2")).toMatchObject({ ok: true });
+    const now = await schedulersFor(runId);
+    expect(now).toHaveLength(1);
+
+    const enqueues = await executionEnqueues();
+    await runAgentRunTriggerReleaseJob({ runId }, first.id!);
+    expect(enqueues.newRunIds()).toEqual([]);
+    await runAgentRunTriggerReleaseJob({ runId }, now[0].id!);
+    const copies = enqueues.newRunIds();
+    createdRunIds.push(...copies);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).not.toBe(runId);
+    enqueues.spy.mockRestore();
+    const runtime = await ensureBackgroundJobRuntime();
+    await runtime.queue.removeJobScheduler((await readRunTriggerByRunId(runId))!.jobSchedulerId!);
+  }, 90_000);
+
+  it("the old job comes due while a start now is undecided: the start fails, and the job starts the run -6981", async () => {
+    const runId = await runWaitingAtItsScheduleMoment();
+    const start = () => setRunTriggerForActor(ACTOR, { runId, triggerType: "immediate" });
+    expect(await setRunTriggerForActor(ACTOR, { runId, triggerType: "scheduled", scheduledAt: laterToday(), timezone: "UTC" })).toMatchObject({ ok: true });
+    const jobId = (await readRunTriggerByRunId(runId))!.jobSchedulerId!;
+
+    const runtime = await ensureBackgroundJobRuntime();
+    const add = runtime.queue.add.bind(runtime.queue);
+    let due: Promise<void> | undefined;
+    const started: string[] = [];
+    const spy = vi.spyOn(runtime.queue, "add").mockImplementation((async (name: string, data: { runId: string }, ...rest: [never]) => {
+      if (name !== "agent-builder-execution") return add(name, data, ...rest);
+      if (due) {
+        started.push(data.runId);
+        return { id: "taken" };
+      }
+      // The start holds the claim now, and the job of the old schedule waits for it.
+      due = runAgentRunTriggerReleaseJob({ runId }, jobId);
+      throw new Error("the queue did not take it");
+    }) as never);
+    expect(await start()).toMatchObject({ ok: false });
+    await due;
+    spy.mockRestore();
+    expect(started).toEqual([runId]);
+    expect((await readAgentRunById(runId))?.status).toBe("queued");
+    expect(await readRunTriggerByRunId(runId)).toMatchObject({ triggerType: "scheduled", releasedAt: expect.any(Date) });
   }, 90_000);
 });
