@@ -5,6 +5,7 @@
 // server code), and fifteen run-time path calls carry the bundler's ignore hint. In the fixture readings only the
 // process.cwd()-first hint forms take the trace from 38 to 1; the other retained forms do not stop it. Both settings are
 // read straight from the real files, so a later edit that drops either one fails here.
+// red-first-expect: no such file or directory
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHASE_PRODUCTION_BUILD } from "next/constants";
