@@ -51,6 +51,7 @@ export {
   updateAgentRunA2AContextId,
   readAgentRunsByParent,
   readAgentRuns,
+  resolveRunCoOwnerUserIds,
 } from "./store";
 
 export type {
@@ -496,7 +497,7 @@ export {
 } from "./a2a-actions";
 // Shared pending_approval HITL-context derivation — used by the REST run
 // polling route AND the A2A snapshot path above (single source of truth).
-export { deriveRunHitlContext, type HitlContext } from "./hitl-context";
+export { deriveRunHitlContext, runWaitsForDecision, type HitlContext } from "./hitl-context";
 // The run-start recommendation hold ON THE WIRE (cinatra#2568, epic #2564 S4):
 // the live-state snapshot a late subscriber is reconstructed from, and the
 // stale-hold discriminator the SSE route filters replayed history with. The
