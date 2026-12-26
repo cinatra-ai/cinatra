@@ -23,6 +23,15 @@ export function packageTree(files) {
     for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) folders.add(path.slice(0, at));
   }
   const paths = [...content.keys()].sort();
+  const names = new Map();
+  for (const path of paths) {
+    let at = "";
+    for (const name of path.split("/")) {
+      if (!names.has(at)) names.set(at, new Set());
+      names.get(at).add(name);
+      at = at ? `${at}/${name}` : name;
+    }
+  }
 
   const isFile = (rel) => {
     const at = inPackage(rel);
@@ -38,6 +47,7 @@ export function packageTree(files) {
     shippedBy: "the file list of the package",
     shipsEveryFile: true,
     paths,
+    entries: (rel) => [...(names.get(rel) ?? [])],
     isFile,
     exists(rel) {
       const at = inPackage(rel);

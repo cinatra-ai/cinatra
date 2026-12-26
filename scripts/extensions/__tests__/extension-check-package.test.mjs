@@ -566,7 +566,7 @@ describe("the limits of a file list", () => {
         return data;
       },
     }));
-    expect(checkExtensionFiles(once)).toEqual(checkExtensionFiles(fileList(connector)));
+    expect(checkExtensionFiles(once)).toEqual({ findings: [] });
     expect([...reads.values()]).toEqual(Object.keys(connector).map(() => 1));
   });
 
@@ -580,13 +580,12 @@ describe("the limits of a file list", () => {
     const given = give(own);
     const changing = { path: "notes.txt", get bytes() { memory(given instanceof ArrayBuffer ? own : given).fill(0x7b); return bytes("x"); } };
     const rest = files.filter((file) => file !== first);
-    expect(checkExtensionFiles([{ path: "package.json", bytes: given }, ...rest, changing]))
-      .toEqual(checkExtensionFiles([first, ...rest, { path: "notes.txt", bytes: bytes("x") }]));
+    expect(checkExtensionFiles([{ path: "package.json", bytes: given }, ...rest, changing])).toEqual({ findings: [] });
   });
 
   it("takes the size from the bytes, not from a stated size", () => {
     const large = { path: "large.bin", size: 0, bytes: new Uint8Array(FILE_LIST_LIMITS.fileBytes + 1) };
-    expect(rulesOf(checkExtensionFiles([...fileList(connector), large]))).toContain("files.file-too-large");
+    expect(rulesOf(checkExtensionFiles([...fileList(connector), large]))).toEqual(["files.file-too-large"]);
   });
 
   it.each(["cinatra/flow.json", "cinatra/config.json", "notes.txt"])("throws where the bytes of %s cannot be read, whatever size is stated", (path) => {
@@ -602,6 +601,32 @@ describe("the limits of a file list", () => {
 
 // The install road gives the rules a list whose bytes are read from the disk when
 // a rule reads them, so a rule must not take a failed read for a judged file.
+describe("a name spelled in another case (cinatra#7010)", () => {
+  const rename = (files, from, to) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path === from ? to : path, text]));
+  const rulesOfList = (files) => checkExtensionFiles(fileList(files)).findings.map((finding) => finding.rule).sort();
+
+  it.each([
+    ["the file name", "cinatra/Config.json"],
+    ["a folder name", "Cinatra/config.json"],
+  ])("is its own finding where %s differs, in a list and in a folder", (_, spelled) => {
+    const files = rename(connector, "cinatra/config.json", spelled);
+    const pkg = JSON.parse(files["package.json"]);
+    const found = checkManifestOfList(packageTree(fileList(files)), pkg, builtInRules());
+    expect(found.map((finding) => [finding.rule, finding.file])).toEqual([
+      ["manifest.connector-missing-access-config", "cinatra/config.json"],
+      ["manifest.file-name-case", spelled],
+    ]);
+    expect(checkManifest(onDisk(files), pkg, builtInRules()).map((finding) => [finding.rule, finding.file])).toEqual(
+      found.map((finding) => [finding.rule, finding.file]),
+    );
+    expect(rulesOfList(files)).toEqual(["manifest.connector-missing-access-config", "manifest.file-name-case"]);
+  });
+
+  it("is no finding where the exact name stands beside it", () => {
+    expect(rulesOfList({ ...connector, "cinatra/Config.json": "{" })).toEqual([]);
+  });
+});
+
 describe("a rule that reads a JSON file passes a failed read on", () => {
   const failWith = (code) => () => { throw Object.assign(new Error("made-up read failure"), { code }); };
   // ENOENT and EISDIR: a listed file that is gone, or became a folder, after the listing.
@@ -639,12 +664,13 @@ describe("a rule that reads a JSON file passes a failed read on", () => {
   });
 
   it.each([
-    ["the access declaration", connector, "cinatra/config.json"],
-    ["the agent definition", agent, "cinatra/oas.json"],
-    ["the agent definition a connector must not declare from", connector, "cinatra/oas.json"],
-  ])("still answers a folder in place of %s", (_, files, path) => {
+    ["the access declaration", connector, "cinatra/config.json", ["manifest.connector-access-config-invalid-json"]],
+    ["the agent definition", agent, "cinatra/oas.json", ["manifest.agent-oas-unpublished"]],
+    ["the agent definition a connector must not declare from", connector, "cinatra/oas.json", []],
+  ])("still answers a folder in place of %s", (_, files, path, expected) => {
     const list = fileList(files).filter((file) => file.path !== path);
     const tree = packageTree([...list, { path: `${path}/a`, bytes: bytes("x") }]);
-    expect(() => checkManifestOfList(tree, JSON.parse(files["package.json"]), builtInRules())).not.toThrow();
+    const found = checkManifestOfList(tree, JSON.parse(files["package.json"]), builtInRules());
+    expect(found.map((finding) => finding.rule)).toEqual(expected);
   });
 });

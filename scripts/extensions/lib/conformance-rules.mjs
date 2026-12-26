@@ -4,7 +4,7 @@
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
 
-import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -573,6 +573,14 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
 export function folderTree(pkgDir) {
   return {
     shippedBy: "`npm pack --dry-run`",
+    entries(rel) {
+      try {
+        return readdirSync(join(pkgDir, rel));
+      } catch (err) {
+        if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return [];
+        throw err;
+      }
+    },
     exists: (rel) => existsSync(join(pkgDir, rel)),
     isFile: (rel) => statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false,
     readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),

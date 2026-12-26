@@ -143,9 +143,9 @@ describe("install road: no process (cinatra#7010)", () => {
     try {
       await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
       const lines = warn.mock.calls.map((call) => call.join(" "));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain(`${dir}: [files.unsafe-path] Use a relative path`);
-      expect(lines[0]).not.toContain("success");
+      expect(lines).toEqual([
+        `[kind-role-rules] ${dir}: [files.unsafe-path] Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
+      ]);
     } finally {
       warn.mockRestore();
     }
@@ -172,6 +172,15 @@ describe("the listing of the store folder", () => {
   });
 
   it("finds nothing where a file stands in the way of a setup page", async () => {
-    await expect(rulesAtInstall(storeDir({ ...files, src: "a file" }))).resolves.toBeInstanceOf(Array);
+    const skill = JSON.stringify({ name: "@example-org/made-up-skill", version: "1.0.0", cinatra: { kind: "skill" } });
+    await expect(rulesAtInstall(storeDir({ "package.json": skill, src: "a file" }))).resolves.toEqual([]);
+  });
+
+  it.each([
+    ["a valid file", "{}"],
+    ["a file that is no JSON", "{"],
+  ])("refuses a declaration spelled in another case, %s, on every file system", async (_, text) => {
+    const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/Config.json": text });
+    await expect(rulesAtInstall(dir)).resolves.toEqual(["manifest.file-name-case"]);
   });
 });

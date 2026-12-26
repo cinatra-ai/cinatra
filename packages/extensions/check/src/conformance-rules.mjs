@@ -313,6 +313,9 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
   ],
+  "2026-12-26": [
+    "manifest.file-name-case",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -3092,11 +3095,63 @@ export function isInScope(relPath, filesField) {
 // 2. Manifest, per kind.
 // ---------------------------------------------------------------------------
 
+const fold = (name) => name.normalize("NFC").toUpperCase().toLowerCase();
+
+/**
+ * `tree` with its lookups held to the exact spelling, so that a file system
+ * that ignores case and one that does not give the same answer. A path that the
+ * package holds only in another case is reported to `onOtherCase` and is not
+ * taken for the file. `tree.entries(folder)` lists the names in a folder.
+ */
+function exactNames(tree, onOtherCase) {
+  const spelled = (at, [part, ...rest]) => {
+    if (part === undefined) return at;
+    const alike = tree.entries(at).filter((name) => fold(name) === fold(part));
+    // The exact name first, so another spelling is answered only without it.
+    for (const name of alike.sort((a, b) => Number(b === part) - Number(a === part) || (a < b ? -1 : 1))) {
+      const found = spelled(at ? `${at}/${name}` : name, rest);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const otherCase = (rel) => {
+    const parts = String(rel).split("/").filter((part) => part !== "" && part !== ".");
+    if (parts.includes("..")) return false;
+    const found = spelled("", parts);
+    if (found === null || found === parts.join("/")) return false;
+    onOtherCase(parts.join("/"), found);
+    return true;
+  };
+  return {
+    ...tree,
+    isFile: (rel) => !otherCase(rel) && tree.isFile(rel),
+    exists: (rel) => !otherCase(rel) && tree.exists(rel),
+  };
+}
+
+/**
+ * The manifest rules over `tree`; a name spelled in another case is a finding of its own.
+ * @param {{ unusedRules?: ReadonlySet<string> }} [options]
+ */
+export function checkManifest(tree, pkg, rules, options = {}) {
+  const others = new Map();
+  const exact = exactNames(tree, (looked, found) => others.set(found, looked));
+  const findings = manifestRuleFindings(exact, pkg, rules, options);
+  for (const [found, looked] of [...others].sort()) {
+    findings.push({
+      rule: "manifest.file-name-case",
+      file: found,
+      detail: `"${found}" differs only in case from "${looked}", which the check looks for. A file system that ignores case reads one for the other; name it exactly "${looked}".`,
+    });
+  }
+  return findings;
+}
+
 // `options.unusedRules`: the rule ids whose findings the caller drops (the
 // install road's list of rules not judged at install). A step that serves only
 // such rules is not run; every other finding is the same as without the option.
 /** @param {{ unusedRules?: ReadonlySet<string> }} [options] */
-export function checkManifest(tree, pkg, rules, options = {}) {
+function manifestRuleFindings(tree, pkg, rules, options) {
   const findings = [];
   const cinatra = pkg.cinatra;
   if (!isPlainObject(cinatra)) {
