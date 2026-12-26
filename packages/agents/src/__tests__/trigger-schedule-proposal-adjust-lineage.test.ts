@@ -143,8 +143,8 @@ class FakeProposalAlreadyConsumedError extends Error {
 }
 
 vi.mock("../db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
-    update: () => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ inputParams: "{}" }] }) }) }),
+    update: () => ({ set: () => ({ where: () => ({ returning: async () => [{ key: "kept" }] }) }) }) },
 }));
 vi.mock("@/lib/auth-session", async (original) => ({
   ...await original<object>(),
@@ -176,7 +176,7 @@ vi.mock("../trigger-schedule-proposal-store", () => ({
   markInstallIntentDone: vi.fn(),
   parkInstallIntent: vi.fn(),
   readInstallIntent: (...args: unknown[]) => readInstallIntent(...args),
-  readProposalInputs: async () => undefined,
+  readProposalInputs: async () => ({ userId: USER, orgId: ORG, templateId: TEMPLATE, inputParams: "{}" }),
   readProposalConsume: (...args: unknown[]) => readProposalConsume(...args),
   releaseInstallIntent: vi.fn(),
   spendProposalWithinTx: (...args: unknown[]) => spendProposalWithinTx(...args),
@@ -294,8 +294,8 @@ beforeEach(() => {
   runSeq = 0;
   readAgentTemplateById.mockResolvedValue({
     status: "published", id: TEMPLATE,
-    name: "Weekly digest",
-    packageName: "@cinatra-ai/weekly-digest",
+    name: "Frost",
+    packageName: "@example/frost",
     packageVersion: "1.0.0",
     orgId: ORG,
   });
@@ -853,7 +853,7 @@ describe("a superseded card resolves to the truth, not to its own rows", () => {
       saveRefusal: null,
       mayAct: true,
       runOwnerId: USER,
-      agentName: "Weekly digest",
+      agentName: "Frost",
       triggerType: "recurring",
       schedule: {
         kind: "recurring",

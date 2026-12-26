@@ -39,13 +39,14 @@ import "server-only";
 // crash anywhere between simply leaves the intent claimable again.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 
 import { db } from "./db";
 import {
   triggerScheduleInstallOutbox,
   triggerScheduleProposalConsumes,
+  proposalInputsExpired,
   triggerScheduleProposalInputs,
   type TriggerScheduleInstallOutboxRow,
 } from "./schema";
@@ -159,7 +160,7 @@ export async function spendProposalWithinTx(
 
 export async function readProposalInputs(consumeKey: string) {
   const [row] = await db.select().from(triggerScheduleProposalInputs)
-    .where(eq(triggerScheduleProposalInputs.consumeKey, consumeKey)).limit(1);
+    .where(and(eq(triggerScheduleProposalInputs.consumeKey, consumeKey), not(proposalInputsExpired()))).limit(1);
   return row;
 }
 

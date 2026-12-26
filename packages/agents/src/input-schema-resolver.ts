@@ -3,6 +3,7 @@ import "server-only";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { Validator } from "@cfworker/json-schema";
 import { resolveAgentRuntimeMountDir } from "./agent-runtime-mount";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
@@ -105,29 +106,8 @@ export function missingRequiredInputs(
 }
 
 class InputFailure extends Error {
-  constructor(readonly names: string[], message: string) {
+  constructor(readonly names: string[], message: string, readonly path?: string) {
     super(message);
-  }
-}
-
-function sameJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object" ||
-      Array.isArray(a) !== Array.isArray(b)) return false;
-  return Object.keys(a).length === Object.keys(b).length &&
-    Object.entries(a).every(([key, value]) =>
-      Object.hasOwn(b, key) && sameJson(value, (b as Record<string, unknown>)[key]));
-}
-
-function matchesType(type: unknown, value: unknown): boolean {
-  switch (type) {
-    case "string": case "boolean": return typeof value === type;
-    case "number": return Number.isFinite(value);
-    case "integer": return Number.isInteger(value);
-    case "array": return Array.isArray(value);
-    case "object": return isPlainJsonObject(value);
-    case "null": return value === null;
-    default: return false;
   }
 }
 
@@ -138,62 +118,113 @@ type InputCheck = {
   cannotStart?: { names: string[]; message: string };
 };
 
+// Validator checks instances, but malformed keyword shapes can otherwise pass silently.
+function checkDeclaration(schema: unknown): void {
+  if (typeof schema === "boolean") return;
+  if (!isPlainJsonObject(schema)) throw new Error("Invalid schema");
+  if (Object.hasOwn(schema, "type")) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const allowed = ["null", "boolean", "object", "array", "number", "integer", "string"];
+    if (!types.length || new Set(types).size !== types.length || !types.every(type => allowed.includes(type))) {
+      throw new Error("Invalid type");
+    }
+  }
+  for (const key of ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]) {
+    if (!Object.hasOwn(schema, key)) continue;
+    const map = schema[key];
+    if (!isPlainJsonObject(map)) throw new Error("Invalid schema map");
+    Object.values(map).forEach(checkDeclaration);
+  }
+  for (const key of ["items", "prefixItems", "additionalProperties", "unevaluatedProperties",
+    "unevaluatedItems", "contains", "propertyNames", "oneOf", "anyOf", "allOf", "not", "if", "then", "else"]) {
+    const child = schema[key];
+    if (Array.isArray(child)) child.forEach(checkDeclaration);
+    else if (child !== undefined) checkDeclaration(child);
+  }
+}
+
+function pointerKeys(pointer: string) {
+  return pointer.split("/").slice(1).map(key => key.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
+
+function statedErrors(properties: DeclaredProperties, values: Record<string, unknown>) {
+  const reasons = new Map<string, InputCheck["wrong"][number]>();
+  for (const [name, stated] of Object.entries(values)) {
+    if (!Object.hasOwn(properties, name)) {
+      reasons.set(name, { name, reason: `input "${name}" is not declared.` });
+      continue;
+    }
+    const declaration = properties[name];
+    let result;
+    try {
+      checkDeclaration(declaration);
+      // Validator uses `in` for required and properties.
+      const value = isPlainJsonObject(stated) ? Object.assign(Object.create(null), stated) : stated;
+      result = new Validator(declaration as never, "2020-12", false).validate(value);
+    } catch {
+      reasons.set(name, { name, reason: `input "${name}" has an invalid declaration.` });
+      continue;
+    }
+    if (result.valid) continue;
+
+    const before = reasons.size;
+    const generic = "does not match its declaration";
+    function report(path: string, detail: string) {
+      if (!reasons.has(path)) reasons.set(path, { name, reason: `input "${path}" ${detail}.` });
+    }
+    // A failed alternative can report contradictory requirements. Keep its summary only.
+    const branches = result.errors.flatMap(({ keyword, keywordLocation }) => {
+      if (keyword === "if") return ["then", "else"].map(key => keywordLocation.slice(0, -2) + key);
+      return ["oneOf", "anyOf", "allOf", "not"].includes(keyword) ? [keywordLocation] : [];
+    });
+    for (const { instanceLocation, keyword, keywordLocation } of result.errors) {
+      if (branches.some(parent => keywordLocation.startsWith(parent + "/"))) continue;
+      if (["properties", "patternProperties", "additionalProperties", "unevaluatedProperties",
+        "items", "prefixItems", "additionalItems", "unevaluatedItems", "propertyNames"].includes(keyword)) continue;
+
+      let path = name;
+      let value = stated;
+      for (const key of pointerKeys(instanceLocation)) {
+        path += Array.isArray(value) ? `[${key}]` : `.${key}`;
+        value = (value as Record<string, unknown>)?.[key];
+      }
+      const expected = pointerKeys(keywordLocation).reduce<unknown>(
+        (node, key) => (node as Record<string, unknown>)?.[key], declaration,
+      );
+      if (keyword === "required" && Array.isArray(expected) && isPlainJsonObject(value)) {
+        for (const key of expected) {
+          if (typeof key === "string" && !Object.hasOwn(value, key)) report(`${path}.${key}`, "is missing");
+        }
+      } else if (keyword === "type" && (typeof expected === "string" || Array.isArray(expected))) {
+        const received = isPlainJsonObject(value) ? "an object" : describeJsonType(value);
+        report(path, `expects ${[expected].flat().join(" or ")} but received ${received}`);
+      } else {
+        report(path, keyword === "enum" || keyword === "const" ? "is outside its allowed values" : generic);
+      }
+    }
+    if (reasons.size === before) report(name, generic);
+  }
+  return reasons;
+}
+
 export async function checkRunInputs(
   schema: ResolvedInputSchema,
   supplied: Record<string, unknown>,
   template: { packageName?: string | null; packageVersion?: string | null },
-  // Setup forms can send numbers as text, so only stated JSON gets strict checks.
   source: "stated" | "worker",
 ): Promise<InputCheck> {
-  const values = source === "worker" ? supplied : { ...supplied };
-  const wrong: InputCheck["wrong"] = [];
-  function inspect(name: string, path: string, field: Record<string, unknown>, value: unknown): unknown {
-    if (isPlainJsonObject(value) && isPlainJsonObject(field.properties)) {
-      const copy = { ...value };
-      for (const [key, child] of Object.entries(field.properties)) {
-        if (!Object.hasOwn(value, key) || !isPlainJsonObject(child)) continue;
-        const required = Array.isArray(field.required) && field.required.includes(key);
-        if (!required && isEmptyDeclaredValue(value[key])) {
-          delete copy[key];
-        } else {
-          copy[key] = inspect(name, `${path}.${key}`, child, value[key]);
-        }
-      }
-      value = copy;
-    }
-    if (Array.isArray(value) && isPlainJsonObject(field.items)) {
-      const items = field.items;
-      value = value.map((item, index) => inspect(name, `${path}[${index}]`, items, item));
-    }
-    const types = Array.isArray(field.type) ? field.type : [field.type];
-    if (field.type !== undefined && !types.some(type => matchesType(type, value))) {
-      wrong.push({ name, reason: `input "${path}" expects ${types.join(" or ")} but received ${describeJsonType(value)}.` });
-    } else if ((Array.isArray(field.enum) && !field.enum.some(item => sameJson(item, value))) ||
-               (Object.hasOwn(field, "const") && !sameJson(field.const, value))) {
-      wrong.push({ name, reason: `input "${path}" is outside its allowed values.` });
-    }
-    return value;
-  }
-
+  const result: InputCheck = { values: supplied, wrong: [], missing: [] };
+  let values = supplied;
+  let errors;
   if (source === "stated") {
-    for (const [name, value] of Object.entries(values)) {
-      if (!Object.hasOwn(schema.properties, name)) {
-        wrong.push({ name, reason: `input "${name}" is not declared.` });
-      } else if (isEmptyDeclaredValue(value)) {
-        const field = schema.properties[name];
-        if (!schema.required.includes(name) || field["x-hidden"] || !Object.hasOwn(field, "default")) {
-          delete values[name];
-        }
-      } else {
-        values[name] = inspect(name, name, schema.properties[name], value);
-      }
-    }
+    result.missing = missingRequiredInputs(schema, supplied);
+    values = Object.fromEntries(Object.entries(supplied).filter(([name]) => !result.missing.includes(name)));
+    errors = statedErrors(schema.properties, values);
   }
-  const result: InputCheck = { values, wrong, missing: [] };
   try {
     assertValuesMatchDeclaredObjectTypes(schema.properties, values, "Run cannot start");
     await assertUnsatisfiableHiddenInputs({
-      properties: schema.properties, alreadySupplied: values,
+      properties: schema.properties, alreadySupplied: supplied,
       packageName: template.packageName ?? "<unknown agent>",
       packageVersion: template.packageVersion,
     });
@@ -201,8 +232,10 @@ export async function checkRunInputs(
     if (!(error instanceof InputFailure)) throw error;
     result.cannotStart = { names: error.names, message: error.message };
     if (source === "worker") return result;
+    if (error.path !== undefined) errors?.delete(error.path);
   }
-  result.missing = missingRequiredInputs(schema, values);
+  if (errors) result.wrong = [...errors.values()];
+  else result.missing = missingRequiredInputs(schema, values);
   return result;
 }
 
@@ -215,10 +248,6 @@ export function changedInputsMessage(schema: ResolvedInputSchema, check: InputCh
     return typeof title === "string" && title.trim() ? title.trim() : name;
   });
   return `This agent's inputs have changed. Ask again and state: ${labels.join(", ")}.`;
-}
-
-export function declaresInputs(schema: ResolvedInputSchema): boolean {
-  return Object.keys(schema.properties).length > 0;
 }
 
 type CacheKey = string; // `${packageName}@${packageVersion}`
@@ -586,7 +615,7 @@ export function assertValuesMatchDeclaredObjectTypes(
     if (!isPlainJsonObject(value)) {
       throw new InputFailure([path[0] ?? key],
         `${errorPrefix}: input "${label}" is declared type "object" but received ` +
-          `${describeJsonType(value)}. Submit a JSON object for this input.`,
+          `${describeJsonType(value)}. Submit a JSON object for this input.`, label,
       );
     }
     if (declared.properties && typeof declared.properties === "object") {

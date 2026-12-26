@@ -212,43 +212,101 @@ describe("checks against the current declaration", () => {
     expect(schema.properties.day).toEqual({ type: "boolean", const: false });
   });
 
-  it.each([
-    [{ type: "integer" }, 1.5, false],
-    [{ type: "number" }, "42", false],
-    [{ type: "boolean" }, 0, false],
-    [{ type: "array" }, "no", false],
-    [{ type: "array", items: { const: 2 } }, [3], false],
-    [{ type: "string" }, false, false],
-    [{ type: ["number", "string"] }, "42", true],
-    [{ type: ["number", "string"] }, true, false],
-    [{}, false, true],
-    [{ const: { a: 1, b: 2 } }, { b: 2, a: 1 }, true],
-    [{ enum: ["mist"] }, "rain", false],
-    [{ type: "object" }, "mist", false],
-  ] as const)("checks %j at both levels with %j", async (field, value, valid) => {
-    const properties = { topic: field, detail: { type: "object", properties: { topic: field } } };
-    const result = await checkRunInputs({ type: "object", properties, required: [] },
-      { topic: value, detail: { topic: value } }, {}, "stated");
-    expect(result.wrong.map(item => item.name)).toEqual(valid ? [] : ["topic", "detail"]);
-    if (!valid) expect(result.wrong[1].reason).toContain("detail.topic");
-  });
+  const text = { type: "string" };
+  const list = { type: "array", items: text };
+  const choice = { ...text, enum: ["mist"] };
+  const draft = { type: "object", properties: { title: text, summary: text }, required: ["title", "summary"] };
+  const incomplete = { topic: { title: "Draft" } };
+  const complete = { title: "Title", summary: "Summary" };
 
   it.each([
-    [true, {}, {}, true],
-    [true, {}, { topic: " " }, true],
-    [true, { default: "rain" }, {}, true],
-    [true, { default: "rain" }, { topic: " " }, false],
-    [false, { type: "object" }, { topic: " " }, false],
-    [false, { enum: ["rain"] }, { topic: null }, false],
-    [false, { const: "rain" }, { topic: undefined }, false],
-    [true, { "x-hidden": true, default: "rain" }, {}, false],
-  ] as const)("handles required=%s, field %j and answers %j", async (required, topic, values, missing) => {
+    [{}, text, true, undefined, "missing"],
+    [{}, text, true, "mist", "missing"],
+    [{}, text, false, undefined, "accepted"],
+    [{}, text, false, "mist", "accepted"],
+    [{ topic: "" }, text, true, undefined, "missing"],
+    [{ topic: "" }, text, true, "mist", "accepted"],
+    [{ topic: "" }, text, false, undefined, "accepted"],
+    [{ topic: "" }, text, false, "mist", "accepted"],
+    [{ topic: [] }, list, true, undefined, "missing"],
+    [{ topic: [] }, list, true, ["mist"], "accepted"],
+    [{ topic: [] }, list, false, undefined, "accepted"],
+    [{ topic: [] }, list, false, ["mist"], "accepted"],
+    [{ topic: null }, text, true, undefined, "missing"],
+    [{ topic: null }, text, true, "mist", "wrong"],
+    [{ topic: null }, text, false, undefined, "wrong"],
+    [{ topic: null }, text, false, "mist", "wrong"],
+    [{ topic: 42 }, text, true, undefined, "wrong"],
+    [{ topic: 42 }, text, true, "mist", "wrong"],
+    [{ topic: 42 }, text, false, undefined, "wrong"],
+    [{ topic: 42 }, text, false, "mist", "wrong"],
+    [{ topic: "rain" }, choice, true, undefined, "wrong"],
+    [{ topic: "rain" }, choice, true, "mist", "wrong"],
+    [{ topic: "rain" }, choice, false, undefined, "wrong"],
+    [{ topic: "rain" }, choice, false, "mist", "wrong"],
+    [incomplete, draft, true, undefined, "wrong"],
+    [incomplete, draft, true, complete, "wrong"],
+    [incomplete, draft, false, undefined, "wrong"],
+    [incomplete, draft, false, complete, "wrong"],
+  ] as const)("%j against %j required=%s default=%j is %s", async (values, field, required, fallback, answer) => {
+    const topic = fallback === undefined ? field : { ...field, default: fallback };
     const result = await checkRunInputs({
       type: "object", properties: { topic }, required: required ? ["topic"] : [],
-    }, values, {}, "stated");
-    expect(result.wrong).toEqual([]);
+    }, structuredClone(values), {}, "stated");
+    expect(result.values).toStrictEqual(values);
     expect(result.cannotStart).toBeUndefined();
-    expect(result.missing).toEqual(missing ? ["topic"] : []);
+    expect(result.missing).toEqual(answer === "missing" ? ["topic"] : []);
+    expect(result.wrong.map(item => item.name)).toEqual(answer === "wrong" ? ["topic"] : []);
+  });
+
+  function stated(topic: Record<string, unknown>, value: unknown, required = false) {
+    return checkRunInputs({ type: "object", properties: { topic }, required: required ? ["topic"] : [] },
+      { topic: value }, {}, "stated");
+  }
+
+  it("names the missing summary when only the title was stated", async () => {
+    expect((await stated(draft, incomplete.topic)).wrong).toEqual([
+      { name: "topic", reason: 'input "topic.summary" is missing.' },
+    ]);
+  });
+
+  it("refuses an empty string for a required integer with a default", async () => {
+    expect((await stated({ type: "integer", default: 3 }, "", true)).wrong).toEqual([
+      { name: "topic", reason: 'input "topic" expects integer but received a string.' },
+    ]);
+  });
+
+  it("keeps an optional empty array over its default", async () => {
+    expect(await stated({ ...list, default: ["mist"] }, [])).toEqual({ values: { topic: [] }, missing: [], wrong: [] });
+  });
+
+  it("names a disallowed nested choice once", async () => {
+    const field = { properties: { sky: { ...choice, const: "mist" } } };
+    expect((await stated(field, { sky: "rain" })).wrong).toEqual([
+      { name: "topic", reason: 'input "topic.sky" is outside its allowed values.' },
+    ]);
+  });
+
+  it("names an array item of the wrong type", async () => {
+    expect((await stated(list, ["mist", 3])).wrong[0].reason).toBe('input "topic[1]" expects string but received a number.');
+  });
+
+  it("names an extra property", async () => {
+    expect((await stated({ ...draft, additionalProperties: false }, { ...complete, extra: true })).wrong)
+      .toEqual([{ name: "topic", reason: 'input "topic.extra" does not match its declaration.' }]);
+  });
+
+  it("refuses an invalid declaration by name", async () => {
+    const properties = { topic: { type: "unknown" }, title: text };
+    const result = await checkRunInputs({ type: "object", properties, required: [] },
+      { topic: "rain", title: "Draft" }, {}, "stated");
+    expect(result.wrong).toEqual([{ name: "topic", reason: 'input "topic" has an invalid declaration.' }]);
+  });
+
+  it("keeps every stated value and leaves defaults alone", async () => {
+    const topic = { properties: { sky: { type: ["string", "null"] }, tags: list, title: { ...text, default: "Title" } } };
+    const values = { topic: { sky: null, tags: [], summary: "" } };
+    expect(await stated(topic, structuredClone(values.topic))).toEqual({ values, missing: [], wrong: [] });
   });
 
   it.each(["worker", "stated"] as const)("checks hidden inputs for %s", async source => {
@@ -261,13 +319,12 @@ describe("checks against the current declaration", () => {
     expect((await checkRunInputs(schema, { seed: "rain" }, template, source)).cannotStart).toBeUndefined();
   });
 
-  it("accepts a form number as text and ignores obsolete keys in the worker", async () => {
-    const result = await checkRunInputs({
-      type: "object", properties: { count: { type: "number", enum: [3] } }, required: ["count"],
-    }, { count: "3", old: true }, {}, "worker");
-    expect(result.wrong).toEqual([]);
-    expect(result.missing).toEqual([]);
-    expect(result.cannotStart).toBeUndefined();
+  it("keeps blank answers, numbers as text and obsolete keys at run start", async () => {
+    const values = { title: "", tags: [], count: "3", old: true };
+    const properties = { title: text, tags: list, count: { type: "number", enum: [3] } };
+    expect(await checkRunInputs({
+      type: "object", properties, required: ["title", "tags", "count"],
+    }, structuredClone(values), {}, "worker")).toEqual({ values, missing: ["title", "tags"], wrong: [] });
   });
 
   it("propagates unexpected errors even with the same message prefix", async () => {

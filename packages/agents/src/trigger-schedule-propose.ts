@@ -22,14 +22,13 @@ import "server-only";
 // constants rather than importing the zod registry into the producer graph.
 // ---------------------------------------------------------------------------
 
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, not } from "drizzle-orm";
 import { db } from "./db";
-import { triggerScheduleProposalInputs as inputs } from "./schema";
+import { proposalInputsExpired, triggerScheduleProposalInputs as inputs } from "./schema";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import {
   changedInputsMessage,
   checkRunInputs,
-  declaresInputs,
   resolveTemplateInputSchema,
 } from "./input-schema-resolver";
 
@@ -161,21 +160,18 @@ async function mintProposal(
   if (!applyAgentTemplateVisibility(template, visibility)) return { ok: false, reason: "unknown_agent" };
 
   const schema = await resolveTemplateInputSchema(template);
-  const cutoff = sql`now() - interval '7 days'`;
   const prior = lineageNonce === undefined ? undefined : and(
     eq(inputs.consumeKey, proposalConsumeKey(lineageNonce)),
     eq(inputs.userId, input.userId),
     eq(inputs.orgId, input.orgId),
     eq(inputs.templateId, template.id),
-    gte(inputs.expiresAt, cutoff),
+    not(proposalInputsExpired()),
   );
   let supplied = input.inputParams ?? {};
-  let hasRow = false;
   if (prior) {
     const [row] = await db.select().from(inputs).where(prior).limit(1);
-    if (!row && declaresInputs(schema)) return { ok: false, reason: "ref_refused" };
-    hasRow = !!row;
-    if (row) supplied = JSON.parse(row.inputParams);
+    if (!row) return { ok: false, reason: "ref_refused" };
+    supplied = JSON.parse(row.inputParams);
   }
   const check = await checkRunInputs(schema, supplied, template, "stated");
   const { values, missing, cannotStart, wrong } = check;
@@ -245,9 +241,9 @@ async function mintProposal(
   if (prior) {
     const [renewed] = await db.update(inputs).set({ expiresAt }).where(prior)
       .returning({ key: inputs.consumeKey });
-    if (!renewed && hasRow) return { ok: false, reason: "ref_refused" };
-  } else if (declaresInputs(schema)) {
-    await db.delete(inputs).where(lt(inputs.expiresAt, cutoff));
+    if (!renewed) return { ok: false, reason: "ref_refused" };
+  } else {
+    await db.delete(inputs).where(proposalInputsExpired());
     await db.insert(inputs).values({
       consumeKey: minted.consumeKey,
       userId: input.userId,

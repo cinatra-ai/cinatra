@@ -5,8 +5,6 @@ import "server-only";
 // Design: design@6c20871b4108176c1d0193f19ecd2947f6c6355f
 // `specs/app-lifecycle-cards.html` §VI.
 //
-// §VI in one line: "nothing exists until the reader confirms". Three acts:
-//
 //   PROPOSE  — the assistant reads a schedule out of what the user said and
 //              shows it. Creates no run and no schedule. The proposal is a
 //              signed, opaque, expiring token riding the turn; the stated
@@ -39,7 +37,7 @@ import "server-only";
 // window where a one-shot fire can be lost. The drain arms first.
 // ---------------------------------------------------------------------------
 
-import { changedInputsMessage, checkRunInputs, declaresInputs, resolveTemplateInputSchema } from "./input-schema-resolver";
+import { changedInputsMessage, checkRunInputs, resolveTemplateInputSchema } from "./input-schema-resolver";
 import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
 import { applyAgentTemplateVisibility } from "./auth-policy-types";
 import { durationCopyFor } from "./duration-copy";
@@ -257,11 +255,11 @@ export async function confirmTriggerScheduleProposal(
   try {
     const schema = await resolveTemplateInputSchema(template);
     const row = await readProposalInputs(consumeKey);
-    if ((!row && declaresInputs(schema)) || (row && (row.userId !== proposal.userId ||
-        row.orgId !== proposal.orgId || row.templateId !== proposal.templateId))) {
+    if (!row || row.userId !== proposal.userId || row.orgId !== proposal.orgId ||
+        row.templateId !== proposal.templateId) {
       return refuseInputs(PROPOSAL_REFUSALS.invalid);
     }
-    const check = await checkRunInputs(schema, row ? JSON.parse(row.inputParams) : {}, template, "stated");
+    const check = await checkRunInputs(schema, JSON.parse(row.inputParams), template, "stated");
     const message = changedInputsMessage(schema, check);
     if (message) return refuseInputs(message);
     inputParams = check.values;

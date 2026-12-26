@@ -330,6 +330,9 @@ const ROADS: Record<string, Road> = {
     start: async (person) => {
       const schedule = { kind: "scheduled" as const, runAt: "2099-01-01T09:00", timezone: "UTC" };
       const minted = mintTriggerScheduleProposalToken({ templateId: AGENT_ID, userId: person, orgId: ORG, schedule });
+      tables.trigger_schedule_proposal_inputs!.push({
+        consumeKey: minted!.consumeKey, templateId: AGENT_ID, userId: person, orgId: ORG, inputParams: "{}",
+      });
       return sentence(await confirmTriggerScheduleProposal({ userId: person, orgId: ORG }, minted!.token));
     },
   },

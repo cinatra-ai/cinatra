@@ -119,12 +119,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   verifyTriggerScheduleProposalToken.mockReturnValue(heldProposal());
   readProposalConsume.mockResolvedValue(null);
-  readProposalInputs.mockResolvedValue(undefined);
+  readProposalInputs.mockResolvedValue({ ...actor, templateId: TEMPLATE, inputParams: "{}" });
   readAgentTemplateById.mockResolvedValue({
     status: "published", id: TEMPLATE,
     orgId: ORG,
-    name: "Weekly digest",
-    packageName: "@cinatra/x2928",
+    name: "Frost",
+    packageName: "@example/frost",
     packageVersion: "1.0.0",
   });
   assertAgentPackageRunnable.mockResolvedValue(null);
@@ -167,7 +167,8 @@ describe("Confirm is LAUNCH, not advance", () => {
 
   it.each(["missing row", "wrong owner", "wrong value", "missing input"])(
     "returns the winning run when another Confirm took the inputs between reads (%s)", async reason => {
-    if (reason !== "missing row") {
+    if (reason === "missing row") readProposalInputs.mockResolvedValueOnce(undefined);
+    else {
       readProposalInputs.mockResolvedValueOnce({
         ...actor, userId: reason === "wrong owner" ? "other" : USER, templateId: TEMPLATE,
         inputParams: reason === "wrong value" ? '{"topic":42}' : '{}',

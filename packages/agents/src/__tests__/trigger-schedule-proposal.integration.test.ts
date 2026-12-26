@@ -23,10 +23,7 @@
  *     claimable intent; the next pass finishes it, and every step is
  *     re-runnable.
  *
- * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
- *   CINATRA_DB_INTEGRATION_TESTS=1 \
- *   SUPABASE_DB_URL=postgres://postgres:postgres@127.0.0.1:5634/postgres \
- *     pnpm --filter @cinatra-ai/agents test trigger-schedule-proposal
+ * Skips without a real SUPABASE_DB_URL.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomUUID } from "node:crypto";
@@ -222,9 +219,9 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     });
     if (!proposal.ok) throw new Error(proposal.reason);
     const rows = await client.query(`SELECT * FROM ${inputs} WHERE template_id = $1`, [templateId]);
-    expect(rows.rows).toHaveLength(required ? 1 : 0);
+    expect(rows.rows).toHaveLength(1);
     expect(await countRuns(templateId)).toBe(0);
-    return { service, templateId, token: proposal.token, key: rows.rows[0]?.consume_key as string };
+    return { service, templateId, token: proposal.token, key: rows.rows[0].consume_key as string };
   }
 
   it.each(["sequential", "concurrent"])("keeps inputs until Confirm and creates one run (%s)", async (mode) => {
@@ -312,15 +309,27 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     expect(await countRuns(templateId)).toBe(0);
   });
 
-  it("collects abandoned inputs seven days after expiry on the next insert", async () => {
-    const { key } = await propose();
+  it.each(["before", "after"])("refuses lost inputs %s cleanup even after all declarations are removed", async when => {
+    const { service, templateId, token, key } = await propose();
     await client.query(`UPDATE ${inputs} SET expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
-    await propose();
-    expect(await proposalStore.readProposalInputs(key)).toBeUndefined();
+    await client.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET input_schema = '{}' WHERE id = $1`, [templateId]);
+    if (when === "after") await propose(false);
+    const kept = await client.query(`SELECT 1 FROM ${inputs} WHERE consume_key = $1`, [key]);
+    expect(kept.rows).toHaveLength(when === "after" ? 0 : 1);
+    for (const renew of [service.adjustTriggerSchedule, service.reproposeExpiredSchedule]) {
+      expect(await renew({ ...actor, priorToken: token, schedule })).toEqual({ ok: false, reason: "ref_refused" });
+    }
+    expect(await service.confirmTriggerScheduleProposal(actor, token)).toEqual({
+      ok: false, error: service.PROPOSAL_REFUSALS.invalid,
+    });
+    expect(await countRuns(templateId)).toBe(0);
   });
 
-  it("confirms an agent with no inputs without storing a proposal row", async () => {
-    const { service, templateId, token } = await propose(false);
+  it("keeps an empty row through cleanup and confirms eight days after row expiry", async () => {
+    const { service, templateId, token, key } = await propose(false);
+    await client.query(`UPDATE ${inputs} SET expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
+    await propose();
+    expect(await proposalStore.readProposalInputs(key)).toMatchObject({ inputParams: "{}" });
     expect(await service.confirmTriggerScheduleProposal(actor, token)).toMatchObject({ ok: true });
     expect(await countRuns(templateId)).toBe(1);
   });

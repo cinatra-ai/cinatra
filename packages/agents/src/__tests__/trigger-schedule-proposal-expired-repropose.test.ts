@@ -108,8 +108,8 @@ class FakeProposalAlreadyConsumedError extends Error {
 }
 
 vi.mock("../db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
-    update: () => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ inputParams: "{}" }] }) }) }),
+    update: () => ({ set: () => ({ where: () => ({ returning: async () => [{ key: "kept" }] }) }) }) },
 }));
 vi.mock("@/lib/auth-session", async (original) => ({
   ...await original<object>(),
@@ -141,7 +141,7 @@ vi.mock("../trigger-schedule-proposal-store", () => ({
   markInstallIntentDone: vi.fn(),
   parkInstallIntent: vi.fn(),
   readInstallIntent: (...args: unknown[]) => readInstallIntent(...args),
-  readProposalInputs: async () => undefined,
+  readProposalInputs: async () => ({ userId: USER, orgId: ORG, templateId: TEMPLATE, inputParams: "{}" }),
   readProposalConsume: (...args: unknown[]) => readProposalConsume(...args),
   releaseInstallIntent: vi.fn(),
   spendProposalWithinTx: (...args: unknown[]) => spendProposalWithinTx(...args),
@@ -257,8 +257,8 @@ beforeEach(() => {
   runSeq = 0;
   readAgentTemplateById.mockResolvedValue({
     status: "published", id: TEMPLATE,
-    name: "Weekly digest",
-    packageName: "@cinatra-ai/weekly-digest",
+    name: "Frost",
+    packageName: "@example/frost",
     packageVersion: "1.0.0",
     orgId: ORG,
   });
@@ -284,7 +284,7 @@ describe("a reader's OWN expired proposal resolves to the expired phase", () => 
     if (resolved.phase !== "expired") return;
     // The rows the reader last saw, so the card re-opens on their own schedule.
     expect(resolved.proposal.schedule).toEqual(WEEKDAYS_9AM);
-    expect(resolved.agentName).toBe("Weekly digest");
+    expect(resolved.agentName).toBe("Frost");
     // The floor is still read against the reader, exactly as the live card's is.
     expect(resolved.canConfirm).toBe(true);
     expect(resolved.restrictedReason).toBeNull();

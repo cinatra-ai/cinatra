@@ -962,8 +962,8 @@ export async function handleLentAction(
       // never a second card; the stale Confirm gone").
       //
       // An adjust RE-PROPOSES: it mints a new ref and leaves the old one
-      // addressable, because a proposal ref IS the proposal and there is no row
-      // to edit. The card in front of the person is mounted on the OLD ref, so
+      // addressable. Both refs share the same input row.
+      // The card in front of the person is mounted on the OLD ref, so
       // without this it kept drawing the schedule they had just asked to change
       // — Confirm and all — while the new rows existed only behind a ref
       // nothing on the page knew. The card's OWN Adjust button already swaps its

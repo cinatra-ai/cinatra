@@ -57,8 +57,7 @@ afterEach(() => {
 });
 
 it("keeps the same admission without an approval on chat, widget and agent run frames", async () => {
-  // Use arguments the previous registration also accepted.
-  declare({ type: "string" }, []);
+  template.mockResolvedValue({ status: "published", id: args.templateId, orgId: person.orgId, inputSchema: {} });
   const chat = { ...person, delegation: "chat" } as const;
   const widget = { ...person, delegation: "public_site_widget", kind: "wordpress", lifecycleRead: true,
     instanceId: "site", jti: "turn", parentJti: "parent", turnRunId: "turn-run" } as const;

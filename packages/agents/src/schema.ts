@@ -1686,6 +1686,7 @@ export const agentRunTriggers = cinatraSchema.table("agent_run_triggers", {
 // All three are bootstrapped by src/lib/trigger-schedule-proposal-schema.ts.
 // ---------------------------------------------------------------------------
 
+// Every proposal keeps a row. Only stated inputs expire.
 export const triggerScheduleProposalInputs = cinatraSchema.table(
   "trigger_schedule_proposal_inputs",
   {
@@ -1700,6 +1701,11 @@ export const triggerScheduleProposalInputs = cinatraSchema.table(
     expiryIdx: index("trigger_schedule_proposal_inputs_expiry_idx").on(t.expiresAt),
   }),
 );
+
+export function proposalInputsExpired() {
+  const inputs = triggerScheduleProposalInputs;
+  return sql`(${inputs.inputParams} <> '{}' AND ${inputs.expiresAt} < now() - interval '7 days')`;
+}
 
 /**
  * The SINGLE-USE consume edge for a schedule proposal.
