@@ -108,13 +108,22 @@ vi.mock("../org-write-run-seam", () => ({
                 if (table === agentRunPublishDecisions && h.afterDecisionRead) {
                   const hook = h.afterDecisionRead; h.afterDecisionRead = null; await hook();
                 }
-                return resolve(columns ? rows.map((r) => ({ gateId: r.gateId })) : rows);
+                return resolve(columns ? rows.map((r) => Object.fromEntries(Object.keys(columns).map((key) => [key, r[key]]))) : rows);
               } catch (e) { return reject(e); }
             },
           };
           return chain;
         },
       }),
+      update: (table: unknown) => ({ set: (patch: Row) => ({ where: (cond: SQL) => ({
+        returning: async () => {
+          if (h.fail) throw h.fail;
+          const query = new PgDialect().sqlToQuery(cond);
+          const matches = rowsOf(table).filter((r) => query.params.includes(r.gateId) &&
+            query.params.includes(r.runId) && query.params.includes(r.orgId) && r.outcome == null);
+          return matches.map((r) => Object.assign(r, patch));
+        },
+      }) }) }),
       insert: (table: unknown) => ({
         values: (value: Row) => ({
           onConflictDoNothing: () => ({
@@ -122,7 +131,7 @@ vi.mock("../org-write-run-seam", () => ({
               const rows = h.tables.get(table) ?? [];
               h.tables.set(table, rows);
               if (rows.some((r) => r.gateId === value.gateId)) return [];
-              rows.push({ ...value, consumedAt: new Date() });
+              rows.push({ outcome: null, ...value, consumedAt: new Date() });
               h.calls.push("insert:consumption");
               return [{ gateId: value.gateId }];
             },
@@ -162,13 +171,14 @@ h.park = async (table, value) => {
   }
 };
 
-/** The decision read, run from the query's own where and order. The one where shape known is the run and node (taken
- *  from the query's parameters) and the store's current-attempt predicate; the one order known is created_at then id,
- *  newest first. Anything else throws. The current attempt is the run's reset generation, or no generation at all. */
+/** The unordered history read takes the entire node. The ordered admission read must also use the store's
+ * current-attempt predicate and order by created_at then id, newest first. */
 function databaseDecisionRead(rows: Row[], where: unknown, order: unknown[] | null): Row[] {
   const dialect = new PgDialect();
   const asked = dialect.sqlToQuery(where as SQL);
   const [runId, nodeId] = asked.params;
+  if (order === null && asked.sql === dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId as string),
+    eq(agentRunPublishDecisions.nodeId, nodeId as string))!).sql) return rows.filter((r) => r.runId === runId && r.nodeId === nodeId);
   const known = dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId as string),
     eq(agentRunPublishDecisions.nodeId, nodeId as string), CURRENT_ATTEMPT)!);
   if (asked.sql !== known.sql || JSON.stringify(asked.params) !== JSON.stringify(known.params)) {
@@ -273,7 +283,7 @@ describe("the person's affirmative decision for the run's action, used once", ()
   it("consumes the released decision of exactly this run, step and action once, in one guarded transaction", async () => {
     await loadModule();
     const result = await consume(input());
-    expect(result).toEqual({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1", decidedBy: "user-7",
+    expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1", decidedBy: "user-7",
       stepId: SEND_STEP, decisionNodeId: SEND_STEP, action });
     expect(consumptions()).toEqual([expect.objectContaining({ gateId: "publish_decision:decision-1", runId: "run-1",
       orgId: "org-1", stepId: SEND_STEP, toolIdentity: { ...action, decisionNodeId: SEND_STEP }, executedSourceSha256: sha })]);
@@ -758,7 +768,7 @@ describe("the decision of the call's own visit (cinatra#3745)", () => {
 
   it("a delayed call of the first visit, after the second release, never uses the second visit's decision", async () => {
     await loadModule();
-    await consume(bound("decision-1"));
+    await (await consume(bound("decision-1"))).recordOutcome("error");
     h.tables.get(agentRunPublishDecisions)!.push(secondVisit());
     await expect(consume(bound("decision-1"))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
     expect(consumptions().map((c) => c.gateId)).toEqual(["publish_decision:decision-1"]);
@@ -890,7 +900,9 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     expect(first.inserted).toBe(true);
     await expect(consume(visitCall(first.decision.id))).rejects.toMatchObject({ code: "action_person_decision_open" });
     release(first.decision.id);
-    expect(await consume(visitCall(first.decision.id))).toMatchObject({ decisionId: first.decision.id });
+    const firstCall = await consume(visitCall(first.decision.id));
+    expect(firstCall).toMatchObject({ decisionId: first.decision.id });
+    await firstCall.recordOutcome("error");
     await expect(consume(visitCall(first.decision.id))).rejects.toMatchObject({ code: "action_person_decision_already_consumed" });
 
     const second = await park("publish-gate-task-2", { planJson: "plan-2" });
@@ -1130,7 +1142,7 @@ describe("the values a bound outward call takes from the released decision (cina
   // cinatra#4860, per-item single use: a call whose arguments the host filled from the decision (`perItem`) uses up the
   // pair (decision, item). One released decision that drew N items lets exactly one such call per drawn item through.
   describe("one bound call per drawn item (cinatra#4860)", () => {
-    const boundAction = { ...action, toolName: BOUND_TOOL };
+    const boundAction = { ...action, toolName: BOUND_TOOL, packageName: "@example/dispatch" };
     const itemInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),
       publishDecisionId: "decision-1", subject: ITEM, perItem: true, ...over });
     const wholeInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),
@@ -1138,6 +1150,134 @@ describe("the values a bound outward call takes from the released decision (cina
     const itemKey = (item: { artifactId: string; representationRevisionId: string }) =>
       `publish_decision:decision-1/item/${JSON.stringify([item.artifactId, item.representationRevisionId])}`;
     const codeOf = (input: unknown) => consume(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
+
+    function restart(next = row()) {
+      Object.assign(h.tables.get(agentRuns)![0]!, { resetGeneration: 1, executionAttemptId: "attempt-2" });
+      h.tables.get(agentRunOutwardActionPolicies)![0]!.executionAttemptId = "attempt-2";
+      h.tables.get(agentRunPublishDecisions)!.push({ ...next, runGeneration: 1, id: "again", gateTaskId: "next" });
+      return { proof: { ...boundProof(), executionAttemptId: "attempt-2" }, publishDecisionId: "again" };
+    }
+
+    // red-first-pin: protects a revision across attempts and only retries an answered error
+    for (const make of [itemInput, wholeInput]) {
+      it.each(["success", "error", "missing", "legacy"] as const)(
+        `protects a revision across attempts and only retries an answered error (${make.name}, %s)`, async (ending) => {
+          const first = await consume(make());
+          if (ending === "legacy") delete consumptions()[0]!.outcome;
+          else if (ending !== "missing") await first.recordOutcome(ending);
+          expect(consumptions()[0]!.outcome ?? null).toBe(ending === "success" || ending === "error" ? ending : null);
+          const refusal = make === itemInput ? "action_bound_item_already_consumed" : "action_person_decision_already_consumed";
+          expect(await codeOf(make())).toBe(refusal);
+          const again = restart();
+          expect(await codeOf(make(again))).toBe(ending === "error" ? null : "action_already_used_in_run");
+          if (ending !== "error") {
+            expect(await codeOf(make === itemInput ? wholeInput(again) : itemInput(again))).toBe(
+              "action_already_used_in_run");
+          }
+        });
+    }
+
+    // red-first-pin: two releases racing for one revision admit one call
+    // red-first-expect: expected [ null, null ] to have a length of 1
+    it("two releases racing for one revision admit one call", async () => {
+      h.lockRuns = true;
+      h.tables.get(agentRunPublishDecisions)!.push(row(SURFACED, ROWS, { id: "another", gateTaskId: "another-task" }));
+      const codes = await Promise.all([codeOf(itemInput()), codeOf(itemInput({ publishDecisionId: "another" }))]);
+      expect(codes.filter((code) => code === null)).toHaveLength(1);
+      expect(codes).toContain("action_already_used_in_run");
+    });
+
+    // red-first-pin: only the failed member of a mixed batch can be used again
+    // red-first-expect: recordOutcome is not a function
+    it("only the failed member of a mixed batch can be used again", async () => {
+      const first = await consume(itemInput({ subject: ITEMS[0] }));
+      const second = await consume(itemInput());
+      await second.recordOutcome("error");
+      await first.recordOutcome("success");
+      const again = restart();
+      expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
+      expect(await codeOf(itemInput(again))).toBeNull();
+    });
+
+    // red-first-pin: admits a changed revision but refuses the unchanged neighbour
+    it("admits a changed revision but refuses the unchanged neighbour", async () => {
+      await consume(wholeInput());
+      const changed = { ...ITEM, representationRevisionId: "rev-3" };
+      h.revisions.push({ id: "rev-3", orgId: "org-1", artifactId: ITEM.artifactId, createdByRunId: "run-1" });
+      const again = restart(row({ ...SURFACED, items: [ITEMS[0], changed] }));
+      expect(await codeOf(itemInput({ ...again, subject: changed }))).toBeNull();
+      expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
+    });
+
+    // red-first-pin: keeps an itemless step closed without closing another publishing step
+    it("keeps an itemless step closed without closing another publishing step", async () => {
+      h.tables.set(agentRunPublishDecisions, [decision()]);
+      await consume(wholeInput());
+      const again = restart(decision());
+      const other = structuredClone(bound) as Doc;
+      other.nodes.push({ $component_ref: OTHER_STEP });
+      other.$referenced_components[OTHER_STEP]!.metadata = { cinatra: { tools: [BOUND_TOOL], publishes: true } };
+      const source = JSON.stringify(other);
+      const hash = createHash("sha256").update(source).digest("hex");
+      const hashes = { sourceSha256: hash, executedSourceSha256: hash, declarationSourceSha256: hash };
+      h.tables.get(agentRunOutwardActionPolicies)![0]!.policy = { ...policy, source, ...hashes };
+      h.tables.get(agentRunPublishDecisions)!.push(decision({ nodeId: OTHER_STEP, id: "other", runGeneration: 1 }));
+      expect(await codeOf(wholeInput({ publishDecisionId: "other", proof: { ...again.proof, ...hashes, stepId: OTHER_STEP } }))).toBeNull();
+      expect(await codeOf(wholeInput({ ...again, proof: { ...again.proof, ...hashes } }))).toBe("action_already_used_in_run");
+    });
+
+    // red-first-pin: a failed outcome write leaves the revision closed
+    // red-first-expect: expected "warn" to be called
+    it("a failed outcome write leaves the revision closed", async () => {
+      const first = await consume(itemInput());
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      h.fail = Error("offline");
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const answer = { code: "tool_error" };
+      try {
+        expect(await observeOutwardCall(() => first.recordOutcome)(() => answer)).toBe(answer);
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+        h.fail = null;
+      }
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
+
+    it("isError without a mark stays used", async () => {
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const first = await consume(itemInput());
+      const answer = { isError: true, content: [{ type: "text", text: "failed" }] };
+      await observeOutwardCall(() => first.recordOutcome)(() => answer);
+      expect(consumptions()[0]!.outcome ?? null).toBeNull();
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
+
+    it.each(["structuredContent", "throw"])("only the item with tool_error in %s opens again", async (form) => {
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const unmarked = await consume(itemInput({ subject: ITEMS[0] }));
+      const marked = await consume(itemInput());
+      await observeOutwardCall(() => unmarked.recordOutcome)(() => ({ isError: true }));
+      const observe = observeOutwardCall(() => marked.recordOutcome);
+      if (form === "throw") {
+        const failure = Object.assign(new Error("failed"), { code: "tool_error" });
+        await expect(observe(() => { throw failure; })).rejects.toBe(failure);
+      } else {
+        await observe(() => ({ isError: true, structuredContent: { code: "tool_error" } }));
+      }
+      const again = restart();
+      expect(await codeOf(itemInput(again))).toBeNull();
+      expect(await codeOf(itemInput({ ...again, subject: ITEMS[0] }))).toBe("action_already_used_in_run");
+    });
+
+    it("a plain throw leaves the item used on the next release", async () => {
+      const first = await consume(itemInput());
+      const { observeOutwardCall } = await import("@/lib/outward-call-outcome");
+      const failure = new Error("refused");
+      await expect(observeOutwardCall(() => first.recordOutcome)(() => { throw failure; })).rejects.toBe(failure);
+      expect(consumptions()[0]!.outcome ?? null).toBeNull();
+      expect(await codeOf(itemInput(restart()))).toBe("action_already_used_in_run");
+    });
 
     it("lets each drawn item through once: N items, N calls, each under its own key", async () => {
       expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBeNull();

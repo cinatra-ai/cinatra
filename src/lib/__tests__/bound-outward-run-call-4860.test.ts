@@ -74,7 +74,7 @@ type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?:
 
 /** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
  *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
-async function buildServer(options: { failBound?: true } = {}) {
+async function buildServer(options: { failBound?: true; answer?: object; thrown?: Error } = {}) {
   const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
   const received: Array<{ name: string; args: unknown }> = [];
   const runtime = await createMcpRuntimeServer({
@@ -85,6 +85,8 @@ async function buildServer(options: { failBound?: true } = {}) {
       for (const [name, outward] of [[BOUND, { subject: SUBJECT, bind: BIND }], [UNBOUND, { subject: SUBJECT }]] as const) {
         register(name, { title: name, description: name, outward }, async (args: unknown) => {
           received.push({ name, args });
+          if (options.thrown) throw options.thrown;
+          if (options.answer) return options.answer;
           if (options.failBound && name === BOUND) throw new Error("the provider refused the send");
           return { content: [{ type: "text", text: "sent" }] };
         });
@@ -153,6 +155,149 @@ describe("a bound outward run call gets its arguments from the released decision
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("records a missing registration before dispatch but not a nested refusal from a handler", async () => {
+    const { dispatchAuthorizedExtensionPrimitive } = await import("../extension-authorized-dispatch");
+    const { observeOutwardCall, runRegisteredHandler } = await import("../outward-call-outcome");
+    const recordOutcome = vi.fn();
+    const dispatch = () => dispatchAuthorizedExtensionPrimitive({
+      kind: "extension-default", name: BOUND, packageName: "@example/fixture", version: "1",
+    }, {});
+    await expect(observeOutwardCall(() => recordOutcome, true)(dispatch)).rejects.toThrow("no authorized registration");
+    expect(recordOutcome.mock.calls).toEqual([["error"]]);
+    await expect(observeOutwardCall(() => recordOutcome, true)(() => runRegisteredHandler(dispatch))).rejects.toThrow("no authorized registration");
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a publishing step after one settled refusal per item and no provider dispatch", async () => {
+    const registry = await import("../../../packages/llm/src/registry");
+    const { runResolvedSkillAwareDeterministicLlmTask } = await import("../../../packages/llm/src/index");
+    const { emptyInjectedSkillSet } = await import("../../../packages/llm/tests/__helpers__/injected-skills");
+    const server = await buildServer();
+    const items = [ITEM, { itemId: "item-3", revisionId: "rev-3" }];
+    store.consume.mockRejectedValue(new store.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    texts.read.mockImplementation(async ({ artifactId, representationRevisionId }) =>
+      textRead({ artifactId, representationRevisionId }));
+    // The adapter owns the loop. This model repeats an unresolved item until the step budget runs out.
+    const provider = "fixture" as Parameters<typeof registry.resolveProviderAdapter>[0];
+    const attempts: unknown[] = [];
+    vi.spyOn(registry, "resolveProviderAdapter").mockResolvedValue({
+      provider, defaultModel: "fixture", stream: vi.fn(),
+      async generate({ prompt, tools, maxSteps }) {
+        expect(tools).toContainEqual(expect.objectContaining({ type: "mcp", allowedTools: [BOUND] }));
+        const pending = JSON.parse(String(prompt)) as typeof items;
+        for (let turn = 0; turn < (maxSteps ?? 0); turn++) {
+          if (!pending.length) return { text: '{"answer":"Settled."}', status: "completed", rawBody: "", incompleteReason: null };
+          attempts.push(pending[0]);
+          const reply = await server.call(BOUND, runFrame(), pending[0]!);
+          if (reply.isError && reply.content?.[0]?.text?.includes("This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.")) pending.shift();
+        }
+        throw new Error("step budget exhausted");
+      },
+    });
+    const result = await runResolvedSkillAwareDeterministicLlmTask({
+      runtime: { provider, model: "fixture" }, system: "Try each released item once.", user: JSON.stringify(items),
+      actorContext: { principalType: "HumanUser", principalId: "user-1", authSource: "ui", policyVersion: "v2" },
+      stepToolPolicy: { kind: "declared", tools: [BOUND] },
+      injectedSkills: await emptyInjectedSkillSet(),
+      extraTools: [{ type: "mcp", serverLabel: "fixture", serverUrl: "https://fixture.invalid", allowedTools: [BOUND] }],
+    });
+    expect(result.text).toBe('{"answer":"Settled."}');
+    expect(attempts).toEqual(items);
+    expect(store.consume).toHaveBeenCalledTimes(items.length);
+    expect(server.received).toEqual([]);
+  });
+
+  // red-first-pin: records the raw handler answer before returning it
+  it("records the raw handler answer before returning it", async () => {
+    const cases = [
+      [{ structuredContent: { receipt: "r" } }, "success"],
+      [{ status: 403, outcome: "failed", result: "failure" }, "success"],
+      [{ status: "error", content: [{ type: "text", text: "timeout" }] }, "success"],
+      [{ isError: true }, null],
+      [{ error: "failed" }, null],
+      [{ structuredContent: { ok: false } }, null],
+      [{ structuredContent: { success: false } }, null],
+      [{ content: [{ type: "text", text: '{"error":"refused"}' }] }, null],
+      [{ isError: true, result: { code: "tool_error" } }, null],
+      [{ code: "tool_error", ok: false }, "error"],
+      [{ isError: true, structuredContent: { code: "tool_error" } }, "error"],
+      [{ isError: true, content: [
+        { type: "text", text: "connection lost" },
+        { type: "text", text: '{"code":"tool_error"}' },
+      ] }, "error"],
+      [Object.assign(new Error("failure"), { httpStatus: 403 }), null],
+      [new Error("wrapped", { cause: { code: "tool_error" } }), null],
+      [Object.assign(new Error("timeout"), { code: "tool_error", status: 503 }), "error"],
+    ] as const;
+    for (const [answer, expected] of cases) {
+      const recordOutcome = vi.fn();
+      store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome });
+      const server = await buildServer(answer instanceof Error ? { thrown: answer } : { answer });
+      const result = await server.call(BOUND, runFrame(), { ...ITEM }).catch((e: unknown) => e);
+      expect(result).toEqual(answer);
+      expect(recordOutcome.mock.calls).toEqual(expected === null ? [] : [[expected]]);
+    }
+  });
+
+  it("uses only the thrown value's own code across message variants", async () => {
+    const { observeOutwardCall } = await import("../outward-call-outcome");
+    const messages = [
+      "Vellith Mail: no email was sent: the call has no to.",
+      "Vellith Mail: no email was sent: the call has no subject.",
+      "Vellith Mail: no email was sent: the call has no textBody.",
+      "Vellith Mail: no email was sent: the call has no to, subject, textBody.",
+      "Cannot read actor",
+      "No email was sent: the call or run belongs to no person, so there is no mailbox to send from. Start it as a signed-in person.",
+      "No email provider can be used: the call or run belongs to no organization.",
+      "No email provider can be used: this application does not say who may use one. An administrator must update this application.",
+      "Cannot read access rule",
+      "No email was sent: it could not be read whether you may use a. Try again. If it stays so, tell an administrator.",
+      "No email was sent: the call does not name the address to send from.",
+      "No email was sent: you have no connected mailbox and no sending service you can use.",
+      "No email was sent: a is not connected. Connect it, then try again.",
+      "No email was sent: a could not be read. Check that it is connected, then try again.",
+      "No email was sent: a and b can send. Name the address to send from.",
+      "No email was sent: a does not say which address is its own. Name the address to send from.",
+      'No email was sent: "gone" is not an email provider you can use.',
+      "No email was sent: a cannot send from x@example.com.",
+      "No email was sent: a and b each send from ada@example.com. Name one of them.",
+      "No email was sent: a and b each send from ada@example.com. Keep only one of them connected.",
+      "No email was sent: it is not known whether a can send from ada@example.com. a could not be read. Check that it is connected, then try again.",
+      "No email was sent: ada@example.com belongs to a, which is not connected. Connect it, then try again.",
+      "No email was sent: no mailbox or sending service you can use sends from x@example.com. Connect the mailbox of that address, or refresh its sending addresses.",
+      "Cannot apply override",
+      "Vellith Social account not found.",
+      "Unable to load the Vellith Social access token from Vellith Vault.",
+      "Vellith Social refused the post (HTTP 403).",
+      "Vellith Mail refused the email (HTTP 403).",
+      "No Vellith Mail sender account is connected.",
+      "Vellith Social did not answer the publish request, so the post may be out. Check Vellith Social before you publish it again.",
+      "Vellith Mail did not confirm the email, so it may have been sent. Check the Sent folder before you send it again.",
+    ];
+    for (const [index, message] of messages.entries()) {
+      const write = vi.fn();
+      const observe = observeOutwardCall(() => write);
+      const plain = new Error(message);
+      await expect(observe(() => { throw plain; })).rejects.toBe(plain);
+      expect(write.mock.calls, message).toEqual([]);
+      if (index < 29) {
+        const marked = Object.assign(new Error(message), { code: "tool_error" });
+        await expect(observe(() => { throw marked; })).rejects.toBe(marked);
+        expect(write.mock.calls, message).toEqual([["error"]]);
+      }
+    }
+  });
+
+  // red-first-pin: a failed outcome write is logged without changing the answer
+  // red-first-expect: expected "warn" to be called
+  it("a failed outcome write is logged without changing the answer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    store.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome: async () => { throw Error("offline"); } });
+    const answer = { structuredContent: { code: "tool_error" } };
+    expect(await (await buildServer({ answer })).call(BOUND, runFrame(), { ...ITEM })).toEqual(answer);
+    expect(warn).toHaveBeenCalledWith("[publish-decision] Could not record the tool outcome.");
   });
 
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {

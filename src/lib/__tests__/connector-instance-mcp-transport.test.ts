@@ -116,6 +116,23 @@ describe("callConnectorInstanceMcpTool — unwrap", () => {
 });
 
 describe("callConnectorInstanceMcpTool — tool error (WP_Error passthrough)", () => {
+  it("keeps peer errors unknown even with a mark and on rethrow", async () => {
+    const { observeOutwardCall } = await import("../outward-call-outcome");
+    const writes: string[] = [];
+    const observe = observeOutwardCall(() => async (outcome) => { writes.push(outcome); });
+    for (const body of [
+      { content: [{ type: "text", text: "failed" }] },
+      { content: [{ type: "text", text: '{"code":"tool_error"}' }] },
+      { structuredContent: { code: "tool_error" } },
+    ]) {
+      const error = await observe(() => call({ callResult: { isError: true, ...body } }))
+        .catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ code: "tool_error" });
+      await expect(observe(() => { throw error; })).rejects.toBe(error);
+      expect(writes).toEqual([]);
+    }
+  });
+
   it("isError result → tool_error with code + message", async () => {
     await expect(
       call({ callResult: { isError: true, structuredContent: { error: { code: "rest_forbidden", message: "no" } } } }),

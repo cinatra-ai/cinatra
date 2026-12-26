@@ -88,6 +88,21 @@ afterAll(() => {
 });
 
 describe("an inner call of a bound outward tool is filled from the released decision", () => {
+  it("tells the inner caller to stop for an earlier release", async () => {
+    h.consume.mockRejectedValueOnce(new h.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    await expect(inner({ ...ITEM })).rejects.toThrow("This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.");
+    expect(h.received).toHaveLength(0);
+  });
+
+  // red-first-pin: records an inner success and returns the unwrapped receipt
+  // red-first-expect: expected "spy" to be called with arguments
+  it("records an inner success and returns the unwrapped receipt", async () => {
+    const recordOutcome = vi.fn();
+    h.consume.mockResolvedValueOnce({ consumptionKey: "key", recordOutcome });
+    expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
+    expect(recordOutcome).toHaveBeenCalledWith("success");
+  });
+
   it("fills the call on a run frame with a released decision, and the tool receives exactly the filled arguments", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.received).toEqual([{ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",

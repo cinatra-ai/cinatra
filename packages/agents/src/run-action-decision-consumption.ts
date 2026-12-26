@@ -51,11 +51,10 @@
 // with a fixed code; a store failure is refused with a fixed code too and never
 // passes its own text on.
 //
-// It opens no outward call by itself: nothing in production calls it yet, and
-// `enforceMcpBoundary` still refuses every outward call on a run frame. The
-// guarded invocation that calls it before the effect is a later part.
+// A later decision of the same publishing node may reuse a revision only
+// after an answered error. The handler settles its own row after dispatch.
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 
@@ -136,6 +135,7 @@ export type ConsumeRunActionDecisionInput = {
 export type RunActionDecisionConsumption = {
   /** The consumption row's key: the decision's kind and id. */
   readonly consumptionKey: string;
+  readonly recordOutcome: (outcome: "success" | "error") => Promise<void>;
   readonly decisionId: string;
   readonly decidedBy: string;
   /** The step that calls the tool (it declares the tool). */
@@ -157,7 +157,11 @@ export const PUBLISH_DECISION_ITEM_SEPARATOR = "/item/";
 /** The consumption key of one drawn item of a publish decision (cinatra#4860). */
 export function publishDecisionItemConsumptionKey(decisionId: string, subject: RunActionSubject): string {
   return `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decisionId}${PUBLISH_DECISION_ITEM_SEPARATOR}` +
-    JSON.stringify([subject.artifactId, subject.representationRevisionId]);
+    itemPair(subject);
+}
+
+function itemPair(subject: RunActionSubject): string {
+  return JSON.stringify([subject.artifactId, subject.representationRevisionId]);
 }
 
 const IDENTITY_FIELDS = ["toolName", "packageName", "version", "installId", "digest"] as const;
@@ -223,6 +227,48 @@ function readDecisionNode(source: string, stepId: string): string {
   if (ancestor.kind !== "resolved" || !fieldValid(ancestor.nodeId)) return refuse("action_decision_node_unresolved");
   if (findOptionalDeclarationOnPath(document, stepId).kind === "declared") return refuse("action_decision_node_not_publishing");
   return ancestor.nodeId;
+}
+
+// A whole call covers every artifact on the frozen card. Without item identity
+// we cannot establish disjointness, so reserve the publishing node itself.
+function cardSubjects(decision: PublishDecisionRow): RunActionSubject[] {
+  const subjects: RunActionSubject[] = [];
+  for (const row of decision.declaredRows ?? []) {
+    if (publishRowKind(row) !== "artifacts") continue;
+    const parsed = normalizeReviewTargets(decision.surfacedValues[row.input]);
+    if (!parsed.ok) return [];
+    subjects.push(...parsed.targets);
+  }
+  return subjects;
+}
+
+// Called under readCallDecision's run lock. Include earlier attempts and visits.
+// Only the exact stored error opens another release. NULL includes old writers,
+// calls still in flight and calls whose answer could not be recorded.
+async function assertNoPriorUse(tx: RunActionPolicyTx, decision: PublishDecisionRow,
+  item: RunActionSubject | null, rows: { gateId: string; outcome: string | null }[]) {
+  const own = PUBLISH_DECISION_CONSUMPTION_PREFIX + decision.id;
+  const prior = rows.filter(({ gateId, outcome }) => outcome !== "error" &&
+    gateId.startsWith(PUBLISH_DECISION_CONSUMPTION_PREFIX) && gateId !== own &&
+    !gateId.startsWith(own + PUBLISH_DECISION_ITEM_SEPARATOR));
+  if (!prior.length) return;
+  const d = agentRunPublishDecisions;
+  const history = await tx.select().from(d).where(and(eq(d.runId, decision.runId), eq(d.nodeId, decision.nodeId)));
+  const keys = new Map(history.map((row) => [PUBLISH_DECISION_CONSUMPTION_PREFIX + row.id, row]));
+  const targets = item ? [item] : cardSubjects(decision);
+  const pairs = new Set(targets.map(itemPair));
+  for (const { gateId } of prior) {
+    const split = gateId.indexOf(PUBLISH_DECISION_ITEM_SEPARATOR);
+    const previous = keys.get(split < 0 ? gateId : gateId.slice(0, split));
+    if (!previous) continue; // Another publishing node.
+    if (targets.length && split >= 0) {
+      if (!pairs.has(gateId.slice(split + PUBLISH_DECISION_ITEM_SEPARATOR.length))) continue;
+    } else if (targets.length) {
+      const covered = cardSubjects(decodeStoredPublishDecision(previous));
+      if (covered.length && !covered.some((t) => pairs.has(itemPair(t)))) continue;
+    }
+    refuse("action_already_used_in_run");
+  }
 }
 
 /**
@@ -343,12 +389,14 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *
  * Two consumptions of one run never interleave: both lock the run row FOR UPDATE first (`readCallDecision`), so the
  * second reads the first's committed consumption rows (READ COMMITTED). The primary key of the consumption row is a
- * second fence for the same key. A consumption is never given back: a tool that fails after it leaves it used.
+ * second fence for the same key. A consumption stays used under its own decision for every outcome.
+ * Under a different decision, a recorded error permits another call for the same revision.
  */
 export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption> {
   const orgId = input?.orgId;
   const runId = input?.runId;
   if (!fieldValid(orgId) || !fieldValid(runId) || !input.authority) refuse("action_decision_input_invalid");
+  const authority = input.authority;
   const proof = parseVerifiedExecutedRunSource(input.proof);
   if (!proof) refuse("action_decision_input_invalid");
   const action = readActionIdentity(input.action);
@@ -362,7 +410,7 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   if (passthroughStep && (perItem || bound === undefined)) refuse("action_decision_input_invalid");
   const p = proof as VerifiedExecutedRunSource;
   try {
-    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority, capability: "content.write" }, async (tx) => {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
       const { decision, decisionNodeId, runGeneration } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound, passthroughStep });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
@@ -381,15 +429,16 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
       const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
       const consumptionKey = perItem ? publishDecisionItemConsumptionKey(decision.id, subject as RunActionSubject) : decisionKey;
-      const used = (await tx.select({ gateId: artifactReviewActionConsumptions.gateId })
-        .from(artifactReviewActionConsumptions).where(eq(artifactReviewActionConsumptions.runId, runId)))
-        .map((u) => u.gateId);
+      const c = artifactReviewActionConsumptions;
+      const rows = await tx.select({ gateId: c.gateId, outcome: c.outcome }).from(c).where(eq(c.runId, runId));
+      const used = rows.map((u) => u.gateId);
       if (used.includes(decisionKey)) refuse("action_person_decision_already_consumed");
       if (perItem) {
         if (used.includes(consumptionKey)) refuse("action_bound_item_already_consumed");
       } else if (used.some((key) => typeof key === "string" && key.startsWith(decisionKey + PUBLISH_DECISION_ITEM_SEPARATOR))) {
         refuse("action_person_decision_already_consumed");
       }
+      await assertNoPriorUse(tx, decision, perItem ? subject : null, rows);
       const inserted = await tx.insert(artifactReviewActionConsumptions).values({
         gateId: consumptionKey, runId, orgId, stepId: p.stepId,
         // A plain copy: the frozen identity is stored as its fields, never as the object. The step column holds the
@@ -400,7 +449,17 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
       if (inserted.length !== 1 || inserted[0]!.gateId !== consumptionKey) {
         refuse(perItem ? "action_bound_item_already_consumed" : "action_person_decision_already_consumed");
       }
-      return Object.freeze({ consumptionKey, decisionId: decision.id, decidedBy: decision.decidedBy as string,
+      // Capture only the trusted write coordinates. The handler runs outside
+      // both transactions and cannot choose which consumption to settle.
+      const recordOutcome = async (outcome: "success" | "error") => {
+        await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (writer) => {
+          const updated = await writer.update(artifactReviewActionConsumptions).set({ outcome }).where(and(
+            eq(c.gateId, consumptionKey), eq(c.runId, runId), eq(c.orgId, orgId), isNull(c.outcome),
+          )).returning({ gateId: c.gateId });
+          if (updated.length !== 1) throw new Error("publish_outcome_not_recorded");
+        });
+      };
+      return Object.freeze({ consumptionKey, recordOutcome, decisionId: decision.id, decidedBy: decision.decidedBy as string,
         stepId: p.stepId, decisionNodeId, action });
     });
   } catch (err) {

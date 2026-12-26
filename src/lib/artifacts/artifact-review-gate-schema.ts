@@ -1171,7 +1171,7 @@ export function outwardActionPolicySchemaQueries(schemaName: string): QueryInput
     gate_id text PRIMARY KEY, run_id text NOT NULL, org_id text NOT NULL,
     step_id text NOT NULL, tool_identity jsonb NOT NULL,
     executed_source_sha256 text NOT NULL, consumed_at timestamptz NOT NULL DEFAULT now()
-  )` }];
+  )` }, { text: `ALTER TABLE "${q}"."artifact_review_action_consumptions" ADD COLUMN IF NOT EXISTS outcome text` }];
 }
 
 // ---------------------------------------------------------------------------

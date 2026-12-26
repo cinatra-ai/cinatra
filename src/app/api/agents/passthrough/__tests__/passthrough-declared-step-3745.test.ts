@@ -9,6 +9,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 
+const recordOutcome = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => ({ claim: null as string | null, used: new Set<string>(), calls: [] as Array<{ tool: string; input: unknown }>, source: "" }));
 
 vi.mock("server-only", () => ({}));
@@ -40,9 +41,10 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     },
     consumeRunActionDecision: async (i: { publishDecisionId: string; passthroughStep?: boolean }) => {
       if (i.passthroughStep !== true) throw new RunStepToolPolicyRefusal("action_decision_step_undeclared");
+      if (i.publishDecisionId === "decision-2") throw new RunStepToolPolicyRefusal("action_already_used_in_run");
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
       h.used.add(i.publishDecisionId);
-      return {};
+      return { recordOutcome };
     },
   };
 });
@@ -109,6 +111,23 @@ beforeEach(() => {
 });
 
 describe("a connector's tool declared for a flow step", () => {
+  it("keeps the earlier-release sentence and code through declared dispatch", async () => {
+    h.claim = "decision-2";
+    expect(await call("write", "example_write", h.claim)).toEqual({ status: 403, body: {
+      code: "action_already_used_in_run", error: "This item was already sent or tried without an answer in this run. It is settled. Do not call again for this item.",
+    } });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  // red-first-pin: records the publishing answer on this route
+  // red-first-expect: expected "spy" to be called with arguments
+  it("records the publishing answer on this route", async () => {
+    recordOutcome.mockClear();
+    h.claim = "decision-1";
+    expect((await call("write", "example_write", "decision-1")).status).toBe(200);
+    expect(recordOutcome).toHaveBeenCalledWith("success");
+  });
+
   it("serves a \"read\" tool to the step that calls it, and refuses another step and a call without a source proof", async () => {
     expect((await call("read", "example_read")).status).toBe(200);
     expect(h.calls).toEqual([{ tool: "example_read", input: INPUT }]);

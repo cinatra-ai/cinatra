@@ -1,4 +1,5 @@
 import "server-only";
+import { markPeerError } from "./outward-call-outcome";
 
 // Governed connector-instance MCP transport (cinatra#2017 S2 slice K5, design
 // §1.3). Plane C's wire layer: reach a connector instance's own MCP catalog
@@ -721,9 +722,9 @@ async function attemptConnectAndCallTool(
       // passthrough only; every other code's message is composed by this module
       // and cannot contain it.
       const { code, message } = extractToolError(result, input.authHeader);
-      throw new InvokerError("tool_error", message ?? `tool returned an error`, {
+      throw markPeerError(new InvokerError("tool_error", message ?? `tool returned an error`, {
         ...(code ? { wpErrorCode: code } : {}),
-      });
+      }));
     }
 
     const structured = (result as { structuredContent?: unknown }).structuredContent;

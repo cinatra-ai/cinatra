@@ -60,7 +60,7 @@ import {
   passthroughFixedFailureText,
 } from "@/lib/passthrough-refusal";
 import { logFixedLine } from "@/lib/failure-log";
-import { RUN_ACTION_REFUSED, runActionRefusalCode } from "@/lib/run-action-refusal";
+import { runActionRefusalText, runActionRefusalCode } from "@/lib/run-action-refusal";
 
 /** The names W7 adds to the passthrough allowlist, each scoped below. */
 export const EXTENSION_SCOPED_TOOLS = new Set<string>([
@@ -445,7 +445,7 @@ async function dispatchScopedTool(
     // and the refusal's code, never with exception text (a read that throws is
     // no refusal: the fixed failure below answers it).
     const refusal = await runActionRefusalCode(e).catch(() => null);
-    if (refusal) return { ok: false, status: 403, error: RUN_ACTION_REFUSED, code: refusal };
+    if (refusal) return { ok: false, status: 403, error: runActionRefusalText(refusal), code: refusal };
     return {
       ok: false,
       status: 500,
