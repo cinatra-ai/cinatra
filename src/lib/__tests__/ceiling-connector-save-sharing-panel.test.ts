@@ -1,6 +1,5 @@
-// red-first-pin: another user in the install organization gets no identity row
-// red-first-pin: the install user in another organization gets no identity row
-// red-first-pin: a service account with the install user id gets no identity row
+// red-first-pin: the install owner outside a hook gets no identity row
+// red-first-pin: a package job queued by the install owner gets no identity row
 // cinatra#3460 — a connection saved through a ceiling-declaring connector's
 // OWN Setup form registers its identity row through the host's one road, so
 // the connector's Sharing tab lists it.
@@ -138,9 +137,6 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
 });
 
 const installOwner = { userId: "install-user", organizationId: "install-org" };
-vi.mock("@/lib/external-mcp-registry", () => ({
-  getDevInstallConnectionOwner: () => installOwner,
-}));
 
 // --- the validated session
 const auth = vi.hoisted(() => ({
@@ -191,11 +187,14 @@ vi.mock("@cinatra-ai/sdk-ui/permissions-panel", () => ({
   PermissionsPanel: stubs.PermissionsPanelStub,
 }));
 
-import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import type { Job } from "bullmq";
+import { getActorContext, withActorContext } from "@cinatra-ai/llm/actor-context";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
-import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { createExtensionHostContext, runDevSetupHookAs } from "@/lib/extension-host-context";
+import { dispatchPackageJob } from "@/lib/extension-job-dispatch";
 import {
   __resetCapabilityRegistry,
+  invalidateJobWorkersForPackage,
   registerCapabilityProvider,
 } from "@/lib/extension-capabilities-registry";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
@@ -218,7 +217,7 @@ const savedPointerRecords: Array<{ connectorKey: string; connectionId: string }>
 
 /** A stand-in for the nango gateway's published surface. Only the members this
  * road touches are implemented. */
-function fakeNangoSystemSurface() {
+function fakeNangoSystemSurface(waitForSave?: Promise<void>) {
   return {
     isNangoConfigured: () => true,
     getNangoStatus: () => ({ status: "connected" as const, detail: "" }),
@@ -229,6 +228,7 @@ function fakeNangoSystemSurface() {
       connectorKey: string,
       record: { connectionId: string; providerConfigKey: string },
     ) => {
+      if (waitForSave) await waitForSave;
       savedPointerRecords.push({ connectorKey, connectionId: record.connectionId });
     },
   };
@@ -398,8 +398,7 @@ describe("a ceiling connector's own save road registers the connection identity 
   });
 
   it("writes the identity row for the saved connection, owned by the session user", async () => {
-    // The session wins even when the trusted actor matches the install owner.
-    await withActorContext(installActor, saveThroughTheConnectorsOwnRoad);
+    await runDevSetupHookAs(installOwner, saveThroughTheConnectorsOwnRoad);
     expect(identityRows).toHaveLength(1);
     expect(identityRows[0]).toMatchObject({
       connectorPackageId: CONNECTOR_PACKAGE,
@@ -439,8 +438,9 @@ describe("a ceiling connector's own save road registers the connection identity 
   });
 
   it("an app save with no session seeds workspace access for the install owner's connection", async () => {
+    // red-first-expect: runDevSetupHookAs is not a function
     auth.mode = "none";
-    await withActorContext(installActor, saveThroughTheConnectorsOwnRoad);
+    await runDevSetupHookAs(installOwner, saveThroughTheConnectorsOwnRoad);
     expect(identityRows).toHaveLength(1);
     expect(identityRows[0]).toMatchObject({
       ownerUserId: installOwner.userId,
@@ -451,7 +451,7 @@ describe("a ceiling connector's own save road registers the connection identity 
 
   it("a user save when the session read throws stays private to the install owner", async () => {
     auth.mode = "throws";
-    await withActorContext(installActor, () =>
+    await runDevSetupHookAs(installOwner, () =>
       saveThroughTheConnectorsOwnRoadWithOptions({ scope: "user", userId: installOwner.userId }),
     );
     expect(identityRows).toHaveLength(1);
@@ -464,21 +464,52 @@ describe("a ceiling connector's own save road registers the connection identity 
     expect(policy?.runListVisibility).not.toContain("workspace");
   });
 
-  it("another user in the install organization gets no identity row", async () => {
+  it("the install owner outside a hook gets no identity row", async () => {
     auth.mode = "none";
-    await withActorContext({ ...installActor, principalId: "another" }, saveThroughTheConnectorsOwnRoad);
+    await withActorContext(installActor, saveThroughTheConnectorsOwnRoad);
+    expect(savedPointerRecords).toHaveLength(1);
     expect(identityRows).toHaveLength(0);
   });
 
-  it("the install user in another organization gets no identity row", async () => {
+  it("a package job queued by the install owner gets no identity row", async () => {
     auth.mode = "none";
-    await withActorContext({ ...installActor, organizationId: "another" }, saveThroughTheConnectorsOwnRoad);
+    const packageName = "@made-up/worker";
+    const { jobs } = createExtensionHostContext(packageName, ["jobs"]);
+    jobs.registerWorker("save", async () => {
+      expect(getActorContext()).toEqual(installActor);
+      await saveThroughTheConnectorsOwnRoad();
+    });
+    vi.stubGlobal("__cinatraExtensionJobAccess", async () => ({ actor: installActor }));
+    try {
+      const job = { name: `${packageName}/save`, data: { __actorContext: installActor } } as Job;
+      await dispatchPackageJob(job, "job-1");
+    } finally {
+      vi.unstubAllGlobals();
+      invalidateJobWorkersForPackage(packageName);
+    }
+    expect(savedPointerRecords).toHaveLength(1);
     expect(identityRows).toHaveLength(0);
   });
 
-  it("a service account with the install user id gets no identity row", async () => {
+  it.each(["returns", "throws"])("an unawaited save gets no identity row after the hook %s", async (exit) => {
     auth.mode = "none";
-    await withActorContext({ ...installActor, principalType: "ServiceAccount" }, saveThroughTheConnectorsOwnRoad);
+    const resume = Promise.withResolvers<void>();
+    __resetCapabilityRegistry();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
+      packageName: NANGO_GATEWAY,
+      impl: fakeNangoSystemSurface(resume.promise),
+    });
+    let save!: Promise<void>;
+    const hook = runDevSetupHookAs(installOwner, () => {
+      save = saveThroughTheConnectorsOwnRoad();
+      if (exit === "throws") throw new Error("hook failed");
+    });
+    if (exit === "throws") await expect(hook).rejects.toThrow("hook failed");
+    else await hook;
+    expect(savedPointerRecords).toHaveLength(0);
+    resume.resolve();
+    await save;
+    expect(savedPointerRecords).toHaveLength(1);
     expect(identityRows).toHaveLength(0);
   });
 

@@ -23,6 +23,9 @@ import "@/lib/register-connection-ownership-readers";
 // connector — replacing the prototype that hardcoded `email-send` and imported
 // `@cinatra-ai/email-connector` (the host itself used to violate the boundary).
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import type {
   ExtensionHostContext,
   HostLoggerPort,
@@ -507,7 +510,7 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 //   • a connector key no installed connector declares in its manifest
 //     (`connectorPackageForKey`) — the seam would hard-fail a save that
 //     worked before this decoration existed;
-//   • neither a validated session nor a trusted actor matching the install owner.
+//   • neither a validated session nor an active dev setup hook with an owner.
 // A registration that CANNOT be completed — a foreign-identity conflict, an
 // identity-store failure — is reported and left unwritten rather than thrown:
 // it runs inside the connector's own save, after the credential import and the
@@ -566,6 +569,27 @@ function effectiveSavedScope(record: unknown, options: unknown): "app" | "user" 
 
 type CapabilityProviderLike = { packageName: string; impl: unknown };
 
+type DevSetupOwner = { userId: string; organizationId: string };
+type DevSetupFrame = { owner: DevSetupOwner | null };
+const devSetupHook = new AsyncLocalStorage<DevSetupFrame>();
+
+// Opens sessionless connection registration for the lifetime of the hook.
+// Only the dev setup hook runner calls this.
+export async function runDevSetupHookAs<T>(owner: DevSetupOwner, run: () => T | Promise<T>): Promise<T> {
+  const frame: DevSetupFrame = { owner };
+  try {
+    return await devSetupHook.run(frame, () => withActorContext({
+      principalType: "HumanUser",
+      principalId: owner.userId,
+      organizationId: owner.organizationId,
+      authSource: "worker",
+      policyVersion: POLICY_VERSION,
+    }, run));
+  } finally {
+    frame.owner = null;
+  }
+}
+
 /** A validated session takes precedence over the install owner. */
 async function registerConnectorSavedConnectionIdentity(input: {
   connectorKey: unknown;
@@ -602,15 +626,8 @@ async function registerConnectorSavedConnectionIdentity(input: {
   let ownerUserId = session?.user?.id;
   let organizationId = session?.session?.activeOrganizationId ?? null;
   if (!ownerUserId) {
-    const { getDevInstallConnectionOwner } = await import("@/lib/external-mcp-registry");
-    const owner = getDevInstallConnectionOwner();
+    const owner = devSetupHook.getStore()?.owner;
     if (!owner) return;
-    const actor = await resolveExtensionActorContext();
-    if (
-      actor?.principalType !== "HumanUser" ||
-      actor.principalId !== owner.userId ||
-      actor.organizationId !== owner.organizationId
-    ) return;
     ownerUserId = owner.userId;
     organizationId = owner.organizationId;
   }
