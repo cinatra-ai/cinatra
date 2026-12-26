@@ -605,11 +605,11 @@ describe("a split is proven with the rules of the base and the files they import
     expect(result.ok).toBe(false);
   }, TIMEOUT);
 
-  it("admits nothing when all the base files are present but the import fails", async () => {
+  it("names an import error with line breaks on one line, and admits nothing", async () => {
     const layout = at["in the package folder"];
     const files = baseOf(layout);
     const names = layout[2];
-    files[names] += 'throw new Error("invalid names in " + import.meta.url);\n';
+    files[names] += 'throw new Error("invalid names\\nin " + import.meta.url);\n';
     const result = await compare(files);
     expect(result.lines).toContain(`[extension-conformance-gate] NOTICE — the split proof could not load the base rules, so no split is admitted: invalid names in ${names}`);
     expect(result.lines.join("\n")).not.toContain("splits the base entry");

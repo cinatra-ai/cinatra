@@ -672,7 +672,7 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
     const { proven, reason } = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
     const notices = [];
-    if (reason !== undefined) notices.push(`[${gate}] NOTICE — the split proof could not load the base rules, so no split is admitted: ${reason}`);
+    if (reason !== undefined) notices.push(`[${gate}] NOTICE — the split proof could not load the base rules, so no split is admitted: ${reason.replace(/[\r\n\u2028\u2029]+/g, " ")}`);
     const seeded = newRuleKeys({
       base: result.baseFloor,
       head,
