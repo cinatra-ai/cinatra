@@ -23,6 +23,7 @@ const {
   resolveConfiguredLlmRuntimeMock,
   parseStructuredJsonMock,
   upsertCustomSkillMock,
+  listCustomSkillsForAgentMock,
   listInstalledSkillsMock,
   getInstalledSkillByIdMock,
   readAgentsForSkillMatchingMock,
@@ -56,6 +57,7 @@ const {
       }),
     ),
     parseStructuredJsonMock: vi.fn(<T>(value: string) => JSON.parse(value) as T),
+    listCustomSkillsForAgentMock: vi.fn(async (): Promise<unknown[]> => []),
     upsertCustomSkillMock: vi.fn(async (args: { content: string; [k: string]: unknown }) => ({
       id: "persisted-1",
       name: args.name ?? "Test",
@@ -122,7 +124,14 @@ vi.mock("./skills-store", () => ({
   upsertCustomSkill: upsertCustomSkillMock,
   getCustomSkillForAgent: vi.fn(async () => null),
   listCustomSkills: vi.fn(async () => []),
-  listCustomSkillsForAgent: vi.fn(async () => []),
+  listCustomSkillsForAgent: listCustomSkillsForAgentMock,
+}));
+
+vi.mock("./skill-packages", () => ({
+  PRIVATE_SKILL_CHANGED: "cinatra.private_skill_changed",
+  readSkillsCatalogSnapshot: async () => ({ skillPackages: [] }),
+  resolveEffectiveSkillAccessPolicy: () => undefined,
+  readSkillCoOwners: async () => [],
 }));
 
 vi.mock("./constants", () => ({
@@ -192,6 +201,32 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
       },
     ]);
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
+  });
+
+  it("refuses an explicit update when the skill is deleted during the model call", async () => {
+    const skills = [{
+      id: "skill-1", ownerUserId: "user-1", agentId: "agent-x", level: "personal",
+      name: "Test", description: "Original", content: "Existing rule",
+    }];
+    listCustomSkillsForAgentMock.mockResolvedValueOnce(skills).mockResolvedValueOnce(skills);
+    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      skills.length = 0;
+      return { text: JSON.stringify({ content: "---\ndisplay_name: Test\n---\nUpdated rule" }), rawBody: null };
+    });
+    upsertCustomSkillMock.mockImplementationOnce(async () => {
+      throw new Error("cinatra.private_skill_changed");
+    });
+
+    const outcome = await createOrUpdateCustomSkillForAgent({
+      agentId: "agent-x",
+      userId: "user-1",
+      existingSkillId: "skill-1",
+      skillName: "Test",
+      promptEntries: [{ id: "p1", kind: "initial", prompt: "be more concise", savedAt: new Date().toISOString() }],
+    }).then(() => "saved", (error: Error) => error.message);
+    expect(outcome).toBe("This skill was deleted while it was being written, so nothing was saved.");
+    expect(upsertCustomSkillMock).toHaveBeenCalledTimes(1);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
   });
 
   it("emits a system prompt that instructs delta-only output and forbids reproducing base content", async () => {

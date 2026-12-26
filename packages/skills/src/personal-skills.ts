@@ -411,6 +411,9 @@ async function saveCustomSkill(
   const target = pageTarget ?? (input.existingSkillId
     ? await existingSkillTarget(input.agentId, resolvedOwnerUserId, input.existingSkillId, input.automaticSave)
     : null);
+  if (retried && input.existingSkillId && !input.automaticSave && !target) {
+    throw new Error("This skill was deleted while it was being written, so nothing was saved.");
+  }
   const pageSkill = pageTarget?.skill;
   const existingPersonalSkill = target?.skill;
   const savedUnder = pageSkill?.agentId ?? input.agentId;
@@ -695,7 +698,9 @@ async function chatTarget(ownerUserId: string) {
   const { readSkillsCatalogSnapshot, buildSkillAbsentGuard } = await import("./skill-packages");
   const base = buildChatCaptureSkillId(ownerUserId);
   const { skills, skillPackages } = await readSkillsCatalogSnapshot();
-  const chatSkills = skills.filter((skill) => skill.id === base || skill.id.startsWith(`${base}-`));
+  const chatSkills = skills.filter(({ id }) =>
+    id === base || (id.startsWith(base) && /^-\d+$/.test(id.slice(base.length))),
+  );
   const target = await lastSavedPrivateSkill(ownerUserId, chatSkills, skillPackages);
   if (target) return { skillId: target.skill.id, existing: target.skill, guardWrite: target.guardWrite };
   const taken = new Set(chatSkills.map((skill) => skill.id));
@@ -718,12 +723,15 @@ async function saveChatInstruction(
   const { runSkillGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } = await import("./skill-packages");
   const { skillId, existing, guardWrite } = await chatTarget(ownerUserId);
   if (skillId === refusedId) return null;
-  const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
+  function retryAfterRefusal(err: unknown) {
+    if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
+    return refusedId ? null : saveChatInstruction(ownerUserId, instruction, provenance, skillId);
+  }
+
   try {
     await runSkillGuard(await guardWrite());
   } catch (err) {
-    if (guardRefused(err)) return null;
-    throw err;
+    return retryAfterRefusal(err);
   }
 
   const { content, description } = await distillChatCaptureSkill(instruction, provenance, existing);
@@ -743,8 +751,7 @@ async function saveChatInstruction(
       guardWrite,
     }));
   } catch (err) {
-    if (!guardRefused(err)) throw err;
-    return refusedId ? null : saveChatInstruction(ownerUserId, instruction, provenance, skillId);
+    return retryAfterRefusal(err);
   }
 }
 

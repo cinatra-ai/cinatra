@@ -17,6 +17,7 @@ type ChatRow = {
   content: string;
   level: string;
   scope?: string;
+  updatedAt?: string;
   accessPolicy?: { runListVisibility: string[] };
 };
 
@@ -266,6 +267,14 @@ describe("createOrUpdateChatCaptureSkill", () => {
 
   const shared = { ...original, accessPolicy: { runListVisibility: ["workspace"] } };
 
+  it("leaves a private backup untouched even when it was saved last", async () => {
+    row = { ...original, updatedAt: "2026-01-01T00:00:00Z" };
+    const backup = { ...original, id: `${original.id}-backup`, updatedAt: "2026-01-02T00:00:00Z" };
+    additional = [backup];
+    expect((await save())?.id).toBe(original.id);
+    expect(additional).toEqual([backup]);
+  });
+
   it("amends the third skill when the first two are shared", async () => {
     row = shared;
     additional = [{ ...shared, id: `${original.id}-2` }];
@@ -273,6 +282,22 @@ describe("createOrUpdateChatCaptureSkill", () => {
     expect(first?.id).toBe(`${original.id}-3`);
     expect((await save())?.id).toBe(first?.id);
     expect(additional).toHaveLength(2);
+  });
+
+  it("saves beside a skill shared before the first guard check", async () => {
+    row = original;
+    runSkillGuardMock.mockImplementationOnce(async () => {
+      row = shared;
+      throw new Error("cinatra.private_skill_changed");
+    });
+    expect(await save()).toMatchObject({
+      id: `${original.id}-2`,
+      accessPolicy: { runListVisibility: ["owner"] },
+      content: expect.stringContaining("Always answer in German."),
+    });
+    expect(row).toEqual(shared);
+    expect(runSkillGuardMock).toHaveBeenCalledTimes(2);
+    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
   });
 
   it("saves beside a skill shared during distillation", async () => {
