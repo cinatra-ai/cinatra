@@ -237,7 +237,7 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
         PACKAGE_NAME,
         "sweep the cohort every weekday",
         JSON.stringify({ steps: [] }),
-        JSON.stringify({ type: "object", properties: {} }),
+        JSON.stringify({ type: "object", properties: { topic: { type: "string" } } }),
         JSON.stringify({ mode: "manual" }),
         ORG_ID,
         "organization",
@@ -261,6 +261,7 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
       templateId: TEMPLATE_ID,
       userId: PERSON_ID,
       orgId: ORG_ID,
+      inputParams: { topic: "orchards" },
       schedule: recurringAt(9),
     });
     expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
@@ -426,6 +427,11 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
     });
     expect(confirmed.kind, JSON.stringify(confirmed)).toBe("confirmed");
     expect(await runsForTemplate()).toBe(1);
+
+    const run = await admin.query(
+      `SELECT input_params FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE template_id = $1`, [TEMPLATE_ID],
+    );
+    expect(JSON.parse(run.rows[0].input_params)).toEqual({ topic: "orchards" });
 
     const stalePress = await decideTriggerScheduleProposal({
       ref: staleRef,

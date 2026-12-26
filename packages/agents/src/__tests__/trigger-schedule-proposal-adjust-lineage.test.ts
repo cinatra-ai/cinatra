@@ -142,6 +142,9 @@ class FakeProposalAlreadyConsumedError extends Error {
   }
 }
 
+vi.mock("../db", () => ({
+  db: { update: () => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) }) },
+}));
 vi.mock("../store", () => ({
   readAgentTemplateById: (...args: unknown[]) => readAgentTemplateById(...args),
   createAgentRunPendingInput: (...args: unknown[]) =>
@@ -168,6 +171,7 @@ vi.mock("../trigger-schedule-proposal-store", () => ({
   markInstallIntentDone: vi.fn(),
   parkInstallIntent: vi.fn(),
   readInstallIntent: (...args: unknown[]) => readInstallIntent(...args),
+  readProposalInputs: async () => undefined,
   readProposalConsume: (...args: unknown[]) => readProposalConsume(...args),
   releaseInstallIntent: vi.fn(),
   spendProposalWithinTx: (...args: unknown[]) => spendProposalWithinTx(...args),

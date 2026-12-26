@@ -146,6 +146,14 @@ describe("every refusal records its stage, and still says only the one sentence"
     expect(logged).toEqual([`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=invalid_input`]);
   });
 
+  it.each(["{", "null", "[]", "123", '"private"'])("rejects non-object JSON %s", async (inputParams) => {
+    const { sentence, logged } = await driveHandler({
+      store: GRANTED_WIDGET, toolInput: { inputParams, templateId: "tpl-1", schedule: { kind: "immediate" } },
+    });
+    expect(sentence).toMatch(/JSON.*object/);
+    expect(logged).toEqual([`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=invalid_input`]);
+  });
+
   it("the proposal service's OWN reason is the stage recorded — it is not re-invented", async () => {
     for (const reason of ["no_agent_named", "two_agents_named", "unknown_agent", "cross_org", "past_time", "mint_failed"]) {
       const { sentence, logged } = await driveHandler({
@@ -214,6 +222,7 @@ describe("the agent argument the widget can actually name", () => {
       schedule: { kind: "immediate" },
     });
     expect(propose).toHaveBeenCalledWith({
+      inputParams: {},
       packageName: "@cinatra-ai/some-agent",
       userId: "u-widget",
       orgId: "org-1",
@@ -246,6 +255,7 @@ describe("the agent argument the widget can actually name", () => {
       schedule: { kind: "immediate" },
     });
     expect(propose).toHaveBeenCalledWith({
+      inputParams: {},
       templateId: "tpl-1",
       userId: "u-widget",
       orgId: "org-1",

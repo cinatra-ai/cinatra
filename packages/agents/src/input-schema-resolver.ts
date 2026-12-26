@@ -45,8 +45,8 @@ import {
  * (`assertValuesMatchDeclaredObjectTypes`, cinatra#2484 — see its own docblock
  * at the bottom of this file). That is deliberate co-location, not a grab bag:
  * the guard asserts values against the `properties` map THIS module resolves,
- * and its only two callers (`execution.ts` setup loop, `review-task-actions.ts`
- * setup-resume) already import `resolveTemplateInputSchema` from here to obtain
+ * and its callers (`execution.ts` setup loop, `review-task-actions.ts`
+ * setup-resume, `trigger-schedule-propose.ts`) already import `resolveTemplateInputSchema` from here to obtain
  * that very map. A separate leaf module would be one more first-party module in
  * the reachable graph of all five LOCKED dev-perf routes for zero new
  * capability — the same route-graph no-new-rot ratchet already called out on
@@ -62,6 +62,47 @@ export type ResolvedInputSchema = {
   /** Hidden fields per the source OAS — never shown to the user; flowed via DFE. */
   hidden?: string[];
 };
+
+export function isEmptyDeclaredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/**
+ * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
+ *
+ * The setup loop used to read KEY PRESENCE alone, so a run created with
+ * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
+ * with an empty brief that failed at the agent's first step. Presence is not an
+ * answer — a blank value is the same silence an absent key is, read with `isEmptyDeclaredValue`.
+ *
+ * A field that declares a `default` IS answered, by that default: the run
+ * carries it and the loop must not ask (the same ruling the approval road takes
+ * in review-task-actions.ts, cinatra#3452).
+ */
+export function setupFieldIsAlreadyAnswered(
+  fieldSchema: Record<string, unknown>,
+  inputParams: Record<string, unknown>,
+  fieldName: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
+  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
+  return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
+
+/** The required inputs a run would still ask for. One rule for the start and for a schedule set in the chat. */
+export function missingRequiredInputs(
+  schema: ResolvedInputSchema,
+  values: Record<string, unknown>,
+): string[] {
+  return schema.required.filter((name) => {
+    const field = schema.properties[name] ?? {};
+    return !field["x-hidden"] && !setupFieldIsAlreadyAnswered(field, values, name);
+  });
+}
 
 type CacheKey = string; // `${packageName}@${packageVersion}`
 const cache = new Map<CacheKey, ResolvedInputSchema>();

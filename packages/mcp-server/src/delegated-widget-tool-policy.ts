@@ -26,7 +26,7 @@
 // handle↔token binding (the route enforces the other half).
 //
 // THE ONE WIDENING (cinatra#2577, epic #2564 S8d; corrected 2026-08-11). The set
-// gained the READ-ONLY lifecycle pull primitives — ALL of them, the same four the
+// gained three lifecycle reads and the schedule proposal — ALL of them, the same four the
 // chat policy holds — and nothing else. They are the SAME handlers the chat
 // surface calls (`src/lib/lifecycle/lifecycle-pull-mcp.ts` and
 // `src/lib/lifecycle/schedule-proposal-mcp.ts`), which resolve their own
@@ -43,9 +43,8 @@
 //
 // WHAT DOES NOT CHANGE, ON ANY SURFACE: no lifecycle DECIDE/MUTATE primitive is
 // here, and the verb backstop below makes adding one insufficient to expose it.
-// `schedule_proposal_render` CREATES NOTHING — it mints an opaque, expiring
-// proposal and returns a card envelope; arming is a human session action from
-// the card, which is exactly why its name carries no denied verb token.
+// The proposal keeps the stated inputs. Only the person's Confirm creates
+// a run, trigger or schedule.
 //
 // Dependency-free on purpose (mirrors delegated-chat-tool-policy.ts): imported
 // by both packages/mcp-server (the enforcement point) and app-layer
@@ -150,7 +149,7 @@ export const DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS: readonly string[] = [
 // primitives a widget delegation of that kind may see + call.
 //
 // The set is the kind's single `*_content_editor_run` CMS-edit primitive plus
-// the read-only lifecycle pulls (all of them — first-party parity). The design (§4.1) permits "explicitly
+// the lifecycle reads and schedule proposal. The design (§4.1) permits "explicitly
 // enumerated, kind-scoped reads" here IF the surface needs them — the CMS
 // editor's own reads still do NOT, because on the S5 path they happen at HOP-2
 // under the carrier agent-run's OBO token (`buildLlmMcpServerToolForAgentRun`,

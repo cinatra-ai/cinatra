@@ -48,6 +48,7 @@ vi.mock("@/lib/trigger-schedule-proposal-token", () => ({
 }));
 vi.mock("../trigger-schedule-proposal-store", () => ({
   ProposalAlreadyConsumedError: class ProposalAlreadyConsumedError extends Error {},
+  readProposalInputs: async () => undefined,
   readProposalConsume: (...a: unknown[]) => readProposalConsume(...a),
   readInstallIntent: vi.fn(async () => null),
   spendProposalWithinTx: (...a: unknown[]) => spendProposalWithinTx(...a),
@@ -129,6 +130,18 @@ beforeEach(() => {
 });
 
 describe("Confirm is LAUNCH, not advance", () => {
+  it("returns the winning run when another Confirm took the inputs between reads", async () => {
+    readAgentTemplateById.mockResolvedValueOnce({
+      id: TEMPLATE, orgId: ORG,
+      inputSchema: { properties: { topic: { type: "string" } }, required: ["topic"] },
+    });
+    readProposalConsume.mockResolvedValueOnce(null).mockResolvedValueOnce({ runId: RUN_ID });
+    expect(await confirmTriggerScheduleProposal(actor, "held-token")).toEqual({
+      ok: true, runId: RUN_ID, alreadyConfirmed: true,
+    });
+    expect(launchAgentRun).not.toHaveBeenCalled();
+  });
+
   it("creates the run through the coordinator's launch entry", async () => {
     const result = await confirmTriggerScheduleProposal(actor, "held-token");
 

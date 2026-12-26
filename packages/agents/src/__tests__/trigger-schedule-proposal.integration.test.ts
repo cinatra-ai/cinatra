@@ -28,10 +28,13 @@
  *   SUPABASE_DB_URL=postgres://postgres:postgres@127.0.0.1:5634/postgres \
  *     pnpm --filter @cinatra-ai/agents test trigger-schedule-proposal
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+vi.mock("../runtime-install-gate", () => ({ assertAgentPackageRunnable: async () => null }));
+vi.mock("../trigger-schedule", () => ({ scheduleTrigger: async () => ({ jobSchedulerId: null }) }));
 
 const TEST_SCHEMA = "cinatra_test_schedule_proposal_2569";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -55,13 +58,13 @@ let authority: unknown;
  * cannot read, so an ORGANIZATION-anchored template owned by this suite's org
  * is what makes the confirming member an in-scope dispatcher.
  */
-async function seedTemplate(): Promise<string> {
+async function seedTemplate(inputSchema: Record<string, unknown> = {}): Promise<string> {
   const templateId = randomUUID();
   await client.query(
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
        (id, org_id, owner_level, owner_id, name, package_name, package_version, description, source_nl, compiled_plan, input_schema, approval_policy, status, type, hitl_required, execution_provider, created_at, updated_at)
-     VALUES ($1, $2, 'organization', $2, $3, $4, '1.0.0', '', '', '[]'::jsonb, '{}'::jsonb, 'none', 'ready', 'leaf', false, 'default', now(), now())`,
-    [templateId, ORG, `tpl-${templateId.slice(0, 8)}`, `@cinatra-ai/tpl-${templateId.slice(0, 8)}`],
+     VALUES ($1, $2, 'organization', $2, $3, $4, '1.0.0', '', '', '[]', $5, '{"steps":[]}', 'ready', 'leaf', false, 'default', now(), now())`,
+    [templateId, ORG, `tpl-${templateId.slice(0, 8)}`, `@cinatra-ai/tpl-${templateId.slice(0, 8)}`, JSON.stringify(inputSchema)],
   );
   return templateId;
 }
@@ -127,6 +130,7 @@ async function countRuns(templateId: string): Promise<number> {
 
 beforeAll(async () => {
   if (!HAS_DB) return;
+  vi.stubEnv("BETTER_AUTH_SECRET", "test-schedule-proposal-inputs");
   process.env.SUPABASE_SCHEMA = TEST_SCHEMA;
 
   const admin = new Client({ connectionString: DB_URL });
@@ -171,6 +175,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!HAS_DB) return;
+  vi.unstubAllEnvs();
   let cleanupError: unknown;
   try {
     await client?.query(`DELETE FROM public."member" WHERE "userId" = $1`, [USER]);
@@ -191,6 +196,101 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store)", () => {
+  const actor = { userId: USER, orgId: ORG };
+  const schedule = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" } as const;
+  const inputParams = { topic: "orchards" };
+  const inputs = `"${q(TEST_SCHEMA)}"."trigger_schedule_proposal_inputs"`;
+
+  const schema = { properties: { topic: { type: "string" } }, required: ["topic"] };
+
+  it("stores neither inputs nor a run for missing answers", async () => {
+    const templateId = await seedTemplate(schema);
+    const { proposeTriggerSchedule } = await import("../trigger-schedule-propose");
+    for (const values of [{}, { topic: "   " }]) {
+      expect(await proposeTriggerSchedule({ ...actor, templateId, schedule, inputParams: values }))
+        .toMatchObject({ ok: false, reason: "missing_inputs", missing: [{ name: "topic" }] });
+    }
+    expect((await client.query(`SELECT 1 FROM ${inputs} WHERE template_id = $1`, [templateId])).rows).toHaveLength(0);
+    expect(await countRuns(templateId)).toBe(0);
+  });
+
+  async function propose(required = true) {
+    const templateId = await seedTemplate(required ? schema : {});
+    const service = await import("../trigger-schedule-proposal-service");
+    const proposal = await service.proposeTriggerSchedule({
+      ...actor, templateId, schedule, inputParams: required ? inputParams : {},
+    });
+    if (!proposal.ok) throw new Error(proposal.reason);
+    const rows = await client.query(`SELECT * FROM ${inputs} WHERE template_id = $1`, [templateId]);
+    expect(rows.rows).toHaveLength(required ? 1 : 0);
+    expect(await countRuns(templateId)).toBe(0);
+    return { service, templateId, token: proposal.token, key: rows.rows[0]?.consume_key as string };
+  }
+
+  it.each(["sequential", "concurrent"])("keeps inputs until Confirm and creates one run (%s)", async (mode) => {
+    const { service, token, templateId, key } = await propose();
+    const confirm = () => service.confirmTriggerScheduleProposal(actor, token);
+    const results = mode === "concurrent" ? await Promise.all([confirm(), confirm()]) : [await confirm(), await confirm()];
+    const runs = await client.query(`SELECT id, input_params FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE template_id = $1`, [templateId]);
+    expect(runs.rows).toHaveLength(1);
+    expect(JSON.parse(runs.rows[0].input_params)).toEqual(inputParams);
+    for (const result of results) expect(result).toMatchObject({ ok: true, runId: runs.rows[0].id });
+    expect(await proposalStore.readProposalInputs(key)).toBeUndefined();
+  });
+
+  it("keeps one input row through Adjust and an expired card", async () => {
+    const { service, token, key } = await propose();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      const adjusted = await service.adjustTriggerSchedule({ ...actor, priorToken: token, schedule });
+      if (!adjusted.ok) throw new Error(adjusted.reason);
+      expect(await proposalStore.readProposalInputs(key)).toMatchObject({
+        inputParams: JSON.stringify(inputParams), expiresAt: new Date(adjusted.expiresAt * 1000),
+      });
+      clock.mockReturnValue((adjusted.expiresAt + 1) * 1000);
+      const fresh = await service.reproposeExpiredSchedule({ ...actor, priorToken: adjusted.token, schedule });
+      if (!fresh.ok) throw new Error(fresh.reason);
+      expect(await proposalStore.readProposalInputs(key)).toMatchObject({
+        inputParams: JSON.stringify(inputParams), expiresAt: new Date(fresh.expiresAt * 1000),
+      });
+      expect(await service.confirmTriggerScheduleProposal(actor, fresh.token)).toMatchObject({ ok: true });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["gone", "user_id", "org_id", "template_id", "changed schema"])("refuses %s before launch", async (change) => {
+    const { service, templateId, token, key } = await propose();
+    if (change === "gone") {
+      await client.query(`DELETE FROM ${inputs} WHERE consume_key = $1`, [key]);
+      for (const renew of [service.adjustTriggerSchedule, service.reproposeExpiredSchedule]) {
+        expect(await renew({ ...actor, priorToken: token, schedule })).toEqual({ ok: false, reason: "ref_refused" });
+      }
+    } else if (change === "changed schema") {
+      await client.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET input_schema = $1 WHERE id = $2`,
+        [JSON.stringify({ properties: { city: { type: "string" } }, required: ["city"] }), templateId]);
+    } else {
+      await client.query(`UPDATE ${inputs} SET ${change} = 'another' WHERE consume_key = $1`, [key]);
+    }
+    expect(await service.confirmTriggerScheduleProposal(actor, token)).toEqual({
+      ok: false, error: service.PROPOSAL_REFUSALS.invalid,
+    });
+    expect(await countRuns(templateId)).toBe(0);
+  });
+
+  it("collects abandoned inputs seven days after expiry on the next insert", async () => {
+    const { key } = await propose();
+    await client.query(`UPDATE ${inputs} SET expires_at = now() - interval '8 days' WHERE consume_key = $1`, [key]);
+    await propose();
+    expect(await proposalStore.readProposalInputs(key)).toBeUndefined();
+  });
+
+  it("confirms an agent with no inputs without storing a proposal row", async () => {
+    const { service, templateId, token } = await propose(false);
+    expect(await service.confirmTriggerScheduleProposal(actor, token)).toMatchObject({ ok: true });
+    expect(await countRuns(templateId)).toBe(1);
+  });
+
   it("ONE TRANSACTION: Confirm commits the consume edge, the run and the install intent together", async () => {
     const templateId = await seedTemplate();
     const consumeKey = `ck-${randomUUID()}`;
@@ -220,7 +320,7 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
   });
 
   it("ATOMICITY: a companion write that throws rolls the RUN back — no orphan run survives", async () => {
-    const templateId = await seedTemplate();
+    const { templateId, key } = await propose();
     const before = await countRuns(templateId);
 
     await expect(
@@ -231,7 +331,10 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
           inputParams: {},
           orgId: ORG,
           humanPresent: true,
-          withinCreateTx: async () => {
+          withinCreateTx: async (tx, run) => {
+            await proposalStore.spendProposalWithinTx(tx, {
+              consumeKey: key, runId: run.id, templateId, orgId: ORG, consumedBy: USER, install: IMMEDIATE_INSTALL,
+            });
             throw new Error("companion write failed");
           },
         },
@@ -240,6 +343,8 @@ describe.skipIf(!HAS_DB)("cinatra#2569 — schedule proposal confirm (real store
     ).rejects.toThrow("companion write failed");
 
     expect(await countRuns(templateId)).toBe(before);
+    expect(await proposalStore.readProposalConsume(key)).toBeNull();
+    expect(await proposalStore.readProposalInputs(key)).toMatchObject({ inputParams: JSON.stringify(inputParams) });
   });
 
   it("SINGLE USE: a second Confirm on the same proposal creates NO second run and answers with the original", async () => {

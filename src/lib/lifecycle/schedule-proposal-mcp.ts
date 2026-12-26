@@ -15,14 +15,14 @@ import "server-only";
 //
 // WHAT THE MODEL CAN AND CANNOT DO, precisely.
 //
-//   CAN: read a schedule out of what the user said, in the SELECTION vocabulary
-//        the scheduling step uses, and show it as a card.
-//   CANNOT: create a run, write a trigger row, arm a schedule, or cause any
-//        server state to change. The tool's entire effect is a string.
+//   CAN: read a schedule and the agent's inputs out of what the user said, and
+//        show the schedule as a card. The inputs are kept for that proposal.
+//   CANNOT: create a run, write a trigger row or arm a schedule.
 //
-// That is not a policy claim, it is the call graph: this handler mints a token
-// and returns an envelope. `confirmTriggerScheduleProposal` — the only function
-// that writes anything — is a server action reached from a browser session, and
+// That is not a policy claim, it is the call graph: this handler keeps the
+// inputs, mints a token and returns an envelope. `confirmTriggerScheduleProposal`
+// — the only function that creates the run and its schedule — is a server
+// action reached from a browser session, and
 // is not exposed as an MCP primitive on any surface.
 //
 // THE NAME AVOIDS EVERY DENIED VERB TOKEN, and that is deliberate rather than
@@ -34,7 +34,7 @@ import "server-only";
 // that denylist or an override entry, both of which would weaken the very
 // backstop that makes "the AI cannot arm a schedule" structural.
 //
-// GENERIC REFUSAL, ALWAYS. Every denial — no principal, a template out of
+// GENERIC REFUSAL FOR EVERY DENIAL. Every denial — no principal, a template out of
 // reach, a schedule the form could not have produced, a past date, a missing
 // signing key — returns the ONE fixed `LIFECYCLE_REFUSAL_RESULT` sentence. The
 // result persists in `assistant_turns.content` and is re-fed to the model, so a
@@ -42,6 +42,10 @@ import "server-only";
 // This is the OPPOSITE rule from the Confirm path, whose refusals are
 // deliberately specific — because there the audience is the human who pressed
 // the button, not the model.
+//
+// INPUT GUIDANCE IS NO DENIAL. Which inputs are missing, a wrong input type and
+// "set it on the run page" are said in words, and only after the template was
+// found in the caller's own organization.
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
@@ -67,7 +71,7 @@ type McpToolResult = {
 /**
  * THE STAGE A REFUSAL CAME FROM — the SERVER's record, never the reader's.
  *
- * The sentence stays generic (see the header: a refusal that named what was
+ * The sentence of a denial stays generic (see the header: a refusal that named what was
  * refused would be a durable enumeration oracle in the transcript). What is new
  * is that the server can now tell its own cases apart. Before this, every one of
  * them produced one indistinguishable string on the wire AND no record at all,
@@ -76,7 +80,7 @@ type McpToolResult = {
  * measured before it could be fixed.
  *
  * It carries NO identifiers: not the person, not the org, not the agent, not the
- * schedule. A stage name is a fact about this build's own control flow, and
+ * schedule, not an input. A stage name is a fact about this build's own control flow, and
  * nothing in it is about any row.
  */
 export type ScheduleProposalRefusalStage =
@@ -85,6 +89,9 @@ export type ScheduleProposalRefusalStage =
   | "no_lifecycle_grant"
   | "no_identity"
   | "invalid_input"
+  | "cannot_start"
+  | "run_page"
+  | "missing_inputs"
   | "no_agent_named"
   | "two_agents_named"
   | "ref_refused"
@@ -98,11 +105,16 @@ export type ScheduleProposalRefusalStage =
 /** The one prefix the record is written under, so it can be found by grep. */
 export const SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX = "[schedule-proposal] refused";
 
-function refusal(stage: ScheduleProposalRefusalStage): McpToolResult {
+function refusal(
+  stage: ScheduleProposalRefusalStage,
+  result: string = LIFECYCLE_REFUSAL_RESULT,
+  missing?: Record<string, unknown>[],
+): McpToolResult {
   console.warn(`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=${stage}`);
+  const structuredContent = missing ? { result, missing } : { result };
   return {
-    content: [{ type: "text", text: LIFECYCLE_REFUSAL_RESULT }],
-    structuredContent: { result: LIFECYCLE_REFUSAL_RESULT },
+    content: [{ type: "text", text: missing ? JSON.stringify(structuredContent) : result }],
+    structuredContent,
   };
 }
 
@@ -185,6 +197,7 @@ const inputSchema = z
       .describe(
         "The agent to schedule, by its canonical scoped package name (it looks like '@cinatra-ai/<slug>'). Prefer this — it is the name the person says.",
       ),
+    inputParams: z.string().max(20000).optional().describe("Agent inputs as a JSON object string."),
     schedule: scheduleSchema,
   })
   .strict();
@@ -209,13 +222,13 @@ export const SCHEDULE_PROPOSAL_TOOL_NAME = "schedule_proposal_render";
  * are the reading."
  */
 export const SCHEDULE_PROPOSAL_SAY_NOTHING_OVER_THE_CARD =
-  "The card is the whole reading: after calling this, do NOT restate the schedule, the timezone, the agent or the recurrence in your reply, and draw no summary, list or status line above or below the card — the rows are the reading. One short sentence introducing the card is all a reply needs.";
+  "The card is the whole reading: after receiving a card, do NOT restate the schedule, the timezone, the agent or the recurrence in your reply, and draw no summary, list or status line above or below the card — the rows are the reading. One short sentence introducing the card is all a reply needs.";
 
 export const SCHEDULE_PROPOSAL_TOOL_META = {
   description:
     "PROPOSE a schedule for an agent and show it in the conversation as its scheduling card. " +
     SCHEDULE_PROPOSAL_SAY_NOTHING_OVER_THE_CARD +
-    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it whenever the person asks for an agent to run later or on a repeating schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made.",
+    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Pass the inputs the person stated for this agent in `inputParams` as a JSON object string. If the answer names missing inputs, ask the person for them in the conversation and call again with all the inputs. The proposal keeps the inputs. Only the person's Confirm creates a run and arms the schedule. Use it whenever the person asks for an agent to run later or on a repeating schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made.",
   inputSchema,
 } as const;
 
@@ -233,9 +246,9 @@ export const SCHEDULE_PROPOSAL_TOOL_META = {
  * the card is drawn in a conversation they are reading. It must still carry the
  * lifecycle GRANT: a widget session whose sign-in predates it holds none, and a
  * grantless frame gets the same fixed refusal every other denial produces. The
- * proposal itself remains a proposal on every surface: it writes nothing, and
- * only the person's own Confirm — a browser session action from the card, with
- * no transport-reachable primitive behind it — arms anything.
+ * proposal itself remains a proposal on every surface: only the person's own
+ * Confirm — a browser session action from the card, with no transport-reachable
+ * primitive behind it — creates a run or arms anything.
  */
 function resolveProposer():
   | { ok: true; userId: string; orgId: string }
@@ -264,6 +277,19 @@ export async function handleScheduleProposalRender(
   const proposer = resolveProposer();
   if (!proposer.ok) return refusal(proposer.stage);
 
+  let inputParams: Record<string, unknown> = {};
+  if (parsed.data.inputParams !== undefined) {
+    const message = "inputParams must be a JSON string containing an object.";
+    try {
+      inputParams = JSON.parse(parsed.data.inputParams);
+    } catch {
+      return refusal("invalid_input", message);
+    }
+    if (!inputParams || typeof inputParams !== "object" || Array.isArray(inputParams)) {
+      return refusal("invalid_input", message);
+    }
+  }
+
   try {
     const proposed = await proposeTriggerSchedule({
       // Whichever of the two the caller named — the XOR itself is the propose
@@ -278,8 +304,23 @@ export async function handleScheduleProposalRender(
       userId: proposer.userId,
       orgId: proposer.orgId,
       schedule: parsed.data.schedule,
+      inputParams,
     });
-    if (!proposed.ok) return refusal(proposed.reason);
+    if (!proposed.ok) {
+      switch (proposed.reason) {
+        case "cannot_start":
+          return refusal(proposed.reason, proposed.message);
+        case "missing_inputs":
+          return refusal(proposed.reason,
+            "Ask the person for the missing inputs in the conversation and call again with all inputs.",
+            proposed.missing);
+        case "run_page":
+          return refusal(proposed.reason,
+            "Set this agent's schedule on its run page, where the input form comes first.");
+        default:
+          return refusal(proposed.reason);
+      }
+    }
 
     // The ref IS the proposal token — see the module header of
     // `trigger-schedule-proposal-token`. `buildLifecycleViewEnvelope` re-checks
@@ -313,7 +354,7 @@ export function registerScheduleProposalPrimitive(server: McpRuntimeToolServer):
     {
       title: SCHEDULE_PROPOSAL_TOOL_NAME,
       ...SCHEDULE_PROPOSAL_TOOL_META,
-      annotations: { title: "Propose a schedule", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
+      annotations: { title: "Propose a schedule", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } satisfies McpToolMarkings,
     },
     (async (input: unknown) => handleScheduleProposalRender(input)) as never,
   );

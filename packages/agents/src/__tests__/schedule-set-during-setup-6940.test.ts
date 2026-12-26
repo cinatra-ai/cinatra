@@ -22,6 +22,7 @@ type Row = Record<string, unknown>;
 type Job = { name: string; data: Row; id?: string; dueAt: number };
 
 const state = vi.hoisted(() => ({
+  install: null as Row | null,
   runs: new Map<string, Record<string, unknown>>(),
   triggers: new Map<string, Record<string, unknown>>(),
   template: {} as Record<string, unknown>,
@@ -64,6 +65,7 @@ vi.mock("../store", async () => {
     },
     createAgentRunPendingInput: async (input: Record<string, unknown>) => {
       const row = { ...input, id: `copy-${state.runs.size}`, status: "pending_input", lifecycleMoment: null };
+      if (typeof input.withinCreateTx === "function") await input.withinCreateTx({}, row);
       state.runs.set(row.id, row);
       return { ...row };
     },
@@ -84,6 +86,19 @@ vi.mock("../store", async () => {
     writeDurableHitlGateArtifact: async () => undefined,
   };
 });
+vi.mock("../runtime-install-gate", () => ({ assertAgentPackageRunnable: async () => null }));
+vi.mock("../trigger-schedule-proposal-store", () => ({
+  readProposalConsume: async () => null,
+  readProposalInputs: async () => ({
+    userId: "user-1", orgId: "org-1", templateId: "template-1", inputParams: '{"topic":"orchards"}',
+  }),
+  spendProposalWithinTx: async (_tx: unknown, input: { install: Row; runId: string; orgId: string; consumedBy: string }) => {
+    state.install = { ...input.install, runId: input.runId, orgId: input.orgId, requestedBy: input.consumedBy, leaseToken: "lease" };
+  },
+  claimPendingInstallIntents: async () => state.install ? [state.install] : [],
+  markInstallIntentArmed: async () => undefined,
+  markInstallIntentDone: async () => { state.install = null; },
+}));
 vi.mock("../trigger-store", () => {
   const stamp = (runId: string, patch: Record<string, unknown>) => {
     const row = state.triggers.get(runId);
@@ -226,6 +241,9 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
   },
 }));
 
+import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
+import { confirmTriggerScheduleProposal } from "../trigger-schedule-proposal-service";
+import { DEFAULT_RECURRING_CONFIG } from "../trigger-recurrence";
 import { runAgentBuilderExecutionJob, TriggerGateClosedError } from "../execution";
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { deleteRunTriggerForActor, setRunTriggerForActor } from "../trigger-service";
@@ -283,10 +301,10 @@ async function submitSetup(): Promise<void> {
 }
 
 /** One time of the registered recurring schedule. */
-async function tick(at: string): Promise<void> {
+async function tick(at: string, runId = RUN): Promise<void> {
   await clockTo(at);
   expect(state.schedulers.size).toBe(1);
-  jobs.push({ name: "release", data: { runId: RUN }, dueAt: Date.now() });
+  jobs.push({ name: "release", data: { runId }, dueAt: Date.now() });
   await deliverDueJobs();
 }
 
@@ -373,6 +391,35 @@ const AGENTS: [string, { stepId: string; riskClass: string }[]][] = [
   ["without a held step", []],
   ["with a held step", [{ stepId: "send", riskClass: "send" }]],
 ];
+
+it.each(["scheduled", "recurring"] as const)("starts a confirmed %s schedule with the answers from chat", async (kind) => {
+  state.runs.clear();
+  const actor = { userId: ACTOR.userId, orgId: "org-1" };
+  const proposal = mintTriggerScheduleProposalToken({
+    ...actor, templateId: "template-1",
+    schedule: kind === "scheduled"
+      ? { kind, timezone: "UTC", runAt: ONE_OFF.scheduledAt }
+      : { kind, timezone: "UTC", selection: { ...DEFAULT_RECURRING_CONFIG, frequency: "daily", hour: 10 } },
+  });
+  const result = await confirmTriggerScheduleProposal(actor, proposal!.token);
+  if (!result.ok) throw new Error(result.error);
+  await clockTo("2027-01-12T09:59:59.000Z");
+  expect(state.starts).toEqual([]);
+  if (kind === "scheduled") {
+    await clockTo(CHOSEN);
+    await deliverDueJobs();
+    expect(state.starts).toEqual([{ runId: result.runId, at: CHOSEN }]);
+  } else {
+    const next = "2027-01-13T10:00:00.000Z";
+    await tick(CHOSEN, result.runId);
+    await tick(next, result.runId);
+    expect(state.starts.map(({ at }) => at)).toEqual([CHOSEN, next]);
+    expect(new Set(state.starts.map(({ runId }) => runId)).size).toBe(2);
+  }
+  for (const { runId } of state.starts) {
+    expect(state.runs.get(runId)).toMatchObject({ status: "running", inputParams: { topic: "orchards" } });
+  }
+});
 
 describe("a schedule set while the setup form is open", () => {
   it("one-off: the run starts at the chosen time and not at setup submit -6940", async () => {

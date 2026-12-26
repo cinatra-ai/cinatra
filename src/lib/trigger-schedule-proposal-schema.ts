@@ -2,7 +2,7 @@
 // epic #2564 S5) — a pure string builder with ZERO imports (a synchronous leaf,
 // safe for `drizzle-store.ts`'s synchronous composition).
 //
-// BORN HERE, not moved here. Both tables are NET-NEW, so this leaf is purely
+// BORN HERE, not moved here. All three tables are NET-NEW, so this leaf is purely
 // additive to the bootstrap text — the same pattern as
 // `assistant-thread-schema.ts` and `extension-grant-schema.ts`, and the reason
 // matters: the schema-migration gate reads the executed DDL out of
@@ -15,6 +15,8 @@
 // artifact): the fresh-install shape is born here and the idempotent bootstrap
 // carries it onto existing deployments at the next boot. The Drizzle twins live
 // in `packages/agents/src/schema.ts`.
+//
+//   trigger_schedule_proposal_inputs keeps the inputs until Confirm or cleanup.
 //
 //   trigger_schedule_proposal_consumes — the SINGLE-USE edge. The proposal token
 //     is stateless and replayable by construction; SPENDING it is not.
@@ -30,7 +32,7 @@
 //     one-shot fire is lost. Full argument in
 //     `packages/agents/src/trigger-schedule-proposal-store.ts`.
 //
-// Both cascade from `agent_runs(id)` and are keyed one row per run, so deleting
+// The consume and install rows cascade from `agent_runs(id)` and are keyed one row per run, so deleting
 // a run collects them and neither grows independently of the run population.
 
 export function triggerScheduleProposalSchemaQueries(
@@ -38,6 +40,16 @@ export function triggerScheduleProposalSchemaQueries(
 ): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');
   return [
+    // Inputs live until Confirm or cleanup seven days after expiry.
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."trigger_schedule_proposal_inputs" (
+      consume_key text PRIMARY KEY,
+      org_id text NOT NULL,
+      user_id text NOT NULL,
+      template_id text NOT NULL,
+      input_params text NOT NULL,
+      expires_at timestamptz NOT NULL
+    )` },
+    { text: `CREATE INDEX IF NOT EXISTS trigger_schedule_proposal_inputs_expiry_idx ON "${s}"."trigger_schedule_proposal_inputs" (expires_at)` },
     // trigger_schedule_proposal_consumes: the SINGLE-USE consume edge for a
     // conversational schedule proposal (cinatra#2569, epic #2564 S5). The
     // proposal token is stateless and replayable by construction; spending it is

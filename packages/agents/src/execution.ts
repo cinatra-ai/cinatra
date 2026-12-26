@@ -47,6 +47,8 @@ import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim"
 // import, no extra first-party module in the locked routes' reachable graph.
 import {
   resolveTemplateInputSchema,
+  isEmptyDeclaredValue,
+  missingRequiredInputs,
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
@@ -2335,14 +2337,6 @@ function lastAgentResponseText(
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
  */
-function isEmptyDeclaredValue(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim().length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value as object).length === 0;
-  return false;
-}
-
 export function declaredOutputsResponseText(
   endNodeOutputs: Record<string, unknown> | null,
 ): string {
@@ -4228,28 +4222,7 @@ export async function assertOrchestratorReady(
 // BullMQ worker function
 // ---------------------------------------------------------------------------
 
-/**
- * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
- *
- * The setup loop used to read KEY PRESENCE alone, so a run created with
- * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
- * with an empty brief that failed at the agent's first step. Presence is not an
- * answer — a blank value is the same silence an absent key is, read with the
- * file's own `isEmptyDeclaredValue`.
- *
- * A field that declares a `default` IS answered, by that default: the run
- * carries it and the loop must not ask (the same ruling the approval road takes
- * in review-task-actions.ts, cinatra#3452).
- */
-export function setupFieldIsAlreadyAnswered(
-  fieldSchema: Record<string, unknown>,
-  inputParams: Record<string, unknown>,
-  fieldName: string,
-): boolean {
-  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
-  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
-  return !isEmptyDeclaredValue(inputParams[fieldName]);
-}
+export { setupFieldIsAlreadyAnswered } from "./input-schema-resolver";
 
 /**
  * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
@@ -4911,20 +4884,7 @@ async function runAgentBuilderExecutionJobInner(
   // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
   // — the single id authority — rather than re-declared locally.)
 
-  const pendingFields = segmentPlan ? [] : requiredFields.filter((fieldName) => {
-    const fieldSchema = properties[fieldName] ?? {};
-    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
-    if (
-      setupFieldIsAlreadyAnswered(
-        fieldSchema as Record<string, unknown>,
-        run.inputParams as Record<string, unknown>,
-        fieldName,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const pendingFields = segmentPlan ? [] : missingRequiredInputs(inputSchema, run.inputParams ?? {});
 
   const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};
