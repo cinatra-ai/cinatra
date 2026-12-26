@@ -251,9 +251,14 @@
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
 // and export names) also reads the provider names a pinned manifest declares as
 // `cinatra.llmProvider.provider` (deriveProviderShortNames), and reads them at a tag operand too
-// (`providerKind === "<provider>"`), which the other short-name rules leave out. Stated limits: a model
+// (`providerKind === "<provider>"`), which the host-derived readings leave out. Stated limits: a model
 // or product name no manifest declares as a provider is not read, nor is a provider of a connector no
 // lock pins.
+//
+// CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): every vendor short-name
+// reading also reads the names pinned manifests declare in `cinatra.connectionKeys`, including at tag
+// operands. A self-hosted connector need not name a fixed host. We leave out names already read as
+// vendors or providers and keys whose first words form a whole core workspace package name.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -2523,10 +2528,8 @@ function isTagOperand(node) {
  *  scanVendorLookups.
  *
  *  NOT READ: other call arguments; object keys; names outside the derived vendor set. A value of
- *  extension identity that is NAMED as a tag (`connector.type === "<short name>"`) is not read; that
- *  takes a disguise, so it is a stated limit. The run with the declared provider names passes
- *  `readTags`, and there a tag operand is read like any other, in every reading that has the
- *  exemption. */
+ *  extension identity named as a tag is outside the host-derived reading. The provider and
+ *  connection key runs pass `readTags` to include tag operands in every reading. */
 export function scanVendorCodeDecisions({ file, text, vendors, readTags = false }) {
   const isTag = readTags ? () => false : isTagOperand;
   if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
@@ -4727,9 +4730,25 @@ export function deriveProviderShortNames(repoRoot, pinnedPacks, vendors) {
   );
 }
 
-/** A finding of a short-name reading run with the declared provider names: filed under
- *  VENDOR_PROVIDER_RULE, the reading that found it in brackets, so two readings never share a key. */
-const asProviderFinding = (f) => ({ ...f, rule: VENDOR_PROVIDER_RULE, detail: `${f.detail} [${f.rule}]` });
+export const VENDOR_CONNECTION_KEY_RULE = "vendor-connection-key-name-in-core";
+
+/** Only a whole workspace name at the start of a key belongs to core. A longer package name
+ *  containing the key can itself be a crossing. */
+export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, workspacePackages) {
+  const fields = [["cinatra.connectionKeys", (c) => Array.isArray(c.connectionKeys) ? c.connectionKeys : []]];
+  const core = [...workspacePackages].map((pkg) => nameWordParts(pkg.replace(/^@[^/]+\//, "")));
+  const names = new Map();
+  for (const [name, packages] of loadManifestShortNames(repoRoot, pinnedPacks, fields)) {
+    if (known.has(name)) continue;
+    const parts = nameWordParts(name);
+    if (core.some((words) => words.length && words.every((word, i) => parts[i] === word))) continue;
+    names.set(name, { packages, host: "the connection key it declares" });
+  }
+  return names;
+}
+
+/** Keep the original reading in brackets so two readings never share a ledger key. */
+const asDeclaredFinding = (rule, f) => ({ ...f, rule, detail: `${f.detail} [${f.rule}]` });
 
 /** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
  *  literal and no identifier of it. */
@@ -5449,6 +5468,8 @@ export const KNOWN_RULES = new Set([
   "brand-icon-import-in-core",
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
+  // cinatra#7325: the same readings for connection keys.
+  "vendor-connection-key-name-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5730,6 +5751,7 @@ export function scanRepository({
   coreToolRegistrations = null,
   vendorShortNames = null,
   providerShortNames = null,
+  connectionKeyShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -5756,17 +5778,24 @@ export function scanRepository({
   const toolRegistrationFiles = new Map();
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
   const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
-  // cinatra#4517: the declared provider names. Every short-name reading runs with them a second time,
-  // and there a tag operand (isTagOperand) is read like any other: `providerKind === "<provider>"`
-  // decides on a provider. Only what the first run did not report is filed, under the providers' own
-  // rule id, so no recorded key moves. A fixture tree that passes `vendorShortNames` passes these too;
-  // the real run derives both.
-  const declaredProviders = !vendors ? new Map() : (providerShortNames ?? (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map())));
-  // The tree-wide readings (names, imports, exports) have no tag exemption: they run again only for the
-  // providers the first run does not know.
-  const providers = new Map([...declaredProviders].filter(([name]) => !vendors.has(name)));
+  // Declared names also read tag operands. Providers retain vendor overlaps for that reading
+  // alone. Connection keys add only names neither earlier pass knows, including in fixtures.
   const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
-  if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding) });
+  const declaredSets = [];
+  if (vendors) {
+    const providers = providerShortNames ?? (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map()));
+    const known = new Map([...vendors, ...providers]);
+    const keys = connectionKeyShortNames
+      ? new Map([...connectionKeyShortNames].filter(([name]) => !known.has(name)))
+      : vendorShortNames ? new Map() : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, workspacePackages);
+    for (const [rule, names] of [[VENDOR_PROVIDER_RULE, providers], [VENDOR_CONNECTION_KEY_RULE, keys]]) {
+      if (!names.size) continue;
+      const filed = (found) => found.map((f) => asDeclaredFinding(rule, f));
+      declaredSets.push({ names, filed });
+      const fresh = new Map([...names].filter(([name]) => !vendors.has(name)));
+      if (fresh.size) nameSets.push({ names: fresh, filed });
+    }
+  }
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
@@ -5806,9 +5835,10 @@ export function scanRepository({
         };
         const found = read(vendors, false);
         findings.push(...found);
-        if (declaredProviders.size && holdsName(text, declaredProviders.keys())) {
+        for (const { names, filed } of declaredSets) {
+          if (!holdsName(text, names.keys())) continue;
           const reported = new Set(found.map((f) => `${f.rule}::${f.detail}`));
-          findings.push(...read(declaredProviders, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(asProviderFinding));
+          findings.push(...filed(read(names, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`))));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));

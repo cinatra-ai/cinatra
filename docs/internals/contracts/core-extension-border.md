@@ -491,15 +491,14 @@ identity value is an identifier or a plain property chain whose last name ends w
 comparisons core held on LLM providers, connector keys and plugin slugs, each recorded with its
 removing issue.
 
-Stated limits of stage 2: a short name outside the vendor set is not read (self-hosted systems such as
-WordPress and Drupal, Gmail behind `googleapis`), so `connectedApps.includes("gmail")` is not read; a
-comparison with any other operand (`selected`, `bound`, `stored`, `modal`, `providerRaw`, a call
-result, `event.source`) is not read, nor a call argument (`.includes`, `.has`, `.startsWith`), an
-optional chain or a ternary test; the same name used as an install source type (`source.type ===
-"github"`) or a host port name is outside the read positions on purpose. A one-name constant
-(`const AGENT_ID = "campaign-email-outreach"`) is not a decision position. The branches these limits
-leave unread, and the names outside the vendor set, belong to cinatra#5481 (a value that carries an
-extension's identity is declared as such).
+The limits below describe the host-derived vendor set. Two separate rules run the same readings
+with declared providers (cinatra#4517) and connection keys (cinatra#7325). Both read tag operands too.
+
+Stage 2 reads only names in the host-derived set. It leaves out comparisons with other operands
+(`selected`, `bound`, `stored`, `modal`, `providerRaw`, a call result or `event.source`).
+It also leaves out call arguments (`.includes`, `.has`, `.startsWith`), optional chains and ternary
+tests. An install source type (`source.type === "github"`) and a host port name are outside this
+reading. A one-name constant (`const AGENT_ID = "campaign-email-outreach"`) is not a decision position.
 
 Next stage: the declared property of cinatra#5481 that marks a value as an extension identity, so the
 read positions follow the declaration instead of operand names.
@@ -1149,7 +1148,8 @@ In detail:
   single-label host (`localhost` among them), and a host under the names that RFC 2606 and RFC 6761
   reserve: `example.com`, `example.net`, `example.org`, and the top-level names `example`, `test`,
   `invalid`, `localhost` and `local`. A host with non-ASCII letters is read in the parser's
-  punycode form (`xn--...`). Core lists no vendor. On main today the reading derives eight short names.
+  punycode form (`xn--...`). Core lists no vendor. Separate rules also read declared providers
+  and connection keys, even when the connector names no fixed host.
 - The names core defines: every file and folder under `src/` and `packages/<name>/src`, whatever
   the file extension. A file's name is read without its last extension; a name that starts with a
   dot keeps its whole name. Every folder under `src/app` counts as a route segment. Left out: the
@@ -1177,12 +1177,11 @@ with the issue that removes it.
 
 Stated limits:
 
-- The rule finds only vendors whose extension code holds a fixed outside URL. A self-hosted system
-  that the admin gives a URL for (WordPress, Drupal, Plane, Twenty) has no such host, so names after
-  it are not read. A Google service whose host label is `googleapis` is not read either.
+- Host derivation requires a fixed outside URL. It misses systems whose address the admin supplies.
+  It also misses service names that differ from the host label. The connection key rule can read
+  those names from the manifest.
 - Only `http:` and `https:` endpoint literals are read. An extension that names its vendor's host
-  only with another scheme (for example a `wss:` or `ws:` endpoint) is not derived as a vendor, so
-  names after it are not read.
+  only with another scheme (for example a `wss:` or `ws:` endpoint) is outside this host reading.
 - A string with whitespace is not read, so an endpoint embedded in a sentence is not read.
 - A string without whitespace that is a URL but is not used as an endpoint is read: a
   documentation or console link, a schema or namespace id, an OAuth scope, an example URL. On the
@@ -1211,8 +1210,7 @@ Next stage:
 - endpoint templates with a substitution in the vendor derivation;
 - endpoint literals with schemes other than `http:` and `https:` (`wss:`, `ws:` and others) in the
   vendor derivation;
-- a field in the extension manifest that names the outside system, so the self-hosted systems
-  become readable too;
+- a manifest field that names the outside system even when the connector declares no connection key;
 - table names and background job names: read by the two rules of stage 2 below;
 - exported names (SDK exports included): read by the rule of stage 3 below;
 - the same derived vendor set can serve the single-short-name reading of cinatra#5356;
@@ -1609,6 +1607,28 @@ them the chat view's third handle test (`h.includes("gemini")`), each recorded w
 Stated limits: a model or product name that no manifest declares as a provider is not read (the same
 chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
 lock file pins.
+
+### `vendor-connection-key-name-in-core` (cinatra#7325)
+
+A self-hosted connector may have no fixed host. This rule reads the strings in
+`cinatra.connectionKeys` from each pinned package's manifest. It skips artifacts.
+An unreadable manifest fails the gate.
+
+The rule leaves out names already known from hosts or declared providers. It also leaves out
+a key whose first word parts match the entire unscoped name of a core workspace package.
+Digits form separate parts. For example, `a2a` splits into `a`, `2`, `a`.
+A package named `@x/relay` excludes `relayServer` but leaves `relayed` in scope.
+A longer package name such as `@x/quill-login-connection` still leaves `quillLogin` in scope.
+
+The rule runs every vendor short-name reading listed above, including tag comparisons.
+Each ledger key ends with the original reading in brackets. Earlier findings keep their keys.
+
+The same file and position limits apply as for declared providers. A connector key that begins
+with a whole core package name is outside this rule even when it names an outside system.
+The rule reads no unpinned connector. Twenty is not read yet because its connector declares
+no connection key. Plane is not read either. Its connector declares none, and the word also
+means core's own execution plane. The next stage is a field in the connector's manifest
+that declares the outside system's name.
 
 ### Retired word rules (cinatra#5060)
 
