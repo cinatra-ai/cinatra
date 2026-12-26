@@ -56,6 +56,7 @@ export function AgentCardAccentHoverFixture() {
           description: "Deterministic seed agent for the coloured-panel hover surface.",
           host: "local",
           runHref: "#run-harbor-briefing",
+          settingsHref: "#settings-harbor-briefing",
           packageName: ACCENT_DETAIL.packageName,
           detailHref: "#detail-harbor-briefing",
         }}

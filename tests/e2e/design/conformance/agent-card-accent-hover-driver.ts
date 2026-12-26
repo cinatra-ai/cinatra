@@ -3,16 +3,16 @@
  * (surface: agent-card-accent-hover). The harness mounts ONE shipped
  * AgentAllCard with a scoped listing row
  * (src/app/design-fixtures/conformance/agent-card-accent-hover-fixture.tsx).
- * The driver asserts what the manifest declares - the interactive coloured
- * panel with its hover layer, the one action (open-details -> the detail modal
- * open in place) and the one state (kind:agent) - and nothing of the wash's
- * colour, opacity or timing.
+ * The driver checks the interactive panel, hover layer, in-place detail modal
+ * and kind label. It measures the wide action column, both links and the Run glyph.
  */
 import { expect } from "@playwright/test";
 import type { SurfaceDriver } from "./contract";
 
 const ROOT = '[data-surface-id="agent-card-accent-hover"]';
 const BANNER = '[data-slot="extension-card-banner"][data-accent-detail]';
+const SETTINGS = '[data-slot="agent-card-settings"]';
+const PLAY = "svg.lucide-play";
 const HOVER = '[data-slot="extension-card-accent-hover"]';
 const MODAL = '[data-slot="dialog-content"]';
 const HERO = '[data-slot="marketplace-modal-hero"]';
@@ -28,6 +28,59 @@ export const AGENT_CARD_ACCENT_HOVER_DRIVER: SurfaceDriver = {
     await expect(banner).toHaveCSS("cursor", "pointer");
     await expect(banner).toHaveAttribute("aria-haspopup", "dialog");
     await expect(banner.locator(HOVER)).toHaveCount(1);
+
+    const settings = root.locator(SETTINGS);
+    const row = settings.locator("..");
+    const details = row.locator(":scope > a").filter({ hasText: /^More details$/ });
+    const column = row.locator("..");
+    await expect(settings).toHaveText("Settings");
+    await expect(column).toHaveCSS("padding-left", "16px");
+    await expect(column).toHaveCSS("padding-right", "16px");
+    for (const link of [settings, details]) {
+      await expect(link).toBeVisible();
+      await expect(link).toHaveCSS("padding-left", "4px");
+      await expect(link).toHaveCSS("padding-right", "4px");
+    }
+
+    const play = column.getByRole("link", { name: "Run", exact: true }).locator(PLAY);
+    await expect(play).toBeVisible();
+
+    // Content above the card can shift between browser calls. Measure all five
+    // elements synchronously after the fonts load so they share one layout.
+    const { panel, actions, links, glyph } = await root.evaluate(
+      async (surface, selectors) => {
+        await document.fonts.ready;
+        const settings = surface.querySelector(selectors.settings)!;
+        const row = settings.parentElement!;
+        const column = row.parentElement!;
+        const details = Array.from(row.querySelectorAll(":scope > a")).find(
+          (link) => link.textContent?.trim() === "More details",
+        )!;
+        const rect = (element: Element) => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return {
+          panel: rect(surface.querySelector(selectors.banner)!),
+          actions: rect(column),
+          links: [rect(settings), rect(details)],
+          glyph: rect(column.querySelector(selectors.play)!),
+        };
+      },
+      { banner: BANNER, settings: SETTINGS, play: PLAY },
+    );
+    expect(actions.width).toBe(208);
+    expect(actions.x).toBeGreaterThanOrEqual(panel.x + panel.width);
+    expect(actions.y).toBe(panel.y);
+
+    for (const box of links) {
+      expect(box.x).toBeGreaterThanOrEqual(actions.x + 16 - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(actions.x + actions.width - 16 + 0.5);
+      expect(box.y).toBeGreaterThanOrEqual(actions.y - 0.5);
+      expect(box.y + box.height).toBeLessThanOrEqual(actions.y + actions.height + 0.5);
+    }
+
+    expect(glyph).toMatchObject({ width: 13, height: 13 });
   },
   fields: {},
   actions: {

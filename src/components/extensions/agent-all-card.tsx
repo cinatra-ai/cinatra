@@ -126,6 +126,7 @@ export function AgentAllCard({
       onAccentActivate={hasDetail && row.detailHref ? () => setOpen(true) : undefined}
       accentLabel={hasDetail && row.detailHref ? `View details for ${row.name}` : undefined}
       accentInert={row.detailHref == null}
+      wideActions
       actions={
         <>
           {row.unavailable && !row.unavailable.ctaHref ? (
@@ -163,7 +164,7 @@ export function AgentAllCard({
                 <Play
                   data-icon="inline-start"
                   aria-hidden="true"
-                  className="fill-current"
+                  className="size-3.25 fill-current"
                 />
                 Run
               </Link>
@@ -173,7 +174,7 @@ export function AgentAllCard({
               treatment, Settings to the left." One row, so they read as a pair
               under the primary action rather than as two stacked controls. */}
           {(row.settingsHref || hasDetail) && (
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 [&>a]:px-1 [&>button]:px-1">
               {/* The per-entry Settings TEXT LINK (cinatra#2808): the §VII
                   assignment page for this package at this scope, in the same
                   class and style as "More details" beside it. Rendered only

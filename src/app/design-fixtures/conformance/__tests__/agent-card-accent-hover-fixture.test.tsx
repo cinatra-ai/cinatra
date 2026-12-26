@@ -49,5 +49,17 @@ describe("agent card accent hover on the conformance harness", () => {
     expect(banners[0].getAttribute("aria-haspopup")).toBe("dialog");
     expect(banners[0].querySelectorAll('[data-slot="extension-card-accent-hover"]')).toHaveLength(1);
     expect(mount.querySelector('[data-slot="installed-extension-kind-label"]')?.textContent).toBe("Agent");
+
+    const settings = mount.querySelectorAll('a[data-slot="agent-card-settings"]');
+    expect(settings).toHaveLength(1);
+    expect(settings[0].textContent).toBe("Settings");
+    expect(settings[0].getAttribute("href")).toBe("#settings-harbor-briefing");
+    const details = settings[0].nextElementSibling;
+    expect(details?.matches('a[href="#detail-harbor-briefing"]')).toBe(true);
+    expect(details?.textContent).toBe("More details");
+
+    const run = mount.querySelector('a[data-slot="button"][href="#run-harbor-briefing"]');
+    expect(run?.textContent?.trim()).toBe("Run");
+    expect(run?.querySelectorAll("svg.lucide-play")).toHaveLength(1);
   });
 });
