@@ -24,6 +24,8 @@ const {
   parseStructuredJsonMock,
   upsertCustomSkillMock,
   listCustomSkillsForAgentMock,
+  readSkillsCatalogSnapshotMock,
+  readSkillCoOwnersMock,
   listInstalledSkillsMock,
   getInstalledSkillByIdMock,
   readAgentsForSkillMatchingMock,
@@ -57,7 +59,13 @@ const {
       }),
     ),
     parseStructuredJsonMock: vi.fn(<T>(value: string) => JSON.parse(value) as T),
-    listCustomSkillsForAgentMock: vi.fn(async (): Promise<unknown[]> => []),
+    readSkillCoOwnersMock: vi.fn(async (_id: string): Promise<{ userId: string }[]> => []),
+    readSkillsCatalogSnapshotMock: vi.fn(async (): Promise<{ skills: unknown[]; skillPackages: unknown[] }> =>
+      ({ skills: [], skillPackages: [] }),
+    ),
+    listCustomSkillsForAgentMock: vi.fn(
+      async (_input: { ownerUserId: string; agentId: string }): Promise<unknown[]> => [],
+    ),
     upsertCustomSkillMock: vi.fn(async (args: { content: string; [k: string]: unknown }) => ({
       id: "persisted-1",
       name: args.name ?? "Test",
@@ -122,23 +130,25 @@ vi.mock("./skills-registry", () => ({
 
 vi.mock("./skills-store", () => ({
   upsertCustomSkill: upsertCustomSkillMock,
-  getCustomSkillForAgent: vi.fn(async () => null),
   listCustomSkills: vi.fn(async () => []),
+  getAgentOwnership: vi.fn(),
+  resolveCustomSkillOwner: vi.fn(() => ({ ownerType: "user", ownerId: "user-1" })),
+  resolveEffectiveSkillAccessPolicy: () => undefined,
   listCustomSkillsForAgent: listCustomSkillsForAgentMock,
 }));
 
 vi.mock("./skill-packages", () => ({
   PRIVATE_SKILL_CHANGED: "cinatra.private_skill_changed",
-  readSkillsCatalogSnapshot: async () => ({ skillPackages: [] }),
+  readSkillsCatalogSnapshot: readSkillsCatalogSnapshotMock,
   resolveEffectiveSkillAccessPolicy: () => undefined,
-  readSkillCoOwners: async () => [],
+  readSkillCoOwners: readSkillCoOwnersMock,
 }));
 
 vi.mock("./constants", () => ({
   LOCAL_USER_ID: "local-test-user",
 }));
 
-import { createOrUpdatePersonalSkillForAgent, createOrUpdateCustomSkillForAgent } from "./personal-skills";
+import { createOrUpdatePersonalSkillForAgent, createOrUpdateCustomSkillForAgent, getCustomSkillForCurrentUserAndAgent } from "./personal-skills";
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -147,6 +157,9 @@ import { createOrUpdatePersonalSkillForAgent, createOrUpdateCustomSkillForAgent 
 describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    listCustomSkillsForAgentMock.mockReset();
+    readSkillsCatalogSnapshotMock.mockReset();
+    readSkillCoOwnersMock.mockReset();
     // Restore defaults after clearAllMocks resets implementations
     runResolvedDeterministicLlmTaskMock.mockResolvedValue({
       text: JSON.stringify({
@@ -203,30 +216,133 @@ describe("createOrUpdatePersonalSkillForAgent — prompt delta semantics", () =>
     listPersonalSkillsForCurrentUserAndAgentMock.mockResolvedValue([]);
   });
 
-  it("refuses an explicit update when the skill is deleted during the model call", async () => {
-    const skills = [{
-      id: "skill-1", ownerUserId: "user-1", agentId: "agent-x", level: "personal",
-      name: "Test", description: "Original", content: "Existing rule",
-    }];
-    listCustomSkillsForAgentMock.mockResolvedValueOnce(skills).mockResolvedValueOnce(skills);
-    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
-      skills.length = 0;
-      return { text: JSON.stringify({ content: "---\ndisplay_name: Test\n---\nUpdated rule" }), rawBody: null };
-    });
-    upsertCustomSkillMock.mockImplementationOnce(async () => {
-      throw new Error("cinatra.private_skill_changed");
-    });
+  const agentId = "agent-x";
+  const packageId = "@test/agent-x";
+  const saved = (id: string, day: string, key = agentId, ownerUserId = "user-1") => ({
+    id, ownerUserId, agentId: key, isCustomSkill: true, level: "personal", updatedAt: `2026-01-${day}T00:00:00Z`,
+  });
 
-    const outcome = await createOrUpdateCustomSkillForAgent({
-      agentId: "agent-x",
+  it.each([
+    ["shared and newer private", [saved("A", "01"), saved("B", "02")], ["A"], "B"],
+    ["shared only", [saved("A", "01")], ["A"], "A"],
+    ["private only", [saved("A", "01")], [], "A"],
+    ["two private", [saved("A", "01"), saved("B", "02")], [], "B"],
+    ["another owner", [saved("A", "01", agentId, "user-2")], [], null],
+    ["shared slug and newer private package", [saved("A", "01"), saved("B", "02", packageId)], ["A"], "B"],
+    ["newer shared beside private", [saved("A", "02"), saved("B", "01")], ["A"], "B"],
+    ["newer private slug", [saved("A", "02"), saved("B", "01", packageId)], [], "A"],
+    ["private tie", [saved("B", "01"), saved("A", "01")], [], "A"],
+    ["shared by lowest id", [saved("B", "02"), saved("A", "01")], ["A", "B"], "A"],
+    ["shared slug first", [saved("A", "02", packageId), saved("B", "01")], ["A", "B"], "B"],
+  ] as const)("run reads %s", async (_case, skills, coOwned, expected) => {
+    const agent = {
+      id: agentId, packageId, identifier: agentId, humanReadableName: "Agent X",
+      description: "An agent", content: "# Agent X", frontmatterRaw: undefined,
+    };
+    readAgentsForSkillMatchingMock.mockResolvedValue([agent]);
+    readSkillsCatalogSnapshotMock.mockResolvedValue({ skills: [...skills], skillPackages: [] });
+    readSkillCoOwnersMock.mockImplementation(async (id) =>
+      coOwned.some((key) => key === id) ? [{ userId: "user-2" }] : [],
+    );
+    const skill = await getCustomSkillForCurrentUserAndAgent(agentId, "user-1");
+    expect(skill?.id ?? null).toBe(expected);
+  });
+
+  const missing = "This skill was deleted while it was being written, so nothing was saved.";
+  const shared = "This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.";
+
+  it.each([
+    ["automatic", "none", false, "new"],
+    ["automatic", "none", true, "B"],
+    ["automatic", "changed twice", true, "new"],
+    ["automatic with private page", "private", true, "page"],
+    ["automatic with shared page", "private", true, "B"],
+    ["automatic", "private", false, "A"],
+    ["automatic", "private", true, "B"],
+    ["automatic", "shared", false, "new"],
+    ["automatic", "shared", true, "B"],
+    ["automatic", "deleted before", false, "new"],
+    ["automatic", "deleted before", true, "B"],
+    ["automatic", "deleted during", false, "new"],
+    ["automatic", "deleted during", true, "B"],
+    ["explicit", "none", true, "new"],
+    ["explicit", "private", true, "A"],
+    ["explicit", "shared", true, shared],
+    ["explicit", "deleted before", true, missing],
+    ["explicit", "another owner", true, missing],
+    ["explicit", "deleted during", true, missing],
+  ] as const)("%s save, named skill %s, B present %s", async (mode, named, hasB, expected) => {
+    const updatePageSkill = mode === "automatic with private page" || mode === "automatic with shared page";
+    const agentId = updatePageSkill ? "@test/agent-x" : "agent-x";
+    const skill = (id: string, day: string, ownerUserId = "user-1") => ({
+      id, ownerUserId, agentId, level: "personal",
+      name: id, description: "Original", content: "Existing rule",
+      updatedAt: `2026-01-${day}T00:00:00Z`,
+    });
+    const skills: ReturnType<typeof skill>[] = [];
+    if (named !== "none" && named !== "deleted before") {
+      skills.push(skill("A", "02", named === "another owner" ? "user-2" : "user-1"));
+    }
+    if (hasB) skills.push(skill("B", named === "private" ? "03" : "01"));
+    if (updatePageSkill) {
+      const agent = {
+        id: "agent-x", packageId: agentId, identifier: "agent-x", humanReadableName: "Agent X",
+        description: "An agent", content: "# Agent X", frontmatterRaw: undefined,
+      };
+      readAgentsForSkillMatchingMock.mockResolvedValue([agent]);
+      skills.push({ ...skill("page", "01"), agentId: agent.id });
+    }
+    listCustomSkillsForAgentMock.mockImplementation(async ({ ownerUserId, agentId }) =>
+      skills.filter((entry) => entry.ownerUserId === ownerUserId && entry.agentId === agentId),
+    );
+    readSkillCoOwnersMock.mockImplementation(async (id) =>
+      (named === "shared" && id === "A") || (mode === "automatic with shared page" && id === "page")
+        ? [{ userId: "user-2" }] : [],
+    );
+
+    const deletedDuring = named === "deleted during";
+    const refusals = named === "changed twice" ? 2 : deletedDuring ? 1 : 0;
+    for (let i = 0; i < refusals; i++) {
+      runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+        if (deletedDuring) skills.shift();
+        else skills[0] = skill("A", i === 0 ? "03" : "04");
+        return { text: JSON.stringify({ content: "---\ndisplay_name: Test\n---\nUpdated rule" }), rawBody: null };
+      });
+      upsertCustomSkillMock.mockRejectedValueOnce(new Error("cinatra.private_skill_changed"));
+    }
+
+    const save = createOrUpdateCustomSkillForAgent({
+      agentId,
       userId: "user-1",
-      existingSkillId: "skill-1",
+      existingSkillId: named === "none" ? undefined : "A",
+      automaticSave: mode !== "explicit",
+      updatePageSkill,
       skillName: "Test",
       promptEntries: [{ id: "p1", kind: "initial", prompt: "be more concise", savedAt: new Date().toISOString() }],
-    }).then(() => "saved", (error: Error) => error.message);
-    expect(outcome).toBe("This skill was deleted while it was being written, so nothing was saved.");
-    expect(upsertCustomSkillMock).toHaveBeenCalledTimes(1);
-    expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(1);
+    });
+    if (expected === missing || expected === shared) {
+      await expect(save).rejects.toHaveProperty("message", expected);
+      expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(refusals);
+      expect(upsertCustomSkillMock).toHaveBeenCalledTimes(refusals);
+      expect(upsertCustomSkillMock.mock.settledResults.some((result) => result.type === "fulfilled")).toBe(false);
+    } else {
+      await save;
+      expect(upsertCustomSkillMock).toHaveBeenCalledTimes(refusals + 1);
+      const [write] = upsertCustomSkillMock.mock.calls[refusals];
+      expect(write.skillId).toBe(expected === "new" ? undefined : expected);
+      if (expected === "new" && mode !== "explicit") expect(write.ownerOnly).toBe(true);
+      expect(write.agentId).toBe(expected === "page" ? "agent-x" : agentId);
+    }
+    if (updatePageSkill) {
+      expect(listCustomSkillsForAgentMock).toHaveBeenCalledWith({ ownerUserId: "user-1", agentId: "agent-x" });
+    }
+    if (refusals === 2) {
+      expect(listCustomSkillsForAgentMock).toHaveBeenCalledTimes(2);
+      expect(runResolvedDeterministicLlmTaskMock).toHaveBeenCalledTimes(3);
+    }
+    for (const [write] of upsertCustomSkillMock.mock.calls.slice(0, refusals)) {
+      expect(write.skillId).toBe("A");
+    }
   });
 
   it("emits a system prompt that instructs delta-only output and forbids reproducing base content", async () => {

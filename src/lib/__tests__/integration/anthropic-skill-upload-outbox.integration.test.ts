@@ -1027,6 +1027,42 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       return { first, save };
     }
 
+    it.each([
+      ["shared and newer private", "shared", "second"],
+      ["shared only", "shared", "first"],
+      ["private only", "private", "first"],
+      ["two private", "private", "second"],
+      ["another owner", "private", "none"],
+    ] as const)("run reads the saved skill for %s", async (scenario, firstAccess, choice) => {
+      const userId = `reader-${scenario.replaceAll(" ", "-")}`;
+      const { first, save } = await reviewWriter(userId);
+      const { getCustomSkillForCurrentUserAndAgent } = await import("../../../../packages/skills/src/personal-skills");
+      const { getCustomSkillForAgent } = await import("../../../../packages/skills/src/skills-store");
+      if (firstAccess === "shared" || choice === "second") await share(first.id, "workspace", false);
+      const second = choice === "second" ? await save("Use metric units.") : null;
+      if (second) {
+        expect(second.id).not.toBe(first.id);
+        if (firstAccess === "private") await unshare(first.id);
+      }
+      const ownerUserId = choice === "none" ? "other-reader" : userId;
+      const expected = choice === "none" ? null : second?.id ?? first.id;
+      const agentId = "@test/review";
+      expect((await getCustomSkillForAgent({ ownerUserId, agentId }))?.id ?? null).toBe(expected);
+      expect((await getCustomSkillForCurrentUserAndAgent(agentId, ownerUserId))?.id ?? null).toBe(expected);
+    }, 120_000);
+
+    it("reads the automatic save by the slug sent by a run", async () => {
+      const userId = "reader-autosave";
+      const { first, save } = await reviewWriter(userId);
+      await share(first.id, "workspace", false);
+      const written = await save("Use metric units.");
+      expect(written.id).not.toBe(first.id);
+      const { getCustomSkillForCurrentUserAndAgent } = await import("../../../../packages/skills/src/personal-skills");
+      expect(await getCustomSkillForCurrentUserAndAgent("review", userId)).toMatchObject({
+        id: written.id, content: written.content,
+      });
+    }, 120_000);
+
     it.each(cases)("saves answers beside a skill shared with $grant (during save $duringSave)", async ({ grant, duringSave }) => {
       const userId = `review-${grant}-${duringSave}`;
       const { first, save } = await reviewWriter(userId);

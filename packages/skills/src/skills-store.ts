@@ -6,6 +6,7 @@ import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSk
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
 import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { chooseSavedSkill } from "./saved-skill-choice";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1721,12 +1722,9 @@ export async function getCustomSkillById(input: { ownerUserId: string; skillId: 
 export const getPersonalSkillById = getCustomSkillById;
 
 export async function getCustomSkillForAgent(input: { ownerUserId: string; agentId: string }) {
-  const catalog = await readSkillsCatalogSnapshot();
-  return (
-    catalog.skills.find(
-      (skill) => skill.isCustomSkill === true && skill.ownerUserId === input.ownerUserId && skill.agentId === input.agentId,
-    ) ?? null
-  );
+  const { skills, skillPackages } = await readSkillsCatalogSnapshot();
+  const matches = skills.filter((skill) => skill.isCustomSkill === true && skill.agentId === input.agentId);
+  return chooseSavedSkill(input.ownerUserId, matches, { readFor: input.agentId }, skillPackages);
 }
 
 /** @deprecated Use getCustomSkillForAgent instead. */

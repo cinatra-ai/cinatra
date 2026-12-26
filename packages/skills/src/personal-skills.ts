@@ -8,6 +8,7 @@ import {
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
 import { resolveCanonicalAgentPackage } from "./agent-package-resolver";
+import { chooseSavedSkill } from "./saved-skill-choice";
 import { selectAttachableAgents } from "./attachable-agents";
 import type { CampaignStore } from "@/lib/types";
 // SavedDraftUpdatePrompt is only used locally in this file.
@@ -18,7 +19,7 @@ type SavedDraftUpdatePrompt = {
   savedAt: string;
 };
 import { getInstalledSkillById, listInstalledSkills } from "./skills-registry";
-import { type PersistedSkill, getCustomSkillForAgent, listCustomSkills, listCustomSkillsForAgent, upsertCustomSkill, upsertSkill, resolveCustomSkillOwner, getAgentOwnership } from "./skills-store";
+import { type PersistedSkill, listCustomSkills, listCustomSkillsForAgent, upsertCustomSkill, upsertSkill, resolveCustomSkillOwner, getAgentOwnership } from "./skills-store";
 
 // Re-export the dev-bypass constant via the barrel form so static analysis
 // correctly classifies this file as having no production references to
@@ -156,28 +157,23 @@ export async function getCustomSkillForCurrentUserAndAgent(
       );
     }
   }
-  return (
-    (await getCustomSkillForAgent({ ownerUserId: resolved, agentId })) ??
-    (await getSkillSavedUnderFullPackageName(resolved, agentId))
-  );
+  const { readSkillsCatalogSnapshot } = await import("./skill-packages");
+  const { skills, skillPackages } = await readSkillsCatalogSnapshot();
+  const saved = skills.filter((skill) => skill.isCustomSkill === true && skill.ownerUserId === resolved);
+  const direct = saved.filter((skill) => skill.agentId === agentId);
+  const packaged = await getSkillSavedUnderFullPackageName(saved, agentId);
+  return chooseSavedSkill(resolved, [...direct, ...packaged], { readFor: agentId }, skillPackages);
 }
 
-/**
- * A step names its agent by the bare package slug; the run-completion autosave
- * stores a person's skill under the agent's full package name (cinatra#6807).
- * The slug finds that skill only through the ONE installed package it names. If
- * two installed packages share it, or the installed agents cannot all be read,
- * it names none, and no skill is returned. A skill of a package that is no
- * longer installed is not returned to another package with the same slug.
- */
-async function getSkillSavedUnderFullPackageName(ownerUserId: string, slug: string) {
-  if (slug.includes("/")) return null;
-  const saved = (await listCustomSkills(ownerUserId)).filter((skill) => skill.agentId?.includes("/"));
-  if (saved.length === 0) return null;
+// A bare slug must resolve to one installed package.
+async function getSkillSavedUnderFullPackageName(saved: PersistedSkill[], slug: string) {
+  if (slug.includes("/")) return [];
+  const packaged = saved.filter((skill) => skill.agentId?.includes("/"));
+  if (!packaged.length) return [];
   const agent = await resolveCanonicalAgentPackage(slug, {
     readAgents: () => readAgentsForSkillMatching({ throwOnError: true }),
   });
-  return agent.ok ? (saved.find((skill) => skill.agentId === agent.packageName) ?? null) : null;
+  return agent.ok ? packaged.filter((skill) => skill.agentId === agent.packageName) : [];
 }
 
 /** A package name names the agent of that very package id; a name without a scope names an agent id. */
@@ -202,8 +198,8 @@ async function pageSkillKeyFor(packageName: string) {
 async function getPageSkillForAutosave(packageName: string, ownerUserId: string) {
   const key = await pageSkillKeyFor(packageName);
   if (!key) return null;
-  const skill = await getCustomSkillForAgent({ ownerUserId, agentId: key });
-  const target = skill && (await privateSkillTarget(ownerUserId, skill));
+  const skills = await listCustomSkillsForAgent({ ownerUserId, agentId: key });
+  const target = await privateSkillTarget(ownerUserId, skills);
   if (!target) return null;
   return {
     skill: target.skill,
@@ -219,47 +215,26 @@ async function getPageSkillForAutosave(packageName: string, ownerUserId: string)
   };
 }
 
-/**
- * The one check for every write into an existing skill (cinatra#7002): a skill
- * that its owner alone reads, with the write's own guard of that; else null.
- */
 async function privateSkillTarget(
   ownerUserId: string,
-  skill: PersistedSkill,
+  skills: PersistedSkill[],
   packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
 ) {
-  if (skill.ownerUserId !== ownerUserId || !(await isReadByItsOwnerOnly(skill, ownerUserId, packages))) return null;
+  const skill = await chooseSavedSkill(ownerUserId, skills, "save", packages);
+  if (!skill) return null;
   return { skill, guardWrite: () => guardPrivateSkillWrite(ownerUserId, skill) };
 }
 
-/**
- * The first of these skills, the one saved last first, that its owner alone
- * reads. Both automatic saves choose by this rule, so a person's later saves go
- * on into the same skill, also after an earlier one is private again.
- */
-async function lastSavedPrivateSkill(
-  ownerUserId: string,
-  skills: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>[],
-  packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
-) {
-  for (const skill of [...skills].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))) {
-    const target = await privateSkillTarget(ownerUserId, skill, packages);
-    if (target) return target;
-  }
-  return null;
-}
-
-/**
- * The skill an `existingSkillId` save writes into. One that others can read is
- * never it: the automatic save takes one of the person's own skills for the
- * agent, or none (a new one); every other caller is refused.
- */
-async function existingSkillTarget(agentId: string, ownerUserId: string, skillId: string, automaticSave?: boolean) {
+// Automatic saves use the latest owner-only skill. Explicit updates require the named skill.
+async function existingSkillTarget(agentId: string, ownerUserId: string, skillId?: string, automaticSave?: boolean) {
+  if (!automaticSave && !skillId) return null;
   const skills = await listCustomSkillsForAgent({ agentId, ownerUserId });
+  if (automaticSave) return privateSkillTarget(ownerUserId, skills);
   const requested = skills.find((skill) => skill.id === skillId);
-  if (!requested) return null;
-  if (automaticSave) return lastSavedPrivateSkill(ownerUserId, skills);
-  const target = await privateSkillTarget(ownerUserId, requested);
+  if (!requested) {
+    throw new Error("This skill was deleted while it was being written, so nothing was saved.");
+  }
+  const target = await privateSkillTarget(ownerUserId, [requested]);
   if (!target) {
     throw new Error("This skill can be read by other people, so it was not changed. Leave out existingSkillId to save a new skill.");
   }
@@ -276,19 +251,6 @@ async function guardPrivateSkillWrite(
     id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
     description: read.description,
   });
-}
-
-/** Reads the access policy (its own or its package's), the access labels and the co-owners. */
-async function isReadByItsOwnerOnly(
-  skill: PersistedSkill,
-  ownerUserId: string,
-  packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
-) {
-  const { readSkillCoOwners, readSkillsCatalogSnapshot, resolveEffectiveSkillAccessPolicy } = await import("./skill-packages");
-  const policy = resolveEffectiveSkillAccessPolicy(skill, packages ?? (await readSkillsCatalogSnapshot()).skillPackages ?? []);
-  if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return false;
-  if (skill.level !== "personal" || (skill.scope && skill.scope !== ownerUserId)) return false;
-  return (await readSkillCoOwners(skill.id)).every((row) => row.userId === ownerUserId);
 }
 
 /** @deprecated Use getCustomSkillForCurrentUserAndAgent instead. */
@@ -387,12 +349,12 @@ export async function createOrUpdateCustomSkillForAgent(input: {
     throw new Error("No saved global draft update prompts are available yet.");
   }
 
-  return saveCustomSkill({ ...input, promptEntries }, false);
+  return saveCustomSkill({ ...input, promptEntries }, 1);
 }
 
 async function saveCustomSkill(
   input: Parameters<typeof createOrUpdateCustomSkillForAgent>[0],
-  retried: boolean,
+  attempt: 1 | 2 | 3,
 ): Promise<PersistedSkill> {
   const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");
   const { promptEntries } = input;
@@ -407,13 +369,12 @@ async function saveCustomSkill(
       );
     }
   }
-  const pageTarget = input.updatePageSkill ? await getPageSkillForAutosave(input.agentId, resolvedOwnerUserId) : null;
-  const target = pageTarget ?? (input.existingSkillId
+  const pageTarget = attempt === 1 && input.updatePageSkill
+    ? await getPageSkillForAutosave(input.agentId, resolvedOwnerUserId)
+    : null;
+  const target = pageTarget ?? (attempt < 3
     ? await existingSkillTarget(input.agentId, resolvedOwnerUserId, input.existingSkillId, input.automaticSave)
     : null);
-  if (retried && input.existingSkillId && !input.automaticSave && !target) {
-    throw new Error("This skill was deleted while it was being written, so nothing was saved.");
-  }
   const pageSkill = pageTarget?.skill;
   const existingPersonalSkill = target?.skill;
   const savedUnder = pageSkill?.agentId ?? input.agentId;
@@ -620,13 +581,10 @@ async function saveCustomSkill(
     return await upsertCustomSkill({ ...write, guardWrite: target.guardWrite });
   } catch (err) {
     if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
-    // The skill changed during the model call, so it is left as it is. The page's
-    // skill: the autosave goes its own road. Another skill: one more try from a
-    // fresh read, then a new skill (autosave) or a refusal. This always ends.
-    if (pageTarget) return saveCustomSkill({ ...input, updatePageSkill: false }, retried);
-    if (!retried) return saveCustomSkill(input, true);
-    if (!input.automaticSave) throw new Error("The skill changed while it was being written, so it was not changed.");
-    return saveCustomSkill({ ...input, updatePageSkill: false, existingSkillId: undefined }, true);
+    // Choose again once. After two refusals, only an automatic save can create a skill.
+    if (attempt === 1) return saveCustomSkill(input, 2);
+    if (input.automaticSave) return saveCustomSkill(input, 3);
+    throw new Error("The skill changed while it was being written, so it was not changed.");
   }
 }
 
@@ -701,7 +659,7 @@ async function chatTarget(ownerUserId: string) {
   const chatSkills = skills.filter(({ id }) =>
     id === base || (id.startsWith(base) && /^-\d+$/.test(id.slice(base.length))),
   );
-  const target = await lastSavedPrivateSkill(ownerUserId, chatSkills, skillPackages);
+  const target = await privateSkillTarget(ownerUserId, chatSkills, skillPackages);
   if (target) return { skillId: target.skill.id, existing: target.skill, guardWrite: target.guardWrite };
   const taken = new Set(chatSkills.map((skill) => skill.id));
   let skillId = base;
