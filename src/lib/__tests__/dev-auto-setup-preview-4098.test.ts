@@ -1,3 +1,5 @@
+// red-first-pin: a hook gets neither port without an install owner
+// red-first-pin: register ports still require an actor during a hook
 // cinatra#4098 — `runDevAutoSetup` by install: development runs the connector
 // devSetup hooks (as today), a preview instance (the `preview` install profile
 // on a production runtime) runs the connector hooks ONLY, and a production
@@ -6,7 +8,7 @@
 //
 // The working directory has NO `extensions/` folder, as in the image: the
 // shell names the connectors from the generated loader map, which serves one
-// fake connector hook. Every database, sign-in, fixture-password and
+// or two fake hooks. Every database, sign-in, fixture-password and
 // connection-owner seam is a module mock registered ONCE (KB-133: no per-case
 // re-registration), so no case reaches a database, a file under the instance
 // or a container. On a preview the install-made connections belong to the
@@ -14,18 +16,22 @@
 // boot made for the fixture account is handed over to them when the hook that
 // made it asks the host's generic hand-over helper on its context (cinatra#4137).
 //
-// SECRET BOUNDARY: assertions read statuses and call counts only.
+// All settings and secrets are made up.
 
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { ExtensionDevSetupContext } from "@cinatra-ai/sdk-extensions";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Every value a hoisted `vi.mock` factory reads is made by `vi.hoisted`.
 const h = vi.hoisted(() => ({
   FAKE_PACKAGE: "@cinatra-unit/fake-4098-connector",
+  OTHER_PACKAGE: "@cinatra-unit/second-4098-connector",
+  config: new Map<string, unknown>(),
+  requested: ["settings", "secrets"],
   spawnSync: vi.fn(),
-  runDevSetup: vi.fn(async () => ({ status: "skipped" as const, reason: "unit fake hook" })),
+  runDevSetup: vi.fn(async (_ctx: ExtensionDevSetupContext) => ({ status: "skipped" as const, reason: "unit fake hook" })),
   runPostgresQueriesSync: vi.fn<(...args: unknown[]) => Array<{ rows: unknown[] }>>(() => [{ rows: [] }]),
   signUpEmail: vi.fn<(...args: unknown[]) => Promise<never>>(async () => {
     throw new Error("no sign-in store in a unit test");
@@ -45,6 +51,7 @@ const h = vi.hoisted(() => ({
 }));
 const {
   FAKE_PACKAGE,
+  OTHER_PACKAGE,
   runDevSetup,
   runPostgresQueriesSync,
   signUpEmail,
@@ -59,6 +66,14 @@ vi.mock("node:child_process", () => ({ spawnSync: (...args: unknown[]) => h.spaw
 
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  STATIC_EXTENSION_MANIFEST: {
+    [h.FAKE_PACKAGE]: {
+      requestedHostPorts: h.requested,
+      resolution: "required",
+      envOverrides: { SAMPLE_URL: "settings:url", SAMPLE_TOKEN: "secrets:token" },
+    },
+    [h.OTHER_PACKAGE]: { requestedHostPorts: ["settings", "secrets"] },
+  },
   GENERATED_DEV_SETUP_MODULES: {
     [h.FAKE_PACKAGE]: { resolution: "guardedOptional", load: async () => ({ runDevSetup: h.runDevSetup }) },
   },
@@ -85,6 +100,7 @@ vi.mock("@/lib/dev-fixture-secret", async (importOriginal) => ({
 
 vi.mock("@/lib/external-mcp-registry", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  getDevInstallConnectionOwner: () => h.setDevActorForExternalMcp.mock.calls.at(-1)?.[0] ?? null,
   setDevActorForExternalMcp: (...args: unknown[]) => h.setDevActorForExternalMcp(...args),
   devReownRefusedFixtureConnection: (input: { serverId: string; refusedFixtureUserId: string; checkKey: unknown }) =>
     h.devReownRefusedFixtureConnection(input),
@@ -95,6 +111,22 @@ vi.mock("@cinatra-ai/mcp-server/credentials", async (importOriginal) => ({
   getMcpPublicBaseUrl: () => ({ publicBaseUrl: null, publicBaseUrlSource: "none" }),
 }));
 
+vi.mock("@/lib/database", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readConnectorConfigFromDatabase: vi.fn((key: string) => h.config.get(key) ?? null),
+  writeConnectorConfigToDatabase: (key: string, value: unknown) => h.config.set(key, value),
+  deleteConnectorConfig: (key: string) => h.config.delete(key),
+}));
+
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => null,
+  getActorContext: async () => undefined,
+}));
+
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { readConnectorConfigFromDatabase } from "@/lib/database";
+import { GENERATED_DEV_SETUP_MODULES } from "@/lib/generated/extensions.server";
+import { decryptSecret } from "@/lib/instance-secrets";
 import { runDevAutoSetup } from "@/lib/dev-auto-setup";
 import { devFixtureSeedingAllowed } from "@/lib/dev-fixture-secret";
 
@@ -137,6 +169,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
+  delete GENERATED_DEV_SETUP_MODULES[OTHER_PACKAGE];
   cwdSpy?.mockRestore();
   cwdSpy = null;
   for (const k of KEYS) {
@@ -151,6 +185,166 @@ function setEnv(env: Env): void {
     else ENV[k] = env[k];
   }
 }
+
+describe("dev setup ports", () => {
+  const done = { status: "skipped" as const, reason: "finished" };
+
+  beforeEach(() => {
+    setEnv({ CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" });
+    h.rows.firstAdministrator = [{ id: "admin-1" }];
+    h.rows.member = [{ id: "org-1" }];
+    h.config.clear();
+    h.requested.splice(0, h.requested.length, "settings", "secrets");
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ab".repeat(32));
+    vi.stubEnv("SAMPLE_URL", "override");
+    vi.stubEnv("SAMPLE_TOKEN", "override");
+  });
+
+  function both(ctx: ExtensionDevSetupContext) {
+    expect(ctx).toHaveProperty("settings");
+    expect(ctx).toHaveProperty("secrets");
+    return { settings: ctx.settings!, secrets: ctx.secrets! };
+  }
+
+  // The host catches hook errors. Surface any failed assertions here.
+  async function boot() {
+    await runDevAutoSetup();
+    expect(runDevSetup).toHaveBeenCalled();
+    for (const result of runDevSetup.mock.results) await result.value;
+  }
+
+  async function roundTrip(ctx: ExtensionDevSetupContext) {
+    const { settings, secrets } = both(ctx);
+    await settings.set("url", "sample");
+    await secrets.set("token", "sample-key");
+    expect(h.config.get(`ext:${FAKE_PACKAGE}:org-1:url`)).toBe("sample");
+    const key = `ext-secret:${FAKE_PACKAGE}:org-1:token`;
+    const stored = h.config.get(key) as { ciphertext: string; iv: string };
+    expect(stored.ciphertext).not.toBe("sample-key");
+    expect(decryptSecret(stored, key)).toBe("sample-key");
+    expect(await settings.get("url")).toBe("sample");
+    expect(await secrets.get("token")).toBe("sample-key");
+    await settings.delete("url");
+    await secrets.delete("token");
+    expect(h.config.size).toBe(0);
+    return done;
+  }
+
+  it("development stores settings and encrypted secrets for the install owner", async () => {
+    setEnv({ CINATRA_RUNTIME_MODE: "development", NODE_ENV: "test" });
+    runDevSetup.mockImplementationOnce(roundTrip);
+    await boot();
+  });
+
+  it("preview stores settings and encrypted secrets for the install owner", async () => {
+    runDevSetup.mockImplementationOnce(roundTrip);
+    await boot();
+  });
+
+  it("a hook gets only the ports its manifest requests", async () => {
+    for (const port of ["settings", "secrets"]) {
+      h.requested.splice(0, h.requested.length, port);
+      await runDevAutoSetup();
+      const ctx = runDevSetup.mock.calls.at(-1)![0];
+      expect(ctx).toHaveProperty(port);
+      expect(ctx).not.toHaveProperty(port === "settings" ? "secrets" : "settings");
+    }
+  });
+
+  it("a hook gets neither port without an install owner", async () => {
+    h.rows.firstAdministrator = [];
+    await boot();
+    const ctx = runDevSetup.mock.calls[0][0];
+    expect(ctx).not.toHaveProperty("settings");
+    expect(ctx).not.toHaveProperty("secrets");
+  });
+
+  async function expectRefused({ settings, secrets }: ReturnType<typeof both>, reason: string) {
+    const before = new Map(h.config);
+    await expect(settings.get("url")).rejects.toThrow(reason);
+    await expect(settings.set("url", "changed")).rejects.toThrow(reason);
+    await expect(settings.delete("url")).rejects.toThrow(reason);
+    await expect(secrets.get("token")).rejects.toThrow(reason);
+    await expect(secrets.set("token", "changed")).rejects.toThrow(reason);
+    await expect(secrets.delete("token")).rejects.toThrow(reason);
+    expect(h.config).toEqual(before);
+  }
+
+  it("register ports still require an actor during a hook", async () => {
+    const contexts = [FAKE_PACKAGE, OTHER_PACKAGE].map((name) =>
+      createExtensionHostContext(name, ["settings", "secrets"]));
+    runDevSetup.mockImplementationOnce(async () => {
+      for (const ctx of contexts) await expectRefused(ctx, "no organizationId");
+      return done;
+    });
+    await boot();
+  });
+
+  const ended = `${FAKE_PACKAGE}: dev setup hook has ended`;
+
+  it("both ports refuse all calls after the hook returns", async () => {
+    await boot();
+    await expectRefused(both(runDevSetup.mock.calls[0][0]), ended);
+  });
+
+  it("both ports refuse all calls after the hook throws", async () => {
+    runDevSetup.mockRejectedValueOnce(new Error("hook failed"));
+    const result = await runDevAutoSetup();
+    expect(result.hooks[0].status.status).toBe("error");
+    await expectRefused(both(runDevSetup.mock.calls[0][0]), ended);
+  });
+
+  it("a secret write waiting for encryption when the hook ends writes nothing", async () => {
+    let pending!: Promise<unknown>;
+    runDevSetup.mockImplementationOnce(async (ctx) => {
+      const { secrets } = both(ctx);
+      pending = secrets.set("token", "late").catch((error: unknown) => error);
+      // Let the key resolve. The write still has to await the encryption module.
+      await Promise.resolve();
+      return done;
+    });
+    await boot();
+    expect(await pending).toEqual(new Error(ended));
+    expect(h.config.size).toBe(0);
+  });
+
+  it("a pending secret read misses the store when the hook ends", async () => {
+    let pending!: Promise<unknown>;
+    runDevSetup.mockImplementationOnce(async (ctx) => {
+      const { secrets } = both(ctx);
+      pending = secrets.get("token").catch((error: unknown) => error);
+      return done;
+    });
+    await boot();
+    expect(await pending).toEqual(new Error(ended));
+    expect(readConnectorConfigFromDatabase).not.toHaveBeenCalledWith(`ext-secret:${FAKE_PACKAGE}:org-1:token`, null);
+  });
+
+  it("each hook sees its own values and the first ports expire before the second hook", async () => {
+    GENERATED_DEV_SETUP_MODULES[OTHER_PACKAGE] = GENERATED_DEV_SETUP_MODULES[FAKE_PACKAGE];
+    runDevSetup.mockImplementationOnce(async (ctx) => {
+      const { settings, secrets } = both(ctx);
+      await settings.set("url", "first");
+      await secrets.set("token", "first-key");
+      expect(await settings.get("url")).toBe("first");
+      expect(await secrets.get("token")).toBe("first-key");
+      return done;
+    });
+    runDevSetup.mockImplementationOnce(async (ctx) => {
+      await expectRefused(both(runDevSetup.mock.calls[0][0]), ended);
+      const { settings, secrets } = both(ctx);
+      expect(await settings.get("url")).toBeNull();
+      expect(await secrets.get("token")).toBeNull();
+      await settings.set("url", "second");
+      await secrets.set("token", "second-key");
+      expect(await settings.get("url")).toBe("second");
+      expect(await secrets.get("token")).toBe("second-key");
+      return done;
+    });
+    await boot();
+    expect(runDevSetup).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("runDevAutoSetup by install (cinatra#4098)", () => {
   it("development runs the connector hooks", async () => {

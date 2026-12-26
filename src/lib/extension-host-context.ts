@@ -54,7 +54,7 @@ import {
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
-import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import * as configStore from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
@@ -1005,9 +1005,41 @@ function makeNango(packageName: string): ExtensionHostContext["nango"] {
 // automatic default here.
 // ---------------------------------------------------------------------------
 
-async function settingsKey(packageName: string, key: string): Promise<string> {
-  const orgId = await requireExtensionOrganizationId(packageName);
-  return `ext:${packageName}:${orgId}:${key}`;
+/** Where the settings and secrets ports of `register(ctx)` find their organization and the store. */
+function hostConfigScope(packageName: string) {
+  return {
+    organizationId: () => requireExtensionOrganizationId(packageName),
+    store: () => configStore,
+  };
+}
+
+/**
+ * The settings and secrets ports for one run of a connector's dev setup hook
+ * (cinatra#5574): this package, the organization of the install owner, no
+ * environment override. The caller hands them to the hook and calls `end()` when
+ * the hook has returned or thrown; from then on both ports refuse.
+ */
+export function openDevSetupPorts(packageName: string, organizationId: string) {
+  let ended = false;
+  function checkOpen() {
+    if (ended) throw new Error(`${packageName}: dev setup hook has ended`);
+  }
+  const scope = {
+    async organizationId() {
+      checkOpen();
+      return organizationId;
+    },
+    // Check again after any awaits, at the point of store access.
+    store() {
+      checkOpen();
+      return configStore;
+    },
+  };
+  return {
+    settings: makeSettings(packageName, {}, scope),
+    secrets: makeSecrets(packageName, {}, scope),
+    end() { ended = true; },
+  };
 }
 
 /**
@@ -1030,26 +1062,28 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
+  scope = hostConfigScope(packageName),
 ): ExtensionHostContext["settings"] {
   return {
     get: async <T = unknown>(key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue as unknown as T;
-      return readConnectorConfigFromDatabase<T | null>(await settingsKey(packageName, key), null);
+      const orgId = await scope.organizationId();
+      return scope.store().readConnectorConfigFromDatabase<T | null>(`ext:${packageName}:${orgId}:${key}`, null);
     },
     set: async <T = unknown>(key: string, value: T) => {
-      const orgId = await requireExtensionOrganizationId(packageName);
-      writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
+      const orgId = await scope.organizationId();
+      scope.store().writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
       // A direct write makes this row USER-owned: drop any dev-fixture
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
-      deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
+      scope.store().deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
     delete: async (key: string) => {
-      const orgId = await requireExtensionOrganizationId(packageName);
+      const orgId = await scope.organizationId();
       // True row delete (not a write of JSON "null"), so an extension's config
       // surface is genuinely cleared and the lifecycle teardown leaves no residue.
-      deleteConnectorConfig(`ext:${packageName}:${orgId}:${key}`);
-      deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
+      scope.store().deleteConnectorConfig(`ext:${packageName}:${orgId}:${key}`);
+      scope.store().deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
   };
 }
@@ -1063,35 +1097,32 @@ function makeSettings(
 // different org / package / key and still decrypt.
 // ---------------------------------------------------------------------------
 
-async function secretMeta(packageName: string, key: string): Promise<{ storeKey: string; aad: string }> {
-  const orgId = await requireExtensionOrganizationId(packageName);
-  const storeKey = `ext-secret:${packageName}:${orgId}:${key}`;
-  return { storeKey, aad: storeKey };
-}
-
 function makeSecrets(
   packageName: string,
   envByKey: Record<string, string> = {},
+  scope = hostConfigScope(packageName),
 ): ExtensionHostContext["secrets"] {
+  const secretKey = async (key: string) => `ext-secret:${packageName}:${await scope.organizationId()}:${key}`;
   return {
     get: async (key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue;
-      const { storeKey, aad } = await secretMeta(packageName, key);
-      const stored = readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
+      const storeKey = await secretKey(key);
+      const stored = scope.store().readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
       if (!stored) return null;
       const { decryptSecret } = await import("@/lib/instance-secrets");
-      return decryptSecret(stored, aad);
+      return decryptSecret(stored, storeKey);
     },
     set: async (key: string, value: string) => {
-      const { storeKey, aad } = await secretMeta(packageName, key);
+      const storeKey = await secretKey(key);
       const { encryptSecret } = await import("@/lib/instance-secrets");
-      writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad));
+      const encrypted = encryptSecret(value, storeKey);
+      scope.store().writeConnectorConfigToDatabase(storeKey, encrypted);
     },
     delete: async (key: string) => {
-      const { storeKey } = await secretMeta(packageName, key);
+      const storeKey = await secretKey(key);
       // True row delete — never leave a decryptable-shaped residue behind.
-      deleteConnectorConfig(storeKey);
+      scope.store().deleteConnectorConfig(storeKey);
     },
   };
 }

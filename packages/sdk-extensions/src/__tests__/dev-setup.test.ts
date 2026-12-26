@@ -80,6 +80,12 @@ describe("ExtensionDevSetupContext (structural contract)", () => {
       browserBaseUrl: "http://localhost:3000",
     };
 
+    const withPorts: ExtensionDevSetupContext = {
+      ...ctx,
+      settings: { get: async () => null, set: async () => {}, delete: async () => {} },
+      secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    };
+
     const hook: ExtensionDevSetupModule = {
       runDevSetup: async (c) => {
         // The hook resolves host services + probes through the context.
@@ -93,5 +99,6 @@ describe("ExtensionDevSetupContext (structural contract)", () => {
 
     const result = await hook.runDevSetup(ctx);
     expect(result).toEqual({ status: "skipped", reason: "host services unresolved" });
+    expect(await hook.runDevSetup(withPorts)).toEqual(result);
   });
 });
