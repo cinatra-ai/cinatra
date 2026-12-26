@@ -94,6 +94,8 @@ describe("hosted-reclaim-rerun: the allowlist is grounded in the live workflows"
   it("lists exactly the design job names that the shard matrix produces", () => {
     const file = new URL("../../../.github/workflows/design-visual-verify.yml", import.meta.url);
     const job = parseYaml(fs.readFileSync(file, "utf8")).jobs["pixel-diff"];
+    expect(job.strategy).toStrictEqual({ "fail-fast": false, matrix: { shard: [1, 2] } });
+    expect(job.name).toBe("/design-fixtures pixel-diff + axe, shard ${{ matrix.shard }} of 2");
     const produced = job.strategy.matrix.shard.map((shard) =>
       job.name.replace("${{ matrix.shard }}", String(shard)),
     );
