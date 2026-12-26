@@ -20,6 +20,11 @@ const CATEGORIES = { own: "a service of core itself", lib: "a general library", 
 const HOST_RULE = "fixed-outside-host-in-call";
 const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ENDPOINT_FILES = "first-party-endpoint-files";
+const SCRIPT_RULE = "fixed-outside-host-in-script";
+const INSTALL_RULE = "install-script-text";
+
+/** The line a rule fails with (the counts line names every rule). */
+const failed = (rule) => `FAIL — ${rule}: `;
 
 const roots = [];
 afterEach(() => {
@@ -39,11 +44,17 @@ function tree(files) {
 }
 
 /** A minimal core tree with its two data files. */
-function coreTree({ rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3 } = {}) {
+function coreTree({
+  rootDeps = {}, pkgs = {}, allowDeps = {}, recordedDeps = [], code = {}, recordedHosts = [], endpointFiles = {}, hostStage = 3,
+  scripts = {}, tooling = [], recordedScripts = [], installScripts = [],
+} = {}) {
   const files = {
-    "package.json": { name: "core", dependencies: rootDeps },
-    [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles },
-    [RECORDED_REL]: { dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts },
+    "package.json": { name: "core", dependencies: rootDeps, scripts },
+    [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
+    [RECORDED_REL]: {
+      dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
+      [SCRIPT_RULE]: recordedScripts,
+    },
     ...code,
   };
   for (const [name, manifest] of Object.entries(pkgs)) files[`packages/${name}/package.json`] = manifest;
@@ -395,6 +406,213 @@ describe("host rule: fixed-outside-host-in-call", () => {
   });
 });
 
+describe(SCRIPT_RULE, () => {
+  const file = "scripts/get-items.mjs";
+  const call = 'function load() { return fetch("https://api.example.com/v1/items"); }';
+  const code = { [file]: call };
+  const entry = { file, name: "load", reason: "CI reads the code host API" };
+  const recordedScripts = [{ file, name: "load", issue: "cinatra#1" }];
+
+  it.each([
+    [file, call, "load"],
+    ["scripts/load.js", '"use client"; globalThis.fetch("https://api.example.com")', "(module)"],
+    ["scripts/load.cjs", 'const https = require("node:https"); https.get("https://api.example.com/x")', "(module)"],
+    ["scripts/load.ts", 'const base = "https://api.example.com"; fetch(`${base}/items`)', "base"],
+    ["scripts/load.mts", 'import { URL_BASE } from "@/base"; fetch(URL_BASE)', "URL_BASE"],
+  ])("checks %s only under the script rule", (path, source, name) => {
+    const run = host => check(coreTree({ code: {
+      [path]: source.replace("api.example.com", host),
+      "src/base.ts": `export const URL_BASE = "https://${host}"`,
+    } }));
+    const r = run("api.example.com");
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).toContain(`${path}:1 ${name} (host api.example.com)`);
+    expect(failText(r)).not.toContain(failed(HOST_RULE));
+    expect(run("127.0.0.1").ok).toBe(true);
+  });
+
+  it.each([
+    'fetch("URL_TEXT")',
+    'globalThis.fetch("URL_TEXT")',
+    'const f = fetch; f("URL_TEXT")',
+    'const f = globalThis.fetch; f("URL_TEXT")',
+    'const f = x ?? globalThis.fetch; f("URL_TEXT")',
+    'const f = x || fetch; f("URL_TEXT")',
+    'function run(f = fetch) { f("URL_TEXT") }',
+    'function run({f = globalThis.fetch}) { f("URL_TEXT") }',
+    'const [f = fetch] = xs; f("URL_TEXT")',
+    'http.request("URL_TEXT")',
+    'https.request("URL_TEXT")',
+    'http.get("URL_TEXT")',
+    'https.get("URL_TEXT")',
+    'new StreamableHTTPClientTransport(new URL("URL_TEXT"))',
+    'fetch(`URL_TEXT`)',
+    'fetch(`URL_TEXT/${id}`)',
+    'fetch(`URL_TEXT?q=${id}`)',
+    'fetch(`URL_TEXT#${id}`)',
+    'fetch(`URL_TEXT:${port}/items`)',
+    'const u = "URL_TEXT"; fetch(`${u}/items`)',
+    'const u = "URL_TEXT"; fetch(u)',
+    '{ const u = "URL_TEXT"; fetch(u) }',
+    'namespace A { const u = "URL_TEXT"; fetch(u) }',
+    'function run(u = "URL_TEXT") { fetch(u) }',
+    'function run({u = "URL_TEXT"}) { fetch(u) }',
+    'function run([u = "URL_TEXT"]) { fetch(u) }',
+    'const {u = "URL_TEXT"} = opts; fetch(u)',
+    'const [u = "URL_TEXT"] = xs; fetch(u)',
+    'class C { constructor(private u = "URL_TEXT") { fetch(this.u) } }',
+    'class C { constructor(private u = "URL_TEXT") { fetch(`${this.u}/items`) } }',
+  ])("checks the outside and relative URL in %s", source => {
+    const run = url => check(coreTree({ code: { "scripts/load.ts": source.replace("URL_TEXT", url) } }));
+    const r = run("https://api.example.com");
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).toContain("scripts/load.ts:1 ");
+    expect(failText(r)).toContain("(host api.example.com)");
+    expect(run("/items").ok).toBe(true);
+  });
+
+  it.each([
+    ["./base.mjs", "scripts/base.mjs", 'export const BASE = "URL_TEXT"'],
+    ["../src/base", "src/base.ts", 'export const BASE = `URL_TEXT`'],
+    ["@/base", "src/base.ts", 'export const BASE = "URL_TEXT"'],
+  ])("reads a named constant from %s", (specifier, target, declaration) => {
+    const run = url => check(coreTree({ code: {
+      [file]: `import { BASE as u } from "${specifier}"; fetch(u)`,
+      [target]: declaration.replace("URL_TEXT", url),
+    } }));
+    const r = run("https://api.example.com");
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).toContain(`${file}:1 BASE (host api.example.com)`);
+    expect(run("/items").ok).toBe(true);
+  });
+
+  it("does not follow a script wrapper that forwards its first parameter", () => {
+    const source = 'function read(u) { return fetch(u) } read("https://api.example.com")';
+    expect(check(coreTree({ code: { [file]: source } })).ok).toBe(true);
+  });
+
+  it("keeps core findings separate", () => {
+    const r = check(coreTree({ code: { "src/load.ts": call } }));
+    expect(failText(r)).toContain(failed(HOST_RULE));
+    expect(failText(r)).not.toContain(failed(SCRIPT_RULE));
+  });
+
+  it("passes the product's own endpoint, held by a const of an endpoint file", () => {
+    const endpointFiles = { "src/base.ts": "the product's own registry endpoint" };
+    const files = { [file]: 'import { OWN } from "@/base"; fetch(OWN)', "src/base.ts": 'export const OWN = "https://registry.product-own.example"' };
+    expect(check(coreTree({ code: files, endpointFiles })).ok).toBe(true);
+    expect(failText(check(coreTree({ code: files })))).toContain(failed(SCRIPT_RULE));
+  });
+
+  it("passes caller addresses, loopback and excluded files", () => {
+    expect(check(coreTree({ code: {
+      [file]: 'fetch(process.argv[2]); fetch("http://127.0.0.1:3000/x")',
+      "scripts/a.test.cjs": call, "scripts/fixtures/a.js": call, "scripts/a.d.ts": call,
+    } })).ok).toBe(true);
+  });
+
+  it("skips only whole stub folder names under scripts", () => {
+    expect(check(coreTree({ code: { "scripts/stubs/client.js": call, "scripts/lib/stub/client.js": call } })).ok).toBe(true);
+    const r = check(coreTree({ code: { "scripts/stubs-tool/client.js": call, "src/stubs/client.js": call } }));
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).toContain(failed(HOST_RULE));
+  });
+
+  it("allows a tooling call only for this rule and requires a live match", () => {
+    const tooling = [entry];
+    expect(check(coreTree({ code, tooling })).ok).toBe(true);
+    expect(failText(check(coreTree({ tooling })))).toContain("project-tooling-calls");
+    const r = check(coreTree({ code, tooling, scripts: { prepare: "node " + file } }));
+    expect(failText(r)).toContain(failed(INSTALL_RULE));
+    expect(failText(r)).not.toContain(failed(SCRIPT_RULE));
+    expect(check(coreTree({ code, recordedScripts })).ok).toBe(true);
+    expect(failText(check(coreTree({ recordedScripts })))).toContain("- load @ " + file);
+  });
+
+  it("rejects malformed, duplicate and overlapping data before scanning", () => {
+    for (const opts of [
+      { tooling: [entry, entry] }, { tooling: [{ ...entry, reason: "" }] }, { tooling: [entry], recordedScripts },
+      { recordedScripts: null },
+    ]) expect(check(coreTree(opts)).counts).toBeNull();
+  });
+});
+
+describe(INSTALL_RULE, () => {
+  const file = "scripts/write.mjs";
+  const text = "node " + file;
+  const scripts = { postinstall: text };
+  const entry = { manifest: "package.json", script: "postinstall", text, starts: [file], reason: "Write local data" };
+  const installScripts = [entry];
+  const code = { [file]: 'writeFileSync("out", "ok")' };
+
+  it.each(["preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare", "pnpm:devPreinstall"])(
+    "prints the exact entry to add for %s", script => {
+      const command = ' echo "first"\necho second ';
+      const r = check(coreTree({ scripts: { [script]: command } }));
+      expect(r.ok).toBe(false);
+      expect(r.counts.installScriptsRead).toBe(1);
+      expect(failText(r)).toContain(failed(INSTALL_RULE));
+      expect(failText(r)).toContain(JSON.stringify({ manifest: "package.json", script, text: command, starts: [], reason: "" }));
+      expect(failText(r)).toContain("reviewer");
+    },
+  );
+
+  it("accepts exact text including line breaks and ignores unrelated scripts", () => {
+    const prepare = "echo first\necho second";
+    expect(check(coreTree({
+      scripts: { prepare, build: "curl x" }, pkgs: { p: { scripts: { "pnpm:devPreinstall": "curl x" } } },
+      installScripts: [{ ...entry, script: "prepare", text: prepare, starts: [] }],
+    })).ok).toBe(true);
+  });
+
+  it("rejects even one extra space and reports the stale entry", () => {
+    const r = check(coreTree({ scripts: { postinstall: text + " " }, installScripts, code }));
+    expect(failText(r)).toContain(JSON.stringify(text + " "));
+    expect(failText(r)).toContain("remove or change");
+  });
+
+  it("requires a separate entry for a package", () => {
+    const r = check(coreTree({ scripts, pkgs: { p: { scripts } }, installScripts, code }));
+    expect(failText(r)).toContain(failed(INSTALL_RULE));
+    expect(failText(r)).toContain("packages/p/package.json");
+  });
+
+  it("rejects an entry after the script is removed", () => {
+    expect(failText(check(coreTree({ installScripts, code })))).toContain("postinstall @ package.json");
+  });
+
+  it.each(["scripts/missing.js", "scripts/stubs/client.js", "scripts/write.sh", "src/write.ts"])(
+    "rejects a starts path outside the scan: %s", path => {
+      const r = check(coreTree({ scripts, installScripts: [{ ...entry, starts: [file, path] }],
+        code: { ...code, "scripts/stubs/client.js": "", "scripts/write.sh": "", "src/write.ts": "" } }));
+      expect(failText(r)).toContain(failed(INSTALL_RULE));
+      expect(failText(r)).toContain(path);
+    },
+  );
+
+  it("checks a listed file for fixed outside URLs independently", () => {
+    expect(check(coreTree({ scripts, installScripts, code })).ok).toBe(true);
+    const r = check(coreTree({ scripts, installScripts, code: { [file]: 'fetch("https://api.example.com/v1/items")' } }));
+    expect(failText(r)).toContain(failed(SCRIPT_RULE));
+    expect(failText(r)).not.toContain(failed(INSTALL_RULE));
+  });
+
+  it("rejects malformed or duplicate entries before scanning", () => {
+    for (const entries of [
+      null, {}, [null], [entry, { ...entry, text: "other" }],
+      ...[{ manifest: 1 }, { manifest: "" }, { script: 1 }, { script: "build" },
+        { manifest: "packages/p/package.json", script: "pnpm:devPreinstall" },
+        { text: false }, { starts: file }, { starts: [1] }, { reason: 1 }, { reason: "" },
+        { reason: " " }, { reason: "two\nlines" }].map(fields => [{ ...entry, ...fields }]),
+    ]) {
+      const r = check(coreTree({ installScripts: entries }));
+      expect(r.counts).toBeNull();
+      expect(failText(r)).toContain("install-scripts");
+    }
+  });
+});
+
 describe("the real tree", () => {
   it(
     "passes over core as committed (and, on a pull request's run, holds the recorded list against the base)",
@@ -404,6 +622,8 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(1);
       expect(r.counts.hostRecordedEntries).toBe(3);
+      expect(r.counts.scriptRecordedEntries).toBe(1);
+      expect(r.counts.installScriptsRecorded).toBe(1);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,

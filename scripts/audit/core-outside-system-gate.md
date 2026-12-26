@@ -2,11 +2,12 @@
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-Two rules:
+The check applies four rules.
 
-- the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 3): core writes no fixed outside URL
-  into a network call.
+- Core depends on no vendor SDK.
+- Core network calls take no fixed outside URL (`fixed-outside-host-in-call`, stage 3).
+- The script rule checks direct calls for fixed outside URLs (`fixed-outside-host-in-script`).
+- Core install scripts match reviewed text (`install-script-text`).
 
 ## The dependency rule
 
@@ -21,15 +22,14 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
+| `core-outside-system-gate.allow.json` | `dependencies` maps packages to categories explained in `categories`. `first-party-endpoint-files` maps core endpoint files to reasons. `project-tooling-calls` lists `{ file, name, reason }` for scripts. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` lists `{ name, manifest, issue }`. Both `fixed-outside-host-in-call` and `fixed-outside-host-in-script` list `{ file, name, issue }`. `fixed-outside-host-in-call-stage` is 3. |
 
 The recorded dependencies today:
 
 | Package | Manifest | Issue |
 |---|---|---|
 | `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
-| `octokit` | `packages/skills/package.json` | cinatra#5069 |
 
 ## What the dependency rule reads
 
@@ -139,9 +139,113 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 - a const re-exported, or imported by a package name;
 - deliberate evasion.
 
+## Repository scripts (`fixed-outside-host-in-script`, stage 1)
+
+The script rule uses the host rule's outside-host test and endpoint file exemption.
+A host ending in a dot also passes. The examples assume no exemptions, allowances
+or records. `OUT` means `const OUT = "https://api.example.com"` and `PATH`
+means `const PATH = "/items"`. Each example stands alone.
+
+### Files and direct calls
+
+In a checkout the scan uses existing tracked and untracked non-ignored files.
+The fallback directory walk skips `node_modules`, `.next` and `dist`.
+Call names and same-file fetch aliases match by spelling. The reader takes
+the first argument of each call.
+
+| What the reader checks | Refused | Accepted |
+|---|---|---|
+| It scans `.mjs`, `.cjs`, `.js`, `.ts` and `.mts` under `scripts/`, including `"use client"` files. | `"use client"; globalThis.fetch(OUT)` in `scripts/load.js` | `"use client"; globalThis.fetch(PATH)` there |
+| It skips `.d.ts`, `.d.mts` and files with `.test` or `.spec` before the extension. | `fetch(OUT)` in `scripts/a.ts` | `fetch(OUT)` in `scripts/a.d.ts` |
+| It skips `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__` and singular or plural `test`, `mock`, `fixture` and `stub` folders. | `fetch(OUT)` in `scripts/stubs-tool/a.js` | `fetch(OUT)` in `scripts/stubs/a.js` |
+| It reads `fetch`. | `fetch(OUT)` | `fetch(PATH)` |
+| It reads `globalThis.fetch`. | `globalThis.fetch(OUT)` | `globalThis.fetch(PATH)` |
+| A simple `const` can alias either fetch spelling. | `const f = fetch; f(OUT)` | `const f = fetch; f(PATH)` |
+| Either spelling can be the right operand of `??` in that initializer. | `const f = x ?? globalThis.fetch; f(OUT)` | `const f = x ?? globalThis.fetch; f(PATH)` |
+| The same applies to `\|\|`. | `const f = x \|\| fetch; f(OUT)` | `const f = x \|\| fetch; f(PATH)` |
+| A parameter can default to either spelling. | `(f = fetch) => f(OUT)` | `(f = fetch) => f(PATH)` |
+| A destructured name can default to either spelling. | `({f = globalThis.fetch}) => f(OUT)` | `({f = globalThis.fetch}) => f(PATH)` |
+| It reads `http.request`. | `http.request(OUT)` | `http.request(PATH)` |
+| It reads `https.request`. | `https.request(OUT)` | `https.request(PATH)` |
+| It reads `http.get`. | `http.get(OUT)` | `http.get(PATH)` |
+| It reads `https.get`. | `https.get(OUT)` | `https.get(PATH)` |
+| It reads `new URL` directly inside the MCP HTTP transport constructor. | `new StreamableHTTPClientTransport(new URL(OUT))` | `new StreamableHTTPClientTransport(new URL(PATH))` |
+
+### URL forms and sources
+
+The reader follows up to six recursive steps through templates, defaults
+and local constants. It searches enclosing parameter lists and the statement
+lists below. A named import gets one hop to a top-level `export const`
+initialized with a string or a template without substitutions. In import
+examples the target exports both example constants.
+
+| What the reader checks | Refused | Accepted |
+|---|---|---|
+| It reads a quoted string. | `fetch("https://api.example.com")` | `fetch("/items")` |
+| It reads a template without substitutions. | `` fetch(`https://api.example.com`) `` | `` fetch(`/items`) `` |
+| A literal template head can supply the host before a path, query, fragment or port separator. | `` fetch(`https://api.example.com/${id}`) `` | `` fetch(`/items/${id}`) `` |
+| With an empty head it follows a leading identifier. | `` fetch(`${OUT}/items`) `` | `` fetch(`${PATH}/items`) `` |
+| It reads a file-level `const`. | `const u = OUT; fetch(u)` | `const u = PATH; fetch(u)` |
+| It reads a `const` in a block. | `{const u = OUT; fetch(u)}` | `{const u = PATH; fetch(u)}` |
+| It reads a `const` in a TypeScript module block. | `namespace A {const u = OUT; fetch(u)}` | `namespace A {const u = PATH; fetch(u)}` |
+| It follows a parameter default. | `(u = OUT) => fetch(u)` | `(u = PATH) => fetch(u)` |
+| It follows a destructured parameter's own default. | `({u = OUT}) => fetch(u)` | `({u = PATH}) => fetch(u)` |
+| It follows a destructured `const` name's own default. | `const [u = OUT] = xs; fetch(u)` | `const [u = PATH] = xs; fetch(u)` |
+| It reads `this.u` through a matching modified parameter in the enclosing class's first constructor. | `class C {constructor(private u = OUT){fetch(this.u)}}` | `class C {constructor(private u = PATH){fetch(this.u)}}` |
+| It also follows `this.u` as the first substitution with an empty head. | `` class C {constructor(private u = OUT){fetch(`${this.u}/items`)}} `` | `` class C {constructor(private u = PATH){fetch(`${this.u}/items`)}} `` |
+| A relative import can reach an eligible script file. | `import {OUT} from "./base.mjs"; fetch(OUT)` | `import {PATH} from "./base.mjs"; fetch(PATH)` |
+| A relative import can reach a core source file. | `import {OUT} from "../src/base"; fetch(OUT)` | `import {PATH} from "../src/base"; fetch(PATH)` |
+| An `@/` import starts under `src/`. | `import {OUT as u} from "@/base"; fetch(u)` | `import {PATH as u} from "@/base"; fetch(u)` |
+
+### Not read, next stage
+
+- Calls through wrapper functions in scripts that pass their parameter on.
+- URL bindings directly in `case` or `default` clauses, in `for` initializers,
+  `for…in` or `for…of` heads, or in a `catch` parameter. Lookup can still find
+  an outer constant of the same name.
+- Names internal to named function or class expressions, ordinary class
+  fields, enum members and namespace declarations as URL values.
+- URLs from `let` or `var`, destructuring without a default on the name,
+  default or namespace imports, `require`, import assignments, export lists,
+  re-exports or package-name imports.
+- Shell scripts under `scripts/` and an address used as an environment
+  fallback such as `process.env.URL ?? "https://api.example.com"`.
+
+### Findings
+
+A fixed outside URL fails unless allowed or recorded. The key combines the
+call file with the resolved constant's name or, failing that, the enclosing
+name or `(module)`. Each `project-tooling-calls` allowance needs a reason
+and a matching finding. Duplicate and overlapping entries fail.
+
+The recorded script call is `url` in `scripts/vendor-anthropic-skills.mjs`
+(cinatra#5320). Remove the entry when the call goes away.
+
+## Install scripts (`install-script-text`)
+
+The check reads the [scripts pnpm runs on install](https://pnpm.io/scripts#lifecycle-scripts)
+from the `scripts` field.
+
+- In the root `package.json` and every `packages/<name>/package.json` it reads
+  `preinstall`, `install`, `postinstall`, `preprepare`, `prepare` and `postprepare`.
+- In the root `package.json` alone it also reads `pnpm:devPreinstall`.
+
+Each manifest and script name needs one entry in `install-scripts` in the allow file.
+The exact recorded `postinstall` text passes. Adding one space fails.
+The failure prints a JSON entry with empty `starts` and `reason` fields.
+Remove or update the entry when a script disappears or changes.
+
+A reviewer judges what the command does, gives a one-line reason and lists each
+file under `scripts/` that it starts in `starts`. Use repository-relative paths
+or an empty array if there are none. The check compares strings and takes
+`starts` from the entry. It does not interpret commands. Each listed file must
+exist and fall within the script scan. The script rule checks direct calls in
+those files independently. The install rule skips scripts of extension
+packages and dependencies, and skips `.pnpmfile.cjs`.
+
 ## Base guard
 
-Both recorded lists only shrink against the base branch. A new recorded entry fails.
+All three recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -162,6 +266,7 @@ Special cases:
 - If the base's recorded list has no `fixed-outside-host-in-call` key, this is the change
   that introduces the host rule, and those entries are not compared. The key is required on
   the head, so once on main it cannot be dropped.
+- The same rule applies independently to `fixed-outside-host-in-script`.
 - If the base's recorded list names a lower host rule stage than the head
   (`fixed-outside-host-in-call-stage`; a list without the key is stage 1), this is the
   change that introduces the head's stage: the reader reads more places and its findings
@@ -170,8 +275,8 @@ Special cases:
   sees. Stated limit: an unrelated entry added in the same change is not refused by the
   guard; the review of that change sees it.
 
-The allow list is not guarded against the base. A dependency of core's own, or an endpoint
-file, is added in the pull request that needs it, and the reviewer sees it there.
+The base guard excludes the allow list. Review dependencies, endpoint files and
+project tooling calls and install scripts in the pull request that adds them.
 
 ## What the dependency rule does not read (stated limits)
 
@@ -190,12 +295,12 @@ file, is added in the pull request that needs it, and the reviewer sees it there
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest, and every host finding
+node scripts/audit/core-outside-system-gate.mjs --census   # all four rules, with allowed tooling calls marked
 ```
 
 Tests:
 
-- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers the rule on fixture
+- `scripts/audit/__tests__/core-outside-system-gate.test.mjs` covers all four rules on fixture
   trees, plus one run over the real tree.
 - `scripts/audit/__tests__/core-outside-system-gate-base.test.mjs` covers the base guard in
   git fixtures.
