@@ -135,6 +135,9 @@ const ALLOWLISTED_FILES = new Set([
   // Next.js UI route). Same external-Drupal-admin rationale as the entries
   // above; the gate's docblock notes Drupal `/admin/...` is unrelated.
   "src/lib/connect-provisioning.ts",
+  // The record of the outside system check holds the same Drupal CMS callback
+  // path, as the finding it records for that file.
+  "scripts/audit/core-outside-system-gate.recorded.json",
   // cinatra#480 closed-registration gate: references better-auth's admin-plugin
   // hook context path `ctx.path === "/admin/create-user"` (mounted under
   // `/api/auth`, so the exposed sub-path is the bare `/admin/create-user`) to
