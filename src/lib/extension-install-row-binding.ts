@@ -5,17 +5,30 @@ import "server-only";
 //
 // The install lock lives in one process. While an update runs, another process
 // can remove the installation and install the package again: a new row under the
-// same package and organization. The writes to the row itself match its id. The
-// install journal and the grants are kept per (package, organization), so an
-// update that went on would write them for the new installation, whose checks it
-// never ran. Each of those writes therefore runs while the chosen row is held,
-// and is refused with a plain sentence once the row is gone.
+// same package and organization. Writes to the row itself match its id. The
+// journal, grants and chat admissions can survive replacement, so each write
+// holds the chosen row and fails if it is gone.
 // ---------------------------------------------------------------------------
 
 import type { HeldInstalledRow } from "@cinatra-ai/extensions/canonical-store";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 
-/** Writes of the new version. */
+/** After commit, only a missing installation stops the update. */
+export async function holdRowAfterFinalize(
+  held: HeldInstalledRow,
+  step: string,
+  write: () => Promise<void>,
+): Promise<void> {
+  try {
+    const { withInstalledRowHeld } = await import("@cinatra-ai/extensions/canonical-store");
+    await withInstalledRowHeld(held, write);
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === "INSTALLED_ROW_GONE") throw err;
+    console.error(`[extension-install] ${step} failed for ${held.packageName}`, err);
+  }
+}
+
+/** Writes of the new version before finalize. */
 const FORWARD_WRITES = [
   "beginInstallOp",
   "recordRequestedGrant",
@@ -57,7 +70,12 @@ export function bindInstallWritesToRow(deps: InstallPipelineDeps, held: HeldInst
   };
   for (const name of FORWARD_WRITES) bind(name, () => false);
   for (const name of RESTORING_WRITES) bind(name, () => true);
-  // The first finalize commits the new version; a later one puts the previous back.
+  const admit = deps.admitInstalledChatTools;
+  if (admit) {
+    bound.admitInstalledChatTools = (input: Parameters<typeof admit>[0]) =>
+      holdRowAfterFinalize(held, "admitInstalledChatTools", () => admit(input));
+  }
+  // The first finalize commits the new version. A later one restores the previous version.
   let finalizes = 0;
   bind("finalizeInstallOp", () => finalizes++ > 0);
   return bound as InstallPipelineDeps;

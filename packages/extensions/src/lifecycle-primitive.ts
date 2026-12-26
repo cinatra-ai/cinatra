@@ -13,6 +13,7 @@
 //   - primitive NEVER yanks/deletes from Verdaccio; only the local manifest
 //     row changes. (Verdaccio yank is not a lifecycle op.)
 import "server-only";
+import { deferUntilRowReleased } from "./held-installed-row";
 
 import {
   _internalDeleteInstalledExtension as deleteRow,
@@ -80,6 +81,7 @@ export function onInstalledExtensionChanged(listener: InstalledExtensionChangeLi
 
 /** Signal one install-record write to every listener (never throws). */
 export function notifyInstalledExtensionChanged(change: InstalledExtensionChange): void {
+  if (deferUntilRowReleased(() => notifyInstalledExtensionChanged(change))) return;
   for (const listener of [...changeListeners()]) {
     try {
       listener(change);

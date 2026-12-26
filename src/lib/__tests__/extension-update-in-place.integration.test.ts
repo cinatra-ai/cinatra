@@ -22,7 +22,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Client } from "pg";
+import { Client, Pool } from "pg";
 import * as tar from "tar";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor, PackageRef } from "@cinatra-ai/extension-types";
@@ -49,8 +49,11 @@ const SCOPE = "@x7108";
 type Kind = "skill" | "agent" | "connector" | "artifact";
 /** Runs before the `at`-th next read of a package's installed rows. */
 const reads = vi.hoisted(() => ({ at: 0, before: async (): Promise<void> => undefined }));
-/** Runs before every write that is kept per package and organization. */
-const writes = vi.hoisted(() => ({ before: async (): Promise<void> => undefined }));
+/** Runs on either side of a held write. */
+const writes = vi.hoisted(() => ({
+  before: async (): Promise<void> => undefined,
+  after: async (): Promise<void> => undefined,
+}));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>();
   return {
@@ -61,12 +64,15 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
     },
     withInstalledRowHeld: async (...args: Parameters<typeof real.withInstalledRowHeld>) => {
       await writes.before();
-      return real.withInstalledRowHeld(...args);
+      const result = await real.withInstalledRowHeld(...args);
+      await writes.after();
+      return result;
     },
   };
 });
 
 const KINDS: Kind[] = ["skill", "agent", "connector", "artifact"];
+const CONNECTOR_PORTS = ["capabilities", "mcp"] as const;
 const WORKSPACE = { ownerLevel: "workspace", ownerId: "__platform__", organizationId: null } as const;
 
 /** A platform administrator whose active organization is `orgId`. */
@@ -153,7 +159,7 @@ async function publish(
   kind: Kind,
   packageName: string,
   version: string,
-  over: { register?: string; brokenFlow?: boolean; declareKind?: Kind; dependencies?: unknown[] } = {},
+  over: { claim?: string; register?: string; brokenFlow?: boolean; declareKind?: Kind; dependencies?: unknown[] } = {},
 ): Promise<void> {
   const root = await mkdtemp(path.join(work, "pack-"));
   const dir = path.join(root, "package");
@@ -169,7 +175,7 @@ async function publish(
       apiVersion: "cinatra.ai/v1",
       kind,
       serverEntry: "./register.mjs",
-      requestedHostPorts: ["capabilities"],
+      requestedHostPorts: CONNECTOR_PORTS,
       sdkAbiRange: "^2",
       dependencies: [],
     };
@@ -185,7 +191,10 @@ async function publish(
       apiVersion: "cinatra.ai/v1",
       kind,
       dependencies: [],
-      artifact: { accepts: { file: { mimeTypes: ["text/plain"] } } },
+      artifact: {
+        accepts: { file: { mimeTypes: ["text/plain"] } },
+        ...(over.claim && { objectTypes: [{ type: over.claim, claim: "dedicated", schema: { type: "object" } }] }),
+      },
     };
   } else {
     cinatra = {
@@ -246,6 +255,7 @@ async function publish(
 
 // --- what is stored ----------------------------------------------------------
 let db: Client;
+let pool: Pool;
 let registry: typeof import("@cinatra-ai/extensions").extensionRegistry;
 
 type Row = Record<string, unknown> & { id: string; status: string; source: { version: string } };
@@ -310,6 +320,9 @@ const nameOf = (kind: Kind) => `${SCOPE}/case${++n}-${kind}`;
 
 beforeAll(async () => {
   if (!HAS_DB) return;
+  // A second checkout during a hold must fail instead of hanging the suite.
+  pool = new Pool({ connectionString: DB_URL, max: 1, connectionTimeoutMillis: 10_000 });
+  globalThis.__cinatraCanonicalManifestPool = pool;
   work = await mkdtemp(path.join(tmpdir(), "x7108-"));
   await serveRegistry();
   Object.assign(process.env, {
@@ -335,6 +348,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!HAS_DB) return;
+  await pool.end();
+  globalThis.__cinatraCanonicalManifestPool = undefined;
   await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`).catch(() => undefined);
   await db.end().catch(() => undefined);
   server.closeAllConnections();
@@ -346,6 +361,7 @@ beforeEach(() => {
   loads().length = 0;
   reads.at = 0;
   writes.before = async () => undefined;
+  writes.after = async () => undefined;
   beforeDownload = null;
 });
 
@@ -357,15 +373,15 @@ async function install(
   version = "1.0.0",
 ) {
   if (kind === "connector") {
-    // An administrator has approved the one port the connector asks for.
+    // An administrator has approved the ports the connector asks for.
     const { recordRequestedGrant, approveGrant } = await import("@/lib/extension-host-port-grants");
     const scope = {
       packageName: pkg,
       orgId: rowOwnership ? rowOwnership.organizationId : orgId,
-      requestedPorts: ["capabilities" as const],
+      requestedPorts: CONNECTOR_PORTS,
     };
     await recordRequestedGrant(scope);
-    await approveGrant({ ...scope, approvedPorts: ["capabilities"], approvedBy: "admin" });
+    await approveGrant({ ...scope, approvedPorts: CONNECTOR_PORTS, approvedBy: "admin" });
   }
   await registry.install(
     kind,
@@ -400,8 +416,32 @@ async function everythingOf(packageName: string) {
     `SELECT * FROM ${T("extension_install_ops")} WHERE package_name = $1 ORDER BY install_op_id`,
     [packageName],
   );
+  const { DELEGATED_CHAT_ADMISSION_KEY } = await import("@/lib/delegated-chat-admission-store");
+  const admissions = await db.query(
+    `SELECT admission FROM jsonb_array_elements(
+       (SELECT value::jsonb->'records' FROM ${T("metadata")} WHERE key = $1)
+     ) AS admission WHERE admission->>'ownerPackage' = $2 ORDER BY admission`,
+    [DELEGATED_CHAT_ADMISSION_KEY, packageName],
+  );
+  const records = async (table: string, column = "extension_package") =>
+    (await db.query(`SELECT * FROM ${T(table)} WHERE ${column} = $1 ORDER BY id`, [packageName])).rows;
   return {
     rows: await rowsOf(packageName),
+    admissions: admissions.rows.map((r) => r.admission),
+    claims: await records("artifact_type_claims"),
+    events: await records("artifact_claim_events"),
+    queue: (await db.query(
+      `SELECT q.* FROM ${T("artifact_binding_reconcile_queue")} q
+       JOIN ${T("artifact_claim_events")} e ON e.id = q.claim_event_id WHERE e.extension_package = $1 ORDER BY q.id`,
+      [packageName],
+    )).rows,
+    quarantine: (await db.query(
+      `SELECT * FROM ${T("object_binding_quarantine")} WHERE starts_with(object_type_id, $1) ORDER BY org_id, object_id`,
+      [`${packageName}:`],
+    )).rows,
+    retirements: await records("artifact_uninstall_operations"),
+    archivedAssertions: await records("artifact_uninstall_operation_assertions", "extension"),
+    assertions: await records("semantic_assertion", "extension"),
     ops: ops.rows,
     template: await templateOf(packageName),
     skills: await skillsOf(packageName),
@@ -419,6 +459,8 @@ async function installedAgainMeanwhile(kind: Kind, packageName: string): Promise
   const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive");
   const [row] = await rowsOf(packageName);
   await lifecycle.deleteScopedCanonicalRow(row!.id);
+  const { revokeDelegatedChatAdmissionsForPackage } = await import("@/lib/delegated-chat-admission-store");
+  expect(await revokeDelegatedChatAdmissionsForPackage(packageName)).toBe(true);
   const id = `iext_again_${++n}`;
   await lifecycle.installExtensionManifest(
     {
@@ -439,6 +481,101 @@ async function installedAgainMeanwhile(kind: Kind, packageName: string): Promise
 }
 
 describeDb("an update stays on the installation it updates (cinatra#7108)", () => {
+  it.each(KINDS)("%s: two packages can update concurrently on one canonical connection", async (kind) => {
+    const packages = [nameOf(kind), nameOf(kind)];
+    for (const pkg of packages) {
+      await publish(kind, pkg, "1.0.0");
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      await publish(kind, pkg, "2.0.0");
+    }
+    await Promise.all(packages.map((pkg) => update(kind, pkg, "2.0.0", ORG_A)));
+    for (const pkg of packages) expect(await servedVersion(kind, pkg, null)).toBe("2.0.0");
+  });
+
+  describe("while an installed row is held", () => {
+    async function fixture() {
+      const packageName = nameOf("connector");
+      await publish("connector", packageName, "1.0.0");
+      await install("connector", packageName, ORG_A, WORKSPACE);
+      const id = (await rowsOf(packageName))[0]!.id;
+      const { readInstalledExtensionById, withInstalledRowHeld } = await import("@cinatra-ai/extensions/canonical-store");
+      const { recordExtensionConnectorConnectionDeclaration } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const declaration = { mcpPrimitivePrefixes: ["held_"] };
+      return {
+        packageName,
+        declaration,
+        hold: <T>(run: () => Promise<T>) => withInstalledRowHeld({ id, packageName, organizationId: null }, run),
+        read: async () => (await readInstalledExtensionById(id))!.connectorConnectionDeclaration,
+        write: () => recordExtensionConnectorConnectionDeclaration(id, declaration, {
+          actor: { source: "test" }, reason: "held write",
+        }),
+      };
+    }
+
+    it("reads its own writes, including in a nested hold, and rolls them back on failure", async () => {
+      const { hold, read, write, declaration } = await fixture();
+      const before = await read();
+      expect(before).not.toEqual(declaration);
+      await expect(hold(async () => {
+        await write();
+        expect(await read()).toEqual(declaration);
+        expect(await hold(read)).toEqual(declaration);
+        throw new Error("cancel update");
+      })).rejects.toThrow("cancel update");
+      expect(await read()).toEqual(before);
+    });
+
+    it("refuses to commit after a swallowed query error", async () => {
+      const { hold, read, write } = await fixture();
+      const before = await read();
+      const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+      await expect(hold(async () => {
+        await write();
+        // PostgreSQL rejects a NUL in a text parameter.
+        await readInstalledExtensionById("bad\0id").catch(() => undefined);
+      })).rejects.toThrow(/select 1|transaction is aborted/i);
+      expect(await read()).toEqual(before);
+    });
+
+    it("uses the pool when detached work resumes after release", async () => {
+      const { hold, read, write, declaration } = await fixture();
+      const gate = Promise.withResolvers<void>();
+      let later!: ReturnType<typeof read>;
+      await hold(async () => {
+        later = gate.promise.then(read);
+        await write();
+      });
+      const acquired = vi.fn();
+      pool.once("acquire", acquired);
+      gate.resolve();
+      expect(await later).toEqual(declaration);
+      expect(acquired).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])("signals after release (rollback %s)", async (rollback) => {
+      const { hold, write, packageName } = await fixture();
+      const { onInstalledExtensionChanged } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const signals: boolean[] = [];
+      const released = vi.fn();
+      const unsubscribe = onInstalledExtensionChanged((change) => {
+        if (change.packageName === packageName) signals.push(released.mock.calls.length > 0);
+      });
+      try {
+        const result = hold(async () => {
+          pool.once("release", released);
+          await hold(write);
+          expect(signals).toEqual([]);
+          if (rollback) throw new Error("cancel update");
+        });
+        if (rollback) await expect(result).rejects.toThrow("cancel update");
+        else await result;
+        expect(signals).toEqual([true]);
+      } finally {
+        unsubscribe();
+      }
+    });
+  });
+
   it.each(KINDS)(
     "%s: a workspace installation updated from another organization keeps its row and owner",
     async (kind) => {
@@ -620,6 +757,34 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(after.files).toEqual(files);
   });
 
+  it.each([
+    ["artifact", "projectFinalizedArtifactInstall"],
+    ["connector", "admitInstalledChatTools"],
+  ] as const)("%s: a failed hold after finalize leaves the update successful", async (kind, step) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A, WORKSPACE);
+    await publish(kind, pkg, "2.0.0");
+
+    const failure = new Error("connection unavailable");
+    writes.before = async () => {
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM ${T("extension_install_ops")} WHERE package_name = $1 AND phase = 'superseded'`, [pkg],
+      );
+      if (!rowCount) return;
+      writes.before = async () => undefined;
+      throw failure;
+    };
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await update(kind, pkg, "2.0.0", ORG_B);
+      expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "2.0.0" } }]);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(`${step} failed for ${pkg}`), failure);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   describe("when another process removes the installation and installs the package again", () => {
     it.each(KINDS)("%s: before the files are fetched, the new installation stays as it is", async (kind) => {
       const pkg = nameOf(kind);
@@ -684,23 +849,85 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       },
     );
 
+    it("artifact: replacement after finalize keeps its own claims", async () => {
+      const pkg = nameOf("artifact");
+      const type = `${pkg}:note`;
+      await publish("artifact", pkg, "1.0.0", { claim: type });
+      await install("artifact", pkg, ORG_A, WORKSPACE);
+      expect((await everythingOf(pkg)).claims).toMatchObject([{ status: "active", object_type_id: type }]);
+      await publish("artifact", pkg, "2.0.0", { claim: `${pkg}:report` });
+
+      let again: Awaited<ReturnType<typeof everythingOf>> | null = null;
+      writes.after = async () => {
+        const { rows } = await db.query(
+          `SELECT phase FROM ${T("extension_install_ops")} WHERE package_name = $1`, [pkg],
+        );
+        if (!rows.some((o) => o.phase === "superseded") || !rows.some((o) => o.phase === "finalized")) return;
+        writes.after = async () => undefined;
+        const { retireArtifactExtensionClaims } = await import("@/lib/objects/artifact-claim-lifecycle");
+        const { runInstallAnchorClaimActivation } = await import("@/lib/objects/artifact-claim-install-anchor");
+        const scope = { scope: "platform", extensionPackage: pkg, extensionVersion: "1.0.0" };
+        retireArtifactExtensionClaims({ ...scope, actor: "system" });
+        const installId = await installedAgainMeanwhile("artifact", pkg);
+        runInstallAnchorClaimActivation({ ...scope, installId, claims: [{ type, claim: "dedicated" }] });
+        again = await everythingOf(pkg);
+        expect(again.claims).toContainEqual(expect.objectContaining({ install_id: installId, status: "active" }));
+      };
+
+      await expect(update("artifact", pkg, "2.0.0", ORG_B)).rejects.toThrow(/is no longer there/);
+      expect(again).not.toBeNull();
+      expect(await everythingOf(pkg)).toEqual(again);
+    });
+
+    it("connector: replacement after activation prevents admission of the stale tool", async () => {
+      const pkg = nameOf("connector");
+      const publishTool = (version: string) => publish("connector", pkg, version, {
+        register: `export function register(ctx) {
+          ${answering(pkg, version)}
+          ctx.mcp.registerTool({ name: "x7108_notes_get", delegatedChat: "read",
+            annotations: { readOnlyHint: true }, handler: async () => ({}) });
+        }`,
+      });
+      await publishTool("1.0.0");
+      await install("connector", pkg, ORG_A, WORKSPACE);
+      expect((await everythingOf(pkg)).admissions).toMatchObject([
+        { resolvedVersion: "1.0.0", admittedClass: "read", revoked: false },
+      ]);
+      await publishTool("2.0.0");
+
+      let again: Awaited<ReturnType<typeof everythingOf>> | null = null;
+      writes.before = async () => {
+        if (again || (await answersWith(pkg)) !== "2.0.0") return;
+        const { installedExtensionChatDeclarations } = await import("@/lib/extension-mcp-registry");
+        expect(installedExtensionChatDeclarations(pkg, "2.0.0")).toHaveLength(1);
+        await installedAgainMeanwhile("connector", pkg);
+        again = await everythingOf(pkg);
+        expect(again.admissions).toMatchObject([{ resolvedVersion: "1.0.0", revoked: true }]);
+      };
+
+      await expect(update("connector", pkg, "2.0.0", ORG_B)).rejects.toThrow(/is no longer there/);
+      expect(again).not.toBeNull();
+      expect(await everythingOf(pkg)).toEqual(again);
+    });
+
     it("a removal waits for a write that is under way", async () => {
       const pkg = nameOf("skill");
       await publish("skill", pkg, "1.0.0");
       await install("skill", pkg, ORG_A, WORKSPACE);
       const [row] = await rowsOf(pkg);
       const { withInstalledRowHeld } = await import("@cinatra-ai/extensions/canonical-store");
-      const { deleteScopedCanonicalRow } = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const order: string[] = [];
       let removal: Promise<void> = Promise.resolve();
       await withInstalledRowHeld({ id: row!.id, packageName: pkg, organizationId: null }, async () => {
-        removal = deleteScopedCanonicalRow(row!.id).then(() => void order.push("removed"));
+        // Another connection takes the lock that a deletion takes.
+        removal = db
+          .query(`SELECT id FROM ${T("installed_extension")} WHERE id = $1 FOR UPDATE`, [row!.id])
+          .then(() => void order.push("removed"));
         await new Promise((resolve) => setTimeout(resolve, 300));
         order.push("written");
       });
       await removal;
       expect(order).toEqual(["written", "removed"]);
-      expect(await rowsOf(pkg)).toEqual([]);
     });
   });
 
@@ -826,7 +1053,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const nowhere = nameOf(kind);
       await publish(kind, nowhere, "1.0.0");
       await expect(update(kind, nowhere, "1.0.0", ORG_A)).rejects.toThrow(`No addressable installed_extension row for "${nowhere}"`);
-      expect(await everythingOf(nowhere)).toEqual({ rows: [], ops: [], template: [], skills: [], grants: [], files: [] });
+      for (const part of Object.values(await everythingOf(nowhere))) expect(part).toEqual([]);
     });
 
     it.each(KINDS)("%s: an update of the workspace installation leaves the bundled row, its dependencies and its dependents alone", async (kind) => {

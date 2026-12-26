@@ -48,6 +48,7 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
 import type { HeldInstalledRow } from "@cinatra-ai/extensions/canonical-store";
+import { holdRowAfterFinalize } from "@/lib/extension-install-row-binding";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
@@ -1034,8 +1035,8 @@ async function cleanupEmptyQuarantineRoots(entries: QuarantineEntry[]): Promise<
  * the object-type registry this rescan writes). Both roads call the SAME
  * projection now, so neither can drift from the other.
  *
- * Every step is best-effort and non-throwing: a projection failure never
- * un-finalizes a committed install (the boot rescan is the durable path).
+ * Projection is best-effort unless the installation is gone.
+ * The boot rescan retries registration.
  */
 async function projectFinalizedArtifactInstall(input: {
   packageName: string;
@@ -1052,9 +1053,14 @@ async function projectFinalizedArtifactInstall(input: {
     storeDir: string;
     version: string;
   };
-}): Promise<void> {
+}, installedRow?: HeldInstalledRow): Promise<void> {
   const { packageName, row, result } = input;
   if (!(result.installed === true && row.kind === "artifact")) return;
+  if (installedRow) {
+    return holdRowAfterFinalize(installedRow, "projectFinalizedArtifactInstall", () =>
+      projectFinalizedArtifactInstall(input),
+    );
+  }
   // ARTIFACT-BRIDGE RESCAN (cinatra#661): an artifact package is metadata-only
   // (no serverEntry), so the in-process activation half returns
   // `no-server-entry` and never registers the object type. After a finalized
@@ -1334,7 +1340,7 @@ async function runSuppliedInstallAndActivate(
     // road runs. Without it a supplied artifact finalized and then registered no
     // object type in this process, so nothing rendered an object of its type and
     // its own settings address answered 404.
-    await projectFinalizedArtifactInstall({ packageName, row, result });
+    await projectFinalizedArtifactInstall({ packageName, row, result }, installedRow);
     return {
       finalized: result.installed === true,
       activated: result.activated,
@@ -1494,7 +1500,7 @@ export async function runHostExtensionInstallAndActivate(
 
     // The artifact kind's post-install projection — the SAME one the supplied
     // road runs, so an artifact is observable whichever road installed it.
-    await projectFinalizedArtifactInstall({ packageName, row, result });
+    await projectFinalizedArtifactInstall({ packageName, row, result }, installedRow);
 
     return {
       finalized: result.installed === true,

@@ -5,6 +5,7 @@
 // every status mutation goes through `transitionExtensionLifecycle`
 // (lifecycle-primitive.ts). Static checks enforce this boundary.
 import "server-only";
+import { heldTransaction, runHeldTransaction } from "./held-installed-row";
 
 import { sql } from "drizzle-orm";
 import { satisfiesVersionRange } from "@cinatra-ai/registries";
@@ -184,7 +185,8 @@ function rowToCanonical(
 // evaluation without SUPABASE_DB_URL — does not throw. Mirrors the pattern
 // in packages/workflows/src/db.ts (the lazy-pool invariant guarded
 // by src/lib/__tests__/db-pool-lazy-init.test.ts).
-type CanonicalDb = ReturnType<typeof createCanonicalDb>;
+type CanonicalDb = Pick<ReturnType<typeof createCanonicalDb>, "select" | "insert" | "update" | "delete" | "transaction">;
+export type CanonicalTransaction = Parameters<Parameters<CanonicalDb["transaction"]>[0]>[0];
 
 declare global {
   // eslint-disable-next-line no-var
@@ -236,6 +238,8 @@ function createCanonicalDb(pool: import("pg").Pool) {
 
 let canonicalDbInstance: CanonicalDb | undefined;
 async function getDb(): Promise<CanonicalDb> {
+  const held = heldTransaction();
+  if (held) return held;
   if (canonicalDbInstance) return canonicalDbInstance;
   const pool = await getCanonicalPool();
   return (canonicalDbInstance ??= createCanonicalDb(pool));
@@ -253,7 +257,7 @@ function platformizeOwnerId(ownerLevel: ExtensionOwnerLevel, ownerId: string | n
 }
 
 // The drizzle handle both the module-level db and a transaction expose.
-type CanonicalDbLike = Pick<CanonicalDb, "select" | "insert" | "update" | "delete">;
+type CanonicalDbLike = Omit<CanonicalDb, "transaction">;
 
 /**
  * Hydrate canonical rows with their persisted dependency edges (cinatra#1040
@@ -423,11 +427,9 @@ export type HeldInstalledRow = { id: string; packageName: string; organizationId
 /**
  * Run `write` while the installation `held` is certain to exist (cinatra#7108).
  *
- * The install journal, the grants and the native stores of an extension are kept
- * per (package, organization), not per row. A write to them cannot match a row id
- * itself, so it runs under a `FOR KEY SHARE` lock on the row: no other process can
- * delete that row until the write is done, and so none can put another
- * installation in its place. Ordinary updates of the row are not blocked.
+ * The journal, grants, native stores, artifact claims and chat admissions can
+ * outlive the row. FOR KEY SHARE prevents another process from deleting and
+ * replacing the row during a write. Ordinary updates can still proceed.
  *
  * Refuses with {@link InstalledRowGoneError} when the row is gone. An archived row
  * is refused as well, unless `evenArchived`: putting the previous state back is
@@ -439,7 +441,7 @@ export async function withInstalledRowHeld<T>(
   opts: { evenArchived?: boolean } = {},
 ): Promise<T> {
   const db = await getDb();
-  return db.transaction(async (tx) => {
+  return runHeldTransaction(db, async (tx) => {
     const [row] = await tx
       .select({ status: installedExtensionTable.status })
       .from(installedExtensionTable)
@@ -457,7 +459,10 @@ export async function withInstalledRowHeld<T>(
       const { InstalledRowGoneError } = await import("./lifecycle-target-resolver");
       throw new InstalledRowGoneError(held.packageName);
     }
-    return write();
+    const result = await write();
+    // PostgreSQL silently rolls back an aborted transaction on COMMIT.
+    await tx.execute(sql`SELECT 1`);
+    return result;
   });
 }
 
