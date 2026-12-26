@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Non-interactive overrides (useful for CI / scripted installs):
 #   MODE=dev|prod   bash scripts/setup.sh   # skip the dev/prod prompt
-#   MODE=demo       bash scripts/setup.sh   # demo overlay: dev + the four app
+#   MODE=demo       bash scripts/setup.sh   # demo overlay: dev + the bundled app
 #                                           #   profiles + demo profile + seed
 #   SEED=1|0        bash scripts/setup.sh   # skip the sample-data prompt
 #   YES=1           bash scripts/setup.sh   # accept all defaults (MODE=dev, SEED=0)
@@ -61,9 +61,10 @@ normalize_mode() {
 # ── Demo overlay (cinatra#1238) ──────────────────────────────────────────────
 # `MODE=demo` is a strict SUPERSET of a dev install: the DEVELOPMENT runtime
 # (`CINATRA_RUNTIME_MODE=development`) PLUS the orthogonal demo install profile
-# (`CINATRA_INSTALL_PROFILE=demo`) — which brings up the four bundled app
-# profiles (wordpress, drupal, twenty, plane), forces the sample-data seed, and
-# activates the demo dev-fixtures + the lazy monolithic ACME seed at app boot.
+# (`CINATRA_INSTALL_PROFILE=demo`) — which brings up the bundled app profiles
+# (wordpress, drupal, twenty) and the development services the connectors
+# declare, forces the sample-data seed, and activates the demo dev-fixtures +
+# the lazy monolithic ACME seed at app boot.
 # It is DELIBERATELY not a third runtime mode (that would flip the dozens of
 # `RUNTIME_MODE === "development"` checks); the profile is an independent axis.
 #
@@ -76,7 +77,7 @@ if [ "$(printf '%s' "${MODE:-}" | tr '[:upper:]' '[:lower:]')" = "demo" ]; then
   DEMO=1
   INSTALL_PROFILE="demo"
   MODE="dev"   # downstream mode resolution treats demo as a development install
-  info "Demo overlay requested (MODE=demo): development runtime + demo profile + the four bundled app profiles + forced sample seed."
+  info "Demo overlay requested (MODE=demo): development runtime + demo profile + the bundled app profiles + forced sample seed."
 elif [ -z "${MODE:-}" ] && [ -f .env.local ] && grep -q '^CINATRA_INSTALL_PROFILE=demo$' .env.local; then
   DEMO=1
   INSTALL_PROFILE="demo"
@@ -254,8 +255,8 @@ node scripts/gen-wayflow-env.mjs --require-bridge-token
 # PROPAGATION: `eval` of the step's `export` lines puts COMPOSE_PROJECT_NAME and
 # the CINATRA_*_HOST_PORT values into THIS shell, so every later `docker compose`
 # in this file inherits them as a child process — the wayflow build and the
-# `up -d` below, the `docker compose exec` health waits, the demo `--profile
-# plane`/`plane-mcp` bring-ups, and the graphiti recreate near the end. This
+# `up -d` below, the `docker compose exec` health waits, the demo profile
+# bring-up, and the graphiti recreate near the end. This
 # script never `cd`s and runs no compose inside a subshell or a function, so
 # there is no invocation the exports miss.
 #
@@ -339,14 +340,14 @@ if [ "$WAYFLOW" = "1" ]; then
 fi
 
 # ── Demo app profiles (cinatra#1238) ─────────────────────────────────────────
-# On a demo install, bring up the four bundled app profiles and wait for each to
+# On a demo install, bring up the bundled app profiles and wait for each to
 # answer. Their connectors' dev-auto-setup hooks converge a live connection to
 # each at app boot (dev-auto-setup.ts), so the apps must be reachable BEFORE the
 # first `pnpm dev`. Health-wait is BOUNDED and NON-FATAL: a slow/failed app
 # warns but never aborts setup — the boot-time hooks are idempotent and re-wire
 # on the next boot once the container is healthy. WordPress + Drupal seed their
-# own demo content from their entrypoints; Twenty + Plane content is seeded from
-# the app-side demo path once their connections converge.
+# own demo content from their entrypoints; Twenty content is seeded from the
+# app-side demo path once its connection converges.
 if [ "$DEMO" = "1" ]; then
   # The `wordpress` + `drupal` profiles below ALSO bring up the shared `wayflow`
   # runtime container (docker-compose.yml: the wayflow service declares
@@ -357,9 +358,9 @@ if [ "$DEMO" = "1" ]; then
   if [ "$WAYFLOW" = "0" ]; then
     warn "NO_WAYFLOW=1 does not apply to a demo install: the wordpress and drupal profiles include the shared WayFlow runtime, so it starts anyway."
   fi
-  info "Bringing up the four demo app profiles (wordpress, drupal, twenty, plane)..."
+  info "Bringing up the demo app profiles (wordpress, drupal, twenty)..."
   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-    --profile wordpress --profile drupal --profile twenty --profile plane up -d
+    --profile wordpress --profile drupal --profile twenty up -d
 
   # Bounded HTTP health-wait. $1=label $2=url $3=timeout-seconds.
   wait_for_app() {
@@ -377,38 +378,6 @@ if [ "$DEMO" = "1" ]; then
   wait_for_app "WordPress" "http://localhost:8080/wp-json/" 300
   wait_for_app "Drupal"    "http://localhost:8082/"         300
   wait_for_app "Twenty"    "http://localhost:3300/healthz"  300
-  wait_for_app "Plane"     "http://localhost:3400/api/instances/" 420
-
-  # ── Plane automatic connect (cinatra#1238; owner ruling 2026-07-23 (groganz)) ──
-  # Plane has no headless CLI mint, so — unlike Twenty — its dev auto-connect
-  # can't just `docker exec` a keygen. Provision a dev/demo PAT over Plane's CSRF
-  # sign-in sequence (version-pinned to Plane CE 1.3.1, reuse-first, loopback +
-  # reserved-TLD creds — NOT secrets), then bring up the official Plane MCP bridge
-  # (makeplane/plane-mcp-server via mcp-proxy) holding that PAT. The provision
-  # script writes the bridge env + PLANE_MCP_URL (+ the connector's demo admin
-  # creds) into .env.local, so the connector's dev-setup hook auto-connects the
-  # connector config AND wires the MCP row at the first `pnpm dev`. NON-FATAL:
-  # a not-ready/unsupported Plane warns and continues (re-attempted next boot).
-  info "Provisioning Plane (headless dev/demo PAT mint; version-pinned to Plane CE 1.3.1)..."
-  node scripts/fixtures/provision-plane.mjs \
-    || warn "Plane provisioning reported an error (see above) — the connector re-attempts its REST auto-connect at boot; re-run \`node scripts/fixtures/provision-plane.mjs\` once Plane is healthy."
-  # Bring up the MCP bridge ONLY when a PAT was actually provisioned (the bridge
-  # crashes on boot without PLANE_API_KEY). A "skipped" provision (Plane not
-  # ready / unsupported version) writes no env file — the bridge waits for a
-  # later re-run and the connector still auto-connects its REST config.
-  if [ -f docker/plane-mcp/.plane-mcp.env ] && grep -q '^PLANE_API_KEY=.' docker/plane-mcp/.plane-mcp.env; then
-    info "Bringing up the Plane MCP bridge (--profile plane --profile plane-mcp)..."
-    # The bridge (profile `plane-mcp`) declares `depends_on: plane-api`, which
-    # lives in the `plane` profile. Activating `plane-mcp` alone leaves plane-api
-    # an undefined service, so the bridge's dependency can't resolve and it fails
-    # on the first pass (cinatra#1238 finding). Activate BOTH profiles in one set
-    # so the dependency is defined; the already-running `plane` containers from the
-    # bring-up above are left in place (up -d is a no-op for healthy services).
-    docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile plane --profile plane-mcp up -d --build \
-      || warn "Plane MCP bridge failed to start — the connector still auto-connects its REST config; re-run \`docker compose --profile plane --profile plane-mcp up -d --build\` to expose Plane tools to agents."
-  else
-    warn "Plane PAT not provisioned yet (Plane still booting or version mismatch) — skipping the MCP bridge. Re-run \`node scripts/fixtures/provision-plane.mjs\` once Plane is healthy, then \`docker compose --profile plane --profile plane-mcp up -d --build\`."
-  fi
 
   info "Demo app profiles up. Connections converge at the first \`pnpm dev\` boot."
 fi

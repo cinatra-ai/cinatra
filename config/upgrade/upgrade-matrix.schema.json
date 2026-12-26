@@ -132,7 +132,7 @@
         },
         "family": {
           "type": "string",
-          "enum": ["postgres", "mariadb", "neo4j", "redis", "valkey", "rabbitmq", "minio", "verdaccio", "graphiti"]
+          "enum": ["postgres", "mariadb", "neo4j", "redis", "verdaccio", "graphiti"]
         },
         "profile": {
           "description": "The compose profile gating the service, or `default` if it starts on a bare `docker compose up`.",
@@ -141,7 +141,7 @@
         "stateClass": { "type": "string" },
         "migrationMechanism": { "type": "string" },
         "appManagedSchema": {
-          "description": "true when a bundled app (Plane/Twenty/WordPress/Drupal) runs its OWN schema migrations at boot ON TOP of the engine data dir — the platform drizzle ledger does NOT cover it.",
+          "description": "true when a bundled app (Twenty/WordPress/Drupal) runs its OWN schema migrations at boot ON TOP of the engine data dir — the platform drizzle ledger does NOT cover it.",
           "type": "boolean"
         },
         "upstreamDictated": {
@@ -150,7 +150,7 @@
         },
         "baselinePin": { "$ref": "#/$defs/pin" },
         "coupledAppImages": {
-          "description": "App images that own NO volume but run implicit schema migrations against THIS service's data dir at boot (e.g. the Plane app images migrate plane-db). Frozen alongside the engine and pin-drift-checked against compose, even though they carry no state of their own.",
+          "description": "App images that own NO volume but run implicit schema migrations against THIS service's data dir at boot (e.g. nango-server migrates nango-db). Frozen alongside the engine and pin-drift-checked against compose, even though they carry no state of their own.",
           "type": "array",
           "items": { "$ref": "#/$defs/pin" }
         },

@@ -99,7 +99,7 @@ uf_resolve() {
 }
 
 # uf_matrix_image_repo <serviceId> — the image repo of the service's baseline
-# pin (e.g. redis, valkey/valkey, mariadb). Used for the explicit cross-fork /
+# pin (e.g. redis, twentycrm/twenty, mariadb). Used for the explicit cross-fork /
 # wrong-engine block: the target image repo MUST match the matrix service.
 uf_matrix_image_repo() {
   node "${UF_LIB_DIR}/resolve-transition.mjs" --image-repo "$1"
