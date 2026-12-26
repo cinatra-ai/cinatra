@@ -69,6 +69,26 @@ const TAG = `[${GATE}]`;
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/** Keep what readMarkings reads before a module reuses the config or its annotations. */
+export function snapshotMarkings(config) {
+  try {
+    const annotations = isPlainObject(config) ? config.annotations : undefined;
+    if (!isPlainObject(annotations)) return {};
+    const copy = {};
+    for (const key of MARKINGS) {
+      try {
+        const value = annotations[key];
+        if (value !== undefined) copy[key] = value;
+      } catch {
+        // Like readMarkings, treat an unreadable marking as missing.
+      }
+    }
+    return { annotations: copy };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Read the markings of one registration's config. Returns `{ missing, readsAndWrites, key }`:
  * `missing` names each of the five markings the config does not declare in a form the

@@ -15,6 +15,7 @@
  * drawing's fixed indigo, independently of the application's primary token.
  */
 import { test, expect, type Page } from "@playwright/test";
+import { waitForHydration } from "../../config/hydration";
 import { openInPack } from "../pack-state";
 
 // Graded in the retro pack before the suite switched to the default pack; it
@@ -47,7 +48,7 @@ async function visitInTheme(
   await page.evaluate((t) => {
     window.localStorage.setItem("theme", t === "dark" ? "dark" : "cinatra");
   }, theme);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "load" });
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
   const root = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
   expect(root, `the root carries data-mode="${root}" rather than the ${theme} mode`).toBe(theme === "dark" ? "dark" : "light");
@@ -60,6 +61,7 @@ async function open(
 ) {
   await visitInTheme(page, theme, `${FIXTURE}&condition=${condition}`);
   await expect(page.locator("#timezone-scheduled")).toBeVisible();
+  await waitForHydration(page, { selectors: ["#timezone-scheduled"] });
 }
 
 /**
