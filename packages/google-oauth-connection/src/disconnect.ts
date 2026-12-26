@@ -2,11 +2,10 @@ import {
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
   clearNangoConnectionRecords,
   deleteNangoConnection,
-  getNangoOAuthCallbackUrl,
   getNangoSystem,
   getPrimarySavedNangoConnection,
 } from "@/lib/nango-system";
-import { clearGoogleOAuthNangoSyncMarker, writeStoredGoogleOAuthSettings } from "./index";
+import { clearGoogleOAuthNangoSyncMarker, deleteStoredGoogleOAuthSettings } from "./index";
 
 // ---------------------------------------------------------------------------
 // Google OAuth DISCONNECT surface (org-level + per-user), split out of the
@@ -64,9 +63,8 @@ async function requireGoogleOAuthKeyOwner(options?: { scope: "user"; userId: str
 
 export async function clearGoogleOAuthConnection() {
   await requireGoogleOAuthKeyOwner();
-  writeStoredGoogleOAuthSettings({
-    redirectUri: getNangoOAuthCallbackUrl(),
-  });
+  // The row is removed, not blanked: a write without a secret keeps the sealed one.
+  deleteStoredGoogleOAuthSettings();
   // cinatra#2545 — the client this marker described is gone, so the marker must
   // not outlive it and degrade the status of a later, unrelated save.
   clearGoogleOAuthNangoSyncMarker();

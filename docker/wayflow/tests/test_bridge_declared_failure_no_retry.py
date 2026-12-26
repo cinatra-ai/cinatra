@@ -251,9 +251,43 @@ def test_declared_failure_without_a_message_names_the_step_code(
 
 
 @pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        (
+            'The step stopped: its answer does not fit the declared output "items": items[0] is an entry without any field.',
+            'The step stopped: its answer does not fit the declared output "items": items[0] is an entry without any field.',
+        ),
+        ("one\nline \x1b[31m\u00e9" + "x" * 2000, ("one?line ?[31m?" + "x" * 2000)[:1000]),
+        (None, "The step's answer does not hold the outputs the step declares."),
+    ],
+    ids=["the bridge's sentence", "one bounded line", "no sentence"],
+)
+@pytest.mark.parametrize("takes_bad_answers", [False, True])
+def test_an_answer_without_the_declared_outputs_is_requested_once_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: _CountingBridge,
+    message: Optional[str],
+    said: str,
+    takes_bad_answers: bool,
+) -> None:
+    """cinatra#7092: without its own stop the model would be asked three times,
+    and the run would end with the raw ``error executing POST request`` text."""
+    bridge.status = 422
+    bridge.body = {"error": "x", "code": "STEP_OUTPUT_MISMATCH", "message": message}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+
+    with pytest.raises(RuntimeError) as raised:
+        _run_step(step_class, ignore_bad_http_requests=takes_bad_answers)
+
+    assert len(bridge.requests) == 1
+    assert str(raised.value) == said
+
+
+@pytest.mark.parametrize(
     ("status", "body"),
     [
         (422, {"error": "Invalid request body"}),
+        (500, {"code": "STEP_OUTPUT_MISMATCH", "message": "wrong status"}),
         (422, {"code": "SOMETHING_ELSE", "message": "not a step failure"}),
         (500, {"error": "Internal error"}),
         (503, {"code": "STEP_DECLARED_FAILURE", "message": "wrong status"}),

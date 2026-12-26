@@ -52,7 +52,6 @@ import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProje
 import { resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
-import { handleEmailOutreachRecipientsUpdate } from "./recipients-persist-handler";
 import { enqueueBackgroundJob } from "@/lib/background-jobs";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import {
@@ -5726,11 +5725,6 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
       handleAgentRunHitlPromptsList(req as Parameters<typeof handleAgentRunHitlPromptsList>[0]),
     agent_run_hitl_prompts_exclude: (req) =>
       handleAgentRunHitlPromptsExclude(req as Parameters<typeof handleAgentRunHitlPromptsExclude>[0]),
-    // run-scoped campaign-recipients-review PERSIST primitive (#1960) — run,
-    // declaring package, and actor context-derived; persists the operator's
-    // reviewed (kept) recipient set onto the run's own recipients bundle object.
-    email_outreach_recipients_update: (req) =>
-      handleEmailOutreachRecipientsUpdate(req as Parameters<typeof handleEmailOutreachRecipientsUpdate>[0]),
     agent_run_resume: (req) =>
       handleAgentBuilderRunResume(req as Parameters<typeof handleAgentBuilderRunResume>[0]),
     agent_run_stop: (req) =>

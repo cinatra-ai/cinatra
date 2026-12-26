@@ -2,21 +2,6 @@
   "note": "cinatra#6403: each finding of the embedded copy check at the pins when it landed, as `<package>: cinatra/oas.json <copy id> <what>` (a difference ends with its content digest, so a change beneath it is a new item), with the issue and the follow-up that remove it; and each pinned agent's copy of another agent that carries no source record yet (`(no source record)`, not read by this stage). The list may only shrink: a new finding fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. See scripts/audit/embedded-copy-gate.mjs.",
   "findings": [
     {
-      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-draft-writer-agent-subflow (version)",
-      "issue": "cinatra#6403",
-      "followUp": "In the blog pipeline repository: take the draft writer copy from the version core pins, and declare in its metadata.cinatra.embeddedDifferences each difference it keeps, with its reason."
-    },
-    {
-      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-image-generator-agent-subflow (version)",
-      "issue": "cinatra#6403",
-      "followUp": "In the blog pipeline repository: take the image generator copy from the version core pins, and declare in its metadata.cinatra.embeddedDifferences each difference it keeps, with its reason."
-    },
-    {
-      "item": "@cinatra-ai/blog-pipeline-agent: cinatra/oas.json blog-linkedin-writer-agent-subflow end /outputs/0/cinatra (content sha256:2aa45202479e)",
-      "issue": "cinatra#6403",
-      "followUp": "In the blog pipeline repository: declare the end step's output declaration in metadata.cinatra.embeddedDifferences of the LinkedIn writer copy, with its reason, or take it from the source."
-    },
-    {
       "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json email-delivery-subflow (no source record)",
       "issue": "cinatra#6403",
       "followUp": "In the email outreach agent repository: add the source record (packageName, packageVersion) and the declared differences (embeddedDifferences) to the delivery copy."
