@@ -347,12 +347,7 @@ const KNOWN_IMAGE_FLOOR = [
 
 // Left uncapped on purpose. Each entry must still be discovered, so an
 // exemption that no longer matches a step fails instead of going stale.
-const IMAGE_EXEMPT = {
-  // Dispatch-only measurement workflow: it measures the image build as the
-  // runner shape gives it, including the 8-core cohort.
-  "hosted-build-size-trial.yml / image / Build image (load for prod-boot e2e)":
-    "dispatch-only build-size measurement",
-};
+const IMAGE_EXEMPT = {};
 
 describe("hosted root-Dockerfile image builds run one page-data worker", () => {
   const discovered = discoverImageBuilds(workflowFiles());
@@ -362,12 +357,11 @@ describe("hosted root-Dockerfile image builds run one page-data worker", () => {
     for (const known of KNOWN_IMAGE_FLOOR) {
       expect(names, `discovery lost "${known}"`).toContain(known);
     }
+    expect(names).not.toContain("hosted-build-size-trial.yml / image / Build image (load for prod-boot e2e)");
   });
 
   it("every exemption still names a discovered build", () => {
-    for (const exempt of Object.keys(IMAGE_EXEMPT)) {
-      expect(names, `stale exemption "${exempt}"`).toContain(exempt);
-    }
+    expect(Object.keys(IMAGE_EXEMPT).filter((exempt) => !names.includes(exempt))).toEqual([]);
   });
 
   it("passes CINATRA_BUILD_CPUS=1 as a build-arg on every non-exempt image build", () => {
@@ -615,8 +609,6 @@ const KNOWN_MEMCAP_FLOOR = [
   "dashboard-live-verify.yml / smoke / Build app (production)",
   "design-baselines-refresh.yml / refresh / Build (standalone production server)",
   "design-visual-verify.yml / pixel-diff / Build (standalone production server)",
-  "hosted-build-size-trial.yml / design / Build (standalone production server)",
-  "hosted-build-size-trial.yml / dashboard / Build app (production)",
 ];
 
 describe("every hosted production build runs inside the memory cap", () => {

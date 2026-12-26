@@ -15,9 +15,6 @@ vi.mock("@/lib/instance-identity-store", async (importActual) => ({
   readInstanceIdentity: () => h.identity,
 }));
 
-// red-first-expect: Cannot find
-// The route module is loaded in beforeEach (not a static import), so the test
-// file still loads where the route does not exist yet.
 let POST: typeof import("../route").POST;
 import {
   FAKE_ENCRYPTION_KEY,
@@ -176,23 +173,41 @@ describe("POST /api/cli/extensions/submit", () => {
     expect(stub.calls.map((c) => c.args)).toEqual([withDeps]);
   });
 
-  it("never forwards the marketplace's error text, which may echo a header", async () => {
+  const fallback = "The marketplace refused the submission (HTTP 502).";
+  // red-first-expect: local refusal sentence
+  it.each([
+    ["cinatra.license_missing", "The package.json of this extension names no license. Add one and submit again."],
+    ["cinatra.target_already_promoted", "This version exists already. Raise the version and submit again."],
+    ["cinatra.deps_invalid", "Needed extensions that are neither published nor submitted: @a/b@1.0.0, @a/c@2.0.0. Submit them first."],
+    ["cinatra.remote_secret", fallback],
+    ["cinatra.constructor", fallback],
+    [undefined, fallback],
+  ])("returns a local refusal sentence for %s and keeps remote text private", async (code, expected) => {
+    const deps = ["@a/b@1.0.0", "@a/remote_secret!@1.0.0", "@a/c@2.0.0"].map((dep) => ({
+      dep, reason: "not_published_or_submitted",
+    }));
     TOOLS["cinatra-extension-submit-for-review"] = (_args, authorization) => ({
-      [RAW_RESULT]: { isError: true, content: [{ type: "text", text: `refused for ${authorization}` }] },
+      [RAW_RESULT]: {
+        isError: true,
+        content: [{ type: "text", text: `remote_secret ${authorization}` }],
+        _meta: { "ai.cinatra/refusal": { code, deps, detail: "remote_secret" } },
+      },
     });
-    const errors: string[] = [];
-    const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => {
-      errors.push(a.map(String).join(" "));
-    });
+    const spies = (["error", "warn", "info", "log", "debug", "trace"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
     try {
       const res = await POST(post(SUBMISSION));
       expect(res.status).toBe(502);
-      const text = await res.text();
-      expect(text).not.toContain(STORED_LOGIN_HEADER);
-      expect(text).not.toContain(FAKE_APP_PASSWORD);
-      expect(errors.join("\n")).not.toContain(STORED_LOGIN_HEADER);
+      expect(await res.json(), "local refusal sentence").toEqual({ error: expected });
+      const calls = spies.flatMap((spy) => spy.mock.calls);
+      const output = JSON.stringify(calls) + calls.flat().map(String).join(" ");
+      expect(output).not.toContain("remote_secret");
+      expect(output).not.toContain(STORED_LOGIN_HEADER);
+      expect(output).not.toContain(FAKE_APP_PASSWORD);
+      expect(output).not.toContain("cinatra.constructor");
     } finally {
-      spy.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });
