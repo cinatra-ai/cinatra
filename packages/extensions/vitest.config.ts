@@ -118,6 +118,10 @@ export default defineConfig({
         __dirname,
         "../../src/lib/marketplace-credentials.ts",
       ),
+      "@/lib/marketplace-submit-failure": path.join(
+        __dirname,
+        "../../src/lib/marketplace-submit-failure.ts",
+      ),
       // @/lib/marketplace-submit-notices — the bounded notices of a submission
       // answer, value-imported by marketplace-submit.ts (cinatra#7122).
       "@/lib/marketplace-submit-notices": path.join(

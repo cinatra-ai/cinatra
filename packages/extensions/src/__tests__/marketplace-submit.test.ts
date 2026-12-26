@@ -388,14 +388,17 @@ describe("submitExtensionForMarketplaceReview", () => {
     errSpy.mockRestore();
   });
 
-  it("returns submit-failed when the marketplace refuses the submission", async () => {
+  // red-first-expect: safe marketplace refusal sentence
+  it.each([
+    ["cinatra.deps_invalid", 502, "A needed extension is neither published nor submitted. Submit the needed extensions first."],
+    ["cinatra.unknown", 403, "The marketplace refused the submission (HTTP 403)."],
+    [undefined, undefined, "The marketplace submit failed."],
+  ])("returns a safe sentence for refusal %s", async (code, httpStatus, message) => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
-    const extensionSubmitForReview = vi.fn(async () => {
-      throw Object.assign(new Error("marketplace said no"), {
-        refusal: { code: "cinatra.deps_invalid" }, httpStatus: 502,
-      });
+    const { deps, extensionSubmitForReview } = makeDeps();
+    extensionSubmitForReview.mockRejectedValueOnce({
+      refusal: { code, message: "remote message" }, httpStatus, body: "remote body",
     });
-    const { deps } = makeDeps({ createClient: vi.fn(() => ({ extensionSubmitForReview })) });
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const result = await submitExtensionForMarketplaceReview(
@@ -403,8 +406,8 @@ describe("submitExtensionForMarketplaceReview", () => {
       deps as never,
     );
 
-    expect(result).toEqual({ ok: false, code: "submit-failed" });
-    expect(errSpy.mock.calls).toEqual([["[marketplace-submit] extension_submit_for_review failed:", "cinatra.deps_invalid"]]);
+    expect(result, "safe marketplace refusal sentence").toEqual({ ok: false, code: "submit-failed", message });
+    expect(errSpy.mock.calls).toEqual([["[marketplace-submit] extension_submit_for_review failed:", code ?? "unknown"]]);
     errSpy.mockRestore();
   });
 });

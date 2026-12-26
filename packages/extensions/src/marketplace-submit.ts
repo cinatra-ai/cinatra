@@ -6,6 +6,7 @@ import * as tar from "tar";
 // already has for its marketplace approval sources, never through a new import
 // of the vendored client package (scripts/audit/marketplace-mcp-client-banned.mjs).
 import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplace-shared";
+import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 import {
   isExactVersion,
@@ -72,7 +73,8 @@ export type MarketplaceSubmitResult =
       notices?: SubmitNotice[];
     }
   | DependencyFailure
-  | { ok: false; code: Exclude<MarketplaceSubmitErrorCode, DependencyFailure["code"]> };
+  | { ok: false; code: "submit-failed"; message: string }
+  | { ok: false; code: Exclude<MarketplaceSubmitErrorCode, DependencyFailure["code"] | "submit-failed"> };
 
 export type MarketplaceSubmitTokenResult =
   | { ok: true; token: string }
@@ -327,6 +329,6 @@ export async function submitExtensionForMarketplaceReview(
     };
   } catch (err) {
     console.error("[marketplace-submit] extension_submit_for_review failed:", errorCode(err));
-    return { ok: false, code: "submit-failed" };
+    return { ok: false, code: "submit-failed", message: projectSubmitFailure(err).message };
   }
 }
