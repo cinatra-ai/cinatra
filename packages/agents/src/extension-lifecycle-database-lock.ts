@@ -49,13 +49,7 @@ export async function beforeDeadline<T>(work: Promise<T>, deadline: number, erro
   }
 }
 
-type ProbeClient = {
-  connect(): Promise<unknown>;
-  query(sql: string): Promise<{ rows: { pid: number }[] }>;
-  end(): Promise<unknown>;
-};
-
-export async function probeExtensionSessions(a: ProbeClient, b: ProbeClient, timeoutMs = 4000) {
+async function probeExtensionSessions(a: Client, b: Client, timeoutMs = 4000) {
   const error = Object.assign(new Error("Extensions need a direct database connection or a session pooler."), {
     code: NO_DATABASE_SESSION,
   });

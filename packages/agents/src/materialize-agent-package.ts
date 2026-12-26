@@ -22,7 +22,6 @@ import "server-only";
 //      lets installAgentFromPackage own the materialize↔DB transaction
 //      atomicity and rollback chain.
 
-import { inBootPhase } from "@/lib/boot/boot-phase-context";
 import { assertExtensionLifecycleLockHeld, beforeDeadline, withDatabaseLock } from "./extension-lifecycle-database-lock";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -130,6 +129,10 @@ async function _withInstallLockInner<T>(
 // Re-entrant via ALS so nested calls (install → materialize → withInstallLock,
 // purge → dbPurge) do not self-deadlock.
 const BOOT_EXTENSION_WAIT_MS = 10 * 60_000;
+// Set by src/lib/boot/boot-phase.ts while a start step runs.
+const inBootPhase = () =>
+  (globalThis as { __cinatraBootPhase?: AsyncLocalStorage<{ active: boolean }> })
+    .__cinatraBootPhase?.getStore()?.active === true;
 
 export async function withGlobalExtensionLifecycleLock<T>(
   fn: () => Promise<T>,

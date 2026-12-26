@@ -8,7 +8,7 @@ import { runBootPhase, type BootPhase } from "@/lib/boot/boot-phase";
 import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projection";
 import { extensionActivationPhases } from "@/lib/boot/phases/extension-activation";
 
-vi.unmock("@cinatra-ai/agents/extension-lifecycle-database-lock");
+vi.unmock("../../../../../packages/agents/src/extension-lifecycle-database-lock");
 const SENTENCE = "Extensions need a direct database connection or a session pooler.";
 
 // A transaction pooler answers every statement from another backend.

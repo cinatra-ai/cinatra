@@ -31,8 +31,24 @@
 // Deliberately NOT importing "server-only": vitest unit tests import this module
 // directly (mirrors core-migrations.ts).
 
-import { duringBootPhase } from "./boot-phase-context";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { recordBootPhaseResult } from "@/lib/boot/boot-state";
+
+// Read by the extension lifecycle lock: a start step waits longer for it.
+const shared = globalThis as typeof globalThis & {
+  __cinatraBootPhase?: AsyncLocalStorage<{ active: boolean }>;
+};
+const bootPhase = (shared.__cinatraBootPhase ??= new AsyncLocalStorage());
+
+async function duringBootPhase<T>(run: () => T | Promise<T>) {
+  const scope = { active: true };
+  try {
+    return await bootPhase.run(scope, run);
+  } finally {
+    // Background services started here must not inherit startup waits forever.
+    scope.active = false;
+  }
+}
 
 /** The declared failure policy of a boot phase. See the module docstring. */
 export type BootPhasePolicy = "fatal" | "degraded" | "retryable" | "dev-only";
