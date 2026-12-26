@@ -38,6 +38,82 @@ const UNREADABLE = "passthrough_step_argument_unreadable";
 const DIFFERS = "passthrough_step_argument_not_released";
 const NOT_SHOWN = "passthrough_step_argument_not_shown";
 
+describe("values from the step that made the reviewed item", () => {
+  const ref = (key: string) => ({ $component_ref: key });
+  const link = (from: string, output: string, to: string, input: string) => ({
+    source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input,
+  });
+  const extract = { component_type: "PluginExtractNode" };
+  const file = (content = "{# {{ draft }} #}{{ draft | tojson }}") =>
+    api({ tool: "artifact_materialize", input: { content } });
+  const nested = (second: object) => ({ component_type: "FlowNode", subflow: {
+    component_type: "Flow", nodes: [ref("second")], $referenced_components: { second },
+  } });
+  const review = { component_type: "InputMessageNode",
+    metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } };
+  const frozen = { title: "New title", text: "First\nsecond" };
+  const sent = { ...frozen, json: JSON.stringify(frozen) };
+
+  function publish(over: { nodes?: Record<string, object>; extra?: unknown[]; draftFrom?: string;
+    reviewFrom?: string; output?: string; itemsShown?: boolean; sent?: object } = {}) {
+    const nodes = {
+      make: extract, other: extract, file: file(), review,
+      w: api({ tool: "write", input: { title: "{{ title }}", text: "{{ text }}",
+        json: '{"title":{{ title | tojson }},"text":{{ text | tojson }}}' } }),
+      ...over.nodes,
+    };
+    const source = JSON.stringify({ component_type: "Flow", nodes: Object.keys(nodes).map(ref),
+      $referenced_components: Object.fromEntries(Object.entries(nodes).map(([key, node]) =>
+        [key, { id: key === "w" ? key : `step-${key}`, ...node }])),
+      data_flow_connections: [
+        link("make", "title", "w", "title"), link("make", "text", "w", "text"),
+        link(over.draftFrom ?? "make", "item", "file", "draft"),
+        link(over.reviewFrom ?? "file", over.output ?? "reviewTargets", "review", "items"),
+        ...(over.extra ?? []),
+      ] });
+    return mod.reviewedStepArguments({ source, stepId: "w", toolName: "write", sent: over.sent ?? sent,
+      declared: [{ kind: "artifacts", input: "items", label: "Items" }], surfaced: frozen,
+      itemsShown: over.itemsShown ?? true });
+  }
+
+  it("serves the frozen title and text directly and as JSON", () => {
+    expect(publish({ sent: { ...sent, json: JSON.stringify(frozen, null, 2) } })).toEqual(sent);
+  });
+  it("allows a null model configuration", () => {
+    expect(publish({ nodes: { make: { ...extract, llm_config: null } } })).toEqual(sent);
+  });
+  it("still compares the sent text", () => {
+    expect(() => publish({ sent: { ...sent, text: "changed" } })).toThrow(DIFFERS);
+  });
+
+  const refused: [string, Parameters<typeof publish>[0]][] = [
+    ["no shown items", { itemsShown: false }],
+    ["a second source", { extra: [link("other", "text", "w", "text")] }],
+    ["an extract with a model", { nodes: { make: { ...extract, llm_config: {} } } }],
+    ["a template", { nodes: { make: { component_type: "PluginTemplateNode" } } }],
+    ["a model step", { nodes: { make: api({}, "{{CINATRA_BASE_URL}}/api/llm-bridge") } }],
+    ["the start input", { nodes: { make: { component_type: "StartNode" } } }],
+    ["an echo", { nodes: { make: api({ tool: "echo", result_input_passthrough: ["text"] }) } }],
+    ["content from another step", { draftFrom: "other" }],
+    ["a second content source", { extra: [link("other", "item", "file", "draft")] }],
+    ["extra content", { nodes: { file: file("[{{ draft | tojson }}]") } }],
+    ["plain content", { nodes: { file: file("{{ draft }}") } }],
+    ["a second filing step", { nodes: { second: file() } }],
+    ["a nested filing step", { nodes: { inner: nested(file()) } }],
+    ["a dynamic tool", { nodes: { second: api({ tool: "{{ tool }}" }) } }],
+    ["a dynamic filing tool", { nodes: { file: api({ tool: "{{ tool }}", input: { content: "{{ draft | tojson }}" } }) } }],
+    ["a second review", { nodes: { second: review } }],
+    ["a nested review", { nodes: { inner: nested(review) } }],
+    ["review from another step", { reviewFrom: "other" }],
+    ["review from another output", { output: "other" }],
+    ["a second review source", { extra: [link("other", "reviewTargets", "review", "items")] }],
+    ["an unreadable edge", { extra: [{ odd: true }] }],
+  ];
+  it.each(refused)("refuses %s", (_, over) => {
+    expect(() => publish(over)).toThrow(NOT_SHOWN);
+  });
+});
+
 describe("the arguments of a publishing step's own call", () => {
   it("reads text, whole numbers, comments, JSON text and nested values", () => {
     expect(args("p-{{ x }}{# {{ y }} #}", "p-one")).toBe("p-one");

@@ -75,7 +75,7 @@ import {
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishDecisionItemsShown, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { isDeepStrictEqual } from "node:util";
-import { isHostPassthroughUrl } from "./artifact-binding";
+import { ARTIFACT_MATERIALIZE_TOOL, isHostPassthroughUrl, readArtifactReviewTargetsInput } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
@@ -616,10 +616,11 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
 // `{{ name | tojson }}`. Every other form (a condition, a filter, an expression) is refused, never guessed at.
 //
 // Not every frozen value is drawn on the card. One that is not (a body too long for a row, the identity of the page's
-// state) is served only when the card shows the stored items it releases and the value comes from a step that calls
-// the host's own passthrough route: never from a model step, an agent, the start input or an echo of a step's input.
-// WHAT THIS CANNOT TELL: that such a step took the value out of the shown item unchanged. Only the agent's own code
-// knows how its item is written. The fixed texts of the flow are not shown either; they are the installed agent's.
+// state) needs a card that shows the stored items it releases. The value can come from a step that calls the host's
+// passthrough route without echoing its input, or from the model-free extract step that made the reviewed content.
+// WHAT THIS CANNOT TELL: whether the passthrough step took the value out of the shown item unchanged. For an extract
+// step we prove only that the value and the item come from the same step. Each agent's own test must prove that its
+// program writes the item truthfully. The fixed texts of the flow are not shown either; they are the installed agent's.
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const refOf = (v: unknown): string | null =>
@@ -655,6 +656,68 @@ function comesFromCodeSteps(flow: Json, stepId: string, input: string): boolean 
     return isRecord(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url) &&
       isRecord(node.data) && !node.data.result_input_passthrough;
   });
+}
+
+/** The single source of an input, or null for missing, mixed or unreadable edges. */
+function inputSource(flow: Json, step: string, input: string, output?: string): string | null {
+  if (!Array.isArray(flow.data_flow_connections)) return null;
+  let source: string | null = null;
+  for (const edge of flow.data_flow_connections) {
+    if (!isRecord(edge)) return null;
+    const to = refOf(edge.destination_node);
+    const from = refOf(edge.source_node);
+    if (!to || !from || typeof edge.destination_input !== "string" || !edge.destination_input) return null;
+    if (to !== step || edge.destination_input !== input) continue;
+    if ((source !== null && source !== from) || (output !== undefined && edge.source_output !== output)) return null;
+    source = from;
+  }
+  return source;
+}
+
+function comesFromReviewedExtract(flow: Json, stepId: string, input: string): boolean {
+  const refs = flow.$referenced_components;
+  if (!isRecord(refs) || !Array.isArray(flow.nodes)) return false;
+  // Edges name registry keys. A nested flow can have its own entry under the same key.
+  const source = inputSource(flow, stepId, input);
+  if (!source) return false;
+  const extract = ownValue(refs, source);
+  if (!isRecord(extract) || extract.component_type !== "PluginExtractNode" || extract.llm_config != null) return false;
+  const top = new Map<Json, string>();
+  for (const entry of flow.nodes) {
+    const key = refOf(entry);
+    if (!key) continue;
+    const node = ownValue(refs, key);
+    if (isRecord(node)) top.set(node, key);
+  }
+  if (!top.has(extract)) return false;
+
+  const filings: Json[] = [];
+  const reviews: { node: Json; targets: string }[] = [];
+  forEachRunStep(flow, ({ node }) => {
+    if (node.component_type === "ApiNode" && isHostPassthroughUrl(node.url)) {
+      const tool = isRecord(node.data) ? node.data.tool : undefined;
+      // A dynamic tool could file another item.
+      if (typeof tool !== "string" || !tool.trim() || /\{[{%#]/.test(tool) || tool === ARTIFACT_MATERIALIZE_TOOL) {
+        filings.push(node);
+      }
+    }
+    if (node.component_type === "InputMessageNode") {
+      const targets = readArtifactReviewTargetsInput(node);
+      if (targets) reviews.push({ node, targets });
+    }
+  });
+  if (filings.length !== 1 || reviews.length !== 1) return false;
+  const filing = filings[0]!;
+  const review = reviews[0]!;
+  const fileKey = top.get(filing);
+  const reviewKey = top.get(review.node);
+  const data = filing.data;
+  if (!fileKey || !reviewKey || !isRecord(data) || data.tool !== ARTIFACT_MATERIALIZE_TOOL ||
+      !isRecord(data.input) || typeof data.input.content !== "string") return false;
+  const content = data.input.content.replace(/^(?:\{#[\s\S]*?#\})+/, "");
+  const name = /^\{\{\s*([A-Za-z_]\w*)\s*\|\s*tojson\s*\}\}$/.exec(content)?.[1];
+  return !!name && inputSource(flow, fileKey, name) === source &&
+    inputSource(flow, reviewKey, review.targets, "reviewTargets") === fileKey;
 }
 
 // A comment, `{{ name }}` or `{{ name | tojson }}`, or the opening of any other template form.
@@ -719,7 +782,9 @@ export function reviewedStepArguments(input: { source: string; stepId: string; t
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !(itemsShown && comesFromCodeSteps(flow, stepId, name))) refuse("passthrough_step_argument_not_shown");
+    if (!drawn && !(itemsShown && (comesFromCodeSteps(flow, stepId, name) || comesFromReviewedExtract(flow, stepId, name)))) {
+      refuse("passthrough_step_argument_not_shown");
+    }
     return value;
   }) as Json;
 }
