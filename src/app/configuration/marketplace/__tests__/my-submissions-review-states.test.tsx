@@ -100,6 +100,11 @@ afterAll(() => {
   else process.env.MARKETPLACE_INSTANCE_TOKEN = saved.instance;
 });
 
+// Main already lists these (the instance login): pins, not first-red tests.
+// red-first-pin: pending: awaiting the reviewer
+// red-first-pin: approved: the Approved pill
+// red-first-pin: rejected: the Declined pill
+// red-first-pin: an attached instance without the environment token lists
 describe("My extension submissions lists a version sent for review (cinatra#6601)", () => {
   it("pending: awaiting the reviewer, and it can be withdrawn", async () => {
     await serve([sent("pending")]);
@@ -125,7 +130,6 @@ describe("My extension submissions lists a version sent for review (cinatra#6601
     expect(row.textContent).not.toContain("Withdraw");
   });
 
-  // red-first-expect: expected "vi.fn()" to be called with arguments
   it("an attached instance without the environment token lists its submissions with its stored login", async () => {
     delete process.env.MARKETPLACE_INSTANCE_TOKEN;
     const identity = { instanceId: "inst-1", consumerAttachment: { marketplaceUsername: "acme" } };
