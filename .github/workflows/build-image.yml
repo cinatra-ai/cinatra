@@ -2261,6 +2261,14 @@ jobs:
       - name: Artifact-review floor gate tests
         run: node --test scripts/audit/__tests__/artifact-review-floor-gate.test.mjs
 
+      - name: Card registration callers (cinatra#7512)
+        env:
+          CARD_REGISTRATION_CALLER_BASE: ${{ steps.base.outputs.base }}
+        run: node scripts/audit/card-registration-caller-gate.mjs
+
+      - name: Card registration caller gate tests
+        run: pnpm exec vitest run scripts/audit/__tests__/card-registration-caller-gate.test.mjs
+
       # G4 addendum — variable-URL dynamic-import ratchet (epic #1620 M1 Slice A,
       # cinatra#1630). The main-realm dynamic renderer loader is the ONE
       # sanctioned CLIENT variable-URL `import(runtimeURL)` seam (alongside the
