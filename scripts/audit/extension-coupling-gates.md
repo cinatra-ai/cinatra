@@ -197,13 +197,20 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `scripts/audit/core-outside-system-gate.recorded.json`; each entry names
      the issue that removes it, and the list is compared with the base.
    - In the host scan, `connected-address-path` derives address fields from
-     instance, connection and server records and tables. It checks literal
-     joins to saved addresses, pathname tests and const path tables. Core's
-     own paths come from `src/app` routes and pages, including dynamic segments.
-     First-party endpoint files are exempt. The trace stops at file boundaries
-     unless the field name is still recognizable. It skips unrelated provider
-     `baseUrl` values, untraced prefix tests, paths requiring assembly from
-     fragments and connector `package.json` declarations.
+     instance, connection and server records and tables. It reads a matching
+     identifier or property (including optional access and string keys).
+     Only replace, replaceAll, trim and trimEnd calls may wrap it, in any chain.
+     A template or + chain must start with that address followed by a slash.
+     A new URL(path, address) call also accepts relative strings or templates
+     with or without `./`. It skips schemes and prefixes `//`, `?`, `#` and `..`.
+     Queries and fragments drop out. An expression after a slash marks one
+     segment. Elsewhere it ends the path. Nested const objects count too.
+     Literal absolute paths need two or more segments and a `path` key or a key
+     ending in `Path`, unless every string is such a path. Check the shape first.
+     Skip first-party endpoint files and each path served by a src/app page
+     or route. A placeholder needs a dynamic route segment. There is no value
+     tracing through variables, calls, containers, fallbacks or parsed URLs.
+     The rule skips pathname and origin comparisons.
    - See `scripts/audit/core-outside-system-gate.md` for the full reading and limits.
 3. **Every extension point works for an extension core does not know.**
    - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs

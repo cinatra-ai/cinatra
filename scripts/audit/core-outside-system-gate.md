@@ -149,37 +149,82 @@ and type aliases containing `Instance`, `Connection` or `Server` and ending in
 `Row`, `Record` or `State`. It also reads similarly named text columns in table
 calls whose literal table name contains instance, connection or server.
 
-A matching name on a binding or property starts the trace. Within one file,
-the reader follows assignments, destructuring, calls, parameters and returns
-of directly named functions, including returned object fields. It follows URL
-`.origin`, `.href` and `.pathname`. A strict equality or inequality test between
-two origins links the URLs. The reader repeats until stable or for 32 passes.
+A saved address is an identifier with a derived name or a property read
+such as `x.f`, `x?.f` or `x["f"]` with that name. It can have a chain of
+`replace`, `replaceAll`, `trim` or `trimEnd` calls. The reader strips
+parentheses, `as`, `satisfies`, type assertions and non-null assertions.
+It never follows a value through an assignment, parameter, return, other
+call, list, object, `??`, `||` or parsed URL. It skips pathname and origin
+comparisons. A connector can declare paths in its own `package.json`.
 
-- A template, addition or `new URL(path, base)` joins a saved value to a path
-  starting with a slash and a literal first segment. Queries and fragments
-  are dropped. A substitution after a slash stands for a segment. A suffix
-  appended directly to a literal segment leaves the literal prefix as the key.
-- A const object, including a nested object, holds a literal absolute path
-  with at least two segments under `path` or a name ending in `Path`. Any key
-  counts if all string literals there are such paths. One entry suffices.
-- A saved pathname or its alias is tested against a literal path by `===`,
-  `!==`, `startsWith`, `endsWith` or `includes`. A following slice using the
-  literal's length adds no finding.
+1. A template starts with a saved address in its first substitution.
+   The path after it starts with `/`.
+2. A `+` chain starts with a saved address. Strings or templates supply
+   a path starting with `/`. The reader flattens the chain and its templates
+   through parentheses. It reports the whole join once.
+3. In `new URL(path, address)`, the second argument is a saved address.
+   The first is a string literal or template. Both `kites/view` and
+   `./kites/view` become `/kites/view`. A scheme or a leading `//`, `?`,
+   `#` or `..` rules it out.
+4. A const object can hold literal absolute paths of at least two segments.
+   The key must be `path` or end in `Path`. Any key counts if every string
+   literal in that object is such a path. One string suffices. Each nested
+   object gets its own check. The reader decides the shape before it drops
+   individual paths that core serves.
 
-The rule exempts `first-party-endpoint-files` and paths served by `src/app`
-page and route files, including client pages. Route groups and parallel slots
-drop out. Dynamic segments match one segment and catch-alls match the rest
-(possibly empty for optional catch-alls).
+The first segment of a path is literal; `address + "/" + id` names no
+path. Queries and fragments drop out. After a slash, an expression stands for
+one segment (`${}`). Otherwise reading stops at the expression and keeps
+the text so far. The rule skips `first-party-endpoint-files` and paths
+served by `src/app` pages and routes, including client pages. Route groups
+and parallel slots drop out. A placeholder matches only a dynamic segment.
+`[x]` matches one segment. `[...x]` takes the rest. `[[...x]]` also
+allows an empty rest.
 
-Each recorded entry has `{ file, name, path, issue }`. The key uses the file,
-enclosing function or table const, and path. Repeated matches count under
-one key. Unrecorded findings and entries with no remaining match both fail.
+Each record holds `{ file, name, path, issue }`. The file, enclosing function
+or table name, and path form the key. Repeated matches share a key.
+New findings and stale records both fail.
 
-The trace merges callers and assignments without checking control flow.
-It does not resolve indirect calls or follow renamed values across files.
-An unrelated model provider's `baseUrl`, a prefix test on an untraced value,
-and paths that need reconstruction from parts are outside the reading.
-A connector may declare paths in its own `package.json`.
+Here `kiteUrl` is derived and core serves `/api/a2a`.
+
+| Form | Refused | Accepted |
+|---|---|---|
+| Identifier | `kiteUrl + "/kites/view"` | `root + "/kites/view"` |
+| Property | `row.kiteUrl + "/kites/view"` | `row.root + "/kites/view"` |
+| Optional property | `row?.kiteUrl + "/kites/view"` | `row?.root + "/kites/view"` |
+| Element | `row["kiteUrl"] + "/kites/view"` | `row["root"] + "/kites/view"` |
+| replace | `kiteUrl.replace("x", "") + "/kites/view"` | `root.replace("x", "") + "/kites/view"` |
+| trim | `row.kiteUrl.trim() + "/kites/view"` | `row.root.trim() + "/kites/view"` |
+| Chained methods | `kiteUrl.trimEnd().replaceAll("x", "") + "/kites/view"` | `root.trimEnd().replaceAll("x", "") + "/kites/view"` |
+| Template | `` `${kiteUrl}/kites/view?x=3` `` | `` `${kiteUrl}/api/a2a` `` |
+| Addition | `(row.kiteUrl + "/kites") + ("/" + "view#top")` | `row.kiteUrl + "/api/" + "a2a"` |
+| URL with slash | `new URL("/kites/view", row.kiteUrl)` | `new URL("/kites/view", root)` |
+| Relative URL | `new URL("kites/view", row.kiteUrl)` | `new URL("https://kite.example/kites/view", kiteUrl)` |
+| Dot-relative URL | `` new URL(`./kites/view`, kiteUrl) `` | `new URL("../kites/view", kiteUrl)` |
+| Path key | `const routes = { path: "/kites/view", label: "open" }` | `const routes = { path: "/kites" }` |
+| Nested Path suffix | `const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const` | `const routes = { kite: { viewPath: "/api/a2a" } }` |
+| Only paths | `const routes = { home: "/kites/view" }` | `const routes = { home: "/api/a2a" }` |
+
+### Next stage
+
+Follow values through local variables, parameters and helper returns.
+Take lists apart. Read comparisons with a saved address's pathname and
+link URLs by compared origins. Recognize a parsed URL's origin as a base.
+Cover model provider clients' `baseUrl` and renamed values across files.
+
+These paths remain in core. This stage no longer finds them.
+
+| File | Function | Path |
+|---|---|---|
+| `src/lib/assistant-remote-target.ts` | `buildRemoteChatHref` | `/wp-admin/` |
+| `src/lib/blog/wordpress.ts` | `buildWordPressAdminEditUrl` | `/wp-admin/post.php` |
+| `src/lib/connector-instance-server-enrollment.ts` | `reduceManualRouteInput` | `/wp-json/` |
+| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/index.php` |
+| `src/lib/external-mcp-registry.ts` | `canonicalizeMcpEndpointUrl` | `/wp-json` |
+| `src/lib/external-mcp-registry.ts` | `normalizeTwentyInstanceUrl` | `/mcp` |
+| `src/lib/external-mcp-registry.ts` | `probeTwentyKey` | `/rest/companies` |
+| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpEndpoint` | `/wp-json` |
+| `src/lib/wordpress-mcp-connection.ts` | `resolveWordPressMcpFallbackEndpoint` | `/index.php` |
 
 ## Base guard
 

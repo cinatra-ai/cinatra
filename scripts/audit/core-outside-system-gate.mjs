@@ -5,12 +5,20 @@
 // stage 3). Connected systems' paths belong to their connectors.
 //
 // THE ADDRESS RULE. In the host scan, derive address fields from instance,
-// connection and server records and tables. Follow them within a file for
-// literal joins and pathname tests. Also read const path tables. Exempt
-// src/app routes and pages and first-party endpoint files. An unrelated
-// provider baseUrl, renamed cross-file values, untraced prefix tests, paths
-// assembled from fragments and connector package.json declarations are outside
-// this reading. Only a base missing the address key can seed its list.
+// connection and server records and tables. Read a matching identifier,
+// x.f, x?.f or x["f"], optionally chained with replace, replaceAll, trim
+// or trimEnd. Flatten each + chain and its templates once. The address
+// must come first, followed by a slash path. In new URL(path, address),
+// read strings and templates with or without / or ./ but skip schemes
+// and leading //, ?, # or `..`. Drop queries and fragments. An expression
+// after a slash marks one segment. Otherwise stop at the expression.
+// In const objects, including nested ones, read literal absolute paths
+// of two or more segments under path or keys ending in Path. Any key
+// counts if all strings qualify. Then skip each path served by a src/app
+// page or route. Placeholders require dynamic segments. Exempt first-party
+// endpoint files. Do not trace variables, calls, containers, fallbacks or
+// parsed URLs. Skip pathname and origin comparisons. Only a base missing
+// the address key can seed its list.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check

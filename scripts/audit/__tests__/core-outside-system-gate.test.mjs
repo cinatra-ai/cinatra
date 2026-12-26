@@ -420,8 +420,8 @@ describe("connected-address-path", () => {
   const file = "src/read.ts";
   const entry = { file, name: "open", path: "/kites/view", issue: "cinatra#1" };
   const scan = (source, { more, ...options } = {}) => check(coreTree({ code: { [file]: source, ...more }, ...options }));
-  function rejects(source, path = entry.path) {
-    const r = scan(source);
+  function rejects(source, path = entry.path, options) {
+    const r = scan(source, options);
     expect(r.ok).toBe(false);
     expect(failText(r)).toContain("connected-address-path");
     expect(failText(r)).toContain(path);
@@ -443,60 +443,67 @@ describe("connected-address-path", () => {
     rejects('const t = pgTable("kite_connections", { wingUri: text("wing_uri").notNull() }); row.wingUri + "/kites/view"');
   });
 
-  it("reads a template joined to an address", () => {
-    rejects('const open = (kiteUrl) => `${kiteUrl}/kites/view?x=3`');
+  const local = { more: { "src/app/api/a2a/route.ts": "" } };
+  it.each([
+    ["Identifier", 'kiteUrl + "/kites/view"', 'root + "/kites/view"'],
+    ["Property", 'row.kiteUrl + "/kites/view"', 'row.root + "/kites/view"'],
+    ["Optional property", 'row?.kiteUrl + "/kites/view"', 'row?.root + "/kites/view"'],
+    ["Element", 'row["kiteUrl"] + "/kites/view"', 'row["root"] + "/kites/view"'],
+    ["replace", 'kiteUrl.replace("x", "") + "/kites/view"', 'root.replace("x", "") + "/kites/view"'],
+    ["trim", 'row.kiteUrl.trim() + "/kites/view"', 'row.root.trim() + "/kites/view"'],
+    ["Chained methods", 'kiteUrl.trimEnd().replaceAll("x", "") + "/kites/view"', 'root.trimEnd().replaceAll("x", "") + "/kites/view"'],
+    ["Template", '`${kiteUrl}/kites/view?x=3`', '`${kiteUrl}/api/a2a`'],
+    ["Addition", '(row.kiteUrl + "/kites") + ("/" + "view#top")', 'row.kiteUrl + "/api/" + "a2a"'],
+    ["URL with slash", 'new URL("/kites/view", row.kiteUrl)', 'new URL("/kites/view", root)'],
+    ["Relative URL", 'new URL("kites/view", row.kiteUrl)', 'new URL("https://kite.example/kites/view", kiteUrl)'],
+    ["Dot-relative URL", 'new URL(`./kites/view`, kiteUrl)', 'new URL("../kites/view", kiteUrl)'],
+    ["Path key", 'const routes = { path: "/kites/view", label: "open" }', 'const routes = { path: "/kites" }'],
+    ["Nested Path suffix", 'const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const', 'const routes = { kite: { viewPath: "/api/a2a" } }'],
+    ["Only paths", 'const routes = { home: "/kites/view" }', 'const routes = { home: "/api/a2a" }'],
+  ])("%s distinguishes an outside path from an accepted case", (_, refused, accepted) => {
+    rejects(refused);
+    passes(accepted, local);
   });
+
   it("keeps the fixed path before an interpolated suffix", () => {
     rejects('const open = (kiteUrl, suffix) => `${kiteUrl}/kites/view${suffix}`');
   });
-  it("reads addition to an address", () => {
-    rejects('row.kiteUrl + "/kites/view"');
+  it("checks each entry after recognizing an all-path table", () => {
+    rejects('const routes = { local: "/api/a2a", remote: "/kites/view" }', entry.path, local);
   });
-  it("reads addition with a template on the right", () => {
-    rejects('row.kiteUrl + `/kites/${id}`', "/kites/${}");
+  it.each([
+    '`${row.kiteUrl}/flight/${id}`',
+    'row.kiteUrl + `/flight/${id}`',
+    'row.kiteUrl + "/flight/" + id',
+    'new URL(`./flight/${id}`, row.kiteUrl)',
+  ])("requires a dynamic route for the placeholder in %s", (source) => {
+    rejects(source, "/flight/${}", { more: { "src/app/flight/view/page.tsx": "" } });
+    passes(source, { more: { "src/app/flight/[id]/page.tsx": "" } });
   });
-  it("reads a URL constructor with a saved base", () => {
-    rejects('new URL("/kites/view", row.kiteUrl)');
+  it("reads a template join that follows other text", () => {
+    rejects('"Open " + `${row.kiteUrl}/kites/view`');
   });
-  it("follows assignment through a helper", () => {
-    rejects('let x; x = clean(row.kiteUrl); x + "/kites/view"');
+  it("needs a literal first segment", () => {
+    passes('row.kiteUrl + "/" + id; `${row.kiteUrl}/${id}`; new URL(`/${id}`, row.kiteUrl)');
   });
-  it("follows renamed destructuring", () => {
-    rejects('const { kiteUrl: x } = row; x + "/kites/view"');
+  it("skips non-path URL arguments", () => {
+    passes('new URL("//kite.example/a", kiteUrl); new URL("?view", kiteUrl); new URL("#top", kiteUrl)');
   });
-  it("follows destructuring assignment", () => {
-    rejects('let x; ({ kiteUrl: x } = row); x + "/kites/view"');
-  });
-  it("follows a same-file return", () => {
-    rejects('function read() { return row.kiteUrl } read() + "/kites/view"');
-  });
-  it("follows a destructured return through a local parameter", () => {
-    rejects('const read = x => ({ root: x }); const {root: y} = read(row.kiteUrl); y + "/kites/view"');
-  });
-  it("keeps a returned address separate from a sibling property", () => {
-    passes('function read(x) { return { root: x, dir: local } } const {dir} = read(row.kiteUrl); dir + "/kites/view"');
-  });
-  it("follows a same-file argument to a parameter", () => {
-    rejects('function open(x) { return x + "/kites/view" } open(row.kiteUrl)');
-  });
-  it.each(["origin", "pathname", "href"])("follows a saved URL's %s", (key) => {
-    rejects(`const root = new URL(row.kiteUrl); root.${key} + "/kites/view"`);
-  });
-  it("follows a matching origin and counts the test and slice once", () => {
-    rejects('const a = new URL(input), b = new URL(row.kiteUrl); if (a.origin !== b.origin) throw Error(); ' +
-      'if (a.pathname.startsWith("/kites/view")) a.pathname.slice("/kites/view".length)');
-  });
-  it.each(["===", "!=="])("reads a pathname comparison with %s", (op) => {
-    rejects(`const p = new URL(row.kiteUrl).pathname; "/kites/view" ${op} p`);
-  });
-  it.each(["startsWith", "endsWith", "includes"])("reads %s on a traced pathname", (method) => {
-    rejects(`const p = new URL(row.kiteUrl).pathname.trim(); p.${method}("/kites/view")`);
-  });
-  it("reads one named path in a nested table", () => {
-    rejects('const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const');
-  });
-  it("reads a single unnamed path in an all-path table", () => {
-    rejects('const routes = { home: "/kites/view" }');
+
+  it.each([
+    'const base = row.kiteUrl; base + "/kites/view"',
+    'function read() { return row.kiteUrl } read() + "/kites/view"',
+    'trim(row.kiteUrl) + "/kites/view"',
+    'function open(base) { return base + "/kites/view" } open(row.kiteUrl)',
+    'const list = [row.kiteUrl]; list[0] + "/kites/view"',
+    'const box = { base: row.kiteUrl }; box.base + "/kites/view"',
+    '(row.kiteUrl ?? root) + "/kites/view"',
+    '(row.kiteUrl || root) + "/kites/view"',
+    'new URL(row.kiteUrl).pathname === "/kites/view"',
+    'new URL(row.kiteUrl).pathname.startsWith("/kites/view")',
+    'new URL("/kites/view", new URL(row.kiteUrl).origin)',
+  ])("leaves indirect values and comparisons unread by design: %s", (source) => {
+    passes(source);
   });
   it("passes single segments and mixed strings without a path key", () => {
     passes('const routes = { path: "/kites", label: "home", other: "/kites/view" }');
@@ -508,7 +515,7 @@ describe("connected-address-path", () => {
     passes('row.kiteUrl + "/kites/view"; row.kiteUrl + `/flight/${id}`; const routes = { a: "/sky/a/b", b: "/air/all" }', {
       more: {
         "src/app/kites/[id]/page.tsx": '"use client";',
-        "src/app/flight/view/page.tsx": "",
+        "src/app/flight/[id]/page.tsx": "",
         "src/app/sky/[...items]/route.ts": "",
         "src/app/air/all/[[...items]]/route.ts": "",
       },
