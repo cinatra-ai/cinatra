@@ -55,6 +55,10 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     isPlatformAdmin: () => false,
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
     resolveOrgRoleForUser: async (_org: string, id: string) => PEOPLE[id]!.orgRole,
+    resolveActorGrantsForUserInOrg: async (id: string) => ({
+      teamIds: PEOPLE[id]!.teams, orgRole: PEOPLE[id]!.orgRole,
+      projectGrants: PEOPLE[id]!.projects.map((p) => ({ projectId: p, effectiveRole: "read", accessSource: "user" })),
+    }),
   };
 });
 vi.mock("@/lib/authz", async (importOriginal) => ({
@@ -73,9 +77,19 @@ vi.mock("../../../packages/agents/src/db", async () => {
     for (const more of ["limit", "offset", "orderBy", "returning"]) step[more] = () => step;
     return step;
   };
+  // A list reads each run with its agent's access, and then the whole runs of its page.
+  const agentAccess = (r: Row) => tables.agent_templates!.find((agent) => agent.id === r.templateId)?.agentAuthPolicy ?? null;
   return {
     db: {
-      select: () => ({ from: (t: unknown) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))) }) }),
+      select: () => ({ from: (t: unknown) => ({
+        where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))),
+        leftJoin: () => ({
+          where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r, agentAuthPolicy: agentAccess(r) }))),
+          leftJoin: () => ({
+            where: (w: unknown) => answer(() => (tables.agent_runs ?? []).map((r) => ({ run: { ...r }, agentAuthPolicy: agentAccess(r), coOwner: null }))),
+          }),
+        }),
+      }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
     },
   };

@@ -251,9 +251,11 @@
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
 // and export names) also reads the provider names a pinned manifest declares as
 // `cinatra.llmProvider.provider` (deriveProviderShortNames), and reads them at a tag operand too
-// (`providerKind === "<provider>"`), which the other short-name rules leave out. Stated limits: a model
-// or product name no manifest declares as a provider is not read, nor is a provider of a connector no
-// lock pins.
+// (`providerKind === "<provider>"`). This rule only reads provider names declared by pinned packages.
+//
+// CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
+// connection keys in the provider positions, including tags. Omit keys starting with a whole core
+// package name or carrying a host or provider name. Keep existing findings for shared places.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -2395,7 +2397,8 @@ export function scanVendorIdentityDecisions({ file, text, vendors }) {
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_DECISION_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2463,7 +2466,8 @@ export function scanVendorScreenDecisions({ file, text, vendors }) {
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_SCREEN_DECISION_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2537,7 +2541,8 @@ export function scanVendorCodeDecisions({ file, text, vendors, readTags = false 
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_CODE_DECISION_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2605,7 +2610,8 @@ export function scanVendorLookups({ file, text, vendors, shortNames = new Map(),
   const report = (name, operand, node, position) => {
     const v = vendors.get(name);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_LOOKUP_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -2673,7 +2679,8 @@ export function scanVendorIncludesArguments({ file, text, vendors, readTags = fa
     if (name === null || !vendors.has(name) || isTag(callee.expression)) return;
     const receiver = unwrap(callee.expression).getText(sf);
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_INCLUDES_RULE,
         file,
         sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
@@ -2771,7 +2778,8 @@ export function scanVendorCallLookups({ file, text, vendors, portNames = new Set
   const counts = new Map();
   const report = (name, operand, node, position) => {
     out.push(
-      finding(
+      vendorFinding(
+        name,
         VENDOR_CALL_RULE,
         file,
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -3100,7 +3108,8 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
       const key = keys[i];
       if (key === null || !vendors.has(key) || (lookup && portNames.has(key))) return;
       out.push(
-        finding(
+        vendorFinding(
+          key,
           VENDOR_KEY_RULE,
           file,
           sf.getLineAndCharacterOfPosition(member.getStart(sf)).line + 1,
@@ -3188,7 +3197,8 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
     if (shortNameSetMembers(values, shortNames)) return;
     for (const name of new Set(values.filter((v) => v !== null && vendors.has(v) && !portNames.has(v)))) {
       out.push(
-        finding(
+        vendorFinding(
+          name,
           VENDOR_TYPE_RULE,
           file,
           sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
@@ -4731,6 +4741,30 @@ export function deriveProviderShortNames(repoRoot, pinnedPacks, vendors) {
  *  VENDOR_PROVIDER_RULE, the reading that found it in brackets, so two readings never share a key. */
 const asProviderFinding = (f) => ({ ...f, rule: VENDOR_PROVIDER_RULE, detail: `${f.detail} [${f.rule}]` });
 
+export const VENDOR_CONNECTION_KEY_RULE = "vendor-connection-key-name-in-core";
+
+export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, workspacePackages) {
+  const fields = [["cinatra.connectionKeys", (c) => Array.isArray(c.connectionKeys) ? c.connectionKeys : []]];
+  const core = [...workspacePackages].map((pkg) => nameWordParts(pkg.replace(/^@[^/]+\//, "")));
+  const knownNames = [...known.keys()];
+  const names = new Map();
+  for (const [name, packages] of loadManifestShortNames(repoRoot, pinnedPacks, fields)) {
+    if (known.has(name)) continue;
+    const parts = nameWordParts(name);
+    if (core.some((words) => words.length && words.every((word, i) => parts[i] === word))) continue;
+    if (knownNames.some((s) => carriesShortName(parts, s))) continue;
+    names.set(name, { packages, host: "the connection key it declares" });
+  }
+  return names;
+}
+
+// Keep the matched literal available for filtering without changing the serialized finding.
+function vendorFinding(name, ...args) {
+  return Object.defineProperty(finding(...args), "shortName", { value: name });
+}
+
+const asConnectionKeyFinding = (f) => ({ ...asProviderFinding(f), rule: VENDOR_CONNECTION_KEY_RULE });
+
 /** Whether `text` holds one of `names`, case and separators aside: a file without one holds no
  *  literal and no identifier of it. */
 const holdsName = (text, names) => {
@@ -4795,12 +4829,12 @@ export function coreDefinedNames(repoRoot) {
 
 /** The findings of `vendor-short-name-in-core-name`: one per name core defines that carries a
  *  vendor short name as whole word parts. `vendors` is deriveVendorShortNames' map. */
-export function vendorShortNameFindings({ names, vendors }) {
+export function vendorShortNameFindings({ names, vendors, known = [] }) {
   const out = [];
   const shorts = [...vendors.keys()].sort();
   for (const n of names) {
     const carried = shorts.filter((s) => carriesShortName(nameWordParts(n.name), s));
-    if (!carried.length) continue;
+    if (!carried.length || known.some((s) => carriesShortName(nameWordParts(n.name), s))) continue;
     const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
     out.push(
       finding(
@@ -4935,6 +4969,7 @@ export function exportEntryTargets(exportsValue, subpath) {
 export function pageVendorImportFindings({
   repoRoot,
   vendorFindings,
+  knownPaths,
   aliases = [],
   workspaceDirs = new Map(),
   files = routeEntryFiles(repoRoot),
@@ -4979,10 +5014,15 @@ export function pageVendorImportFindings({
       const r = reached(specifier, file);
       if (!r) continue;
       for (const imported of r.paths) {
-        let named = reported.has(imported) ? imported : null;
-        for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
-          if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
-        }
+        const match = (paths) => {
+          if (paths.has(imported)) return imported;
+          for (let d = posix.dirname(imported); d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+            if (paths.has(d) && own !== d && !own.startsWith(`${d}/`)) return d;
+          }
+          return null;
+        };
+        if (knownPaths && match(knownPaths)) continue;
+        const named = match(reported);
         if (!named) continue;
         out.push(
           finding(
@@ -5022,10 +5062,11 @@ export function appNonEntryFiles(repoRoot) {
  *  moduleSpecifiersOf; a relative or tsconfig-aliased specifier, and a bare specifier through a
  *  workspace package's `exports` entry in the two forms exportEntryTargets reads; one hop), and every
  *  finding of both roads belongs to this one rule. */
-export function appFileVendorImportFindings({ repoRoot, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
+export function appFileVendorImportFindings({ repoRoot, vendorFindings, knownPaths, aliases = [], workspaceDirs = new Map() }) {
   return pageVendorImportFindings({
     repoRoot,
     vendorFindings,
+    knownPaths,
     aliases,
     workspaceDirs,
     files: appNonEntryFiles(repoRoot),
@@ -5342,7 +5383,7 @@ export function exportedNamesOf({ file, text }) {
  *  whole word parts, keyed `<path>::export <name> carries <short names>`. A file whose text, lower
  *  cased and without `_`, holds no vendor short name (its word parts joined) cannot export such a
  *  name and is not parsed. */
-export function vendorExportFindings({ repoRoot, vendors }) {
+export function vendorExportFindings({ repoRoot, vendors, known }) {
   const shorts = [...vendors.keys()].sort();
   const wants = shorts.map((s) => nameWordParts(s).join("")).filter(Boolean);
   const declared = [];
@@ -5356,18 +5397,18 @@ export function vendorExportFindings({ repoRoot, vendors }) {
       for (const x of exportedNamesOf({ file, text })) declared.push({ kind: "export", file, ...x });
     }
   }
-  return vendorDeclaredNameFindings({ rule: VENDOR_EXPORT_RULE, declared, vendors });
+  return vendorDeclaredNameFindings({ rule: VENDOR_EXPORT_RULE, declared, vendors, known });
 }
 
 /** The findings of a declared-name reading of stage 2 (`rule`): one per declared table or job that
  *  carries a vendor short name as whole word parts, keyed `<kind> <name> carries <short names>`. */
-export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
+export function vendorDeclaredNameFindings({ rule, declared, vendors, known = [] }) {
   const out = [];
   const counts = new Map();
   const shorts = [...vendors.keys()].sort();
   for (const d of declared) {
     const carried = shorts.filter((s) => carriesShortName(nameWordParts(d.name), s));
-    if (!carried.length) continue;
+    if (!carried.length || known.some((s) => carriesShortName(nameWordParts(d.name), s))) continue;
     const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
     const detail = occurrenceDetail(counts, `${rule}::${d.file}`, `${d.kind} ${d.name} carries ${carried.join(", ")}`);
     out.push(
@@ -5449,6 +5490,7 @@ export const KNOWN_RULES = new Set([
   "brand-icon-import-in-core",
   // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
   "vendor-provider-name-in-core",
+  "vendor-connection-key-name-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -5730,6 +5772,7 @@ export function scanRepository({
   coreToolRegistrations = null,
   vendorShortNames = null,
   providerShortNames = null,
+  connectionKeyShortNames = null,
   flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
@@ -5767,6 +5810,13 @@ export function scanRepository({
   const providers = new Map([...declaredProviders].filter(([name]) => !vendors.has(name)));
   const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
   if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding) });
+  const knownNames = new Map([...(vendors ?? []), ...declaredProviders]);
+  const keys = connectionKeyShortNames ?? (!vendors || vendorShortNames
+    ? new Map()
+    : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
+  const combined = new Map([...knownNames, ...keys]);
+  const knownPaths = new Set();
+  if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
   const shortNames = packShortNames(packs, declaredNames);
@@ -5809,6 +5859,10 @@ export function scanRepository({
         if (declaredProviders.size && holdsName(text, declaredProviders.keys())) {
           const reported = new Set(found.map((f) => `${f.rule}::${f.detail}`));
           findings.push(...read(declaredProviders, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(asProviderFinding));
+        }
+        // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
+        if (keys.size && holdsName(text, keys.keys())) {
+          findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
@@ -5909,21 +5963,26 @@ export function scanRepository({
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
   const definedNames = vendors ? coreDefinedNames(repoRoot) : [];
-  for (const { names: set, filed } of nameSets) {
-    const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set });
+  for (const { names: set, filed, known } of nameSets) {
+    const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set, known });
+    // A host or provider can name another segment of the same imported path.
+    if (!known) {
+      for (const f of vendorFindings) knownPaths.add(f.file);
+    }
+    const imports = { repoRoot, vendorFindings, aliases, workspaceDirs, knownPaths: known ? knownPaths : undefined };
     findings.push(
       ...filed([
         ...vendorFindings,
         // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
         // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
-        ...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
+        ...pageVendorImportFindings(imports),
         // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
-        ...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
+        ...appFileVendorImportFindings(imports),
         // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
-        ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors: set }),
-        ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors: set }),
+        ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors: set, known }),
+        ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors: set, known }),
         // cinatra#5357, stage 3: the names core exports.
-        ...vendorExportFindings({ repoRoot, vendors: set }),
+        ...vendorExportFindings({ repoRoot, vendors: set, known }),
       ]),
     );
   }
