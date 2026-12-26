@@ -83,7 +83,7 @@ import type { ExtensionHostContext } from "./host-context";
  *   `source: "service"`: an extension reports a billed call together with its
  *   cost, and the host stores that cost as given (cinatra#5066).
  * 2.23.0: added optional `settings` and `secrets` ports to
- *   `ExtensionDevSetupContext` for the duration of the hook (cinatra#5574). */
+ *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574). */
 export const SDK_EXTENSIONS_ABI_VERSION = "2.23.0" as const;
 
 /**

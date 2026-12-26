@@ -466,7 +466,7 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
         if (ports && requested?.includes("secrets")) ctx.secrets = ports.secrets;
         status = await mod.runDevSetup(ctx);
       } finally {
-        ports?.end();
+        await ports?.end();
       }
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a

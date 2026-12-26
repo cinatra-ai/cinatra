@@ -54,7 +54,7 @@ import {
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
-import * as configStore from "@/lib/database";
+import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
@@ -1005,40 +1005,45 @@ function makeNango(packageName: string): ExtensionHostContext["nango"] {
 // automatic default here.
 // ---------------------------------------------------------------------------
 
-/** Where the settings and secrets ports of `register(ctx)` find their organization and the store. */
-function hostConfigScope(packageName: string) {
-  return {
-    organizationId: () => requireExtensionOrganizationId(packageName),
-    store: () => configStore,
-  };
-}
-
 /**
  * The settings and secrets ports for one run of a connector's dev setup hook
- * (cinatra#5574): this package, the organization of the install owner, no
- * environment override. The caller hands them to the hook and calls `end()` when
- * the hook has returned or thrown; from then on both ports refuse.
+ * (cinatra#5574). The caller opens them only on a development or preview boot,
+ * for the install owner's organization; environment overrides are not applied.
+ * When the caller has the hook's answer or its error, it awaits `end()`: new
+ * calls are refused, and the calls already started are finished. A hook that
+ * never returns keeps its ports. A call that fails is named in the log by
+ * package only, and never becomes an unhandled rejection.
  */
 export function openDevSetupPorts(packageName: string, organizationId: string) {
+  const settings = makeSettings(packageName, {}, async () => organizationId);
+  const secrets = makeSecrets(packageName, {}, async () => organizationId);
+  const pending = new Set<Promise<unknown>>();
   let ended = false;
-  function checkOpen() {
-    if (ended) throw new Error(`${packageName}: dev setup hook has ended`);
+
+  function wrap<Args extends unknown[], T>(call: (...args: Args) => Promise<T>) {
+    return (...args: Args) => {
+      const result = ended
+        ? Promise.reject<T>(new Error(`${packageName}: dev setup hook has ended`))
+        : call(...args);
+      if (!ended) pending.add(result);
+      void result.then(
+        () => pending.delete(result),
+        () => {
+          pending.delete(result);
+          console.error(`[dev-auto-setup:${packageName}] dev setup port call failed`);
+        },
+      );
+      return result;
+    };
   }
-  const scope = {
-    async organizationId() {
-      checkOpen();
-      return organizationId;
-    },
-    // Check again after any awaits, at the point of store access.
-    store() {
-      checkOpen();
-      return configStore;
-    },
-  };
+
   return {
-    settings: makeSettings(packageName, {}, scope),
-    secrets: makeSecrets(packageName, {}, scope),
-    end() { ended = true; },
+    settings: { get: wrap(settings.get), set: wrap(settings.set), delete: wrap(settings.delete) },
+    secrets: { get: wrap(secrets.get), set: wrap(secrets.set), delete: wrap(secrets.delete) },
+    async end() {
+      ended = true;
+      await Promise.allSettled(pending);
+    },
   };
 }
 
@@ -1062,28 +1067,31 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
-  scope = hostConfigScope(packageName),
+  organizationId = () => requireExtensionOrganizationId(packageName),
 ): ExtensionHostContext["settings"] {
+  async function settingsKey(key: string): Promise<string> {
+    const orgId = await organizationId();
+    return `ext:${packageName}:${orgId}:${key}`;
+  }
   return {
     get: async <T = unknown>(key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue as unknown as T;
-      const orgId = await scope.organizationId();
-      return scope.store().readConnectorConfigFromDatabase<T | null>(`ext:${packageName}:${orgId}:${key}`, null);
+      return readConnectorConfigFromDatabase<T | null>(await settingsKey(key), null);
     },
     set: async <T = unknown>(key: string, value: T) => {
-      const orgId = await scope.organizationId();
-      scope.store().writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
+      const orgId = await organizationId();
+      writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
       // A direct write makes this row USER-owned: drop any dev-fixture
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
-      scope.store().deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
+      deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
     delete: async (key: string) => {
-      const orgId = await scope.organizationId();
+      const orgId = await organizationId();
       // True row delete (not a write of JSON "null"), so an extension's config
       // surface is genuinely cleared and the lifecycle teardown leaves no residue.
-      scope.store().deleteConnectorConfig(`ext:${packageName}:${orgId}:${key}`);
-      scope.store().deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
+      deleteConnectorConfig(`ext:${packageName}:${orgId}:${key}`);
+      deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
   };
 }
@@ -1100,29 +1108,32 @@ function makeSettings(
 function makeSecrets(
   packageName: string,
   envByKey: Record<string, string> = {},
-  scope = hostConfigScope(packageName),
+  organizationId = () => requireExtensionOrganizationId(packageName),
 ): ExtensionHostContext["secrets"] {
-  const secretKey = async (key: string) => `ext-secret:${packageName}:${await scope.organizationId()}:${key}`;
+  async function secretMeta(key: string): Promise<{ storeKey: string; aad: string }> {
+    const orgId = await organizationId();
+    const storeKey = `ext-secret:${packageName}:${orgId}:${key}`;
+    return { storeKey, aad: storeKey };
+  }
   return {
     get: async (key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue;
-      const storeKey = await secretKey(key);
-      const stored = scope.store().readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
+      const { storeKey, aad } = await secretMeta(key);
+      const stored = readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
       if (!stored) return null;
       const { decryptSecret } = await import("@/lib/instance-secrets");
-      return decryptSecret(stored, storeKey);
+      return decryptSecret(stored, aad);
     },
     set: async (key: string, value: string) => {
-      const storeKey = await secretKey(key);
+      const { storeKey, aad } = await secretMeta(key);
       const { encryptSecret } = await import("@/lib/instance-secrets");
-      const encrypted = encryptSecret(value, storeKey);
-      scope.store().writeConnectorConfigToDatabase(storeKey, encrypted);
+      writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad));
     },
     delete: async (key: string) => {
-      const storeKey = await secretKey(key);
+      const { storeKey } = await secretMeta(key);
       // True row delete — never leave a decryptable-shaped residue behind.
-      scope.store().deleteConnectorConfig(storeKey);
+      deleteConnectorConfig(storeKey);
     },
   };
 }

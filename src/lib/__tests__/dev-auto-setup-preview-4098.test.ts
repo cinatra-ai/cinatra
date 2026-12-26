@@ -21,7 +21,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ExtensionDevSetupContext } from "@cinatra-ai/sdk-extensions";
+import type { ExtensionDevSetupContext, ExtensionDevSetupModule } from "@cinatra-ai/sdk-extensions";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Every value a hoisted `vi.mock` factory reads is made by `vi.hoisted`.
@@ -31,7 +31,7 @@ const h = vi.hoisted(() => ({
   config: new Map<string, unknown>(),
   requested: ["settings", "secrets"],
   spawnSync: vi.fn(),
-  runDevSetup: vi.fn(async (_ctx: ExtensionDevSetupContext) => ({ status: "skipped" as const, reason: "unit fake hook" })),
+  runDevSetup: vi.fn<ExtensionDevSetupModule["runDevSetup"]>(async () => ({ status: "skipped" as const, reason: "unit fake hook" })),
   runPostgresQueriesSync: vi.fn<(...args: unknown[]) => Array<{ rows: unknown[] }>>(() => [{ rows: [] }]),
   signUpEmail: vi.fn<(...args: unknown[]) => Promise<never>>(async () => {
     throw new Error("no sign-in store in a unit test");
@@ -93,6 +93,7 @@ vi.mock("@/lib/dev-fixture-secret", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   resolveDevFixturePassword: () => h.resolveDevFixturePassword(),
   printDevFixtureSecretOnce: vi.fn(),
+  writeDevFixtureIdentityFile: vi.fn(),
   removeDevFixturePasswordFile: vi.fn(),
   rotateDevFixturePassword: (...args: unknown[]) => h.rotateDevFixturePassword(...args),
   retireDevFixturePassword: (...args: unknown[]) => h.retireDevFixturePassword(...args),
@@ -126,7 +127,7 @@ vi.mock("@/lib/auth-session", () => ({
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
 import { GENERATED_DEV_SETUP_MODULES } from "@/lib/generated/extensions.server";
-import { decryptSecret } from "@/lib/instance-secrets";
+import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
 import { runDevAutoSetup } from "@/lib/dev-auto-setup";
 import { devFixtureSeedingAllowed } from "@/lib/dev-fixture-secret";
 
@@ -155,11 +156,15 @@ beforeEach(() => {
   h.rows.fixture = [];
   h.rows.member = [];
   runPostgresQueriesSync.mockImplementation((...args: unknown[]) => {
-    const input = args[0] as { queries?: Array<{ text?: string }> } | undefined;
+    const input = args[0] as { queries?: Array<{ text?: string; values?: unknown[] }> } | undefined;
     return (input?.queries ?? []).map((q) => {
       const text = q.text ?? "";
       if (text.includes("'admin'")) return { rows: h.rows.firstAdministrator };
       if (text.includes("WHERE email = $1")) return { rows: h.rows.fixture };
+      if (q.values?.[0] === "fixture-1") {
+        if (text.includes('SELECT 1 FROM public."user"')) return { rows: [{ ok: 1 }] };
+        if (text.includes('public."member"')) return { rows: [{ id: "fixture-org" }] };
+      }
       if (text.includes('public."member"')) return { rows: h.rows.member };
       return { rows: [] };
     });
@@ -213,13 +218,14 @@ describe("dev setup ports", () => {
     for (const result of runDevSetup.mock.results) await result.value;
   }
 
-  async function roundTrip(ctx: ExtensionDevSetupContext) {
+  async function roundTrip(ctx: ExtensionDevSetupContext, orgId = "org-1") {
     const { settings, secrets } = both(ctx);
     await settings.set("url", "sample");
     await secrets.set("token", "sample-key");
-    expect(h.config.get(`ext:${FAKE_PACKAGE}:org-1:url`)).toBe("sample");
-    const key = `ext-secret:${FAKE_PACKAGE}:org-1:token`;
+    expect(h.config.get(`ext:${FAKE_PACKAGE}:${orgId}:url`)).toBe("sample");
+    const key = `ext-secret:${FAKE_PACKAGE}:${orgId}:token`;
     const stored = h.config.get(key) as { ciphertext: string; iv: string };
+    expect(h.config.size).toBe(2);
     expect(stored.ciphertext).not.toBe("sample-key");
     expect(decryptSecret(stored, key)).toBe("sample-key");
     expect(await settings.get("url")).toBe("sample");
@@ -230,9 +236,14 @@ describe("dev setup ports", () => {
     return done;
   }
 
-  it("development stores settings and encrypted secrets for the install owner", async () => {
+  it("development stores settings and encrypted secrets for the development account", async () => {
     setEnv({ CINATRA_RUNTIME_MODE: "development", NODE_ENV: "test" });
-    runDevSetup.mockImplementationOnce(roundTrip);
+    vi.stubEnv("BETTER_AUTH_URL", "http://localhost:3000");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", undefined);
+    vi.stubEnv("NEXT_PUBLIC_BETTER_AUTH_URL", undefined);
+    h.rows.fixture = [{ id: "fixture-1" }];
+    rotateDevFixturePassword.mockResolvedValueOnce(true);
+    runDevSetup.mockImplementationOnce((ctx) => roundTrip(ctx, "fixture-org"));
     await boot();
   });
 
@@ -294,30 +305,96 @@ describe("dev setup ports", () => {
     await expectRefused(both(runDevSetup.mock.calls[0][0]), ended);
   });
 
-  it("a secret write waiting for encryption when the hook ends writes nothing", async () => {
-    let pending!: Promise<unknown>;
-    runDevSetup.mockImplementationOnce(async (ctx) => {
-      const { secrets } = both(ctx);
-      pending = secrets.set("token", "late").catch((error: unknown) => error);
-      // Let the key resolve. The write still has to await the encryption module.
-      await Promise.resolve();
+  async function checkStartedCalls(throws: boolean) {
+    const setting = `ext:${FAKE_PACKAGE}:org-1`;
+    const secret = `ext-secret:${FAKE_PACKAGE}:org-1`;
+    h.config.set(`${setting}:read`, "blue");
+    h.config.set(`${secret}:read`, encryptSecret("green", `${secret}:read`));
+    h.config.set(`${setting}:remove`, "old");
+    h.config.set(`${secret}:remove`, encryptSecret("old", `${secret}:remove`));
+    let settingRead: unknown;
+    let secretRead: unknown;
+    runDevSetup.mockImplementationOnce(({ settings, secrets }) => {
+      void settings?.set("new", "red");
+      void settings?.get("read").then((value) => { settingRead = value; });
+      void settings?.delete("remove");
+      void secrets?.set("new", "yellow");
+      void secrets?.get("read").then((value) => { secretRead = value; });
+      void secrets?.delete("remove");
+      if (throws) throw new Error("hook failed");
       return done;
     });
-    await boot();
-    expect(await pending).toEqual(new Error(ended));
-    expect(h.config.size).toBe(0);
+
+    const result = await runDevAutoSetup();
+    const ports = both(runDevSetup.mock.calls[0][0]);
+    expect(result.hooks[0].status.status).toBe(throws ? "error" : done.status);
+    expect(settingRead).toBe("blue");
+    expect(secretRead).toBe("green");
+    expect(h.config.get(`${setting}:new`)).toBe("red");
+    const stored = h.config.get(`${secret}:new`) as ReturnType<typeof encryptSecret>;
+    expect(decryptSecret(stored, `${secret}:new`)).toBe("yellow");
+    expect(h.config.has(`${setting}:remove`)).toBe(false);
+    expect(h.config.has(`${secret}:remove`)).toBe(false);
+    await expect(ports.settings.set("new", "late")).rejects.toThrow(ended);
+  }
+
+  it("the host finishes all six calls when a synchronous hook returns", async () => {
+    await checkStartedCalls(false);
   });
 
-  it("a pending secret read misses the store when the hook ends", async () => {
-    let pending!: Promise<unknown>;
-    runDevSetup.mockImplementationOnce(async (ctx) => {
-      const { secrets } = both(ctx);
-      pending = secrets.get("token").catch((error: unknown) => error);
+  it("the host finishes all six calls when a synchronous hook throws", async () => {
+    await checkStartedCalls(true);
+  });
+
+  it("a continuation cannot start another call while the host waits", async () => {
+    let second: Promise<void> | undefined;
+    runDevSetup.mockImplementationOnce(({ settings }) => {
+      if (!settings) return done;
+      void settings.set("url", "first").then(() => {
+        second = settings.set("url", "second");
+      });
       return done;
     });
-    await boot();
-    expect(await pending).toEqual(new Error(ended));
-    expect(readConnectorConfigFromDatabase).not.toHaveBeenCalledWith(`ext-secret:${FAKE_PACKAGE}:org-1:token`, null);
+    await runDevAutoSetup();
+    both(runDevSetup.mock.calls[0][0]);
+    await expect(second).rejects.toThrow(ended);
+    expect(h.config.get(`ext:${FAKE_PACKAGE}:org-1:url`)).toBe("first");
+  });
+
+  async function checkIgnoredFailure(late: boolean) {
+    const unhandled = vi.fn();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    process.on("unhandledRejection", unhandled);
+    try {
+      runDevSetup.mockImplementationOnce(({ settings }) => {
+        if (!late && settings) {
+          vi.mocked(readConnectorConfigFromDatabase).mockImplementationOnce(() => {
+            throw new Error("private store detail");
+          });
+          void settings.get("private-key");
+        }
+        return done;
+      });
+      const result = await runDevAutoSetup();
+      const { settings } = both(runDevSetup.mock.calls[0][0]);
+      if (late) void settings.set("private-key", "private-value");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([[`[dev-auto-setup:${FAKE_PACKAGE}] dev setup port call failed`]]);
+      expect(result.hooks[0].status).toEqual(done);
+      expect(h.config.size).toBe(0);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      log.mockRestore();
+    }
+  }
+
+  it("the host logs a failed call the hook does not await", async () => {
+    await checkIgnoredFailure(false);
+  });
+
+  it("the host logs a refused call that nobody awaits", async () => {
+    await checkIgnoredFailure(true);
   });
 
   it("each hook sees its own values and the first ports expire before the second hook", async () => {
