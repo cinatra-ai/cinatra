@@ -766,17 +766,21 @@ export aliases and re-exports to the original declaration. A class is read as it
 constructor parameter properties count, static members do not. A missing contract file and a
 contract with no exported types fail the scan. So does any compiler error in one of the read SDK
 modules, such as an unresolved name, module or base type, because it could hide a member.
+The compiler program also loads the declaration files (`.d.ts`, `.d.mts`, `.d.cts`) that the
+product's `tsconfig.json` includes. Only SDK modules are checked for errors and service exports.
 
 The rule applies the same free-name and untyped-payload test as `unbounded-port-member` to
-the service itself, its members and the members of an object member. The key starts with the
+the service itself, its members and one level of members inside an object member. The key starts with the
 declared type name. It is `<TypeName>` for a callable service, `<TypeName>.<member>` for a
 member and `<TypeName>.<member>.<sub>` for a nested member. The ledger pairs the key with
 the declaration file. Re-exporting the same type produces no additional finding.
 
-The next stage covers a free name and an untyped value in one object parameter
-(`send(input: { name: string; payload: unknown })`), rest parameters, services returned by
-a method, static class members and types in other capability contracts with names outside
-`Host…Service`.
+The next stage covers a free name and an untyped value in one object parameter, rest
+parameters, static class members, services returned by methods, members nested under two
+object members, index signatures, constructor signatures and lists of objects. It also covers
+types inside exported namespaces, exported constants, types inside ambient modules
+(`declare module "jobs"` in an SDK declaration file) and types in other capability contracts
+with names outside `Host…Service`.
 
 ### `port-shape` (cinatra#4932, stage 1)
 

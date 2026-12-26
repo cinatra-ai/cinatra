@@ -2398,10 +2398,74 @@ describe("host service members with a free name", () => {
   const SDK = "packages/sdk-extensions/src";
   const CONTRACT = `${SDK}/host-connector-services-contract.ts`;
   const RUN = "run(name: string, input: unknown): void";
-  const TSCONFIG = JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } });
+  const compilerOptions = { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] };
+  const TSCONFIG = JSON.stringify({ compilerOptions });
   const found = (files: Record<string, string>) =>
     withDeclaredTree(["@example-org/fixture"], { "tsconfig.json": TSCONFIG, ...files }, (repoRoot) =>
       gate.unboundedHostServiceMemberFindings({ repoRoot }).map(gate.keyOf));
+
+  it("resolves CSS imports only with a declaration included by tsconfig", () => {
+    const scan = (include: string[], exclude: string[] = []) => found({
+      "tsconfig.json": JSON.stringify({ compilerOptions, include, exclude }),
+      "types/styles.d.ts": 'declare module "*.css" { const style: string; export default style; }',
+      [CONTRACT]: `import style from "./style.css"; export interface Jobs { style: typeof style; ${RUN} }`,
+    });
+    expect(scan([SDK, "types"])).toEqual([`${RULE}::${CONTRACT}::Jobs.run`]);
+    expect(() => scan([SDK, "types"], ["types"])).toThrow(/could not resolve/);
+    expect(() => scan([SDK])).toThrow(/could not resolve/);
+  });
+
+  it("selects Jobs only through its service re-export", () => {
+    const file = `${SDK}/jobs.ts`;
+    const scan = (name: string) => found({
+      [CONTRACT]: "export interface Local {}",
+      [file]: `export interface Jobs { ${RUN} }`,
+      [`${SDK}/exports.ts`]: `export type { Jobs as ${name} } from "./jobs";`,
+    });
+    expect(scan("HostJobsService")).toEqual([`${RULE}::${file}::Jobs.run`]);
+    expect(scan("Work")).toEqual([]);
+  });
+
+  const jobs = (member: string) => `export interface Jobs { ${member} }`;
+  it.each([
+    ["an interface method with string and unknown", jobs(RUN), "Jobs.run"],
+    ["a type alias", `export type Jobs = { ${RUN} }`, "Jobs.run"],
+    ["a class", `export declare class Jobs { ${RUN} }`, "Jobs.run"],
+    ["a callable service", "export type Jobs = (name: string, input: unknown) => void", "Jobs"],
+    ["an object member", jobs(`queue: { ${RUN} }`), "Jobs.queue.run"],
+    ["a function property", jobs("run: (name: string, input: unknown) => void"), "Jobs.run"],
+    ["an overload", jobs(`run(): void; ${RUN}`), "Jobs.run"],
+    ["an optional method", jobs("run?(name: string, input: unknown): void"), "Jobs.run"],
+    ["an inherited method", `interface Base { ${RUN} } export interface Jobs extends Base {}`, "Jobs.run"],
+    ["a constrained name", jobs("run<N extends string>(name: N, input: unknown): void"), "Jobs.run"],
+    ["an intersection name", jobs("run(name: string & {}, input: unknown): void"), "Jobs.run"],
+    ["a union name", jobs("run(name: string | number, input: unknown): void"), "Jobs.run"],
+    ["an any value", jobs("run(name: string, input: any): void"), "Jobs.run"],
+    ["an unconstrained value", jobs("run<T>(name: string, input: T): void"), "Jobs.run"],
+    ["a union with unknown", jobs("run(name: string, input: number | unknown): void"), "Jobs.run"],
+  ])("refuses %s and accepts its typed twin", (_form, source, key) => {
+    const typed = source.replace(/input: [^)]+/, "input: number");
+    expect(found({ [CONTRACT]: source })).toEqual([`${RULE}::${CONTRACT}::${key}`]);
+    expect(found({ [CONTRACT]: typed })).toEqual([]);
+  });
+
+  it.each([
+    ["one object parameter", jobs("run(args: { name: string; input: unknown }): void")],
+    ["a rest parameter", jobs("run(name: string, ...args: any): void")],
+    ["a static method", `export declare class Jobs { static ${RUN} }`],
+    ["a returned service", jobs(`get(): { ${RUN} }`)],
+    ["two object members", jobs(`queue: { batch: { ${RUN} } }`)],
+    ["an index signature", jobs("[key: string]: (name: string, input: unknown) => void")],
+    ["a constructor signature", jobs("new (name: string, input: unknown): object")],
+    ["a list of objects", jobs(`queue: { ${RUN} }[]`)],
+    ["an exported namespace", `export namespace Queue { export interface HostJobsService { ${RUN} } }`],
+    ["an exported constant", `export declare const HostJobsService: { ${RUN} }`],
+    ["an ambient module", `declare module "jobs" { export interface HostJobsService { ${RUN} } }`, `${SDK}/jobs.d.ts`],
+  ])("does not read %s", (_form, source, file?: string) => {
+    const local = "export interface Local {}";
+    const files = file ? { [CONTRACT]: local, [file]: source } : { [CONTRACT]: `${source}\n${local}` };
+    expect(found(files)).toEqual([]);
+  });
 
   it("reads every contract type, including callable types and nested members, and accepts a literal union", () => {
     expect(found({ [CONTRACT]: `

@@ -4101,16 +4101,22 @@ export function keepRecordedKindDetails(findings, baselineEntries) {
 const PORT_DEPTH = 2;
 export const PORT_CONTRACT = { file: "packages/sdk-extensions/src/register.ts", type: "ExtensionServerEntry", member: "register" };
 
-/** The compiler options of the product's own tsconfig.json at the repository root. */
+/** The compiler options of the product's own tsconfig.json, without expanding its file list. */
 function productCompilerOptions(repoRoot) {
+  return productConfig(repoRoot, () => []).options;
+}
+
+/** The product's own tsconfig.json at the repository root: its options and the files it includes. */
+function productConfig(repoRoot, readDirectory) {
   const config = join(repoRoot, "tsconfig.json");
   const fail = (d) => {
     throw new Error(`[core-extension-border] the compiler options in tsconfig.json cannot be read (${compact(ts.flattenDiagnosticMessageText(d.messageText, " "))}) — the port rule fails closed`);
   };
   if (!existsSync(config)) fail({ messageText: "no such file" });
-  const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, { ...ts.sys, readDirectory: () => [], onUnRecoverableConfigFileDiagnostic: fail });
-  for (const d of parsed?.errors ?? []) if (d.code !== 18003) fail(d); // 18003: no inputs found, the include list is not expanded
-  return { ...parsed.options, noEmit: true, incremental: false, composite: false, tsBuildInfoFile: undefined };
+  const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, { ...ts.sys, readDirectory, onUnRecoverableConfigFileDiagnostic: fail });
+  for (const d of parsed?.errors ?? []) if (d.code !== 18003) fail(d); // 18003: no inputs found
+  const options = { ...parsed.options, noEmit: true, incremental: false, composite: false, tsBuildInfoFile: undefined };
+  return { options, fileNames: parsed.fileNames };
 }
 
 const SERVICE_CONTRACT = "packages/sdk-extensions/src/host-connector-services-contract.ts";
@@ -4123,13 +4129,15 @@ function readSdkTypes(repoRoot, contractFile) {
     if (contractFile === SERVICE_CONTRACT) throw new Error(`[core-extension-border] the host service contract file ${contractFile} is missing`);
     throw new Error(`[core-extension-border] the registration contract file ${contractFile} is missing — the port rule fails closed rather than reading no port`);
   }
-  // Declaration modules of the SDK are read too, so the host service rule wants their diagnostics.
-  const options = { ...productCompilerOptions(realRoot), skipLibCheck: false };
+  const { options, fileNames } = productConfig(realRoot, ts.sys.readDirectory);
+  options.skipLibCheck = false; // Declaration modules of the SDK are read too.
+  // The product's ambient declarations are loaded too: an SDK module may need one.
+  const declarations = fileNames.filter((file) => DECLARATION_FILE_RE.test(file));
   const extensions = [".ts", ".tsx", ".mts", ".cts"];
   if (options.allowJs) extensions.push(".js", ".jsx", ".mjs", ".cjs");
   const sdkFiles = ts.sys.readDirectory(dirname(join(realRoot, SERVICE_CONTRACT)), extensions, ["**/__tests__/**"])
     .filter((file) => !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
-  const program = ts.createProgram({ rootNames: [...new Set([contractPath, ...sdkFiles])], options });
+  const program = ts.createProgram({ rootNames: [...new Set([contractPath, ...sdkFiles, ...declarations])], options });
   const checker = program.getTypeChecker();
   const F = ts.TypeFlags;
   const rel = (f) => relative(realRoot, f).split(sep).join("/");
