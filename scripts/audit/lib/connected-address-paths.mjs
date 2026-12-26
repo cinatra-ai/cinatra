@@ -64,21 +64,31 @@ export function coreRoutes(files) {
   };
 }
 
+const origin = "http://core.invalid";
+
+function pathname(text, joined = false) {
+  try {
+    if (joined) return text.startsWith("/") ? new URL(origin + text).pathname : undefined;
+    const url = new URL(text, origin + "/");
+    if (url.origin === origin) return url.pathname;
+  } catch {
+    return undefined;
+  }
+}
+
 function tablePaths(obj, name, report, unwrap) {
   const strings = [];
   for (const p of obj.properties) {
     if (!ts.isPropertyAssignment(p)) continue;
     const value = unwrap(p.initializer);
     if (ts.isObjectLiteralExpression(value)) tablePaths(value, name, report, unwrap);
-    if (ts.isStringLiteralLike(value)) strings.push(p);
+    if (!ts.isStringLiteralLike(value)) continue;
+    const path = value.text.startsWith("/") && pathname(value.text);
+    strings.push({ p, path: path && segments(path).length >= 2 ? path : undefined });
   }
-  const absolute = (p) => {
-    const path = unwrap(p.initializer).text.split(/[?#]/)[0];
-    return /^\/[^/]/.test(path) && segments(path).length >= 2;
-  };
-  const all = strings.every(absolute);
-  for (const p of strings) {
-    if (absolute(p) && (all || /^(path|.*Path)$/.test(nameOf(p)))) report(p, unwrap(p.initializer).text, name);
+  const all = strings.every(({ path }) => path);
+  for (const { p, path } of strings) {
+    if (path && (all || /^(path|.*Path)$/.test(nameOf(p)))) report(p, path, name);
   }
 }
 
@@ -95,65 +105,63 @@ function savedAddress(expr, fields, unwrap) {
 
 const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
 
-// Keep substitutions as expressions. Only + operands and template text are flattened.
-function collectParts(e, parts, inner, unwrap) {
-  if (addition(e) || ts.isTemplateExpression(e)) inner.push(e);
-  if (addition(e)) {
-    collectParts(unwrap(e.left), parts, inner, unwrap);
-    collectParts(unwrap(e.right), parts, inner, unwrap);
-  } else if (ts.isTemplateExpression(e)) {
-    if (e.head.text) parts.push(e.head.text);
-    for (const span of e.templateSpans) parts.push(span.expression, span.literal.text);
-  } else {
-    parts.push(literal(e) ?? e);
+// Only descend the left spine. A right-hand addition is a separate join.
+function operands(e, unwrap, leftSpine) {
+  const parts = [];
+  while (addition(e)) {
+    parts.push(unwrap(e.right));
+    e = unwrap(e.left);
+    if (addition(e)) leftSpine.add(e);
   }
+  parts.push(e);
+  return parts.reverse();
 }
 
-function pathText(parts) {
-  let path = "";
+function pieces(e) {
+  if (!ts.isTemplateExpression(e)) return [literal(e) ?? e];
+  const parts = [e.head.text];
+  for (const span of e.templateSpans) parts.push(span.expression, span.literal.text);
+  return parts;
+}
+
+function readPath(parts, joined) {
+  // Keep the marker distinct from literal text, including across operands.
+  const literals = parts.filter((part) => typeof part === "string").join("");
+  let marker = "__dynamic__";
+  while (literals.includes(marker)) marker += "_";
+  let text = "";
   for (const part of parts) {
-    if (typeof part === "string") path += part;
-    else if (path.endsWith("/")) path += "${}";
+    if (typeof part === "string") text += part;
+    else if (text.endsWith("/")) text += marker;
     else break;
   }
-  return path;
+  const path = pathname(text, joined);
+  const first = path && segments(path)[0];
+  if (first && !first.startsWith(marker)) return path.replaceAll(marker, "${}");
 }
 
 export function readPaths(sf, fields, serves, unwrap, enclosingName) {
   const findings = [];
-  const consumed = new WeakSet();
-  function report(n, text, name = enclosingName(n)) {
-    const path = text.split(/[?#]/)[0];
-    // The first segment is literal: `address + "/" + id` names no path.
-    if (!/^\/[^/$]/.test(path) || serves(path)) return;
-    findings.push({ file: sf.fileName, line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1, name, path });
+  const leftSpine = new WeakSet();
+  function report(n, path, name) {
+    if (!path || serves(path)) return;
+    const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
+    findings.push({ file: sf.fileName, line, name: name ?? enclosingName(n), path });
   }
   walk(sf, (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && (n.parent.flags & ts.NodeFlags.Const)) {
-      const init = unwrap(n.initializer);
-      if (init && ts.isObjectLiteralExpression(init)) tablePaths(init, n.name.text, report, unwrap);
-    }
-    if (consumed.has(n)) return;
-    if (addition(n) || (ts.isTemplateExpression(n) && !ts.isTaggedTemplateExpression(n.parent))) {
-      const parts = [], inner = [];
-      collectParts(n, parts, inner, unwrap);
-      const first = parts.shift();
-      if (typeof first !== "string" && savedAddress(first, fields, unwrap)) {
-        // One join, one finding. Without an address in front, the inner parts are read on their own.
-        for (const part of inner) consumed.add(part);
-        report(n, pathText(parts));
-      }
-    }
-    if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "URL" &&
+    if (ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n &&
+        savedAddress(n.templateSpans[0].expression, fields, unwrap)) {
+      report(n, readPath(pieces(n).slice(2), true));
+    } else if (addition(n) && !leftSpine.has(n)) {
+      const [first, ...rest] = operands(n, unwrap, leftSpine);
+      if (savedAddress(first, fields, unwrap)) report(n, readPath(rest.flatMap(pieces), true));
+    } else if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "URL" &&
         savedAddress(n.arguments?.[1], fields, unwrap)) {
       const arg = unwrap(n.arguments[0]);
-      if (!ts.isStringLiteralLike(arg) && !(ts.isTemplateExpression(arg) && arg.head.text)) return;
-      const parts = [], inner = [];
-      collectParts(arg, parts, inner, unwrap);
-      for (const part of inner) consumed.add(part);
-      const path = pathText(parts);
-      if (!path || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[?#]|\.\.)/i.test(path)) return;
-      report(n, path.startsWith("/") ? path : "/" + path.replace(/^\.\//, ""));
+      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(pieces), false));
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && (n.parent.flags & ts.NodeFlags.Const)) {
+      const init = unwrap(n.initializer);
+      if (init && ts.isObjectLiteralExpression(init)) tablePaths(init, n.name.text, report, unwrap);
     }
   });
   return findings;

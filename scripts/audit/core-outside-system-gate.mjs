@@ -7,10 +7,10 @@
 // THE ADDRESS RULE. In the host scan, derive address fields from instance,
 // connection and server records and tables. Read a matching identifier,
 // x.f, x?.f or x["f"], optionally chained with replace, replaceAll, trim
-// or trimEnd. Flatten each + chain and its templates once. The address
-// must come first, followed by a slash path. In new URL(path, address),
-// read strings and templates with or without / or ./ but skip schemes
-// and leading //, ?, # or `..`. Drop queries and fragments. An expression
+// or trimEnd. Read untagged templates and left-spine + chains starting
+// with that address and a slash path. In new URL(path, address), resolve
+// strings, templates and + chains against a fixed origin. Keep same-origin
+// results. Use the URL parser to normalize paths. An expression
 // after a slash marks one segment. Otherwise stop at the expression.
 // In const objects, including nested ones, read literal absolute paths
 // of two or more segments under path or keys ending in Path. Any key

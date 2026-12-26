@@ -410,6 +410,8 @@ describe("the real tree", () => {
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(2);
       expect(r.counts.hostRecordedEntries).toBe(3);
+      expect(r.counts.pathRecordedEntries).toBe(2);
+      expect(r.counts.pathFindings).toBe(2);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
     },
     120_000,
@@ -453,10 +455,11 @@ describe("connected-address-path", () => {
     ["trim", 'row.kiteUrl.trim() + "/kites/view"', 'row.root.trim() + "/kites/view"'],
     ["Chained methods", 'kiteUrl.trimEnd().replaceAll("x", "") + "/kites/view"', 'root.trimEnd().replaceAll("x", "") + "/kites/view"'],
     ["Template", '`${kiteUrl}/kites/view?x=3`', '`${kiteUrl}/api/a2a`'],
-    ["Addition", '(row.kiteUrl + "/kites") + ("/" + "view#top")', 'row.kiteUrl + "/api/" + "a2a"'],
+    ["Addition", '((row.kiteUrl + "/kites") as string) + "/view#top"', 'row.kiteUrl + "/api/" + "a2a"'],
     ["URL with slash", 'new URL("/kites/view", row.kiteUrl)', 'new URL("/kites/view", root)'],
     ["Relative URL", 'new URL("kites/view", row.kiteUrl)', 'new URL("https://kite.example/kites/view", kiteUrl)'],
-    ["Dot-relative URL", 'new URL(`./kites/view`, kiteUrl)', 'new URL("../kites/view", kiteUrl)'],
+    ["Dot-relative URL", 'new URL(`./kites/view`, kiteUrl)', 'new URL("/api/./a2a", kiteUrl)'],
+    ["Parent-relative URL", 'new URL("../kites/view", kiteUrl)', 'new URL("../api/a2a", kiteUrl)'],
     ["Path key", 'const routes = { path: "/kites/view", label: "open" }', 'const routes = { path: "/kites" }'],
     ["Nested Path suffix", 'const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const', 'const routes = { kite: { viewPath: "/api/a2a" } }'],
     ["Only paths", 'const routes = { home: "/kites/view" }', 'const routes = { home: "/api/a2a" }'],
@@ -465,6 +468,35 @@ describe("connected-address-path", () => {
     passes(accepted, local);
   });
 
+  it("reads a URL argument along its left spine", () => {
+    rejects('new URL("/kites/" + id, kiteUrl)', "/kites/${}");
+    rejects('kiteUrl + "/kites/" + id', "/kites/${}");
+    rejects('new URL(kiteUrl + "/kites/view", kiteUrl)');
+    rejects('new URL(`${kiteUrl}/kites/view`, kiteUrl)');
+    passes('new URL(prefix + "/kites/view", kiteUrl)');
+  });
+  it("checks an independent join inside a served path's query", () => {
+    rejects('interface KiteServerState { instanceUrl: string; serverUrl: string } ' +
+      'instanceUrl + "/api/a2a?next=" + (serverUrl + "/kites/view")', entry.path, local);
+    rejects('kiteUrl + "/api/a2a?next=" + `${kiteUrl}/kites/view`', entry.path, local);
+  });
+  it("keeps literal dollar signs and checks the first segment after normalization", () => {
+    rejects('new URL("/$metadata", kiteUrl)', "/$metadata");
+    passes('new URL(`/old/../${id}/view`, kiteUrl)');
+  });
+  it("stops at a right-side addition and keeps only the preceding text", () => {
+    const r = scan('function open() { (row.kiteUrl + "/kites") + ("/" + "view#top") }', {
+      recordedPaths: [{ ...entry, path: "/kites" }],
+    });
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts.pathRecorded).toBe(1);
+  });
+  it("normalizes joined paths and table entries before checking routes and segment counts", () => {
+    passes('kiteUrl + "/api/./a2a"; const routes = { path: "/old/../kites", viewPath: "/api/./a2a" }', local);
+    rejects('const routes = { path: "/old/../kites/view" }');
+    rejects('kiteUrl + "//kites/view"', "//kites/view");
+    passes('const routes = { path: "//kites/view" }');
+  });
   it("keeps the fixed path before an interpolated suffix", () => {
     rejects('const open = (kiteUrl, suffix) => `${kiteUrl}/kites/view${suffix}`');
   });
@@ -491,6 +523,10 @@ describe("connected-address-path", () => {
   });
 
   it.each([
+    'tag`${kiteUrl}/kites/view`',
+    'kiteUrl + ("/kites/" + id)',
+    '`${kiteUrl}` + "/kites/view"',
+    'register({ path: "/kites/view" })',
     'const base = row.kiteUrl; base + "/kites/view"',
     'function read() { return row.kiteUrl } read() + "/kites/view"',
     'trim(row.kiteUrl) + "/kites/view"',

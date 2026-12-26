@@ -200,10 +200,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      instance, connection and server records and tables. It reads a matching
      identifier or property (including optional access and string keys).
      Only replace, replaceAll, trim and trimEnd calls may wrap it, in any chain.
-     A template or + chain must start with that address followed by a slash.
-     A new URL(path, address) call also accepts relative strings or templates
-     with or without `./`. It skips schemes and prefixes `//`, `?`, `#` and `..`.
-     Queries and fragments drop out. An expression after a slash marks one
+     An untagged template or left-spine + chain must start with that address
+     followed by a slash. In new URL(path, address), resolve strings, templates
+     and + chains against a fixed origin and keep same-origin results.
+     The URL parser normalizes paths. An expression after a slash marks one
      segment. Elsewhere it ends the path. Nested const objects count too.
      Literal absolute paths need two or more segments and a `path` key or a key
      ending in `Path`, unless every string is such a path. Check the shape first.

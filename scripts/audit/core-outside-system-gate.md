@@ -142,75 +142,52 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 
 ## Connected system addresses (`connected-address-path`)
 
-The TypeScript reader shares the host rule's file walk and skips `"use client"`.
-It prints the derived field names and fails if it finds none. It reads string
-properties ending in `Url`, `Uri` or `Origin` with a nonempty prefix on interfaces
-and type aliases containing `Instance`, `Connection` or `Server` and ending in
-`Row`, `Record` or `State`. It also reads similarly named text columns in table
-calls whose literal table name contains instance, connection or server.
-
-A saved address is an identifier with a derived name or a property read
-such as `x.f`, `x?.f` or `x["f"]` with that name. It can have a chain of
-`replace`, `replaceAll`, `trim` or `trimEnd` calls. The reader strips
-parentheses, `as`, `satisfies`, type assertions and non-null assertions.
-It never follows a value through an assignment, parameter, return, other
-call, list, object, `??`, `||` or parsed URL. It skips pathname and origin
-comparisons. A connector can declare paths in its own `package.json`.
-
-1. A template starts with a saved address in its first substitution.
-   The path after it starts with `/`.
-2. A `+` chain starts with a saved address. Strings or templates supply
-   a path starting with `/`. The reader flattens the chain and its templates
-   through parentheses. It reports the whole join once.
-3. In `new URL(path, address)`, the second argument is a saved address.
-   The first is a string literal or template. Both `kites/view` and
-   `./kites/view` become `/kites/view`. A scheme or a leading `//`, `?`,
-   `#` or `..` rules it out.
-4. A const object can hold literal absolute paths of at least two segments.
-   The key must be `path` or end in `Path`. Any key counts if every string
-   literal in that object is such a path. One string suffices. Each nested
-   object gets its own check. The reader decides the shape before it drops
-   individual paths that core serves.
-
-The first segment of a path is literal; `address + "/" + id` names no
-path. Queries and fragments drop out. After a slash, an expression stands for
-one segment (`${}`). Otherwise reading stops at the expression and keeps
-the text so far. The rule skips `first-party-endpoint-files` and paths
-served by `src/app` pages and routes, including client pages. Route groups
-and parallel slots drop out. A placeholder matches only a dynamic segment.
-`[x]` matches one segment. `[...x]` takes the rest. `[[...x]]` also
-allows an empty rest.
-
-Each record holds `{ file, name, path, issue }`. The file, enclosing function
-or table name, and path form the key. Repeated matches share a key.
-New findings and stale records both fail.
-
-Here `kiteUrl` is derived and core serves `/api/a2a`.
+The host scan skips client files and first-party endpoint files for this rule.
+Here `kiteUrl` is a saved address and core serves `/api/a2a`.
 
 | Form | Refused | Accepted |
 |---|---|---|
-| Identifier | `kiteUrl + "/kites/view"` | `root + "/kites/view"` |
-| Property | `row.kiteUrl + "/kites/view"` | `row.root + "/kites/view"` |
-| Optional property | `row?.kiteUrl + "/kites/view"` | `row?.root + "/kites/view"` |
-| Element | `row["kiteUrl"] + "/kites/view"` | `row["root"] + "/kites/view"` |
-| replace | `kiteUrl.replace("x", "") + "/kites/view"` | `root.replace("x", "") + "/kites/view"` |
-| trim | `row.kiteUrl.trim() + "/kites/view"` | `row.root.trim() + "/kites/view"` |
-| Chained methods | `kiteUrl.trimEnd().replaceAll("x", "") + "/kites/view"` | `root.trimEnd().replaceAll("x", "") + "/kites/view"` |
-| Template | `` `${kiteUrl}/kites/view?x=3` `` | `` `${kiteUrl}/api/a2a` `` |
-| Addition | `(row.kiteUrl + "/kites") + ("/" + "view#top")` | `row.kiteUrl + "/api/" + "a2a"` |
-| URL with slash | `new URL("/kites/view", row.kiteUrl)` | `new URL("/kites/view", root)` |
-| Relative URL | `new URL("kites/view", row.kiteUrl)` | `new URL("https://kite.example/kites/view", kiteUrl)` |
-| Dot-relative URL | `` new URL(`./kites/view`, kiteUrl) `` | `new URL("../kites/view", kiteUrl)` |
-| Path key | `const routes = { path: "/kites/view", label: "open" }` | `const routes = { path: "/kites" }` |
-| Nested Path suffix | `const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const` | `const routes = { kite: { viewPath: "/api/a2a" } }` |
-| Only paths | `const routes = { home: "/kites/view" }` | `const routes = { home: "/api/a2a" }` |
+| A. An untagged template has an empty head and a saved address as its first substitution. Read what follows. | `` `${kiteUrl}/kites/view` `` | `` `${kiteUrl}/api/a2a` `` |
+| B. A `+` chain has a saved address as its first operand. Read the remaining operands. | `kiteUrl + "/kites/" + id` | `kiteUrl + "/api/" + "a2a"` |
+| C. In `new URL(first, savedAddress)`, read a string literal, template or `+` chain from the start. A leading expression gives no path. | `new URL("/kites/" + id, kiteUrl)` | `new URL("/api/./a2a", kiteUrl)` |
+| D. In a const object, read slash-prefixed literals with at least two normalized segments under `path` or keys ending in `Path`. Any key counts if every direct string literal qualifies. Check nested objects separately. | `const routes = { home: "/kites/view" }` | `const routes = { path: "/kites" }` |
+
+A saved address is an identifier or property read (`x.f`, `x?.f`, `x["f"]`) with
+a derived name, optionally chained with `replace`, `replaceAll`, `trim` or `trimEnd`.
+Names end in `Url`, `Uri` or `Origin` after a nonempty prefix. They come from
+string properties on interfaces or type aliases containing `Instance`, `Connection`
+or `Server` and ending in `Row`, `Record` or `State`, or text columns in tables
+whose literal names contain instance, connection or server. The gate prints
+the names and fails if there are none.
+
+Read each template and addition independently, counting a chain's left spine
+once through parentheses and type wrappers. Expand template operands into
+text and substitutions. A substitution or right-hand addition is one expression.
+After a slash an expression stands for one segment, otherwise reading stops
+and retains the prefix.
+
+A and B require a leading slash and take the pathname of `http://core.invalid`
+plus the text, while C and D resolve against `http://core.invalid/` and keep
+only same-origin results. The platform URL parser normalizes the path with
+dynamic segments marked as placeholders (displayed as `${}`), and the gate
+reports only paths with a first segment that does not start with a placeholder
+and no matching `src/app` page or route. A placeholder matches only a dynamic
+route segment.
+
+Each record holds `{ file, name, path, issue }`. The file, the enclosing function
+or table name and the path are its key. A new finding and a stale record both
+fail.
 
 ### Next stage
 
-Follow values through local variables, parameters and helper returns.
-Take lists apart. Read comparisons with a saved address's pathname and
-link URLs by compared origins. Recognize a parsed URL's origin as a base.
-Cover model provider clients' `baseUrl` and renamed values across files.
+- Read a right-side addition (an inner join) as part of the outer path in
+  `kiteUrl + ("/kites/" + id)`.
+- Read a template as the first operand of a chain in `` `${kiteUrl}` + "/kites/view" ``.
+- Read a path table passed directly as a call argument in `register({ path: "/kites/view" })`.
+- Follow a saved address normalized by a helper in `trim(kiteUrl) + "/kites/view"`.
+- Follow local variables, parameters, returns, lists and renamed values across
+  files. Read pathname and origin comparisons, parsed URL origins as bases
+  and model provider clients' `baseUrl`.
 
 These paths remain in core. This stage no longer finds them.
 
