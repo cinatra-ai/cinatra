@@ -369,12 +369,16 @@ describe("core's run enforces", () => {
     expect(text).not.toContain('CONFORMANCE_ENFORCE: "0"');
   });
 
+  it("records no finding: the list curator agent, the last package it recorded, has none left", async () => {
+    const m = await gate();
+    expect(m.parseBaseline(readFileSync(LIST, "utf8"))).toEqual({});
+  });
+
   it("every entry of the list names the issue that removes it, and an entry that names none is refused", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     expect(m.BASELINE_REL).toBe(LIST_REL);
     const list = m.parseBaseline(readFileSync(LIST, "utf8"));
-    expect(Object.keys(list).length).toBeGreaterThan(0);
     for (const [pkg, entries] of Object.entries(list)) {
       for (const [key, issue] of Object.entries(entries)) {
         expect(issue, `${pkg}: ${key}`).toMatch(/^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/);
