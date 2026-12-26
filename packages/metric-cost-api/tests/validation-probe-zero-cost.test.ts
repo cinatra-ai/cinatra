@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, it, expect, vi } from "vitest";
 
 // ---------------------------------------------------------------------------
@@ -22,8 +25,7 @@ vi.mock("../src/db", () => {
   return { db: { select: () => chain } };
 });
 
-const pricing = await import("../src/pricing");
-const { computeLlmCostUsd } = pricing;
+const { computeLlmCostUsd } = await import("../src/pricing");
 
 const zeroTokens = {
   inputTokens: 0,
@@ -38,8 +40,21 @@ describe("key-validation probe pricing (cinatra#2579)", () => {
     expect(cost).not.toBeNull();
   });
 
-  it("core holds no price table of its own", () => {
-    expect(Object.keys(pricing)).not.toContain("LLM_PRICING");
+  it("no model a required connector declares has a price without a stored list", async () => {
+    const root = join(import.meta.dirname, "..", "..", "..");
+    const read = (path: string) => JSON.parse(readFileSync(join(root, path), "utf8"));
+    const names: string[] = read("cinatra-required-extensions.lock.json").packages.map(
+      (p: { packageName: string }) => p.packageName,
+    );
+    const models = names.flatMap<string>(
+      (name) => read(`extensions/${name.slice(1)}/package.json`).cinatra.llmProvider?.models?.allowed ?? [],
+    );
+    expect(models.length).toBeGreaterThan(0);
+    const priced = [];
+    for (const model of models) {
+      if ((await computeLlmCostUsd({ ...zeroTokens, model, inputTokens: 100 })) !== null) priced.push(model);
+    }
+    expect(priced).toEqual([]);
   });
 
   it("reports unknown cost for text usage without a stored price", async () => {

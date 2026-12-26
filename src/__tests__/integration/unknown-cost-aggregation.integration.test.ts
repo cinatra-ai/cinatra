@@ -366,6 +366,20 @@ describe.skipIf(!HAS_REAL_DB)(
         expect(await stored()).toEqual([[3, 9, 0.5]]);
       });
 
+      it("a list that fails after its first hundred prices changes no stored price", async () => {
+        await upsertModelPricingRows([{ ...listRow("1", "4", "0.5"), modelName: "acme-000" }], keep);
+        const list = Array.from({ length: 101 }, (_, i) => ({
+          ...listRow("2", "8", null),
+          modelName: `acme-${String(i).padStart(3, "0")}`,
+        }));
+        await expect(
+          upsertModelPricingRows([...list.slice(0, 100), { ...list[100]!, inputCostPerMillion: "no price" }], keep),
+        ).rejects.toThrow();
+        expect(await stored()).toEqual([[1, 4, 0.5]]);
+        expect(await upsertModelPricingRows(list, keep)).toEqual({ inserted: 100, updated: 1 });
+        expect(await stored()).toHaveLength(101);
+      });
+
       it("keeps the prices another refresh commits while this one waits", async () => {
         await admin.query("BEGIN");
         await admin.query(

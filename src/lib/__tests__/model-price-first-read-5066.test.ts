@@ -20,6 +20,7 @@ type Row = {
 const h = vi.hoisted(() => ({
   table: [] as Array<Record<string, string | null>>,
   insertFails: false,
+  beforeTransaction: [] as Array<Record<string, string | null>>,
   values: new Map<string, unknown>(),
   readValue: vi.fn(),
   writeValue: vi.fn(),
@@ -38,6 +39,9 @@ vi.mock("../../../packages/metric-cost-api/src/db", async () => {
   // updated only where the clause allows it, and only a written row is returned.
   const query = async (config: { text: string }, params: unknown[]) => {
     const text = config.text.replace(/\s+/g, " ").trim();
+    if (text === "begin") h.beforeTransaction = structuredClone(h.table);
+    if (text === "rollback") h.table = h.beforeTransaction;
+    if (["begin", "commit", "rollback"].includes(text)) return { rows: [] };
     const table = h.table as Row[];
     if (text.startsWith("SELECT provider, model_name FROM")) {
       return { rows: table.map(({ provider, model_name }) => ({ provider, model_name })) };
