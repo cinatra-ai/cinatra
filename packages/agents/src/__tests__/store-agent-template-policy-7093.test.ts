@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { writeAgentTemplateAccessPolicy } from "../store-agent-template-policy";
+import * as templatePolicy from "../store-agent-template-policy";
 
 const lock = vi.hoisted(() => vi.fn());
 const execute = vi.hoisted(() => vi.fn());
@@ -14,7 +14,7 @@ vi.mock("../db", () => ({
   },
 }));
 
-const save = () => writeAgentTemplateAccessPolicy("tpl-1", {
+const save = () => templatePolicy.writeAgentTemplateAccessPolicy("tpl-1", {
   runListVisibility: ["owner"],
   runDataVisibility: ["owner"],
   runExecuteVisibility: ["owner"],
@@ -22,6 +22,7 @@ const save = () => writeAgentTemplateAccessPolicy("tpl-1", {
 }, "cinatra");
 
 beforeEach(() => {
+  expect(typeof templatePolicy.writeAgentTemplateAccessPolicy).toBe("function");
   vi.clearAllMocks();
   lock.mockResolvedValue([{ id: "tpl-1" }]);
   execute.mockResolvedValue({ rowCount: 1 });

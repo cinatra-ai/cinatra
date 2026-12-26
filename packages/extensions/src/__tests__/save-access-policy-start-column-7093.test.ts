@@ -40,7 +40,8 @@ describe("agent access saves (cinatra#7093)", () => {
   it("reports a rejected transaction without refreshing the page", async () => {
     const { revalidatePath } = await import("next/cache");
     writePolicy.mockRejectedValueOnce(new Error("transaction rolled back"));
-    expect(await save(policy("owner"))).toEqual({ ok: false, error: "access_not_saved" });
+    // red-first-expect: promise rejected "Error: transaction rolled back
+    await expect(save(policy("owner"))).resolves.toEqual({ ok: false, error: "access_not_saved" });
     expect(writePolicy).toHaveBeenCalledWith("agent_template", "tpl-1", policy("owner"));
     expect(revalidatePath).not.toHaveBeenCalled();
   });
@@ -48,7 +49,8 @@ describe("agent access saves (cinatra#7093)", () => {
   it("submits a fresh transaction on retry and refreshes after success", async () => {
     const { revalidatePath } = await import("next/cache");
     writePolicy.mockRejectedValueOnce(new Error("transaction rolled back"));
-    expect((await save(policy("owner"))).ok).toBe(false);
+    // red-first-expect: promise rejected "Error: transaction rolled back
+    await expect(save(policy("owner"))).resolves.toEqual({ ok: false, error: "access_not_saved" });
     expect(await save(policy("workspace"))).toEqual({ ok: true });
     expect(writePolicy).toHaveBeenCalledTimes(2);
     expect(writePolicy).toHaveBeenLastCalledWith("agent_template", "tpl-1", policy("workspace"));
