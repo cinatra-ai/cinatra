@@ -421,10 +421,19 @@ const LICENSE_CASES = [
   ["blanks around it", one(" MIT\n"), {}, null],
   ["object form", one({ type: "MIT", url: "x" }), {}, null],
   ["expression", one("(MIT OR(Apache-2.0)) AND ISC"), {}, null],
+  ["AND, OR and WITH", one("(MIT OR ISC) AND GPL-2.0-only WITH Classpath-exception-2.0"), {}, null],
   ["Unlicense is a license", one("Unlicense"), {}, null],
   ["The Unlicense, in an expression", one("MIT OR Unlicense"), {}, null],
   ["a reference with the word in it", one("LicenseRef-Unlicensed OR MIT"), {}, null],
+  ["LicenseRef alone", one("LicenseRef-Unlicensed"), {}, null],
+  ["DocumentRef alone", one("DocumentRef-Unlicensed"), {}, null],
+  ["external license in an expression", one("MIT OR DocumentRef-Unlicensed:LicenseRef-A"), {}, null],
+  ["addition in an expression", one("MIT WITH AdditionRef-Unlicensed"), {}, null],
   ["prose", one("Freeware; see the licence on our site"), {}, null],
+  ["one word of the phrase", one("See our site"), {}, null],
+  ["words apart", one("See our license terms in README"), {}, null],
+  ["reference between words", one("See license LicenseRef-A in README"), {}, null],
+  ["punctuation between words", one("Please see license, in README"), {}, null],
   ["words that begin alike", one("See license information; UNLICENSEDX"), {}, null],
   ["a phrase cannot wrap to the start", one("In this package see license"), {}, null],
   ["not Latin", one("\u041B\u0438\u0446\u0435\u043D\u0437\u0438\u044F Acme"), {}, null],
@@ -454,6 +463,10 @@ const LICENSE_CASES = [
   ["file phrase behind OR", one("MIT OR SEE LICENSE IN EULA.txt"), eula, UNCLEAR],
   ["file phrase in brackets", one("(SEE LICENSE IN EULA.txt)"), eula, UNCLEAR],
   ["file phrase in prose", one("Commercial, see licence in EULA.txt"), eula, UNCLEAR],
+  ["no intervening reference", one("Please see license in README"), {}, UNCLEAR],
+  ["file phrase with mixed blanks in prose", one("Please see\tlicense\nin README"), {}, UNCLEAR],
+  ["UNLICENSED in prose", one("This package is UNLICENSED"), own, UNCLEAR],
+  ["both markers", one("UNLICENSED OR SEE LICENSE IN EULA.txt"), eula, UNCLEAR],
   ["reference beside the whole value", one("LicenseRef-A OR(UNLICENSED)"), own, UNCLEAR],
 
   // UNLICENSED
@@ -461,6 +474,7 @@ const LICENSE_CASES = [
   ["UNLICENCED, no file", one("UNLICENCED"), {}, NO_TEXT],
   ["small letters, no file", one("unlicensed"), {}, NO_TEXT],
   ["UNLICENSED, LICENSE", U, own, null],
+  ["unlicensed, LICENSE", one("unlicensed"), own, null],
   ["UNLICENCED, LICENSE", one("UNLICENCED"), own, null],
   ["zero-width space behind it", one("UNLICENSED\u{200B}"), own, null],
   ["License.TXT", U, file("License.TXT"), null],
@@ -491,6 +505,8 @@ const LICENSE_CASES = [
   // SEE LICENSE IN <file>
   ["named file present", SEE, eula, null],
   ["named file absent", SEE, own, NO_TEXT],
+  ["lowercase file phrase", one("see license in EULA.txt"), eula, null],
+  ["tab and line break between words", one("SEE\tLICENSE\nIN EULA.txt"), eula, null],
   ["other spelling, small letters", one("see licence in EULA.txt"), eula, null],
   ["tab and line break in the phrase", one("SEE\tLICENSE  IN\nEULA.txt"), eula, null],
   ["no file named", one("SEE LICENSE IN"), own, UNCLEAR],
@@ -544,6 +560,13 @@ describe("the license declaration of a package", () => {
 
   it.each(LICENSE_CASES)("%s", (_label, fields, files, expected) => {
     expect(found(fields, files).map((f) => f.rule)).toEqual(expected === null ? [] : [expected].flat());
+  });
+
+  it("keeps the missing file detail on one line", () => {
+    const [finding] = found(one("SEE LICENSE\nIN missing.txt"), {});
+    expect(finding.rule).toBe(NO_TEXT);
+    expect(finding.detail).toContain("SEE LICENSE\\u{000a}IN missing.txt");
+    expect(finding.detail).not.toMatch(/[\r\n]/);
   });
 
   it("says how to write a list as one text", () => {

@@ -8,6 +8,8 @@
 // `<file>` is taken whole and is a plain file name at the top level of the
 // package, as npm describes it.
 
+import { printable } from "./printable.mjs";
+
 /** Longest declaration in bytes; a longer text belongs in a file. */
 const MAX_BYTES = 255;
 /** The files that hold the terms of an `UNLICENSED` package (compared without regard to case). */
@@ -18,15 +20,26 @@ const MAX_TEXT_BYTES = 1024 * 1024;
 
 const IN_FILE = /^SEE[\s\p{Z}\p{Cf}]+LICEN[SC]E[\s\p{Z}\p{Cf}]+IN(?![\p{L}\p{N}])(.*)$/isu;
 const UNLICENSED = /^UNLICEN[SC]ED$/i;
-/** One of the two whole values as words inside another text. */
-const WHOLE_VALUE_INSIDE = /(?<![\p{L}\p{N}])(?:UNLICEN[SC]ED|SEE[\s\p{Z}\p{Cf}]+LICEN[SC]E[\s\p{Z}\p{Cf}]+IN)(?![\p{L}\p{N}])/iu;
-/** The name in an SPDX `LicenseRef-` is free: `LicenseRef-Unlicensed` is an identifier. */
-const SPDX_REFERENCE = /(?:License|Document|Addition)Ref-[A-Za-z0-9.-]+/gi;
+/** An SPDX reference is one word, even when its name contains a marker. */
+const WORD = /(?:License|Document|Addition)Ref-[A-Za-z0-9.-]+|[\p{L}\p{N}]+/giu;
+const BLANKS = /^[\s\p{Z}\p{Cf}]+$/u;
 /** Characters that are drawn as nothing and may stand between two letters. */
 const INVISIBLE = /[\p{Cf}\x00-\x08\x0E-\x1F\x7F\u034F\u115F\u1160\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]+/gu;
 /** A character that a person can see. */
 const VISIBLE = /[^\p{Z}\p{C}\p{M}\u115F\u1160\u2800\u3164\uFFA0]/u;
 const BLANK = /^[\p{Z}\p{C}]$/u;
+
+function hasMarker(text) {
+  const words = [...text.matchAll(WORD)];
+  const blanksBetween = (a, b) => BLANKS.test(text.slice(a.index + a[0].length, b.index));
+  return words.some((word, i) => {
+    if (UNLICENSED.test(word[0])) return true;
+    const license = words[i + 1];
+    const inWord = words[i + 2];
+    return inWord && /^SEE$/i.test(word[0]) && /^LICEN[SC]E$/i.test(license[0]) && /^IN$/i.test(inWord[0])
+      && blanksBetween(word, license) && blanksBetween(license, inWord);
+  });
+}
 
 function trim(text) {
   const chars = [...text];
@@ -54,8 +67,8 @@ export function readLicenseMarker(declaration) {
     return file === "." || file === ".." || file.includes("/") || file.includes("\\") ? { kind: "unclear", why: "folder" } : { kind: "see-file", file };
   }
   if (UNLICENSED.test(text)) return { kind: "unlicensed" };
-  const words = text.replace(SPDX_REFERENCE, "");
-  const mixed = WHOLE_VALUE_INSIDE.test(words) || WHOLE_VALUE_INSIDE.test(words.replace(INVISIBLE, ""));
+  const visible = text.replace(INVISIBLE, "");
+  const mixed = hasMarker(text) || (visible !== text && hasMarker(visible));
   return mixed ? { kind: "unclear", why: "mixed" } : null;
 }
 
@@ -80,7 +93,7 @@ const UNCLEAR = {
   mixed: `The license is unclear: "UNLICENSED" and "SEE LICENSE IN <file>" count only when one of them is the whole "license" text.`,
 };
 
-const finding = (rule, detail) => [{ rule, file: "package.json", detail }];
+const finding = (rule, detail) => [{ rule, file: "package.json", detail: printable(detail) }];
 
 /**
  * The finding about the license declaration, as a list of at most one.
