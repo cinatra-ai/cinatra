@@ -123,14 +123,8 @@ describe("CLI import/reconcile — organization axis accounted for", () => {
     expect(src).toMatch(/\(row\.organizationId\s*\?\?\s*null\)\s*!==\s*null\)\s*continue;/);
   });
 
-  it("agent import (agent-transfer.ts) inserts agent_templates with no org_id column — a platform-admin-only, org-less draft import by design", () => {
-    const src = readFileSync("src/lib/cli-api/agent-transfer.ts", "utf-8");
-    const insertMatch = src.match(/INSERT INTO \$\{schema\}\.agent_templates\s*\(([^)]*)\)/);
-    expect(insertMatch, "expected to find the agent_templates INSERT column list").not.toBeNull();
-    const columns = insertMatch![1];
-    expect(columns).not.toMatch(/\borg_id\b/i);
-    // The file's own comment states the deliberate design; keep the two in lockstep.
-    expect(src).toMatch(/NO org predicate/);
+  it("the command-line agent transfer stays retired (cinatra#4920: its org-less agent_templates INSERT was deleted)", () => {
+    expect(existsSync("src/lib/cli-api/agent-transfer.ts")).toBe(false);
   });
 });
 
