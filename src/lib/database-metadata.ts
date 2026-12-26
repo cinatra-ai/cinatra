@@ -106,7 +106,8 @@ export function writeMetadataValueIfAbsentInternal(key: string, value: unknown) 
 export async function compareAndSetMetadataValueInternal(key: string, expected: JsonValue, next: JsonValue) {
   const raw = readRawMetadataStringInternal(key);
   const stored = raw === null ? null : JSON.parse(raw);
-  if (!isDeepStrictEqual(stored, expected)) return false;
+  if (!isDeepStrictEqual(stored, JSON.parse(JSON.stringify(expected ?? null)))) return false;
+  next ??= null;
   if (stored === null && next === null) return true;
 
   // A stored JSON null matches absence but still needs a guarded update.

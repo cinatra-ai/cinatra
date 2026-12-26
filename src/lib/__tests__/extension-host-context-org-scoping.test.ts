@@ -13,10 +13,20 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 // Shared mutable state — hoisted so the vi.mock factories below can close over it.
-const { kv, orgRef, compare } = vi.hoisted(() => ({
+const { kv, orgRef, compare, read, write } = vi.hoisted(() => ({
+  read: vi.fn(),
+  write: vi.fn(),
   compare: vi.fn(),
   kv: new Map<string, unknown>(),
   orgRef: { current: null as string | null },
+}));
+
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: read }));
+vi.mock("@/lib/db/pooled", () => ({ runPostgresQueriesAsync: write }));
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: vi.fn() }));
+vi.mock("@/lib/postgres-config", () => ({
+  postgresSchema: "settings_test",
+  getPostgresConnectionString: () => "postgres://stub",
 }));
 
 vi.mock("@/lib/database", () => ({
@@ -68,21 +78,22 @@ describe("extension host context — org-scoped settings", () => {
   });
 
   it("scopes compareAndSet to the actor and clears provenance only after a write", async () => {
+    // red-first-expect: settings.compareAndSet is not a function
     const { settings } = ctx();
     compare.mockReset();
-    await expect(settings.compareAndSet("pref", null, 1)).rejects.toThrow(/organizationId/);
+    await expect(settings.compareAndSet!("pref", null, 1)).rejects.toThrow(/organizationId/);
     expect(compare).not.toHaveBeenCalled();
 
     orgRef.current = "orgA";
     const provenance = `ext-fixture-prov:${PKG}:orgA:pref`;
     kv.set(provenance, true);
     compare.mockResolvedValueOnce(false).mockResolvedValue(true);
-    expect(await settings.compareAndSet("pref", 1, null)).toBe(false);
+    expect(await settings.compareAndSet!("pref", 1, null)).toBe(false);
     expect(compare).toHaveBeenCalledWith(`ext:${PKG}:orgA:pref`, 1, null);
     expect(kv.has(provenance)).toBe(true);
-    expect(await settings.compareAndSet("pref", null, null)).toBe(true);
+    expect(await settings.compareAndSet!("pref", null, null)).toBe(true);
     expect(kv.has(provenance)).toBe(true);
-    expect(await settings.compareAndSet("pref", null, 2)).toBe(true);
+    expect(await settings.compareAndSet!("pref", null, 2)).toBe(true);
     expect(kv.has(provenance)).toBe(false);
   });
 
@@ -90,8 +101,36 @@ describe("extension host context — org-scoped settings", () => {
     orgRef.current = "orgA";
     compare.mockClear();
     const { settings } = createNonDefaultVersionHostContext(PKG, ["settings"]);
-    expect(await settings.compareAndSet("pref", null, 1)).toBe(false);
+    expect(await settings.compareAndSet!("pref", null, 1)).toBe(false);
     expect(compare).not.toHaveBeenCalled();
+  });
+
+  it("compares stored JSON independently of prototypes and key order but preserves array order", async () => {
+    // red-first-expect: compareAndSetMetadataValueInternal is not a function
+    const { compareAndSetMetadataValueInternal } = await import("@/lib/database-metadata");
+    const stored = { a: 1, b: { x: 2, y: 3 } };
+    read.mockReturnValue([{ rows: [{ value: JSON.stringify(stored) }] }]);
+    write.mockResolvedValue([{ rowCount: 1 }]);
+    const dictionary = Object.assign(Object.create(null), stored);
+    const reordered = { b: { y: 3, x: 2 }, a: 1 };
+    expect(await compareAndSetMetadataValueInternal("json", dictionary, 1)).toBe(true);
+    expect(await compareAndSetMetadataValueInternal("json", reordered, 1)).toBe(true);
+    expect(await compareAndSetMetadataValueInternal("json", { ...stored, omitted: undefined! }, 1)).toBe(true);
+    expect(write).toHaveBeenCalledTimes(3);
+
+    read.mockReturnValue([{ rows: [{ value: "[1,2]" }] }]);
+    write.mockClear();
+    expect(await compareAndSetMetadataValueInternal("json", [2, 1], null)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("treats top-level undefined as null for both arguments", async () => {
+    const { compareAndSetMetadataValueInternal } = await import("@/lib/database-metadata");
+    write.mockResolvedValue([{ rowCount: 1 }]);
+    read.mockReturnValueOnce([{ rows: [] }]).mockReturnValueOnce([{ rows: [{ value: "1" }] }]);
+    expect(await compareAndSetMetadataValueInternal("json", undefined!, 1)).toBe(true);
+    expect(await compareAndSetMetadataValueInternal("json", 1, undefined!)).toBe(true);
+    expect(write.mock.lastCall?.[0].queries[0].text).toMatch(/^DELETE FROM/);
   });
 
   it("isolates settings across orgs (A's value invisible to B)", async () => {

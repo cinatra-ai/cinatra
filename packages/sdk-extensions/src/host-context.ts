@@ -72,8 +72,12 @@ export type JsonValue = null | boolean | number | string | readonly JsonValue[] 
 export type HostSettingsPort = {
   get<T = unknown>(key: string): Promise<T | null>;
   set<T = unknown>(key: string, value: T): Promise<void>;
-  /** Atomically match stored JSON and write next. Null means absence or deletion. Read again on false. */
-  compareAndSet(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;
+  /**
+   * Atomically match stored JSON and write next. Null means absence or deletion.
+   * Check for this method or declare an `sdkAbiRange` starting at 2.18.0 or later.
+   * `get` may return an environment override, so stop if the same read leads to a second refusal.
+   */
+  compareAndSet?(key: string, expected: JsonValue, next: JsonValue): Promise<boolean>;
   delete(key: string): Promise<void>;
 };
 

@@ -47,15 +47,15 @@ describe.skipIf(!hasDb)("settings.compareAndSet", () => {
     await client.query(`INSERT INTO ${table} (key, value) VALUES ($1, '1'), ($2, '2')`, [otherOrg, otherPackage]);
     const initial = { a: 1, b: 2 };
     const next = { a: 3, b: 4 };
-    expect(await settings.compareAndSet("pref", null, initial)).toBe(true);
-    expect(await settings.compareAndSet("pref", null, next)).toBe(false);
-    expect(await settings.compareAndSet("pref", next, next)).toBe(false);
+    expect(await settings.compareAndSet!("pref", null, initial)).toBe(true);
+    expect(await settings.compareAndSet!("pref", null, next)).toBe(false);
+    expect(await settings.compareAndSet!("pref", next, next)).toBe(false);
     expect(await settings.get("pref")).toEqual(initial);
     const expected = { b: 2, a: 1 };
-    expect(await settings.compareAndSet("pref", expected, next)).toBe(true);
-    expect(await settings.compareAndSet("pref", initial, null)).toBe(false);
+    expect(await settings.compareAndSet!("pref", expected, next)).toBe(true);
+    expect(await settings.compareAndSet!("pref", initial, null)).toBe(false);
     expect(await settings.get("pref")).toEqual(next);
-    expect(await settings.compareAndSet("pref", next, null)).toBe(true);
+    expect(await settings.compareAndSet!("pref", next, null)).toBe(true);
     expect(await settings.get("pref")).toBeNull();
     const result = await client.query(
       `SELECT key, value FROM ${table} WHERE key = ANY($1) ORDER BY value`,
@@ -64,21 +64,39 @@ describe.skipIf(!hasDb)("settings.compareAndSet", () => {
     expect(result.rows).toEqual([{ key: otherOrg, value: "1" }, { key: otherPackage, value: "2" }]);
   });
 
+  it("matches JSON regardless of prototype, key order or undefined members", async () => {
+    const stored = { a: 1, b: { x: 2, y: 3 } };
+    await settings.set("json", stored);
+    const dictionary = Object.assign(Object.create(null), stored);
+    const reordered = { b: { y: 3, x: 2 }, a: 1 };
+    expect(await settings.compareAndSet!("json", dictionary, stored)).toBe(true);
+    expect(await settings.compareAndSet!("json", reordered, stored)).toBe(true);
+    expect(await settings.compareAndSet!("json", { ...stored, omitted: undefined! }, [1, 2])).toBe(true);
+    expect(await settings.compareAndSet!("json", [2, 1], null)).toBe(false);
+    expect(await settings.get("json")).toEqual([1, 2]);
+  });
+
+  it("treats top-level undefined as null for both arguments", async () => {
+    expect(await settings.compareAndSet!("missing", undefined!, 1)).toBe(true);
+    expect(await settings.compareAndSet!("missing", 1, undefined!)).toBe(true);
+    expect(await settings.get("missing")).toBeNull();
+  });
+
   it("checks absence without writing and replaces a stored JSON null", async () => {
-    expect(await settings.compareAndSet("empty", null, null)).toBe(true);
+    expect(await settings.compareAndSet!("empty", null, null)).toBe(true);
     await settings.set("empty", null);
-    expect(await settings.compareAndSet("empty", null, null)).toBe(true);
+    expect(await settings.compareAndSet!("empty", null, null)).toBe(true);
     const result = await client.query(`SELECT value FROM "${schema}".metadata WHERE key = $1`, [key("empty")]);
     expect(result.rows).toEqual([{ value: "null" }]);
-    expect(await settings.compareAndSet("empty", null, 1)).toBe(true);
-    expect(await settings.compareAndSet("empty", null, null)).toBe(false);
+    expect(await settings.compareAndSet!("empty", null, 1)).toBe(true);
+    expect(await settings.compareAndSet!("empty", null, null)).toBe(false);
     expect(await settings.get("empty")).toBe(1);
   });
 
   it("evicts a stale cached value after another session changes the row", async () => {
     await settings.set("cached", 1);
     await client.query(`UPDATE "${schema}".metadata SET value = '2' WHERE key = $1`, [key("cached")]);
-    expect(await settings.compareAndSet("cached", 1, null)).toBe(false);
+    expect(await settings.compareAndSet!("cached", 1, null)).toBe(false);
     expect(await settings.get("cached")).toBe(2);
   });
 
@@ -90,8 +108,8 @@ describe.skipIf(!hasDb)("settings.compareAndSet", () => {
     if (expected !== null) await settings.set(name, expected);
     // Both synchronous snapshots precede the asynchronous statements.
     const results = await Promise.all([
-      settings.compareAndSet(name, expected, 2),
-      settings.compareAndSet(name, expected, second),
+      settings.compareAndSet!(name, expected, 2),
+      settings.compareAndSet!(name, expected, second),
     ]);
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await settings.get(name)).toBe(results[0] ? 2 : second);
