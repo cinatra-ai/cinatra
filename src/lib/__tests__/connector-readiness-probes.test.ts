@@ -4,6 +4,8 @@
 // for catalog connectors, resolve through the generated entry-module map, and
 // an unprobed connector falls back to "not connected".
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -141,7 +143,10 @@ describe("built-in connector readiness probes", () => {
     expect((await read("wordpress-mcp-connector")).unknown).toBeUndefined();
   });
 
-  it("the start check registers the probes when no page has done so -6981", async () => {
+  it("the boot registers the probes, and a separately compiled start check reads them -6981", async () => {
+    expect(readFileSync(join(__dirname, "../../instrumentation.node.ts"), "utf8")).toMatch(
+      /^import "@\/lib\/connector-readiness\.server";/m,
+    );
     vi.resetModules();
     const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
     const check = (connector: string) =>

@@ -230,7 +230,14 @@ function resolveSetupPageLoader(
   return getConnectorSetupPageLoader(slug);
 }
 
-const READINESS_PROBES: Record<string, ConnectorReadinessProbe> = {};
+// One registry per process. Next.js compiles the boot code, the routes and the
+// pages apart, so a plain module constant would hold the probes of one of them.
+const READINESS_PROBES_KEY = Symbol.for("@cinatra-ai/host:connector-readiness-probes/v1");
+const probesHolder = globalThis as unknown as {
+  [k: symbol]: Record<string, ConnectorReadinessProbe> | undefined;
+};
+const READINESS_PROBES: Record<string, ConnectorReadinessProbe> =
+  (probesHolder[READINESS_PROBES_KEY] ??= {});
 
 export function registerConnectorReadinessProbe(
   packageId: string,

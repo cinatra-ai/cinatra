@@ -199,9 +199,6 @@ export async function assertAgentRunReadyByPackage(
   const agentRow = rows.find((r) => r.kind === "agent");
   if (!agentRow) return null; // no agent-kind canonical row → out of scope
 
-  // Register the probes here: the release job and the card's route do not load
-  // the pages that register them, and without a probe no connection is known.
-  if (!deps.resolveNeeds) await import("@/lib/connector-readiness.server");
   const resolveNeeds =
     deps.resolveNeeds ??
     (await import("@/lib/configuration-needs.server")).resolveAgentConfigurationNeeds;
