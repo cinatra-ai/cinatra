@@ -507,9 +507,7 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 //   • a connector key no installed connector declares in its manifest
 //     (`connectorPackageForKey`) — the seam would hard-fail a save that
 //     worked before this decoration existed;
-//   • no validated session (a boot/background save such as the dev
-//     auto-connect) — an identity row's owner must come from a VALIDATED
-//     session, never from caller input.
+//   • neither a validated session nor a trusted actor matching the install owner.
 // A registration that CANNOT be completed — a foreign-identity conflict, an
 // identity-store failure — is reported and left unwritten rather than thrown:
 // it runs inside the connector's own save, after the credential import and the
@@ -568,11 +566,7 @@ function effectiveSavedScope(record: unknown, options: unknown): "app" | "user" 
 
 type CapabilityProviderLike = { packageName: string; impl: unknown };
 
-/**
- * Register the identity row for a connection a connector's own save road just
- * persisted — the same `registerSavedConnectionIdentity` call the user-connect
- * save route makes, with the acting user/org taken from the VALIDATED session.
- */
+/** A validated session takes precedence over the install owner. */
 async function registerConnectorSavedConnectionIdentity(input: {
   connectorKey: unknown;
   connectionId: unknown;
@@ -599,26 +593,33 @@ async function registerConnectorSavedConnectionIdentity(input: {
   }
 
   const { getAuthSession } = await import("@/lib/auth-session");
-  // A save can also come from a BOOT/background road with no request context
-  // at all (the dev A2A peer auto-connect imports its peers at activation),
-  // where reading the session throws rather than returning null. Both shapes
-  // mean the same thing here — no validated actor, so no identity row can be
-  // written truthfully — and neither may fail a save that worked before this
-  // decoration existed.
   let session: Awaited<ReturnType<typeof getAuthSession>> | null = null;
   try {
     session = await getAuthSession();
   } catch {
-    return;
+    // Session reads can throw outside a request.
   }
-  const ownerUserId = session?.user?.id ?? null;
-  if (!ownerUserId) return;
+  let ownerUserId = session?.user?.id;
+  let organizationId = session?.session?.activeOrganizationId ?? null;
+  if (!ownerUserId) {
+    const { getDevInstallConnectionOwner } = await import("@/lib/external-mcp-registry");
+    const owner = getDevInstallConnectionOwner();
+    if (!owner) return;
+    const actor = await resolveExtensionActorContext();
+    if (
+      actor?.principalType !== "HumanUser" ||
+      actor.principalId !== owner.userId ||
+      actor.organizationId !== owner.organizationId
+    ) return;
+    ownerUserId = owner.userId;
+    organizationId = owner.organizationId;
+  }
 
   await registerSavedConnectionIdentity({
     connectorKey,
     connectionId,
     ownerUserId,
-    organizationId: session?.session?.activeOrganizationId ?? null,
+    organizationId,
     // SCOPE-AWARE SEED (converge round 1, finding 1) — the same choice the
     // user-connect save route makes for the same connection kind. An APP-scope
     // connection is org-shared BY CONSTRUCTION (the connector's own Setup form
@@ -726,8 +727,8 @@ function resolveProvidersEdgeBound(
   identity: ExtensionRecordIdentityInput | undefined,
   capability: string,
 ) {
-  // cinatra#5317: a connector changes connections only under a key it owns.
-  const providers = providersForCaller(
+  return resolveConnectorProviders(
+    packageName,
     capability,
     substituteEdgeBoundCapabilityProviders(
       packageName,
@@ -735,16 +736,16 @@ function resolveProvidersEdgeBound(
       capability,
       resolveCapabilityProviders(capability),
     ),
-    packageName,
   );
-  // cinatra#3460 — the connection-identity road for a connector's OWN save.
-  // A schema-config connector's Setup form persists its verified connection
-  // pointer through this surface (`saveNangoConnectionRecord`), so the host
-  // registers the connection's identity row on a successful save exactly as
-  // the user-connect save route does — one road, no per-connector special
-  // case, and no connector package changes. Host-internal consumers resolve
-  // through `resolveCapabilityProviders` directly and are untouched (their own
-  // explicit seam call keeps its scope-aware seed).
+}
+
+/** Both registered connectors and their setup hooks use the same guarded save. */
+export function resolveConnectorProviders(
+  packageName: string,
+  capability: string,
+  resolved = resolveCapabilityProviders(capability),
+) {
+  const providers = providersForCaller(capability, resolved, packageName);
   if (capability === NANGO_SYSTEM_CAPABILITY) {
     return withConnectorSaveIdentityRegistration(providers);
   }

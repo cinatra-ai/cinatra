@@ -1,3 +1,6 @@
+// red-first-pin: another user in the install organization gets no identity row
+// red-first-pin: the install user in another organization gets no identity row
+// red-first-pin: a service account with the install user id gets no identity row
 // cinatra#3460 — a connection saved through a ceiling-declaring connector's
 // OWN Setup form registers its identity row through the host's one road, so
 // the connector's Sharing tab lists it.
@@ -134,7 +137,12 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
   };
 });
 
-// --- the VALIDATED session the identity row's owner must come from
+const installOwner = { userId: "install-user", organizationId: "install-org" };
+vi.mock("@/lib/external-mcp-registry", () => ({
+  getDevInstallConnectionOwner: () => installOwner,
+}));
+
+// --- the validated session
 const auth = vi.hoisted(() => ({
   // "session" — a signed-in actor; "none" — a read that returns null;
   // "throws" — a boot/background road with no request context at all.
@@ -183,6 +191,8 @@ vi.mock("@cinatra-ai/sdk-ui/permissions-panel", () => ({
   PermissionsPanel: stubs.PermissionsPanelStub,
 }));
 
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import {
   __resetCapabilityRegistry,
@@ -345,6 +355,14 @@ function seededPolicyForTheSavedConnection(): Record<string, unknown> | undefine
   return row ? seededPolicies.get(`connection:${row.id}`) : undefined;
 }
 
+const installActor = {
+  principalType: "HumanUser",
+  principalId: installOwner.userId,
+  organizationId: installOwner.organizationId,
+  authSource: "worker",
+  policyVersion: POLICY_VERSION,
+} as const;
+
 describe("a ceiling connector's own save road registers the connection identity (cinatra#3460)", () => {
   beforeEach(() => {
     identityRows.length = 0;
@@ -380,7 +398,8 @@ describe("a ceiling connector's own save road registers the connection identity 
   });
 
   it("writes the identity row for the saved connection, owned by the session user", async () => {
-    await saveThroughTheConnectorsOwnRoad();
+    // The session wins even when the trusted actor matches the install owner.
+    await withActorContext(installActor, saveThroughTheConnectorsOwnRoad);
     expect(identityRows).toHaveLength(1);
     expect(identityRows[0]).toMatchObject({
       connectorPackageId: CONNECTOR_PACKAGE,
@@ -417,6 +436,50 @@ describe("a ceiling connector's own save road registers the connection identity 
     );
     expect(pickers[0].accessDisabledScopes).toBeDefined();
     expect(pickers[0].accessScopeNote).toContain('only:"admin"');
+  });
+
+  it("an app save with no session seeds workspace access for the install owner's connection", async () => {
+    auth.mode = "none";
+    await withActorContext(installActor, saveThroughTheConnectorsOwnRoad);
+    expect(identityRows).toHaveLength(1);
+    expect(identityRows[0]).toMatchObject({
+      ownerUserId: installOwner.userId,
+      organizationId: installOwner.organizationId,
+    });
+    expect(seededPolicyForTheSavedConnection()?.runListVisibility).toEqual(["workspace"]);
+  });
+
+  it("a user save when the session read throws stays private to the install owner", async () => {
+    auth.mode = "throws";
+    await withActorContext(installActor, () =>
+      saveThroughTheConnectorsOwnRoadWithOptions({ scope: "user", userId: installOwner.userId }),
+    );
+    expect(identityRows).toHaveLength(1);
+    expect(identityRows[0]).toMatchObject({
+      ownerUserId: installOwner.userId,
+      organizationId: installOwner.organizationId,
+    });
+    const policy = seededPolicyForTheSavedConnection();
+    expect(policy).toBeDefined();
+    expect(policy?.runListVisibility).not.toContain("workspace");
+  });
+
+  it("another user in the install organization gets no identity row", async () => {
+    auth.mode = "none";
+    await withActorContext({ ...installActor, principalId: "another" }, saveThroughTheConnectorsOwnRoad);
+    expect(identityRows).toHaveLength(0);
+  });
+
+  it("the install user in another organization gets no identity row", async () => {
+    auth.mode = "none";
+    await withActorContext({ ...installActor, organizationId: "another" }, saveThroughTheConnectorsOwnRoad);
+    expect(identityRows).toHaveLength(0);
+  });
+
+  it("a service account with the install user id gets no identity row", async () => {
+    auth.mode = "none";
+    await withActorContext({ ...installActor, principalType: "ServiceAccount" }, saveThroughTheConnectorsOwnRoad);
+    expect(identityRows).toHaveLength(0);
   });
 
   it("a save with NO validated actor writes no identity row and never fails the save", async () => {

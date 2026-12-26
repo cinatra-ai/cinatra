@@ -46,9 +46,12 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
-import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import { resolveConnectorProviders } from "@/lib/extension-host-context";
 import {
   devReownRefusedFixtureConnection,
+  getDevInstallConnectionOwner,
   setDevActorForExternalMcp,
 } from "@/lib/external-mcp-registry";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
@@ -371,9 +374,7 @@ function buildDevSetupContext(packageName: string): ExtensionDevSetupContext {
   const logPrefix = `[dev-auto-setup:${packageName}]`;
   return {
     capabilities: {
-      // cinatra#5317: a hook changes connections only under a key its connector owns.
-      resolveProviders: (capability: string) =>
-        providersForCaller(capability, resolveCapabilityProviders(capability), packageName),
+      resolveProviders: (capability: string) => resolveConnectorProviders(packageName, capability),
     },
     helpers: DEV_SETUP_HELPERS,
     log: (message: string) => console.log(`${logPrefix} ${message}`),
@@ -455,7 +456,18 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
     }
     let status: ExtensionDevSetupStatus;
     try {
-      status = await mod.runDevSetup(buildDevSetupContext(ext.packageName));
+      const ctx = buildDevSetupContext(ext.packageName);
+      const owner = getDevInstallConnectionOwner();
+      const run = () => mod.runDevSetup(ctx);
+      status = owner
+        ? await withActorContext({
+            principalType: "HumanUser",
+            principalId: owner.userId,
+            organizationId: owner.organizationId,
+            authSource: "worker",
+            policyVersion: POLICY_VERSION,
+          }, run)
+        : await run();
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a
       // status). A throw is a contract violation — and its message can carry

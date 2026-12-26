@@ -1,3 +1,4 @@
+// red-first-pin: a hook without an install owner runs without an actor and cannot read settings
 // cinatra#4098 — `runDevAutoSetup` by install: development runs the connector
 // devSetup hooks (as today), a preview instance (the `preview` install profile
 // on a production runtime) runs the connector hooks ONLY, and a production
@@ -13,9 +14,8 @@
 // first administrator (cinatra#4112), and a connection an earlier development
 // boot made for the fixture account is handed over to them when the hook that
 // made it asks the host's generic hand-over helper on its context (cinatra#4137).
-//
-// SECRET BOUNDARY: assertions read statuses and call counts only.
 
+import type { ExtensionDevSetupContext } from "@cinatra-ai/sdk-extensions";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,7 +25,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const h = vi.hoisted(() => ({
   FAKE_PACKAGE: "@cinatra-unit/fake-4098-connector",
   spawnSync: vi.fn(),
-  runDevSetup: vi.fn(async () => ({ status: "skipped" as const, reason: "unit fake hook" })),
+  config: new Map<string, unknown>(),
+  insertIdentity: vi.fn(async (row: object) => ({ ...row, id: "row-1", created: true })),
+  runDevSetup: vi.fn(async (_ctx: ExtensionDevSetupContext) => ({ status: "skipped" as const, reason: "unit fake hook" })),
   runPostgresQueriesSync: vi.fn<(...args: unknown[]) => Array<{ rows: unknown[] }>>(() => [{ rows: [] }]),
   signUpEmail: vi.fn<(...args: unknown[]) => Promise<never>>(async () => {
     throw new Error("no sign-in store in a unit test");
@@ -85,6 +87,7 @@ vi.mock("@/lib/dev-fixture-secret", async (importOriginal) => ({
 
 vi.mock("@/lib/external-mcp-registry", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  getDevInstallConnectionOwner: () => h.setDevActorForExternalMcp.mock.calls.at(-1)?.[0] ?? null,
   setDevActorForExternalMcp: (...args: unknown[]) => h.setDevActorForExternalMcp(...args),
   devReownRefusedFixtureConnection: (input: { serverId: string; refusedFixtureUserId: string; checkKey: unknown }) =>
     h.devReownRefusedFixtureConnection(input),
@@ -95,6 +98,41 @@ vi.mock("@cinatra-ai/mcp-server/credentials", async (importOriginal) => ({
   getMcpPublicBaseUrl: () => ({ publicBaseUrl: null, publicBaseUrlSource: "none" }),
 }));
 
+vi.mock("@/lib/database", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readConnectorConfigFromDatabase: (key: string) => h.config.get(key) ?? null,
+  writeConnectorConfigToDatabase: (key: string, value: unknown) => h.config.set(key, value),
+  deleteConnectorConfig: (key: string) => h.config.delete(key),
+}));
+vi.mock("@/lib/instance-secrets", () => ({
+  encryptSecret: (value: string) => ({ value }),
+  decryptSecret: (stored: { value: string }) => stored.value,
+}));
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => null,
+  getActorContext: async () => undefined,
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  listInstalledExtensions: async () => [{
+    packageName: h.FAKE_PACKAGE,
+    kind: "connector",
+    status: "active",
+    connectorConnectionDeclaration: { connectionKeys: ["sample"] },
+  }],
+}));
+vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
+  readNangoConnectionByNaturalKey: async () => null,
+  insertNangoConnection: h.insertIdentity,
+}));
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  seedExtensionAccessPolicyIfAbsent: vi.fn(),
+}));
+
+import { getActorContext } from "@cinatra-ai/llm/actor-context";
+import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { runDevAutoSetup } from "@/lib/dev-auto-setup";
 import { devFixtureSeedingAllowed } from "@/lib/dev-fixture-secret";
 
@@ -137,6 +175,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  h.config.clear();
+  __resetCapabilityRegistry();
   cwdSpy?.mockRestore();
   cwdSpy = null;
   for (const k of KEYS) {
@@ -153,6 +193,88 @@ function setEnv(env: Env): void {
 }
 
 describe("runDevAutoSetup by install (cinatra#4098)", () => {
+  it.each(["development", "preview"])("scopes host ports to the %s hook alone", async (boot) => {
+    setEnv(boot === "development"
+      ? { CINATRA_RUNTIME_MODE: "development", NODE_ENV: "test" }
+      : { CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" });
+    h.rows.firstAdministrator = [{ id: "admin-1" }];
+    h.rows.member = [{ id: "org-1" }];
+    const { settings, secrets } = createExtensionHostContext(FAKE_PACKAGE, ["settings", "secrets"]);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    runDevSetup.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      await settings.set("url", "example");
+      await secrets.set("token", "sample");
+      expect([...h.config.keys()]).toEqual([`ext:${FAKE_PACKAGE}:org-1:url`, `ext-secret:${FAKE_PACKAGE}:org-1:token`]);
+      expect(await settings.get("url")).toBe("example");
+      expect(await secrets.get("token")).toBe("sample");
+      await settings.delete("url");
+      await secrets.delete("token");
+      expect(h.config.size).toBe(0);
+      expect(getActorContext()).toStrictEqual({
+        principalType: "HumanUser",
+        principalId: "admin-1",
+        organizationId: "org-1",
+        authSource: "worker",
+        policyVersion: POLICY_VERSION,
+      });
+      return { status: "skipped" as const, reason: "finished" };
+    });
+    const setup = runDevAutoSetup();
+    await Promise.race([entered.promise, setup]);
+    try {
+      expect(getActorContext()).toBeUndefined();
+      await expect(settings.get("url")).rejects.toThrow("no organizationId");
+    } finally {
+      resume.resolve();
+    }
+    await setup;
+    // The shell catches hook errors. Await the original call to surface them here.
+    await expect(runDevSetup.mock.results[0].value).resolves.toMatchObject({ reason: "finished" });
+    expect(getActorContext()).toBeUndefined();
+  });
+
+  it("a hook without an install owner runs without an actor and cannot read settings", async () => {
+    setEnv({ CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" });
+    const { settings } = createExtensionHostContext(FAKE_PACKAGE, ["settings"]);
+    runDevSetup.mockImplementationOnce(async () => {
+      expect(getActorContext()).toBeUndefined();
+      await expect(settings.get("url")).rejects.toThrow("no organizationId");
+      return { status: "skipped" as const, reason: "no owner" };
+    });
+    await runDevAutoSetup();
+    await expect(runDevSetup.mock.results[0].value).resolves.toMatchObject({ reason: "no owner" });
+  });
+
+  it("registers the install owner when the hook saves through its gateway", async () => {
+    setEnv({ CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" });
+    h.rows.firstAdministrator = [{ id: "admin-1" }];
+    h.rows.member = [{ id: "org-1" }];
+    const saveNangoConnectionRecord = vi.fn();
+    registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
+      packageName: "@made-up/gateway",
+      impl: { saveNangoConnectionRecord },
+    });
+    runDevSetup.mockImplementationOnce(async ({ capabilities }) => {
+      const gateway = capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as {
+        saveNangoConnectionRecord: typeof saveNangoConnectionRecord;
+      };
+      await gateway.saveNangoConnectionRecord("sample", { connectionId: "connection-1" });
+      return { status: "skipped" as const, reason: "finished" };
+    });
+    await runDevAutoSetup();
+    expect(saveNangoConnectionRecord).toHaveBeenCalledOnce();
+    expect(h.insertIdentity).toHaveBeenCalledWith({
+      connectorPackageId: FAKE_PACKAGE,
+      connectorKey: "sample",
+      connectionId: "connection-1",
+      ownerUserId: "admin-1",
+      organizationId: "org-1",
+    });
+  });
+
   it("development runs the connector hooks", async () => {
     setEnv({ CINATRA_RUNTIME_MODE: "development", NODE_ENV: "test" });
     expect(existsSync(path.join(root, "extensions"))).toBe(false);
