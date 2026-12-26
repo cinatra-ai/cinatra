@@ -3,8 +3,8 @@
 // A connector that holds per-user bookable appointment schedules (e.g. the
 // google-calendar connector's synced appointment booking pages) contributes
 // them STRUCTURED through the generic capability registry — the
-// chat-user-context pattern's structured sibling. The host's appointment schedules tool
-// resolves the live providers instead
+// chat-user-context pattern's structured sibling. The host's CTA server
+// action (packages/agents cta-actions) resolves the live providers instead
 // of importing a connector package by name.
 //
 // Contract expectations for providers:
