@@ -217,7 +217,6 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
   it("plans bind beside the subject as a copy the author's object cannot change later", () => {
     const bind = structuredClone(BIND);
     const planned = plan({ ...baseConfig(), outward: { subject: { ...SUBJECT_FIELDS }, bind } });
-    // red-first-expect: expected { subject: 'malformed' } to deeply equal { subject: { …(2) }, bind: { …(2) } }
     expect(planned.declaredOutward).toEqual({ subject: { ...SUBJECT_FIELDS }, bind: BIND });
     bind.fromRow.heading.input = "other";
     bind.revisionText = "other";
@@ -319,7 +318,6 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
 
   // A list row's column is taken from the record at the item's position only when that record's `key` field holds the
   // item's artifact id: a list source names its key, so pairing by position alone can never be declared.
-  // red-first-expect: expected { subject: { …(2) }, bind: { …(2) } } to deeply equal { subject: 'malformed' }
   it("plans a list-row source without a key as a malformed subject", () => {
     const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
     expect(bound({ fromRow: { target: { input: "people", field: "address" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
@@ -344,7 +342,6 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
       line: { input: "people", field: "subject", key: "other" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
   });
 
-  // red-first-expect: expected { subject: 'malformed' } to deeply equal { subject: { …(2) }, bind: { …(2) } }
   it("plans two list-row sources over one input with the same key, and a text row without one", () => {
     const fromRow = { heading: { input: "title" }, target: { input: "people", field: "address", key: "item" },
       line: { input: "people", field: "subject", key: "item" } };

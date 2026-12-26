@@ -710,7 +710,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
 
   // cinatra#6415: an agent's declaration that a step may fail and the run go on never covers a step that acts outward.
   // The compile refuses such a flow; the call refuses a bound graph that still holds one, with a released decision.
-  // red-first-expect: instead of rejecting
   it("refuses a step that declares optional, or sits in a node that does, though its publishing node released", async () => {
     await loadModule();
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
