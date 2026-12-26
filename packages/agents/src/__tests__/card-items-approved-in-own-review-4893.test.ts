@@ -91,7 +91,7 @@ let nextId = 0;
 const review = (target: Target, at: number, over: Partial<Review> = {}): Review => ({ id: `g${(nextId += 1)}`, runId: "run-1",
   orgId: "org-1", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer", runGeneration: 0,
   createdAtMicros: String(1_766_000_000_000_000 + at), resolvedAtMicros: decidedAt(at), targets: [target], ...over });
-const store = { reviews: [] as Review[], readable: new Set<string>() };
+const store = { reviews: [] as Review[], readable: new Set<string>(), outputWaits: false };
 const same = (a: Target, b: Target) => a.artifactId === b.artifactId && a.representationRevisionId === b.representationRevisionId;
 
 const SOURCE = JSON.stringify({
@@ -120,6 +120,7 @@ beforeEach(() => {
   // The run reviewed the post and the picture together; it made neither.
   store.reviews = [review(POST, 1), review(PICTURE, 2)];
   store.readable = new Set(["user-a/picture"]);
+  store.outputWaits = false;
   h.made = [];
   h.tables = new Map<string, Row[]>([
     ["agent_runs", [{ id: "run-1", orgId: "org-1", status: "running", executionAttemptId: "attempt-1", a2aContextId: "ctx", resetGeneration: 0 }]],
@@ -128,7 +129,7 @@ beforeEach(() => {
   ]);
   (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
     listReviews: async (runId: string) => store.reviews.filter((r) => r.runId === runId),
-    hasPendingProducedReview: async () => false,
+    hasPendingProducedReview: async () => store.outputWaits,
     listReviewsOfRevisions: async (q: { orgId: string; targets: Target[] }) => q.targets.map((t) => ({ ...t,
       reviews: store.reviews.filter((r) => r.orgId === q.orgId && (r.targets ?? []).some((p) => same(p, t))) })),
     releaserMayReadArtifacts: async (q: { orgId: string; userId: string; artifactIds: string[] }) =>
@@ -215,13 +216,23 @@ const NOT_COVERED: Array<[string, () => void]> = [
   ["a review of the item was declined", () => { store.reviews.push(review(PICTURE, 3, { runId: "run-9", disposition: "reject" })); }],
   ["the approval was taken back for changes", () => { store.reviews.push(review(PICTURE, 3, { runId: "run-9", disposition: "changes_requested" })); }],
   ["no person decided the approval", () => { store.reviews[1]!.resolvedBy = "system:expiry"; }],
+  ["no person decided the run's approval, beside one a person gave in an earlier run", () => {
+    store.reviews[1]!.resolvedBy = "system:expiry";
+    store.reviews.push(review(PICTURE, 0, { runId: "run-0" }));
+  }],
+  ["an older version of the item is still open in this run", () => {
+    store.reviews.push(review({ ...PICTURE, representationRevisionId: "picture-1" }, 0, { runGeneration: -1, status: "pending",
+      disposition: null, fingerprint: null, resolvedBy: null, resolvedAtMicros: null }));
+  }],
+  ["another item of this attempt was declined", () => { store.reviews[0]!.disposition = "reject"; }],
+  ["an output of this attempt still waits for its review", () => { store.outputWaits = true; }],
   ["the approval was recorded for another organization", () => { store.reviews[1]!.orgId = "org-2"; }],
   ["the run's approval was recorded for another organization, beside one of an earlier run in this one", () => {
     store.reviews[1]!.orgId = "org-2";
     store.reviews.push(review(PICTURE, 0, { runId: "run-0" }));
   }],
   ["the person who allows may not read the item", () => { store.readable.clear(); }],
-  ["a review of this run cannot say what it showed", () => { store.reviews[0]!.targets = undefined; }],
+  ["a review of this run cannot say what it showed", () => { store.reviews[0]!.targets = []; }],
 ];
 
 describe("cinatra#4893: an item approved in the run's own review", () => {
