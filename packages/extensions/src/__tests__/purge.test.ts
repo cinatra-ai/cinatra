@@ -3,6 +3,10 @@ import type { Actor } from "@cinatra-ai/extension-types";
 
 // Order trace proves the fail-closed saga sequence.
 const calls: string[] = [];
+const count = vi.hoisted(() =>
+  vi.fn<(pkg: string, id?: string) => Promise<number>>().mockResolvedValue(0),
+);
+vi.mock("@/lib/sign-in-use-host", () => ({ countPeopleWhoOnlySignInThrough: count }));
 
 vi.mock("../quarantine", () => ({
   quarantineExtensionBeforePurge: vi.fn(
@@ -167,6 +171,55 @@ describe("planExtensionPurge", () => {
 });
 
 describe("purgeExtension saga — fail-closed gates (nothing destroyed)", () => {
+  it.each([
+    {
+      people: 3,
+      sentence: 'The sign-in page uses it, and 3 people who sign in with it have no password. Each of them must first set one with "Forgot your password?" on the sign-in page.',
+    },
+    {
+      people: null,
+      sentence: "We could not check whether anyone needs this extension to sign in. Nothing was changed. Please try again.",
+    },
+  ])("refuses under lock before audit, deletion or teardown (count $people)", async ({ people, sentence }) => {
+    const packageName = "@cinatra-ai/foo-agent";
+    const deps = makeDeps({
+      withLifecycleLock: async (pkg, run) => {
+        calls.push("enter " + pkg);
+        try {
+          return await run();
+        } finally {
+          calls.push("leave " + pkg);
+        }
+      },
+    });
+    const raw = new Error("private database detail");
+    count.mockImplementationOnce(async () => {
+      calls.push("count");
+      if (people === null) throw raw;
+      return people;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    setExtensionCapabilityTeardownHook(() => void calls.push("teardown"));
+    setExtensionDataTeardownHook(() => void calls.push("data teardown"));
+    try {
+      const expectedDigest = await digestFor(packageName, deps);
+      const error = await purgeExtension({ packageName, expectedDigest, actor }, deps)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ExtensionPurgeRefused);
+      expect(error).toMatchObject({ message: `Cannot purge ${packageName}. ${sentence}` });
+      expect(error).not.toHaveProperty("cause");
+      expect(count.mock.calls).toEqual([[packageName, undefined]]);
+      expect(calls).toEqual(["enter " + packageName, "quarantine", "count", "leave " + packageName]);
+      if (people === null) {
+        expect(log).toHaveBeenCalledWith("[sign-in-use]", "purge", packageName, raw);
+      }
+    } finally {
+      log.mockRestore();
+      setExtensionCapabilityTeardownHook(null);
+      setExtensionDataTeardownHook(null);
+    }
+  });
+
   it("requires a digest", async () => {
     await expect(
       purgeExtension(
@@ -174,6 +227,7 @@ describe("purgeExtension saga — fail-closed gates (nothing destroyed)", () => 
         makeDeps(),
       ),
     ).rejects.toBeInstanceOf(ExtensionPurgeRefused);
+    expect(count).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
   it("refuses on digest mismatch", async () => {
@@ -277,6 +331,7 @@ describe("purgeExtension saga — fail-closed gates (nothing destroyed)", () => 
       ),
     ).rejects.toBeInstanceOf(ExtensionPurgeRefused);
     expect(calls).toEqual(["quarantine"]);
+    expect(count).not.toHaveBeenCalled();
   });
 });
 
