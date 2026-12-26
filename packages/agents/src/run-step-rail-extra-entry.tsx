@@ -2,9 +2,10 @@
 
 import { createContext, useContext } from "react";
 import Link from "next/link";
-import { ClipboardCheck, ScanSearch, SkipForward } from "lucide-react";
+import { ClipboardCheck, ScanSearch, SkipForward, X } from "lucide-react";
 
 import { StepperIndicator, StepperTitle, StepperTrigger } from "@/components/reui/stepper";
+import { StatusPill } from "@/components/ui/status-pill";
 
 import { cn } from "@/lib/utils";
 import { reviewGateRailSettlement } from "@/lib/artifacts/review-surface-model";
@@ -16,6 +17,7 @@ import type { RunStepRailEntry } from "./run-step-rail";
 // any route graph -- the rule this file's head states for every declaration it
 // holds.
 import type {
+  RunOptionalStepFailureStepKey,
   RunReviewAuditStepKey,
   RunReviewGateStepKey,
   RunStepSelection,
@@ -376,6 +378,11 @@ export function RailExtraEntry({
   // frame IS this row's screen being shown -- the reader is standing on this
   // step, and the rail says so in the vocabulary its spine rows already use.
   const gateIsTheOpenScreen = gateOpensInTheRunDetail && selection?.selected === "detail" && entry.gate?.current === true;
+
+  // A STEP THAT FAILED AND WAS SKIPPED (cinatra#6415) draws its own row.
+  if (entry.kind === "optionalStepFailure" && entry.optionalStepFailure) {
+    return <OptionalStepFailureRailRow entry={entry} failure={entry.optionalStepFailure} />;
+  }
 
   // AND EVERY OTHER REVIEW ROW OPENS IN PLACE TOO (cinatra#3693).
   //
@@ -759,6 +766,168 @@ export function RailExtraEntry({
   );
 }
 
+
+// ---------------------------------------------------------------------------
+// A STEP THAT FAILED AND WAS SKIPPED (cinatra#6415; the approved drawing,
+// Agent run & review 0.36.0, surface `run-step-failed-skipped`).
+//
+// "The rail keeps the step in its place as a terminal row: the step glyph in the
+// failed colour, the step title, the existing failed pill with the word Skipped,
+// and beneath the title one plain sentence that says why, then a short error
+// code in muted type. The row is read-only history, like a passed step:
+// selecting it opens its step detail, which repeats the pill, the sentence and
+// the code."
+//
+// Stock pieces only: the rail's own indicator on the destructive token, the
+// shared StatusPill in its failed state with the dot the drawing draws, and the
+// muted and mono type the system already has.
+// ---------------------------------------------------------------------------
+
+/**
+ * The glyph in the failed colour: the rail indicator's own 24px circle on the
+ * destructive token, with the cross. It is drawn here rather than through
+ * `StepperIndicator`, because that primitive puts the stepper's completed tick
+ * in place of its children on every row above the active one, and a skipped
+ * step is never ticked. The cross is the destructive foreground token, white in
+ * both palettes, as the drawing's glyph ink is (`oklch(1 0 0)`).
+ */
+export const RUN_PAGE_RAIL_FAILED_INDICATOR_CLASS =
+  "relative flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-destructive text-xs text-destructive-foreground";
+
+/**
+ * The title's ink, by the drawing's two rail rules: ".rail .step { color: var(--muted-foreground) }" and
+ * ".rail .step.active { color: var(--foreground) }". The drawn row is the step whose detail is open, so it reads the
+ * foreground while selected and the rail's muted ink otherwise. Stated on the row's own selection, not the stepper's
+ * state: a settled row sits before the stepper's active step and would read muted even while its detail is open.
+ */
+export function optionalStepFailureTitleColour(selected: boolean): string {
+  return selected ? "text-foreground" : "text-muted-foreground";
+}
+
+/** The word on the failed pill of a step that failed and was skipped. */
+export const OPTIONAL_STEP_SKIPPED_WORD = "Skipped";
+
+function OptionalStepFailureRailRow({
+  entry,
+  failure,
+}: {
+  entry: RunStepRailEntry;
+  failure: NonNullable<RunStepRailEntry["optionalStepFailure"]>;
+}) {
+  const selection = useRunStepSelection();
+  // The key is composed here as the review rows compose theirs: the type keeps
+  // it right and the import stays erased (no value edge to the step module).
+  const stepKey: RunOptionalStepFailureStepKey = `skipped:${failure.failureId}`;
+  const selected = selection?.selected === stepKey;
+  const content = (
+    <>
+      <span data-slot="stepper-indicator" data-rail-failed-glyph="" className={RUN_PAGE_RAIL_FAILED_INDICATOR_CLASS}>
+        <X className="h-3 w-3" aria-hidden="true" />
+      </span>
+      <span className="grid min-w-0 gap-1 pt-1">
+        <StepperTitle className={cn(RUN_PAGE_RAIL_TITLE_CLASS, optionalStepFailureTitleColour(selected))}>
+          {entry.label}
+        </StepperTitle>
+        <StatusPill status="failed" glyph="dot" className="justify-self-start">
+          {OPTIONAL_STEP_SKIPPED_WORD}
+        </StatusPill>
+        <span
+          className="text-xs font-normal leading-[1.4] break-words whitespace-normal text-muted-foreground"
+          data-rail-optional-step-sentence=""
+        >
+          {failure.sentence}
+        </span>
+        <span
+          className="font-mono text-xs font-normal break-all whitespace-normal text-muted-foreground"
+          data-rail-optional-step-code=""
+        >
+          {failure.errorCode}
+        </span>
+      </span>
+    </>
+  );
+  const marks = {
+    "data-run-surface-rail-step": "",
+    "data-run-surface-rail-reached": "true",
+    "data-run-surface-rail-settled": "true",
+    "aria-current": selected ? ("step" as const) : undefined,
+    "data-run-surface-rail-selected": selected ? "true" : "false",
+  };
+  return (
+    <div
+      className="flex w-full min-w-0 items-start gap-1"
+      data-rail-kind={entry.kind}
+      data-rail-status={entry.status}
+      data-rail-optional-step-failure={failure.failureId}
+      data-conformance-id="run-step-failed-skipped"
+      data-state="error"
+      data-action="open-run-step -> step-detail"
+    >
+      {selection !== null ? (
+        // INSIDE THE FRAME the row opens its step detail in place, as every
+        // settled row of this rail does; it changes nothing about the run.
+        <StepperTrigger
+          aria-label={`${entry.label} · ${OPTIONAL_STEP_SKIPPED_WORD.toLowerCase()}`}
+          className={cn(RUN_PAGE_RAIL_ROW_CLASS, "items-start")}
+          tabIndex={0}
+          {...marks}
+          onClick={() => selection.select(stepKey)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            selection.select(stepKey);
+          }}
+        >
+          {content}
+        </StepperTrigger>
+      ) : (
+        // NO FRAME, NO RUN DETAIL: the row is history and opens nothing.
+        <div
+          className={cn("flex", RUN_PAGE_RAIL_ROW_CLASS, RUN_PAGE_RAIL_INERT_ROW_CLASS, "items-start")}
+          data-rail-inert=""
+          {...marks}
+        >
+          {content}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The step detail of a step that failed and was skipped: the step title with
+ * the failed pill reading "Skipped", the plain sentence, and the error code in
+ * muted mono. Read-only.
+ */
+export function OptionalStepFailureDetail({
+  title,
+  sentence,
+  errorCode,
+}: {
+  title: string;
+  sentence: string;
+  errorCode: string;
+}) {
+  return (
+    <section
+      className="flex flex-col rounded-[12px] border border-line bg-surface-strong px-[20px] py-[18px]"
+      data-run-optional-step-failure-detail=""
+    >
+      <div className="mb-2.5 flex flex-wrap items-center gap-2.5">
+        <span className="text-sm font-medium text-foreground">{title}</span>
+        <StatusPill status="failed" glyph="dot">
+          {OPTIONAL_STEP_SKIPPED_WORD}
+        </StatusPill>
+      </div>
+      <p className="mb-1.5 text-xs leading-normal text-foreground" data-run-optional-step-sentence="">
+        {sentence}
+      </p>
+      <p className="font-mono text-xs text-muted-foreground" data-run-optional-step-code="">
+        {errorCode}
+      </p>
+    </section>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // THE ENTRY THE RUN IS PARKED ON (cinatra#3221).

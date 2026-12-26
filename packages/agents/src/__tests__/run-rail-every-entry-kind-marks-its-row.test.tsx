@@ -467,6 +467,29 @@ const KINDS: EntryKind[] = [
       "review:task-history",
     ),
   },
+  // cinatra#6415: a step that failed and was skipped opens its own step detail.
+  {
+    id: "frame:skipped:*",
+    name: "a step that failed and was skipped, selected by its own failure record",
+    where: "packages/agents/src/run-surface-rail-step.ts:RunOptionalStepFailureStepKey through RunSurfaceRailRow",
+    rowClass: RUN_SURFACE_RAIL_ROW_CLASS,
+    reached: "true",
+    settled: "true",
+    selected: "false",
+    stepKey: "skipped:failure-1",
+    mount: async () => frameRow(
+      <RunSurfaceRailRow
+        selectionKey="skipped:failure-1"
+        label="Enriched contacts"
+        displayStep={2}
+        conformanceId="run-surface-rail-step"
+        action="open-run-step"
+        reached
+        settled
+      />,
+      "review:task-history",
+    ),
+  },
   // Main's confirmed context history is addressed by the task it answered.
   // Exercise the real generic row through the same independently found box.
   {
@@ -665,6 +688,31 @@ const KINDS: EntryKind[] = [
           decidedBy: "org-bound",
           latticeOutcome: "skip",
           reason: "The org policy skips review for outreach drafts.",
+        },
+      } as RunStepRailEntry),
+  },
+  {
+    id: "panel:optionalStepFailure",
+    name: "the entry of a step that failed and was skipped (cinatra#6415)",
+    where: "packages/agents/src/run-step-rail-extra-entry.tsx:OptionalStepFailureRailRow",
+    // The drawing aligns this row's glyph to its first line (flex-start).
+    rowClass: RUN_PAGE_RAIL_ROW_CLASS.replace("items-center", "items-start"),
+    reached: "true",
+    settled: "true",
+    selected: "false",
+    stepKey: null,
+    mount: async () =>
+      extraEntry({
+        key: "optionalStepFailure:failure-1",
+        ordinal: 7,
+        kind: "optionalStepFailure",
+        label: "Enriched contacts",
+        status: "skipped",
+        sources: [],
+        optionalStepFailure: {
+          failureId: "failure-1",
+          sentence: "The enrichment service did not answer, so the run went on without it.",
+          errorCode: "ENRICH_TIMEOUT",
         },
       } as RunStepRailEntry),
   },
