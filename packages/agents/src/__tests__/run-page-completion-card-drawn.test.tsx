@@ -118,6 +118,7 @@ vi.mock("../run-actions", () => ({
     ok: true,
     outputs: [],
     hasTranscript: true,
+    finalResponse: FINAL_ANSWER,
     hasStepResults: false,
     outputsUnavailable: false,
     unlinkableOutputs: 0,
@@ -262,7 +263,7 @@ describe("the run's own page — the completion card and the transcript pointer 
     const card = document.querySelector("[data-run-completion]");
     const row = document.querySelector('[data-run-transcript-row="final"]');
     expect(card).not.toBeNull();
-    expect(row).not.toBeNull();
+    expect(document.querySelectorAll('[data-run-transcript-row="final"]')).toHaveLength(1);
     expect(row?.textContent).toContain(FINAL_ANSWER);
     // DOCUMENT_POSITION_FOLLOWING — the row comes AFTER the card, which is what
     // the drawing's sentence promises ("in the run transcript below").

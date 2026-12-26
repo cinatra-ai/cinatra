@@ -25,7 +25,7 @@ import {
 } from "./agent-error-display";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { StartNewRunButton, RunCompletionCard } from "./run-completion-affordances";
+import { StartNewRunButton, RunCompletionCard, ThreadRow } from "./run-completion-affordances";
 import { resetAgentRun } from "./run-actions";
 import { useRunWindowScreen, useRunWindowShown } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
@@ -447,95 +447,6 @@ type RunPollResponse = {
 // used to draw beside the status word left with the badge (cinatra#3002, fix
 // leg 3): the ratified drawing's run-detail pill carries a dot, not an icon,
 // and the pill's own family supplies it.
-
-function buildLabelAndContent(body: AgentRunMessageBody): {
-  label: string;
-  content: string;
-} {
-  switch (body.messageType) {
-    case "text":
-      return {
-        label: body.role === "user" ? "Input" : body.role === "system" ? "System" : "Assistant",
-        content: body.text,
-      };
-    case "tool_call":
-      return {
-        label: `Tool call: ${body.toolName}`,
-        content: JSON.stringify(body.args, null, 2),
-      };
-    case "tool_result":
-      return {
-        label: `Tool result: ${body.toolName}${body.isError ? " (error)" : ""}`,
-        content:
-          typeof body.result === "string"
-            ? body.result
-            : JSON.stringify(body.result, null, 2),
-      };
-    case "final":
-      return { label: "Final response", content: body.text };
-  }
-}
-
-/**
- * One row of the run transcript — and, for the run's `final` message, THE row
- * the completion card's sentence points at (cinatra#3002, fix leg 3).
- *
- * Every row used to be drawn the same way: a small muted label over a mono
- * `<pre>` with `break-all`. For a tool call or a tool result that is right —
- * those carry JSON, and the design system sets code in mono. For the run's
- * `final` message it is not: that row carries the run's ANSWER, prose the third
- * proof round measured at 2773 characters, and the design system reserves mono
- * for metadata, tokens, labels and code (specs/app-components.html) while
- * `break-all` snaps a word mid-character.
- *
- * So the `final` row is drawn as an answer, in the row form the ratified
- * drawing gives the run's own work — `border: 1px solid var(--line);
- * border-radius: 8px; background: var(--surface-strong)` with a sans title
- * (specs/app-artifact-review.html, the run's last step). Its label keeps the
- * words it had, "Final response", because that is what the card's sentence
- * sends the reader to find. Every other row is byte-identical to what it was.
- */
-function ThreadRow({ message }: { message: SerializedAgentRunMessage }) {
-  const { label, content } = buildLabelAndContent(message.body);
-  const isTool =
-    message.messageType === "tool_call" || message.messageType === "tool_result";
-  const isFinal = message.messageType === "final";
-  const containerClass = isTool
-    ? "rounded-control border border-line bg-surface-muted px-4 py-3"
-    : isFinal
-      ? "rounded-card border border-line bg-surface-strong px-4 py-3"
-      : "rounded-control border border-line bg-surface px-4 py-3";
-
-  return (
-    <div className={containerClass} data-run-transcript-row={message.messageType}>
-      <div
-        data-run-transcript-label=""
-        className={
-          isFinal
-            ? "text-sm font-semibold text-foreground mb-1.5"
-            : "text-xs font-medium text-muted-foreground mb-1"
-        }
-      >
-        {label}
-      </div>
-      {isFinal ? (
-        <p
-          data-run-transcript-body=""
-          className="text-sm leading-6 text-foreground whitespace-pre-wrap break-words max-h-96 overflow-y-auto"
-        >
-          {content}
-        </p>
-      ) : (
-        <pre
-          data-run-transcript-body=""
-          className="text-xs text-foreground whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-mono"
-        >
-          {content}
-        </pre>
-      )}
-    </div>
-  );
-}
 
 /**
  * Strip the lifecycle card ref out of a gate's values before they travel

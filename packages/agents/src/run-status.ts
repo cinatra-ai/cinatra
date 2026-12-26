@@ -664,6 +664,7 @@ export type RunOutputEvidence = {
   outputs: readonly RunProducedOutput[];
   /** Persisted run messages or accumulated streamed text exist. */
   hasTranscript: boolean;
+  finalResponse?: string;
   /** `agent_runs.step_results` is a non-empty array. */
   hasStepResults: boolean;
   /**

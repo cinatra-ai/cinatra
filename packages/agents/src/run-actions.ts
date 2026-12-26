@@ -1044,6 +1044,7 @@ async function readRecordedRunOutputArtifactIds(input: {
 
 export async function readRunOutputEvidence(args: {
   runId: string;
+  includeFinalResponse?: boolean;
 }): Promise<ReadRunOutputEvidenceResult> {
   const session = await requireAuthSession().catch(() => null);
   const userId = session?.user?.id ?? null;
@@ -1062,10 +1063,18 @@ export async function readRunOutputEvidence(args: {
 
   const hasStepResults = Array.isArray(run.stepResults) && run.stepResults.length > 0;
   const hasStreamedText = (run.streamedText ?? "") !== "";
-  const messages = hasStreamedText ? [] : await readAgentRunMessages(run.id);
+  const messages = hasStreamedText && !args.includeFinalResponse
+    ? []
+    : await readAgentRunMessages(run.id);
+  const last = args.includeFinalResponse
+    ? messages.findLast((message) => message.messageType === "final")?.body
+    : undefined;
+  const finalResponse = last?.messageType === "final" && last.text.trim() ? last.text : undefined;
   const hasTranscript = hasTranscriptEvidence({
     streamedText: run.streamedText,
-    messageCount: messages.length,
+    messageCount: args.includeFinalResponse && !finalResponse
+      ? messages.filter((message) => message.messageType !== "final").length
+      : messages.length,
   });
 
   // Provenance-linked outputs. Dynamic imports keep the host objects/artifact
@@ -1220,6 +1229,7 @@ export async function readRunOutputEvidence(args: {
     ok: true,
     outputs,
     hasTranscript,
+    ...(finalResponse && { finalResponse }),
     hasStepResults,
     outputsUnavailable,
     unlinkableOutputs,

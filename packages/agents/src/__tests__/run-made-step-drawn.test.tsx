@@ -12,8 +12,6 @@
  *   "one row per artifact the run wrote, and -- where the run consumed an
  *    artifact to make them -- that artifact too, marked used"
  *   "The rail's last entry is the run's own record."
- *   "This run wrote no artifact and used none -- it read the cohort and
- *    reported back, and no step of it made work that outlives the run."
  *
  * The drawing's own row box is measured too, because the round graded the box
  * and not only the words: "border:1px solid var(--line);border-radius:8px;
@@ -150,7 +148,7 @@ describe("§I.2 — the Finished pill on the heading, in both specimens", () => 
     expect(container.querySelector("[data-run-made-state-pill]")?.textContent).toBe("Finished");
   });
 
-  it("draws it over the empty specimen too, with the drawing's reading and no empty panel", () => {
+  it("shows the empty reading without an empty panel", () => {
     const { container } = render(
       <RunMadeStepSurface rows={[]} reading={runMadeReading([])} />,
     );

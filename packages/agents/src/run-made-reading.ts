@@ -13,11 +13,6 @@
 //                    the LinkedIn post, and one file nothing could name — and
 //                    the idea they came from. Each opens on its own page; the
 //                    run keeps the revision it filed or read."
-//   the empty one   "This run wrote no artifact and used none — it read the
-//                    cohort and reported back, and no step of it made work that
-//                    outlives the run."
-//
-// The empty reading is the drawing's sentence VERBATIM.
 //
 // THE SECOND CLAUSE NAMES A CATEGORY, NEVER A TITLE (fix leg 2). Read the
 // drawing's own sentence again: "the post and its featured image, the LinkedIn
@@ -39,9 +34,9 @@
 /** The step's own word on the rail. */
 export const RUN_MADE_STEP_LABEL = "What this run made";
 
-/** The drawing's empty reading, verbatim. */
+/** Only the absence of artifacts is known. */
 export const RUN_MADE_EMPTY_READING =
-  "This run wrote no artifact and used none — it read the cohort and reported back, and no step of it made work that outlives the run.";
+  "This run wrote no artifact and used none — no step of it made work that outlives the run.";
 
 /** The word the drawing's pill carries on the finished step's heading. */
 export const RUN_MADE_STATE_PILL_LABEL = "Finished";
@@ -135,10 +130,6 @@ export function runMadeCategoryPhrase(typeLabel: string): string {
   return `the ${words.join(" ")}`;
 }
 
-/**
- * The last step's reading, true to the rows beneath it. Empty rows ⇒ the
- * drawing's empty reading, drawn as the drawing gives it — never an empty panel.
- */
 export function runMadeReading(rows: readonly RunMadeArtifactRow[]): string {
   if (rows.length === 0) return RUN_MADE_EMPTY_READING;
   const phrase = (r: RunMadeArtifactRow) => runMadeCategoryPhrase(r.typeLabel);

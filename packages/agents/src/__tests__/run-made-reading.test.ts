@@ -39,10 +39,10 @@ describe("the run's last step — what this run made", () => {
     expect(RUN_MADE_STEP_LABEL).toBe("What this run made");
   });
 
-  it("draws the drawing's empty reading when the run wrote no artifact and used none", () => {
+  it("reports only that the run wrote no artifact and used none", () => {
     expect(runMadeReading([])).toBe(RUN_MADE_EMPTY_READING);
     expect(RUN_MADE_EMPTY_READING).toBe(
-      "This run wrote no artifact and used none — it read the cohort and reported back, and no step of it made work that outlives the run.",
+      "This run wrote no artifact and used none — no step of it made work that outlives the run.",
     );
   });
 

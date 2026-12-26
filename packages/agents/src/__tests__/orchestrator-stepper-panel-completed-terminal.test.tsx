@@ -79,9 +79,11 @@ vi.mock("../hitl-actions", () => ({
   approveReviewTask: vi.fn(async () => ({ ok: true })),
 }));
 
+const stream = vi.hoisted(() => ({ status: null as string | null }));
+
 vi.mock("../use-ag-ui-run-stream", () => ({
   useAgUiRunStream: (_runId: string, opts: { initialStatus?: string }) => ({
-    status: opts?.initialStatus ?? "completed",
+    status: stream.status ?? opts?.initialStatus ?? "completed",
     interruptContext: null,
     messages: [],
     streamedText: "",
@@ -108,7 +110,7 @@ vi.mock("../review-gate-card", () => ({
 // button would stub out the card under test. Its router is already mocked
 // above, and its action rides the mocked ../run-actions.
 type EvidenceResult =
-  | { ok: true; outputs: { id: string; type: string; title: string }[]; hasTranscript: boolean; hasStepResults: boolean }
+  | { ok: true; outputs: { id: string; type: string; title: string }[]; hasTranscript: boolean; finalResponse?: string; hasStepResults: boolean }
   | { ok: false; error: string };
 
 const readRunOutputEvidenceMock = vi.fn(
@@ -138,6 +140,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  stream.status = null;
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -179,6 +182,32 @@ describe("OrchestratorStepperPanel — terminal completed stage card (cinatra#24
     );
     expect(document.querySelector("[data-run-completion]")).not.toBeNull();
     expect(screen.queryByRole("button", { name: /start new run/i })).not.toBeNull();
+  });
+
+  it("shows the decision response when the open run finishes", async () => {
+    const { OrchestratorStepperPanel } = await import("../orchestrator-stepper-panel");
+    const props = baseProps({ agUiEnabled: true, initialStatus: "pending_approval" });
+    const view = render(<OrchestratorStepperPanel {...props} />);
+    expect(readRunOutputEvidenceMock).not.toHaveBeenCalled();
+
+    readRunOutputEvidenceMock.mockResolvedValueOnce({
+      ok: true,
+      outputs: [],
+      hasTranscript: true,
+      hasStepResults: true,
+      finalResponse: "The draft was not sent.",
+    });
+    stream.status = "completed";
+    view.rerender(<OrchestratorStepperPanel {...props} />);
+
+    const answer = await screen.findByText("The draft was not sent.");
+    const card = view.container.querySelector("[data-run-completion]");
+    expect(card?.textContent).toContain("This run finished. Its output is in the run transcript below.");
+    const row = answer.closest('[data-run-transcript-row="final"]');
+    expect(row).not.toBeNull();
+    expect(card?.nextElementSibling).toBe(row);
+    expect(screen.getByText("Final response")).toBeTruthy();
+    expect(readRunOutputEvidenceMock).toHaveBeenCalledTimes(1);
   });
 
   it("links a produced output from the finished run", async () => {

@@ -191,7 +191,7 @@ describe("RunCompletionCard (cinatra#2482)", () => {
     );
 
     await waitFor(() =>
-      expect(readRunOutputEvidenceMock).toHaveBeenCalledWith({ runId: "run-2482" }),
+      expect(readRunOutputEvidenceMock).toHaveBeenCalledWith({ runId: "run-2482", includeFinalResponse: true }),
     );
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: "Just written" })).not.toBeNull(),
