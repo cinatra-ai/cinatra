@@ -109,6 +109,17 @@ function row(packageName: string, over: Row = {}): Row {
   };
 }
 
+function registryRow(packageName: string, ownerLevel: string, declaration: Row = {}): Row {
+  return row(packageName, {
+    id: `${ownerLevel}-${packageName}`,
+    ownerLevel,
+    ownerId: ownerLevel === "workspace" ? null : ownerLevel === "organization" ? "org-1" : `${ownerLevel}-1`,
+    organizationId: ownerLevel === "organization" ? "org-1" : null,
+    source: { type: "verdaccio", packageName, version: "2.0.0" },
+    connectorConnectionDeclaration: declaration,
+  });
+}
+
 const admin = {
   principalType: "HumanUser",
   principalId: "u-admin",
@@ -161,9 +172,58 @@ describe("the three catalog lookups", () => {
     expect(getConnectorDescriptorBySlug("lamp-connector")).toEqual(lamp);
     expect(getConnectorDescriptorBySlug("form-connector")).toMatchObject({
       displayName: "Form",
-      consumesConnectionFrom: "keyring-connector",
+      consumesConnectionFrom: KEYRING,
     });
     expect(getConnectorDescriptorBySlug("keyring-connector")).toMatchObject({ connectionConfigurationOnly: true });
+  });
+
+  const bundled = { mcpPrimitivePrefixes: ["image_"], consumesConnectionFrom: KEYRING };
+  const shared = { mcpPrimitivePrefixes: ["shared_"], connectionConfigurationOnly: true };
+  const privateDeclaration = { mcpPrimitivePrefixes: ["private_"], consumesConnectionFrom: FORM };
+  const anchor = row(LAMP, { connectorConnectionDeclaration: bundled });
+  const workspace = registryRow(LAMP, "workspace", shared);
+  const organization = registryRow(LAMP, "organization", privateDeclaration);
+
+  it("prefer the workspace declaration beside a locked organization install in either order", async () => {
+    const locked = { ...organization, status: "locked" };
+    for (const rows of [[locked, workspace, anchor], [anchor, workspace, locked]]) {
+      h.rows = rows;
+      await load();
+      const descriptor = getConnectorDescriptorByPackageId(LAMP);
+      expect(descriptor).toMatchObject(shared);
+      expect(descriptor?.consumesConnectionFrom).toBeUndefined();
+    }
+  });
+
+  it("keep the anchor declaration beside an organization install", async () => {
+    h.rows = [organization, anchor];
+    await load();
+    const descriptor = getConnectorDescriptorByPackageId(LAMP);
+    expect(descriptor).toMatchObject(bundled);
+    expect(descriptor?.connectionConfigurationOnly).toBeUndefined();
+  });
+
+  it("prefer a live workspace install over the image anchor", async () => {
+    h.rows = [anchor, workspace];
+    await load();
+    expect(getConnectorDescriptorByPackageId(LAMP)).toMatchObject(shared);
+  });
+
+  it("keep the anchor declaration beside a workspace version that is not the default, in either order", async () => {
+    const other = { ...workspace, isDefault: false };
+    for (const rows of [[other, anchor], [anchor, other]]) {
+      h.rows = rows;
+      await load();
+      expect(getConnectorDescriptorByPackageId(LAMP)).toMatchObject(bundled);
+    }
+  });
+
+  it("ignore user and team installs without an organization", async () => {
+    for (const owner of ["user", "team"]) {
+      h.rows = [registryRow(LAMP, owner, privateDeclaration), anchor];
+      await load();
+      expect(getConnectorDescriptorByPackageId(LAMP)).toMatchObject(bundled);
+    }
   });
 
   it("keep every hand entry first and unchanged, and hand out copies", async () => {
@@ -201,10 +261,9 @@ describe("the three catalog lookups", () => {
   it("keep an archived built-in connector, and drop it when its record is gone", async () => {
     h.rows = everyBuiltIn();
     await load();
-    h.rows = [row(LAMP, { status: "archived" })];
+    h.rows = [row(LAMP, { status: "archived", connectorConnectionDeclaration: bundled })];
     await signal(LAMP);
-    await new Promise((done) => setTimeout(done, 20));
-    expect(getConnectorDescriptorByPackageId(LAMP)?.slug).toBe("lamp-connector");
+    await vi.waitFor(() => expect(getConnectorDescriptorByPackageId(LAMP)).toMatchObject(bundled));
     h.rows = [];
     await signal(LAMP);
     await vi.waitFor(() => expect(getConnectorDescriptorByPackageId(LAMP)).toBeUndefined());
@@ -261,6 +320,43 @@ describe("the readers of the catalog know the connector", () => {
     await expect(hasRequiredConnectorConnectionForUse({ packageId: FORM, actor: admin })).resolves.toBe(true);
   });
 
+  it("requires the declared vendor in the connection check and inventory", async () => {
+    const hand = CONNECTOR_DESCRIPTORS.find((d: { connectionConfigurationOnly?: boolean }) => d.connectionConfigurationOnly)!;
+    const other = `@other/${hand.slug}`;
+    const { hasRequiredConnectorConnectionForUse, ConnectionAvailabilityUnknownError } = await import("@/lib/connection-use-gate");
+    const { registerCapabilityProvider, invalidateProvidersForPackage } = await import("@/lib/extension-capabilities-registry");
+    const { buildConnectorInventory, DEFAULT_CONNECTOR_INVENTORY_DEPS } = await import("@/lib/connector-inventory.server");
+    const readPresence = vi.fn(async () => ({ state: "present" }));
+    const check = () => hasRequiredConnectorConnectionForUse({ packageId: FORM, actor: admin });
+    const inventoryRow = async (consumesConnectionFrom: string) => {
+      h.rows = [row(FORM, { connectorConnectionDeclaration: { consumesConnectionFrom } })];
+      await load();
+      const { connectors } = await buildConnectorInventory({
+        listCatalog: DEFAULT_CONNECTOR_INVENTORY_DEPS.listCatalog,
+        resolveActor: async () => ({ actor: admin, subjectUserId: "u-admin", organizationId: "org-1" }),
+        listConnectionRows: async () => [{
+          id: "row-1", connectorPackageId: hand.packageId, connectorKey: hand.slug,
+          organizationId: "org-1", ownerUserId: "u-admin", connectionId: "connection-1",
+          createdAt: new Date(), deletedAt: null,
+        }],
+        decideUse: async () => ({ allowed: true }),
+      });
+      return connectors.find((entry) => entry.connectorKey === "form-connector");
+    };
+    registerCapabilityProvider("connection-configuration-presence", { packageName: hand.packageId, impl: { readPresence } });
+    try {
+      expect(await inventoryRow(other)).toMatchObject({ consumesConnectionFrom: other, hasAuthorizedConnection: false });
+      await expect(check()).rejects.toBeInstanceOf(ConnectionAvailabilityUnknownError);
+      expect(readPresence).not.toHaveBeenCalled();
+
+      expect(await inventoryRow(hand.packageId)).toMatchObject({ consumesConnectionFrom: hand.slug, hasAuthorizedConnection: true });
+      await expect(check()).resolves.toBe(true);
+      expect(readPresence).toHaveBeenCalledOnce();
+    } finally {
+      invalidateProvidersForPackage(hand.packageId);
+    }
+  });
+
   it("an agent that needs it is told to set it up", async () => {
     const { resolveAgentConfigurationNeeds } = await import("@/lib/configuration-needs.server");
     const needs = await resolveAgentConfigurationNeeds({
@@ -288,16 +384,7 @@ describe("the readers of the catalog know the connector", () => {
   });
 
   it("only a registry or upload install takes the runtime-only road", async () => {
-    h.rows = [
-      row(LAMP),
-      row(STORE_ONLY, {
-        ownerLevel: "organization",
-        ownerId: "org-1",
-        organizationId: "org-1",
-        source: { type: "verdaccio", packageName: STORE_ONLY, version: "1.0.0" },
-      }),
-    ];
-    h.rows[0] = { ...h.rows[0], ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" };
+    h.rows = [row(LAMP), registryRow(LAMP, "organization"), registryRow(STORE_ONLY, "organization")];
     await load();
     const { listRuntimeOnlyConnectorCards } = await import("@/lib/installed-connectors.server");
     expect((await listRuntimeOnlyConnectorCards(admin)).map((c) => c.packageName)).toEqual([STORE_ONLY]);

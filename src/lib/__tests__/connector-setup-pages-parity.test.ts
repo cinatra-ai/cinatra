@@ -26,6 +26,22 @@ describe("connector setup-page loader map parity", () => {
     ).not.toThrow();
   });
 
+  it("names both packages when setup pages share a loader slug", () => {
+    const first = "@one/twin-connector";
+    const second = "@two/twin-connector";
+    const page = Object.values(STATIC_EXTENSION_MANIFEST).find((r) => r.kind === "connector" && r.hasSetupPage)!;
+    STATIC_EXTENSION_MANIFEST[first] = { ...page, packageName: first };
+    STATIC_EXTENSION_MANIFEST[second] = { ...page, packageName: second };
+    try {
+      expect(() => assertSetupPagesParityWithRecords()).toThrow(
+        `Connector setup-page drift: "${first}" and "${second}"`,
+      );
+    } finally {
+      delete STATIC_EXTENSION_MANIFEST[first];
+      delete STATIC_EXTENSION_MANIFEST[second];
+    }
+  });
+
   it("every catalog descriptor that needs a React page has a loader entry", () => {
     for (const d of CONNECTOR_DESCRIPTORS) {
       if (!slugRequiresSetupPageLoader(d.slug)) continue; // schema-config: no loader

@@ -76,7 +76,7 @@ import "@/lib/register-connection-ownership-readers";
 
 import { isInstallBlockingEdge } from "@cinatra-ai/extensions/dependency-closure";
 import type { NormalizedExtensionRecord } from "@cinatra-ai/sdk-extensions";
-import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
+import { isPlatformAnchoredRow, isWorkspaceAnchoredRow, type InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 
 import {
   STATIC_EXTENSION_RECORDS,
@@ -801,8 +801,8 @@ function group(rows: readonly InstalledExtension[]): Map<string, InstalledConnec
  *
  * The name and the setup surface are the generated record's. Only a connector
  * with a setup page or a schema-config surface is described: the others are
- * infrastructure without a page of their own. What it declares about its tools
- * and its connection is read from the install record that is in force.
+ * infrastructure without a page of their own.
+ * Only platform and workspace rows can anchor or supply this process-wide descriptor.
  */
 function builtInDescriptor(
   packageName: string,
@@ -812,16 +812,19 @@ function builtInDescriptor(
     precedence: (live: readonly InstalledExtension[]) => readonly InstalledExtension[];
   },
 ): InstalledConnectorDescriptor | null {
-  const connectorRows = rows.filter((r) => r.kind === "connector");
+  const connectorRows = rows.filter(
+    (r) => r.kind === "connector" && (isPlatformAnchoredRow(r) || isWorkspaceAnchoredRow(r)),
+  );
   const anchor = connectorRows.find((r) => rules.isAnchor(r.source));
   if (!anchor) return null;
   const record = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === packageName);
   if (!record || record.kind !== "connector") return null;
   if (!record.hasSetupPage && record.uiSurface !== "schema-config") return null;
   const live = connectorRows.filter((r) => r.status === "active" || r.status === "locked");
-  const declared = (rules.precedence(live)[0] ?? anchor).connectorConnectionDeclaration ?? {};
-  const slugOf = (name: string) => name.slice(name.lastIndexOf("/") + 1);
-  const slug = slugOf(packageName);
+  // More than one candidate left means that no install overrides the image's own row.
+  const inForce = rules.precedence(live);
+  const declared = (inForce.length === 1 ? inForce[0] : anchor).connectorConnectionDeclaration ?? {};
+  const slug = packageName.slice(packageName.lastIndexOf("/") + 1);
   const prefixes = declared.mcpPrimitivePrefixes;
   const from = declared.consumesConnectionFrom;
   return {
@@ -830,7 +833,7 @@ function builtInDescriptor(
     displayName: record.displayName || slug,
     mcpPrimitivePrefixes: Array.isArray(prefixes) ? prefixes.filter((p): p is string => typeof p === "string") : [],
     setupSubroute: "setup",
-    ...(typeof from === "string" ? { consumesConnectionFrom: slugOf(from) } : {}),
+    ...(typeof from === "string" ? { consumesConnectionFrom: from } : {}),
     ...(declared.connectionConfigurationOnly === true ? { connectionConfigurationOnly: true } : {}),
   };
 }

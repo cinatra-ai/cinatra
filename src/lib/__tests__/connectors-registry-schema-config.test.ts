@@ -28,7 +28,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
     "@cinatra-ai/tailscale-connector": {
       packageName: "@cinatra-ai/tailscale-connector",
       kind: "connector",
-      hasSetupPage: true, // the real map still carries its loader
+      hasSetupPage: true,
       uiSurface: "schema-config",
       configSchema: {
         fields: [{ kind: "secret", key: "apiKey", label: "API key" }],
@@ -81,6 +81,8 @@ import {
   getConnectorRegistryEntryByPackageId,
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
+import { GENERATED_CONNECTOR_SETUP_PAGES } from "@/lib/generated/connector-setup-pages";
+import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { assertSetupPagesParityWithRecords } from "@/lib/connector-setup-pages";
 
 describe("schema-config connectors are listable without a setup-page loader", () => {
@@ -124,10 +126,17 @@ describe("schema-config connectors are listable without a setup-page loader", ()
   });
 
   it("setup-page parity is satisfied when the schema-config connector is exempt", () => {
-    // With tailscale marked schema-config, removing its loader entry would still
-    // pass parity because the predicate exempts it.
-    expect(() =>
-      assertSetupPagesParityWithRecords(slugRequiresSetupPageLoader),
-    ).not.toThrow();
+    const { slug } = listConnectorRegistryEntries().find(({ packageId }) => {
+      const record = STATIC_EXTENSION_MANIFEST[packageId];
+      return record?.hasSetupPage && record.uiSurface === "schema-config";
+    })!;
+    const loader = GENERATED_CONNECTOR_SETUP_PAGES[slug];
+    delete GENERATED_CONNECTOR_SETUP_PAGES[slug];
+    try {
+      expect(() => assertSetupPagesParityWithRecords()).toThrow(`"${slug}" ships a setup page but has no loader entry`);
+      expect(() => assertSetupPagesParityWithRecords(slugRequiresSetupPageLoader)).not.toThrow();
+    } finally {
+      GENERATED_CONNECTOR_SETUP_PAGES[slug] = loader;
+    }
   });
 });

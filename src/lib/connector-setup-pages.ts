@@ -100,13 +100,19 @@ export function hasConnectorSettingsPage(slug: string): boolean {
 export function assertSetupPagesParityWithRecords(
   requiresSetupPageLoader: (slug: string) => boolean = () => true,
 ): void {
-  const recordSlugs = new Set(
-    Object.values(STATIC_EXTENSION_MANIFEST)
-      .filter((r) => r.kind === "connector" && r.hasSetupPage)
-      .map((r) => r.packageName.slice(r.packageName.lastIndexOf("/") + 1)),
-  );
+  const packageBySlug = new Map<string, string>();
+  for (const record of Object.values(STATIC_EXTENSION_MANIFEST)) {
+    if (record.kind !== "connector" || !record.hasSetupPage) continue;
+    const { packageName } = record;
+    const slug = packageName.slice(packageName.lastIndexOf("/") + 1);
+    const previous = packageBySlug.get(slug);
+    if (previous && previous !== packageName) {
+      throw new Error(`Connector setup-page drift: "${previous}" and "${packageName}" share loader "${slug}"`);
+    }
+    packageBySlug.set(slug, packageName);
+  }
   const loaderSlugs = new Set(Object.keys(GENERATED_CONNECTOR_SETUP_PAGES));
-  for (const slug of recordSlugs) {
+  for (const slug of packageBySlug.keys()) {
     if (!requiresSetupPageLoader(slug)) continue; // schema-config: no loader needed
     if (!loaderSlugs.has(slug)) {
       throw new Error(
@@ -115,7 +121,7 @@ export function assertSetupPagesParityWithRecords(
     }
   }
   for (const slug of loaderSlugs) {
-    if (!recordSlugs.has(slug)) {
+    if (!packageBySlug.has(slug)) {
       throw new Error(
         `Connector setup-page drift: the loader entry "${slug}" belongs to no generated record that ships a setup page`,
       );

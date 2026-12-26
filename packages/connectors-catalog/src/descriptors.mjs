@@ -30,7 +30,7 @@
  * @property {string[]} mcpPrimitivePrefixes - prefix list used by the connectorDependencies backfill (e.g. `["apollo_"]`)
  * @property {string} setupSubroute - dispatch sub-route segment (always `"setup"`; reserved for future use)
  * @property {boolean} [connectionConfigurationOnly] - The owning setup is an OAuth-client configuration, not an account connection.
- * @property {string} [consumesConnectionFrom] - the SLUG of the connector whose
+ * @property {string} [consumesConnectionFrom] - the full package name of the connector whose
  *   connection gates this one, for a connector that holds NO connection of its
  *   own (cinatra#3108). Omitted — the normal case — means the connector is
  *   judged on its own connection. A connector that can never own a connection
@@ -233,7 +233,7 @@ const RAW_DESCRIPTORS = [
 ];
 
 /**
- * The public catalog: RAW entries + the slug-derived packageId. Derivation is
+ * The public catalog derives both package names from raw slugs. Derivation is
  * BY CONSTRUCTION (no entry can carry a hand-pinned package-name literal):
  * the derived packageId is assigned AFTER the spread, so a raw entry can
  * never override it.
@@ -242,6 +242,7 @@ const RAW_DESCRIPTORS = [
 export const CONNECTOR_DESCRIPTORS = RAW_DESCRIPTORS.map((d) => ({
   ...d,
   packageId: packageIdForSlug(d.slug),
+  ...(d.consumesConnectionFrom ? { consumesConnectionFrom: packageIdForSlug(d.consumesConnectionFrom) } : {}),
 }));
 
 /**

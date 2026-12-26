@@ -426,7 +426,7 @@ const CONSUMING_CATALOG = [
     mcpPrimitivePrefixes: ["consuming_"],
     // The whole declaration: judged on the provider's connection, because it
     // can never own one.
-    consumesConnectionFrom: "provider-connector",
+    consumesConnectionFrom: PROVIDER_PACKAGE_ID,
   },
 ];
 
@@ -472,15 +472,15 @@ describe("connector_inventory_list — a connector that consumes another's conne
     // below contribute NOTHING, on a workspace where several other connectors
     // ARE authorized. Neither can borrow a connection it did not name.
     const malformed = [
-      { connectorKey: "dangling-connector", consumesConnectionFrom: "no-such-connector" },
-      { connectorKey: "loop-connector", consumesConnectionFrom: "loop-connector" },
+      { connectorKey: "dangling-connector", consumesConnectionFrom: "@made-up/no-such-connector" },
+      { connectorKey: "loop-connector", consumesConnectionFrom: "@made-up/loop-connector" },
     ];
     for (const entry of malformed) {
       const result = await buildConnectorInventory(
         deps({
           listCatalog: async () => [
             {
-              packageId: `@cinatra-ai/${entry.connectorKey}`,
+              packageId: `@made-up/${entry.connectorKey}`,
               connectorKey: entry.connectorKey,
               displayName: entry.connectorKey,
               consumesConnectionFrom: entry.consumesConnectionFrom,
@@ -508,14 +508,14 @@ describe("connector_inventory_list — a connector that consumes another's conne
       deps({
         listCatalog: async () => [
           {
-            packageId: "@cinatra-ai/loop-connector",
+            packageId: "@made-up/loop-connector",
             connectorKey: "loop-connector",
             displayName: "Loop",
-            consumesConnectionFrom: "loop-connector",
+            consumesConnectionFrom: "@made-up/loop-connector",
           },
         ],
         listConnectionRows: async () => [
-          identity({ id: "conn-own", connectorPackageId: "@cinatra-ai/loop-connector" }),
+          identity({ id: "conn-own", connectorPackageId: "@made-up/loop-connector" }),
         ],
       }),
     );
@@ -581,7 +581,7 @@ describe("connector_inventory_list — a connector that consumes another's conne
             packageId: "@cinatra-ai/dangling-connector",
             connectorKey: "dangling-connector",
             displayName: "Dangling",
-            consumesConnectionFrom: "no-such-connector",
+            consumesConnectionFrom: "@made-up/no-such-connector",
           },
         ],
         listConnectionRows: async () => [
@@ -597,10 +597,10 @@ describe("connector_inventory_list — a connector that consumes another's conne
       deps({
         listCatalog: async () => [
           {
-            packageId: "@cinatra-ai/loop-connector",
+            packageId: "@made-up/loop-connector",
             connectorKey: "loop-connector",
             displayName: "Loop",
-            consumesConnectionFrom: "loop-connector",
+            consumesConnectionFrom: "@made-up/loop-connector",
           },
         ],
         listConnectionRows: async () => [],
