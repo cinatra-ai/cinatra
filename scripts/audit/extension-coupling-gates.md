@@ -172,14 +172,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
-     model ids and tool prefixes from pinned extensions. It checks whole
+     model ids, skill names and tool prefixes from pinned extensions.
+     For skills it skips names made of letters and digits alone and exact
+     job names from `BACKGROUND_JOB_NAMES`. It checks whole
      strings in core and tool names in the registration inventory. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
      unit tiers)". The list lives in
      `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
      item, a changed count or a missing item fails. The base comparison
-     rejects raised counts and new tool entries. A new model id entry
-     needs at least as many matches in the same file at the base.
+     rejects raised counts and new tool entries. A new model id or skill
+     name needs at least as many matches in the same file at the base.
+     Every declaring pack needs a new or moved pin. A skill name must
+     also be absent from the base jobs. The list requires stage 2.
+     A stage 1 base compares only model ids and tool prefixes.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
@@ -277,7 +282,11 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (the root integration tiers it names) and
      `required-only-root-integration-files.list.json` (the root test files a
      full-tree step runs one by one, each with the environment of the step it
-     declares), both in "Presence-degraded root integration suites". A file
+     declares). Each sorted list alternates between "Presence-degraded root
+     integration suites, shard 1 of 2 (required-only universe)" and
+     "Presence-degraded root integration suites, shard 2 of 2 (required-only
+     universe)". "Presence-degraded root integration suites (required-only
+     universe)" gathers both. A file
      added to a list, or to a package, tier or test file that the base
      already lists, fails, and a listed file that passes fails; a package or
      tier the base lists cannot leave. A package, tier or test file that the
