@@ -98,10 +98,10 @@ the cap's effect on that hosted job is unmeasured here.
 
 ## The inventory
 
-18 workflow files carry a test-runner step;
-11 of them are governed. 143 invocations:
+17 workflow files carry a test-runner step;
+11 of them are governed. 144 invocations:
 99 governed, 15 hosted-pinned,
-20 node:test, 8 playwright,
+20 node:test, 9 playwright,
 1 extension-suite-gate.
 
 The gate holds this table to its FULL derived entry set, so an added or removed
@@ -249,7 +249,6 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | gates.yml | gates-pnpm | name%3AToolbar%20design-system%20gate%20%E2%80%94%20parser%20tests | 403 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AVendor-byline%20%E2%80%94%20%C2%A7I%20%2F%20%C2%A7II%20byline%20tests%20(packages%2Fextensions) | 406 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AVendor-byline%20%E2%80%94%20resolver%20%2B%20%C2%A7III%2F%C2%A7IV%20byline%20%2B%20parser%20tests%20(root) | 413 | CI_RUNNER_HEAVY | vitest | governed | 3 |
-| hosted-build-size-trial.yml | dashboard | id%3Ae2e | 883 | %24%7B%7B%2C%20inputs.cohort%2C%20%3D%3D%2C%20large%2C%20%26%26%2C%20fromJSON(%7Bgroup%3Aci-build-trial-3316%2C%20labels%3Aci-build-trial-3316-8core%7D)%2C%20%7C%7C%2C%20ubuntu-24.04%2C%20%7D%7D | playwright | playwright | none |
 | mcp-route-gate.yml | mcp-route-gate | name%3AMCP%20advertised-URL%20route%20shape%20test | 132 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | org-write-boundary-gate.yml | org-write-boundary-gate | name%3AKernel%20test%20suite | 123 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | org-write-boundary-gate.yml | org-write-boundary-gate | name%3AOrg-write%20resolver%2C%20registry%20and%20gate%20self-tests | 125 | CI_RUNNER_HEAVY | vitest | governed | 3 |

@@ -5540,17 +5540,13 @@ jobs:
           [ "$fail" = 0 ] && echo "both root unit suite shards green"
           exit "$fail"
 
-  presence-degraded-agents-suite:
-    name: Presence-degraded agents unit suite (required-only universe)
+  presence-degraded-agents-suite-1:
+    name: Presence-degraded agents unit suite, shard 1 of 2 (required-only universe)
     needs: detect
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
-    # 61 = the measured worst setup phase (20) + 34 for the packages/agents unit
-    # suite (its step in "Typecheck and unit tests" measured 16m43s at worst,
-    # rounded up to 17, doubled the same way) + 2 for its listed files + the
-    # margin (5). The workspace package suites run in their own job below
-    # (cinatra#3477), beside this one instead of after it.
-    timeout-minutes: 61
+    # 45 minutes covers setup (20), a shard (18), listed files on shard 1 (2) and margin (5).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5583,15 +5579,76 @@ jobs:
       - name: Regenerate the maps against the pruned presence universe
         run: node scripts/extensions/generate-extension-manifest.mjs
 
-      # cinatra#5058 stage 2: the same for the packages/agents unit suite (the
-      # command of `pnpm test` in packages/agents, as "Typecheck and unit tests"
-      # runs it), with its own list,
-      # scripts/ci/required-only-agents-suite.list.json, under the same rules.
+      # Both shards check the list and split pass 1. Only shard 1 runs pass 2.
       - name: Required-only agents test list (shrink-only, every file on disk)
         run: node scripts/ci/required-only-root-suite.mjs --check --suite agents
 
-      - name: Agents unit suite with only the required extensions (listed files must still fail)
-        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents
+      - name: Agents unit suite with only the required extensions
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents --shard 1/2
+
+  presence-degraded-agents-suite-2:
+    name: Presence-degraded agents unit suite, shard 2 of 2 (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
+    # 45 minutes covers setup (20), a shard (18), listed files on shard 1 (2) and margin (5).
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build": the same prune, probe
+      # removal, frozen install and map regeneration, in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # Both shards check the list and split pass 1. Only shard 1 runs pass 2.
+      - name: Required-only agents test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite agents
+
+      - name: Agents unit suite with only the required extensions
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents --shard 2/2
+
+  presence-degraded-agents-suite:
+    name: Presence-degraded agents unit suite (required-only universe)
+    needs: [detect, presence-degraded-agents-suite-1, presence-degraded-agents-suite-2]
+    if: ${{ always() && needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Gate - both agents unit suite shards must have succeeded
+        run: |
+          fail=0
+          for pair in "detect=${{ needs.detect.result }}" "shard-1=${{ needs['presence-degraded-agents-suite-1'].result }}" "shard-2=${{ needs['presence-degraded-agents-suite-2'].result }}"; do
+            case "$pair" in *"=success") ;; *) echo "::error::prerequisite not green: $pair"; fail=1;; esac
+          done
+          [ "$fail" = 0 ] && echo "both agents unit suite shards green"
+          exit "$fail"
 
   # cinatra#5310: the unit suites of the workspace packages with only the
   # required extensions present. Its own job since cinatra#3477, beside the
