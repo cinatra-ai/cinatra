@@ -250,15 +250,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      universe)" and "Presence-degraded root unit suite, shard 2 of 2
      (required-only universe)" (the job "Presence-degraded root unit suite
      (required-only universe)" gathers both) and "Presence-degraded agents
-     unit suite (required-only universe)" (the agents suite and the package
-     suites). `scripts/ci/prune-extensions-to-required.mjs` removes the other
+     unit suite, shard 1 of 2 (required-only universe)" and "Presence-degraded
+     agents unit suite, shard 2 of 2 (required-only universe)" (gathered by
+     "Presence-degraded agents unit suite (required-only universe)").
+     `scripts/ci/prune-extensions-to-required.mjs` removes the other
      extensions in those jobs and in "Presence-degraded build (required-only
      universe)", which also builds.
    - Six lists, each read by that script (`--suite`):
      `required-only-root-suite.list.json` (`pnpm test:root`, the two root
      shard jobs); `required-only-agents-suite.list.json` (the agents unit
-     suite) and `required-only-packages-suite.list.json` (the unit suites of
-     the packages it names), both in the agents unit job;
+     suite in both agents shards) and `required-only-packages-suite.list.json`
+     (the separate Presence-degraded package unit suites job);
      `required-only-agents-integration-suite.list.json` (the agents
      integration suite, "Presence-degraded agents integration suite", with the
      gated job's disposable registry); `required-only-root-integration-suite.list.json`
@@ -305,9 +307,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      exists but is disabled. (GitHub settings read on 2026-12-05.)
      `merge-readiness / merge-readiness` (`scripts/ci/merge-readiness.mjs`)
      waits for every context of `.github/merge-readiness.json` whose paths
-     match the change; the seven Presence-degraded contexts match every path.
+     match the change; the Presence-degraded contexts match every path.
      A failed, cancelled, timed-out or missing context fails it. `skippable`
-     (all seven) accepts one other conclusion: `skipped`, which their `if:`
+     (all of them) accepts one other conclusion: `skipped`, which their `if:`
      guard gives when the change needs no runtime jobs.
    - The merge road holds a merge on them, not GitHub: the DevOps merge
      waiter merges only on the CI controller's `GREEN`, and the controller
