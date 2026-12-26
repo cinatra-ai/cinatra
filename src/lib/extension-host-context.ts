@@ -31,6 +31,7 @@ import type {
   HostDevInstanceIsolation,
   HostPortName,
   HostUsageEvent,
+  NangoSystemSurface,
 } from "@cinatra-ai/sdk-extensions";
 // (no separate EnvOverrideMap import needed — the port factories consume the
 // plain per-port `Record<string,string>` shape `splitEnvOverridesByPort` returns)
@@ -532,6 +533,9 @@ function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): 
 // ceiling is a read-side treatment of that row
 // (`decideConnectionShareSurface`), not a wider grant.
 //
+// A connector with ONE shared connection keeps the row, and with it the sharing,
+// when a save changes the connection id.
+//
 // The registration lives in THIS host module rather than a module of its own:
 // `extension-host-context` is already on the instrumentation boot path and on
 // every tracked route graph, so a separate leaf would add a module to each of
@@ -581,6 +585,7 @@ type CapabilityProviderLike = { packageName: string; impl: unknown };
  * save route makes, with the acting user/org taken from the VALIDATED session.
  */
 async function registerConnectorSavedConnectionIdentity(input: {
+  gateway?: NangoSystemSurface;
   connectorKey: unknown;
   connectionId: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
@@ -637,7 +642,7 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
-  });
+  }, input.gateway);
 }
 
 /**
@@ -662,6 +667,19 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       record: unknown,
       options?: unknown,
     ): Promise<unknown> => {
+      let gateway: NangoSystemSurface | undefined;
+      const scope = effectiveSavedScope(record, options);
+      if (typeof connectorKey === "string" && scope === "app") {
+        try {
+          const { noteSharedConnections } = await import("@/lib/connection-identity-seam");
+          gateway = noteSharedConnections(impl as NangoSystemSurface, connectorKey, scope);
+        } catch (error) {
+          console.error(
+            "[connection-identity] Could not note connections",
+            error instanceof Error ? error.constructor.name : "Unknown",
+          );
+        }
+      }
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
         connectorKey,
@@ -686,14 +704,15 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
             typeof record === "object" && record !== null
               ? (record as { connectionId?: unknown }).connectionId
               : undefined,
-          scope: effectiveSavedScope(record, options),
+          scope,
+          gateway,
         });
       } catch (error) {
         console.error(
           `[connection-identity] a connector saved a connection record but its identity row ` +
             `could not be registered — the connection is NOT listed on the connector's ` +
             `Sharing tab. The save itself was left intact.`,
-          error,
+          error instanceof Error ? error.constructor.name : "Unknown",
         );
       }
       return result;

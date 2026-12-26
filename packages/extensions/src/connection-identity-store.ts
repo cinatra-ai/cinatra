@@ -255,6 +255,97 @@ export async function insertNangoConnection(input: {
 }
 
 /**
+ * Save the record of a connector's ONE shared connection, in one transaction.
+ *
+ * The record of an earlier connection follows to the new id, with its owner and its
+ * sharing. Without one, a new record is inserted. It is for its owner only when an
+ * earlier record of that person or organization is still there. Only then are earlier
+ * records retired, and only those the caller saw before the save.
+ * Null when a newer change has already replaced the saved connection.
+ */
+export async function saveSharedConnectionIdentity(input: {
+  connectorKey: string;
+  connectorPackageId: string;
+  connectionId: string;
+  ownerUserId: string;
+  organizationId: string | null;
+  readPointers: () => { app: Set<string>; listed: Set<string>; noted: Set<string> };
+  checkConflict: (row: NangoConnectionIdentity) => void;
+  seedPolicy: (scope: "owner" | "workspace") => object;
+}) {
+  const { connectorKey, connectorPackageId, connectionId, ownerUserId, organizationId } = input;
+  const client = await (await getPool()).connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [connectorKey]);
+    const { app, listed, noted } = input.readPointers();
+    if (!app.has(connectionId)) {
+      await client.query("COMMIT");
+      return null;
+    }
+
+    // Include the destination even if a different package owns it.
+    const { rows } = await client.query<RawRow>(
+      `SELECT ${COLUMNS} FROM ${TABLE}
+       WHERE connector_key = $1 AND deleted_at IS NULL
+         AND (connector_package_id = $2 OR connection_id = $3)
+       ORDER BY organization_id IS NULL DESC, created_at, id FOR UPDATE`,
+      [connectorKey, connectorPackageId, connectionId],
+    );
+    const existing = rows.find((row) => row.connection_id === connectionId);
+    if (existing) input.checkConflict(toIdentity(existing));
+    const absent = rows.filter((row) => !listed.has(row.connection_id));
+    const former = absent.filter((row) => noted.has(row.connection_id));
+    const keeper = former.find((row) => row.organization_id === null
+      ? row.owner_user_id === ownerUserId
+      : row.organization_id === organizationId);
+
+    let row: RawRow;
+    // An id that was not in use before the save can still have an old record. The
+    // sharing of the connection that is replaced counts, not the old one.
+    if (keeper && !(existing && noted.has(connectionId))) {
+      if (existing) {
+        await client.query(`UPDATE ${TABLE} SET deleted_at = now() WHERE id = $1`, [existing.id]);
+      }
+      const moved = await client.query<RawRow>(
+        `UPDATE ${TABLE} SET connection_id = $1 WHERE id = $2 RETURNING ${COLUMNS}`,
+        [connectionId, keeper.id],
+      );
+      row = moved.rows[0];
+    } else {
+      row = existing ?? (await client.query<RawRow>(
+        `INSERT INTO ${TABLE}
+           (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
+        [organizationId, connectorPackageId, connectorKey, connectionId, ownerUserId],
+      )).rows[0];
+      // A missing grant already means owner-only. An unlisted row can also limit a new grant.
+      const ownerOnly = !!existing || !organizationId || absent.some((prior) =>
+        prior.owner_user_id === ownerUserId || prior.organization_id === organizationId);
+      await client.query(
+        `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_access_policy"
+           (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
+         VALUES ('connection', $1, $2::jsonb, $3, now())
+         ON CONFLICT (resource_kind, resource_id) DO NOTHING`,
+        [row.id, input.seedPolicy(ownerOnly ? "owner" : "workspace"), ownerUserId],
+      );
+    }
+
+    const retire = former.filter((prior) => prior.id !== row.id).map((prior) => prior.id);
+    if (retire.length) {
+      await client.query(`UPDATE ${TABLE} SET deleted_at = now() WHERE id = ANY($1)`, [retire]);
+    }
+    await client.query("COMMIT");
+    return { app, identity: { ...toIdentity(row), created: row !== existing && row.id !== keeper?.id } };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * Soft-delete an identity row (next-resolution revocation reads live rows only).
  *
  * `onlyWhile` is asked ONE LAST TIME with the query already prepared, and the

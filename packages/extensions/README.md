@@ -24,7 +24,12 @@ protect destructive operations.
 Connector access-scoping modules (cinatra#951): `connection-identity-store.ts` —
 the read/write surface over the `nango_connection` identity table (one row per
 saved external connection, owned by its creator) that the per-connection
-permission grants and the six-scope sharing model resolve against;
+permission grants and the six-scope sharing model resolve against. When a
+connector replaces its single app connection, an eligible row follows the new
+connection id with its owner, organization and grants intact. An unlisted row
+that the gateway did not identify as a previous app connection stays live.
+If it belongs to the saver or their organization, a new row starts owner-only.
+
 `install-access-target.ts` / `install-access-contract.ts` — the install-time
 access-target selection the install scope dialog drives.
 

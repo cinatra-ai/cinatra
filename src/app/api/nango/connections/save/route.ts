@@ -5,6 +5,7 @@ import { NANGO_CONNECTION_SAVED_CAPABILITY } from "@cinatra-ai/sdk-extensions/in
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { getAuthSession, isPlatformAdmin, resolveOrgRoleForSession } from "@/lib/auth-session";
 import {
+  noteSharedConnections,
   registerSavedConnectionIdentity,
   ConnectionIdentityConflictError,
 } from "@/lib/connection-identity-seam";
@@ -90,6 +91,7 @@ export async function POST(request: Request) {
     }
   }
 
+  const gateway = body?.connectorKey ? noteSharedConnections(nango, body.connectorKey, scope) : undefined;
   const result = await nango.handleNangoConnectionSaveRequest(request, {
     userId: session.user.id,
   });
@@ -124,7 +126,7 @@ export async function POST(request: Request) {
           // CONSTRUCTION (pre-#950 semantics) — behavior-preserving workspace
           // seed. USER-scope saves get the never-auto-share OWNER default.
           seed: scope === "app" ? "workspace" : "owner",
-        });
+        }, gateway);
       } catch (err) {
         if (err instanceof ConnectionIdentityConflictError) {
           return NextResponse.json({ error: err.message }, { status: 409 });
