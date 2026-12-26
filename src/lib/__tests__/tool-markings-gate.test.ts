@@ -64,6 +64,7 @@ type Judgement = {
 type Gate = {
   ISSUE: string;
   MARKINGS: readonly string[];
+  snapshotMarkings: (config: unknown) => unknown;
   readMarkings: (config: unknown) => { missing: string[]; readsAndWrites: boolean };
   parseList: (text: string) => MarkingsList;
   listGrowth: (base: MarkingsList, head: MarkingsList) => string[];
@@ -81,30 +82,8 @@ async function loadGate(): Promise<Gate> {
   }
 }
 
-/** Keep only what readMarkings reads, before a module reuses the config or its annotations. */
-function snapshotMarkings(config: unknown): unknown {
-  try {
-    if (config === null || typeof config !== "object" || Array.isArray(config)) return config;
-    const annotations = (config as { annotations?: unknown }).annotations;
-    if (annotations === undefined) return {};
-    if (annotations === null || typeof annotations !== "object" || Array.isArray(annotations)) return { annotations };
-    const copy: Record<string, unknown> = {};
-    for (const key of ["title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
-      try {
-        const value = (annotations as Record<string, unknown>)[key];
-        if (value !== undefined) copy[key] = value;
-      } catch {
-        // Like readMarkings, treat an unreadable marking as missing.
-      }
-    }
-    return { annotations: copy };
-  } catch {
-    return {};
-  }
-}
-
 /** A server that records each `registerTool(name, config, ...)` call and accepts every other call. */
-function recordingServer(onTool: (name: string, config: unknown) => void): never {
+function recordingServer(snapshotMarkings: Gate["snapshotMarkings"], onTool: (name: string, config: unknown) => void): never {
   return new Proxy(
     {},
     {
@@ -120,7 +99,8 @@ function recordingServer(onTool: (name: string, config: unknown) => void): never
 /** The registrations one connector MCP module makes, owned by `owner`. */
 async function readModuleTools(owner: string, mod: { registerCapabilities: (server: never) => unknown }): Promise<ReadTool[]> {
   const tools: ReadTool[] = [];
-  await mod.registerCapabilities(recordingServer((name, config) => tools.push({ owner, name, config })));
+  const gate = await loadGate();
+  await mod.registerCapabilities(recordingServer(gate.snapshotMarkings, (name, config) => tools.push({ owner, name, config })));
   return tools;
 }
 
@@ -193,10 +173,11 @@ async function readAll(): Promise<{ tools: ReadTool[]; core: number }> {
   }
 
   const extensionNames = new Set(tools.map((t) => t.name));
+  const gate = await loadGate();
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
   let core = 0;
   await registerAllCapabilities(
-    recordingServer((name, config) => {
+    recordingServer(gate.snapshotMarkings, (name, config) => {
       if (extensionNames.has(name)) return;
       core += 1;
       tools.push({ owner: CORE_OWNER, name, config });
@@ -341,6 +322,7 @@ describe("the rule on made-up tools", () => {
 
   it.each(["replaces", "mutates"])("keeps each registration's markings when a made-up module %s a shared config's annotations", async (mode) => {
     const gate = await loadGate();
+    expect(gate.snapshotMarkings, "the check must export snapshotMarkings").toBeTypeOf("function");
     const config = { annotations: { ...writes } };
     const factory: ModuleFactory = (host) => ({
       registerCapabilities: async (server: never) => {
