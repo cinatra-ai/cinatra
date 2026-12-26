@@ -118,7 +118,7 @@ export async function getAPIPluginPage(slug: string): Promise<APIPluginPageCompo
         const ctx = createExtensionHostContext(packageId, rec?.requestedHostPorts ?? [], {
           envOverrides: rec?.envOverrides,
           resolution: rec?.resolution,
-        });
+        }, { imageCode: true });
         return mod.YouTubeSettingsPage({ searchParams: props.searchParams, ctx });
       };
     }

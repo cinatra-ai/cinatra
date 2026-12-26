@@ -27,6 +27,12 @@ permissions:
   # actions runs listing of the head
   actions: read
 
+env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   merge-readiness:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
@@ -48,7 +54,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cinatra-ai/ci
-          ref: b2e09461cb44437e1ea2eb46481582e4e39bd3ce
+          ref: b04160fe6696b25c7229b39a26afd321c92b5dba
           path: .merge-readiness-engine
           persist-credentials: false
 

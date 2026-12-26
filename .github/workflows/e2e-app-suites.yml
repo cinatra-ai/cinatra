@@ -76,6 +76,12 @@ concurrency:
   group: e2e-app-suites-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
+  # fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # -------------------------------------------------------------------------
   # detect — classify the complete PR inventory before paying for builds.

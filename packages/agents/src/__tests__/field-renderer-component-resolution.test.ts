@@ -22,13 +22,14 @@ import {
   __resetFieldRendererComponentMapForTests,
 } from "../field-renderer-components";
 import type { GeneratedFieldRendererComponentEntry } from "@/lib/generated/field-renderer-components";
-import { EmailDraftsReviewRenderer } from "../email-drafts-review-renderer";
+import { CtaRenderer } from "../cta-renderer";
+import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import type { FieldRendererProps } from "../field-renderer-registry";
 
-const BINDING_ID = "@cinatra-ai/email-drafting-agent:email-drafts-review";
-const BINDING_KIND = "email-drafts-review";
-const BARE_ALIAS = "email-drafts-review";
-const PKG = "@cinatra-ai/email-drafting-agent";
+const BINDING_ID = "@example-org/pack-agent:pick-step";
+const BINDING_KIND = "cta";
+const BARE_ALIAS = "cta";
+const PKG = "@example-org/pack-agent";
 
 function FixtureExtensionRenderer(_props: FieldRendererProps): null {
   return null;
@@ -148,13 +149,10 @@ describe("registration resolution", () => {
   });
 
   it("resolves to the host KIND component when the binding is absent from the build map (behavior-preserving)", () => {
-    // cinatra#1959: BINDING_ID (the drafting gate) is PRESENT in the real build
-    // map (pack-served). A binding of the SAME kind that the map does not carry
-    // must still resolve — to the host KIND component. Use a synthetic id here:
-    // after the cinatra#1796 retirement teardown no real unmapped binding of
-    // this kind survives, and the point under test is the unmapped→host path,
-    // not any particular package.
-    const HOST_ONLY_ID = "@cinatra-ai/email-drafting-agent:unmapped-fixture";
+    // A binding that the build map does not carry must still resolve — to the
+    // host KIND component. The point under test is the unmapped→host path, not
+    // any particular package.
+    const HOST_ONLY_ID = "@example-org/pack-agent:unmapped-fixture";
     expect(hasFieldRendererComponent(HOST_ONLY_ID)).toBe(false); // absent from the real map
     registerFieldRendererBindings([
       { id: HOST_ONLY_ID, kind: BINDING_KIND, priority: 80 },
@@ -164,13 +162,13 @@ describe("registration resolution", () => {
       { "x-renderer": HOST_ONLY_ID, type: "string", title: "T" },
       { connectedApps: [] },
     );
-    expect(resolved?.renderer).toBe(EmailDraftsReviewRenderer);
+    expect(resolved?.renderer).toBe(CtaRenderer);
   });
 
   it("scoped-id resolution is map-first per binding even when a kind is shared; the unscoped bare alias stays first-registered (documented shared-alias caveat)", () => {
-    // Two bindings share kind "email-drafts-review" (and its bare alias).
+    // Two bindings share one kind (and its bare alias).
     // Migrate ONLY the second one.
-    const REVIEWER_ID = "@cinatra-ai/email-follow-up-agent:email-drafts-review";
+    const REVIEWER_ID = "@example-org/other-pack-agent:pick-step";
     __setFieldRendererComponentMapForTests({
       [REVIEWER_ID]: Entry(async () => ({ default: FixtureExtensionRenderer })),
     });
@@ -183,7 +181,7 @@ describe("registration resolution", () => {
     expect(
       fieldRendererRegistry.resolve("f", { "x-renderer": BINDING_ID }, { connectedApps: [] })
         ?.renderer,
-    ).toBe(EmailDraftsReviewRenderer);
+    ).toBe(CtaRenderer);
     expect(
       fieldRendererRegistry
         .resolve("f", { "x-renderer": REVIEWER_ID }, { connectedApps: [] })
@@ -194,7 +192,18 @@ describe("registration resolution", () => {
     // documents as a per-claimant-migration concern, NOT a regression.
     expect(
       fieldRendererRegistry.resolve("f", aliasSchema, { connectedApps: [] })?.renderer,
-    ).toBe(EmailDraftsReviewRenderer);
+    ).toBe(CtaRenderer);
+  });
+
+  it("cinatra#4852: an unmapped binding of a removed kind floors on the plain form, and the kind's name resolves to nothing", () => {
+    const OLDER_ID = "@example-org/older-email-pack:drafts";
+    registerFieldRendererBindings([{ id: OLDER_ID, kind: "email-drafts-review", priority: 80 }]);
+    expect(
+      fieldRendererRegistry.resolve("f", { "x-renderer": OLDER_ID }, { connectedApps: [] })?.renderer,
+    ).toBe(SchemaOnlyFloorRenderer);
+    expect(
+      fieldRendererRegistry.resolve("f", { "x-renderer": "email-drafts-review" }, { connectedApps: [] }),
+    ).toBeFalsy();
   });
 
   it("cinatra#1796: the retired-scope reviewer alias resolves to NOTHING", () => {

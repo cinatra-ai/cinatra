@@ -241,7 +241,7 @@ describe("trigger service + handlers + server-action wrapper", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.runId).toBe(runId);
-      expect(result.jobSchedulerId).toBe(`trigger-release-${runId}`);
+      expect(result.jobSchedulerId).toMatch(new RegExp(`^trigger-release-${runId}-`));
     }
   });
 
