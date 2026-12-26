@@ -51,7 +51,7 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
   it.each([false, true])("binds readable ids as one array (alias %s)", async (alias) => {
     const ids = ["r1", "r2"];
     const result = await compile(ids, alias);
-    expect(result.sql.replace(/\s+/g, " ")).toMatch(/run_by.*\band\b.*"id" = any\(\$\d+::text\[\]\)/i);
+    expect(result.sql.replace(/\s+/g, " ")).toMatch(/run_by.*\band\b.*"id" = any ?\(\$\d+::text\[\]\)/i);
     expect(result.params?.filter(Array.isArray)).toEqual([ids]);
   });
 

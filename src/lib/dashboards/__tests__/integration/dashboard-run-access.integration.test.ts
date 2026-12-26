@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { getTableColumns, type Table } from "drizzle-orm";
+import { NextRequest } from "next/server";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { QuerySpec } from "@cinatra-ai/sdk-dashboard";
@@ -69,6 +70,14 @@ async function seed(db: Client) {
     CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
       principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
     CREATE TABLE cinatra.project_co_owners (project_id text, user_id text);
+    -- The web route also lists visible artifacts from the object store.
+    CREATE TABLE cinatra.objects (
+      id text, type text, parent_id text, parent_type text, data jsonb,
+      created_at timestamptz, updated_at timestamptz, created_by text, org_id text,
+      source text, run_id text, agent_id text, package_version text, agent_spec_version text,
+      version integer, deleted_at timestamptz, owner_level text, owner_id text,
+      visibility text, project_id text
+    );
     CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
     CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
     CREATE TABLE cinatra.run_co_owners (run_id text, user_id text);
@@ -100,19 +109,32 @@ async function seed(db: Client) {
 type Row = Readonly<Record<string, unknown>>;
 type Load = (query: QuerySpec) => Promise<readonly Row[]>;
 
-async function web(userId: string): Promise<Load> {
+function wireQuery(query: QuerySpec) {
+  const prefix = (name: string) => `agent_runs.${name}`;
+  return {
+    measures: query.measures?.map(prefix) ?? [],
+    dimensions: query.dimensions?.map(prefix) ?? [],
+    filters: query.filters?.map(f => ({ ...f, member: prefix(f.member) })),
+  };
+}
+
+async function postCube(userId: string, endpoint: "load" | "batch", body: unknown) {
   http.userId = userId;
   http.orgId = active(userId);
-  const { buildSecurityContextWithVisibility, DASHBOARD_VISIBILITY_RESOLVERS } =
-    await import("@cinatra-ai/dashboards/auth");
-  const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
-  const { getDashboardCubesPlatform } = await import("@cinatra-ai/dashboards/cubes-platform");
-  const context = await buildSecurityContextWithVisibility(
-    { userId, organizationId: http.orgId }, listAccessibleOrgIdsForUser,
-    { getReadableRunIds: DASHBOARD_VISIBILITY_RESOLVERS.getReadableRunIds },
-  );
-  if (!context) throw new Error("Missing web identity");
-  return async query => (await getDashboardCubesPlatform().adapter.executeQuery("agent_runs", query, context)).rows;
+  const { POST } = await import("@/app/api/dashboards/cubejs-api/v1/[...endpoint]/route");
+  const request = new NextRequest(`http://localhost/api/dashboards/cubejs-api/v1/${endpoint}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const response = await POST(request, { params: Promise.resolve({ endpoint: [endpoint] }) });
+  const payload = await response.json();
+  expect(response.status, JSON.stringify(payload)).toBe(200);
+  return payload;
+}
+
+async function web(userId: string): Promise<Load> {
+  return async query => (await postCube(userId, "load", wireQuery(query))).data;
 }
 
 async function mcp(userId: string, tokenScopes?: string[]): Promise<Load> {
@@ -169,6 +191,8 @@ describe.skipIf(!enabled)("dashboard run access", () => {
     await db.connect();
     try {
       await seed(db);
+      // The fixture owns the schema. Keep the object store from bootstrapping the full app.
+      vi.stubGlobal("__cinatraPostgresSchemaInitialized", true);
     } finally {
       await db.end();
     }
@@ -219,6 +243,15 @@ describe.skipIf(!enabled)("dashboard run access", () => {
       }
     }, 60000);
   }
+
+  it("scopes both detail and count queries in a web batch", async () => {
+    const { results } = await postCube("team", "batch", {
+      queries: [wireQuery(detail), wireQuery({ measures: ["count"] })],
+    });
+    expect(results).toMatchObject([{ success: true }, { success: true }]);
+    expect(ids(results[0].data)).toEqual(["inherited", "team"]);
+    expect(Number(results[1].data[0]["agent_runs.count"])).toBe(2);
+  });
 
   it("uses the delegated person's standing and read scope for MCP", async () => {
     const allowed = await mcp("coowner", ["run.read"]);

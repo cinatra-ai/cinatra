@@ -2,7 +2,7 @@
  * Concrete visibility resolvers for the dashboards cubes.
  *
  * Each resolver maps the Cinatra `SecurityContext` to the id-list the
- * matching cube uses in its SQL predicate. The resolvers
+ * matching cube reads in its `WHERE id IN (...)` predicate. The resolvers
  * delegate to the existing scope helpers (`readProjectGrantsForUser`,
  * `readTeamsForUser`, `listArtifacts`) so authz logic stays in one place
  * and the cube layer never re-implements sealed-room / project_access /
@@ -19,7 +19,6 @@ import "server-only";
 import type { SecurityContext } from "@cinatra-ai/sdk-dashboard";
 
 import {
-  readUserIsPlatformAdmin,
   listTeamsForOrg,
   readProjectGrantsForUser,
   readTeamsForUser,
@@ -27,7 +26,6 @@ import {
 import { getActorContext, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { listArtifacts } from "@/lib/artifacts/artifact-service";
 
-import { readRunIdsForDashboard } from "@/lib/dashboards/readable-run-ids";
 import type { VisibilityResolvers } from "./security-context";
 import { resolveVisibleTeamIds } from "./team-visibility";
 
@@ -98,16 +96,4 @@ export const DASHBOARD_VISIBILITY_RESOLVERS: VisibilityResolvers = {
   getVisibleProjectIds,
   getVisibleTeamIds,
   getVisibleArtifactIds,
-  async getReadableRunIds(ctx) {
-    return readRunIdsForDashboard({
-      actor: {
-        actorType: "human",
-        source: "ui",
-        userId: ctx.userId,
-        orgId: ctx.organizationId,
-        platformRole: await readUserIsPlatformAdmin(ctx.userId) ? "platform_admin" : "member",
-      },
-      organizationIds: ctx.accessibleOrgIds,
-    });
-  },
 };
