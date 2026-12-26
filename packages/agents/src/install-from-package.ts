@@ -816,7 +816,7 @@ async function _installAgentFromPackageImpl(
       }
       // The files are back on the previous version, so everything this install
       // rewrote on the template goes back too (cinatra#5567), as do the edges.
-      // Best-effort like the rollback: the original error is rethrown.
+      // Keep the install error alongside any lost binding.
       if (templateRestore) {
         try {
           await updateAgentTemplate(templateRestore.templateId, templateRestore.prior, claim);
@@ -829,17 +829,18 @@ async function _installAgentFromPackageImpl(
         }
       }
       if (edgesTouched) {
+        const failures: string[] = [];
         for (const target of dependencyEdgeTargets) {
           if (!target.priorEdges) continue;
           try {
-            await writeDependencyEdgesToCanonicalRows([target], target.priorEdges);
+            const { restoreExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+            await restoreExtensionDependencies(target.id, target.priorEdges);
           } catch (restoreErr) {
-            console.warn(
-              `[installAgentFromPackage] could not restore the dependency edges of ` +
-                `'${extracted.packageName}' after the rollback:`,
-              restoreErr,
-            );
+            failures.push(String(restoreErr));
           }
+        }
+        if (failures.length) {
+          throw new Error(`${dbErr} — dependency restore incomplete: ${failures.join(", ")}`, { cause: dbErr });
         }
       }
       throw dbErr;

@@ -489,7 +489,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
     async install(
       ref: PackageRef,
       actor: Actor,
-      options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership },
+      options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership; installedRowId?: string },
     ) {
       // Pass status:"active" so freshly installed extensions
       // appear in /agents (which filters by status IN ('active','published')).
@@ -498,7 +498,10 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       //
       // cinatra#3204 criterion 16: the PLANNED row anchor rides through, so the
       // agent template lands at the scope the operator chose.
-      const result = await installAndRegisterSkills(ref, actor, "active", options?.rowOwnership ?? null);
+      const result = await installAndRegisterSkills(
+        ref, actor, "active", options?.rowOwnership ?? null,
+        options?.installedRowId ? { installedRowId: options.installedRowId } : undefined,
+      );
       // Queue an inline re-evaluation against this
       // newly-installed agent. Idempotent jobId via BullMQ pending-dedup
       // keeps repeated installs from duplicating work. Failures MUST NOT abort the install.

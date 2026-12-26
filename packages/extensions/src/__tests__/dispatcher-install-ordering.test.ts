@@ -285,6 +285,55 @@ describe("dispatcher host-install ordering + rollback", () => {
     );
   });
 
+  it("leaves an older local agent with its own handler", async () => {
+    const ref = makeRef("@v/local-agent");
+    rows = [{
+      id: "local", packageName: ref.packageName, status: "active", organizationId: "org-1",
+      source: { type: "local", integrity: "pending-resolution" },
+    }];
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+    fireExtensionActivate.mockResolvedValue({ activated: false, reason: "non-verdaccio-source" });
+    await extensionRegistry.update("agent", ref, orgActor);
+    expect(handler.update).toHaveBeenCalledOnce();
+    expect(handler.install).not.toHaveBeenCalled();
+    expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
+  });
+
+  it.each(["pipeline", "handler", "success"])("retries an unfinished agent in place: %s", async (at) => {
+    const ref = makeRef("@v/retry-agent");
+    rows = [{
+      id: "retry", packageName: ref.packageName, status: "active", organizationId: "org-1",
+      source: { type: "verdaccio", integrity: "dispatcher-install" },
+    }];
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+    fireExtensionActivate.mockResolvedValue({ finalized: at !== "pipeline", activated: false });
+    if (at === "handler") vi.mocked(handler.install).mockRejectedValueOnce(new Error("broken flow"));
+
+    const result = await extensionRegistry.update("agent", ref, orgActor).catch((err) => err);
+
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+    expect(handler.update).not.toHaveBeenCalled();
+    if (at === "pipeline") {
+      expect(result.message).toMatch(/did not finalize/);
+      expect(handler.install).not.toHaveBeenCalled();
+      expect(rows).toEqual([]);
+      return;
+    }
+    expect(handler.install).toHaveBeenCalledWith(ref, orgActor, {
+      rowOwnership: expect.objectContaining({ organizationId: "org-1" }), installedRowId: "retry",
+    });
+    expect(rows.map((row) => row.id)).toEqual(["retry"]);
+    if (at === "handler") {
+      expect(result.message).toBe("broken flow");
+      expect(transitionExtensionLifecycle).toHaveBeenCalledWith("retry", "archive", expect.anything());
+    } else {
+      expect(result).toBeUndefined();
+      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(["complete", "incomplete", "throws", "missing"])("restores a failed update: %s", async (outcome) => {
     rows = [
       {

@@ -69,7 +69,7 @@ vi.mock("../lifecycle-primitive", () => ({
     async (id: string, source: Row["source"], opts: { version?: string }) =>
       replaceRow(id, null, { source, ...(opts.version ? { version: opts.version } : {}) }),
   ),
-  recordExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
+  restoreExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
     replaceRow(id, null, { dependencies }),
   ),
   // Every install below finalizes, so the rollback path is never taken; the

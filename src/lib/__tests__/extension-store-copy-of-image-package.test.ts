@@ -83,6 +83,7 @@ vi.mock("@cinatra-ai/extensions/lifecycle-primitive", async (importOriginal) => 
   sourceSwitchExtension: async (id: string, source: Record<string, unknown>) => {
     (db.rows as Row[]).find((row) => row.id === id)!.source = source;
   },
+  restoreExtensionDependencies: async () => {},
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
   ensureStaticBundleLifecycleAnchors: async () => {},

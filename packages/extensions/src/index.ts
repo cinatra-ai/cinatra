@@ -31,7 +31,7 @@ import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 import type { InstalledExtension } from "./canonical-types";
 // cinatra#2696: the planned row anchor an install writes at (PURE module — the
 // dispatcher-side half of S1's target→ownership contract).
-import { isWorkspaceRowAnchor, resolveInstallRowAnchor } from "./canonical-types";
+import { isSuppliedDigestSource, isWorkspaceRowAnchor, resolveInstallRowAnchor } from "./canonical-types";
 import type { InstallRowOwnership } from "./canonical-types";
 // cinatra#2698 (S4): the operator's explicit row choice, threaded from the
 // lifecycle actions into every row-targeting op. TYPE-ONLY — the resolver module
@@ -1017,7 +1017,8 @@ async function syncCanonicalManifestInstall(
       // and the re-install wrongly short-circuits it (leaving it non-anchorable).
       let broken: (typeof existing)[number] | undefined;
       for (const r of existing) {
-        if (op === "install" && await isNonFinalizedLiveRowAware(r)) {
+        if (op === "update" && r.source?.type !== "verdaccio" && !isSuppliedDigestSource(r.source)) continue;
+        if (await isNonFinalizedLiveRowAware(r)) {
           broken = r;
           break;
         }
@@ -1205,7 +1206,7 @@ async function rollbackNonFinalizedCanonicalRow(
  *  the source, version and dependencies it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
-  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
+  const { restoreExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
     await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1214,7 +1215,7 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   const now = await readInstalledExtensionById(row.id);
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
   await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
-  await recordExtensionDependencies(row.id, row.dependencies, opts);
+  await restoreExtensionDependencies(row.id, row.dependencyEdges ?? []);
 }
 
 /** The stable code a failed canonical-row compensation carries. */
@@ -1769,10 +1770,9 @@ class ExtensionRegistryImpl {
     //      handler never leaves a live-but-non-anchorable row.
     try {
       if (updateTarget) {
-        await handler.update(ref, actor, {
-          rowOwnership: updateTarget.anchor,
-          installedRowId: updateTarget.row.id,
-        });
+        const target = { rowOwnership: updateTarget.anchor, installedRowId: updateTarget.row.id };
+        if (ensure.ownsRollback) await handler.install(ref, actor, target);
+        else await handler.update(ref, actor, target);
       } else if (op === "update") {
         await handler.update(ref, actor);
       } else {

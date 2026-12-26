@@ -75,7 +75,7 @@ export type ConnectorAccessDeclarationInstallDeps = {
   /**
    * Capture the CURRENT canonical row's cached declaration for the
    * (package, org) BEFORE the finalize seam overwrites it — restored by BOTH
-   * unwind paths on a failed UPDATE, exactly like `readCurrentDependencies`
+   * unwind paths on a failed UPDATE, exactly like `captureDependencyRestore`
    * (a failed update must never leave the NEW manifest's declaration cached
    * against the still-live OLD install). Returns null when no live row / no
    * cached declaration exists.

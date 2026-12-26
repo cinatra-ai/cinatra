@@ -520,7 +520,7 @@ export async function restoreGrant(
   const approved = JSON.stringify(normalizePorts(input.approvedPorts));
   const existing = await readGrantRow(query, schema, input.packageName, input.orgId);
   if (existing) {
-    const { clause, value } = orgClause(input.orgId, 5);
+    const { clause, value } = orgClause(input.orgId, 6);
     const values: unknown[] = [input.status, approved, input.requestedPortsHash, input.approvedBy, input.packageName];
     if (value !== null) values.push(value);
     const rows = await query<GrantRow>(

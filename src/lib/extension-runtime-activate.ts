@@ -1347,6 +1347,7 @@ async function runSuppliedInstallAndActivate(
     // its own settings address answered 404.
     await projectFinalizedArtifactInstall({ packageName, row, result });
     return {
+      ...(result.restorePrevious && { restorePrevious: result.restorePrevious }),
       finalized: result.installed === true,
       activated: result.activated,
       ...(result.rolledBack ? { rolledBack: true, rollbackComplete: result.rollbackComplete === true } : {}),

@@ -975,8 +975,8 @@ async function runInstallPipelineCore(
   // manifest's edges land at the finalize seam below, so a failed update must
   // restore these on BOTH unwind paths or every closure gate reads the failed
   // version's edges against the still-live OLD install.
-  const priorEdges = isUpdate
-    ? (await deps.readCurrentDependencies?.(input.packageName, input.orgId)) ?? null
+  const restoreEdges = isUpdate
+    ? (await deps.captureDependencyRestore?.(input.packageName, input.orgId)) ?? null
     : null;
   // (e) the prior canonical row's cached access DECLARATION (cinatra#951),
   // restored on BOTH unwind paths (see restorePriorAccessDeclaration).
@@ -1162,6 +1162,7 @@ async function runInstallPipelineCore(
     // leave two `finalized` rows and violate the partial-unique invariant).
     await deps.finalizeInstallOp?.(installOpId);
   } catch (err) {
+    let edgeFailure: string | undefined;
     // A post-begin step threw. cinatra#158 (append-only journal): `beginInstallOp`
     // above APPENDED a NEW non-finalized op for THIS attempt; it did NOT touch the
     // OLD install's `finalized` op (which still exists). So the OLD anchor is intact
@@ -1291,14 +1292,11 @@ async function runInstallPipelineCore(
           });
         }
       }
-      if (priorEdges !== null && deps.persistDependencyEdges) {
+      if (restoreEdges) {
         try {
-          await deps.persistDependencyEdges({
-            packageName: input.packageName,
-            orgId: input.orgId,
-            dependencies: priorEdges,
-          });
+          await restoreEdges();
         } catch (restoreErr) {
+          edgeFailure = String(restoreErr);
           emitDurableRestoreFailure(deps, {
             packageName: input.packageName,
             orgId: input.orgId,
@@ -1325,6 +1323,7 @@ async function runInstallPipelineCore(
       );
       await connectionDeclaration.restore((reason) => emitDurableRestoreFailure(deps, { packageName: input.packageName, orgId: input.orgId, step: "connection-declaration", scope: "pre-finalize", reason }));
     }
+    if (edgeFailure) throw new Error(`${err} — restore incomplete: ${edgeFailure}`, { cause: err });
     throw err;
   }
 
@@ -1366,7 +1365,7 @@ async function runInstallPipelineCore(
     restoreDurableAnchor = async () => {
       const failedSteps: string[] = [];
       const recordFailure = (step: InstallDurableRestoreFailureEvent["step"], e: unknown) => {
-        failedSteps.push(step);
+        failedSteps.push(step === "dependencies" ? `${step}: ${e}` : step);
         emitDurableRestoreFailure(deps, {
           packageName: input.packageName,
           orgId: input.orgId,
@@ -1476,13 +1475,9 @@ async function runInstallPipelineCore(
       // (i-d) restore the OLD dependency EDGES (#180): the finalize seam above
       // persisted the NEW manifest's edges; with the OLD version re-pinned,
       // leaving them would corrupt every closure gate that reads the canonical row.
-      if (priorEdges !== null && deps.persistDependencyEdges) {
+      if (restoreEdges) {
         try {
-          await deps.persistDependencyEdges({
-            packageName: input.packageName,
-            orgId: input.orgId,
-            dependencies: priorEdges,
-          });
+          await restoreEdges();
         } catch (e) {
           recordFailure("dependencies", e);
         }
@@ -1498,7 +1493,7 @@ async function runInstallPipelineCore(
       await connectionDeclaration.restore((reason) => recordFailure("connection-declaration", reason));
       return failedSteps.length === 0
         ? { complete: true }
-        : { complete: false, reason: `failed restore steps: ${failedSteps.join(", ")}` };
+        : { complete: false, reason: `restore incomplete, failed restore steps: ${failedSteps.join(", ")}` };
     };
   }
 

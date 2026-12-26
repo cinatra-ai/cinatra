@@ -916,7 +916,7 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     const deps = updateBaseDeps({
       readCurrentSource: async () => ({ registryUrl: REGISTRY, version: "1.0.0", integrity: "sha512-old", contentHash: "ch-old" }),
       // CAPTURE: the OLD persisted edges (read BEFORE the finalize seam overwrites them).
-      readCurrentDependencies: async () => OLD_EDGES as never,
+      captureDependencyRestore: async () => async () => { persisted.push(OLD_EDGES); },
       readDependencyEdges: async () => NEW_EDGES as never,
       persistDependencyEdges: async (i) => { persisted.push(i.dependencies); },
       activateUpdateWithRollback: async (i) => {
@@ -936,12 +936,9 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
       { packageName: "@cinatra-ai/old-dep", edgeType: "runtime", versionConstraint: { kind: "semver-range", range: "*" }, requirement: "required" },
     ];
     const deps = updateBaseDeps({
-      readCurrentDependencies: async () => OLD_EDGES as never,
+      captureDependencyRestore: async () => async () => { throw new Error(OLD_EDGES[0]!.packageName); },
       readDependencyEdges: async () => [] as never,
-      persistDependencyEdges: async (i) => {
-        // Forward write ([]) succeeds; the rollback re-persist (OLD_EDGES) FAILS.
-        if (i.dependencies.length > 0) throw new Error("edge-restore-failed");
-      },
+      persistDependencyEdges: async () => {},
       activateUpdateWithRollback: async (i) => {
         const outcome = await i.restoreDurableAnchor();
         return { activated: false, rolledBack: true, rollbackComplete: outcome.complete, reason: outcome.complete ? "failed:register-threw" : `failed:register-threw (${outcome.reason})` };
@@ -1269,7 +1266,7 @@ describe("installExtensionFromRegistry — dependency edges become real (#180)",
       // A prior FINALIZED op = a real UPDATE.
       readInstallOp: async () => ({ installOpId: "old-op", phase: "finalized", digest: "old-digest" }),
       readCurrentSource: async () => ({ registryUrl: REGISTRY, version: "1.0.0", integrity: "sha512-old", contentHash: "ch-old" }),
-      readCurrentDependencies: async () => OLD_EDGES,
+      captureDependencyRestore: async () => async () => { persisted.push(OLD_EDGES); },
       recordProvenance: async (i) => { provenanceVersions.push(i.version); },
       persistDependencyEdges: async (i) => { persisted.push(i.dependencies); },
       beginInstallOp: async (i) => { begins.push(i); },

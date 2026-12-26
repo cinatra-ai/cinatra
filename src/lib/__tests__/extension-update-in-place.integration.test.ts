@@ -245,7 +245,7 @@ let db: Client;
 let pool: Pool;
 let registry: typeof import("@cinatra-ai/extensions").extensionRegistry;
 
-type Row = Record<string, unknown> & { id: string; status: string; source: { version: string } };
+type Row = Record<string, unknown> & { id: string; status: string; source: { version: string; activeDigest?: string } };
 async function rowsOf(packageName: string): Promise<Row[]> {
   const res = await db.query(
     `SELECT * FROM ${T("installed_extension")} WHERE package_name = $1 ORDER BY organization_id NULLS FIRST, id`,
@@ -261,7 +261,7 @@ const anchorOf = (row: Row) => ({
 });
 async function templateOf(packageName: string) {
   const res = await db.query(
-    `SELECT id, org_id, owner_level, owner_id, package_version FROM ${T("agent_templates")} WHERE package_name = $1`,
+    `SELECT id, org_id, owner_level, owner_id, package_version, status FROM ${T("agent_templates")} WHERE package_name = $1`,
     [packageName],
   );
   return res.rows as Array<Record<string, unknown>>;
@@ -900,6 +900,243 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       finalized: ops.filter((op) => op.phase === "finalized").map(stable),
     };
   }
+
+  const places = ["dependent", "download", "pipeline", "handler", "compensation"] as const;
+  const matrix = [
+    // state, kinds, dependent, download, pipeline, handler, compensation
+    ["finished",    "both",     "refused", "same",    "restored", "restored", "lost binding"],
+    ["placeholder", "both",     "refused", "removed", "removed",  "archived", "archive failed"],
+    ["unfinished",  "both",     "refused", "removed", "removed",  "archived", "archive failed"],
+    ["archived",    "artifact", "blocked", "blocked", "blocked",  "blocked",  "blocked"],
+    ["sibling",     "artifact", "refused", "same",    "restored", "restored", "lost binding"],
+    ["bundled",     "artifact", "refused", "same",    "restored", "restored", "lost binding"],
+    ["other org",   "artifact", "refused", "same",    "restored", "restored", "lost binding"],
+    ["locked",      "artifact", "refused", "same",    "restored", "restored", "lost binding"],
+  ] as const;
+  const cases = matrix.flatMap(([state, kinds, ...results]) =>
+    (["artifact", "agent"] as const).filter((kind) => kinds === "both" || kind === kinds)
+      .flatMap((kind) => places.map((place, i) => ({ state, kind, place, outcome: results[i]! }))),
+  );
+  const orgA = { ownerLevel: "organization", ownerId: ORG_A, organizationId: ORG_A } as const;
+  const opts = { actor: { source: "test" }, reason: "update fixture" };
+
+  async function seedRow(packageName: string, owner: typeof WORKSPACE | typeof orgA, kind: "artifact" | "agent",
+    variant: "placeholder" | "sibling" | "bundled" | "ordinary" = "ordinary") {
+    const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    return installExtensionManifest({
+      ...(variant === "bundled" ? { ownerLevel: "platform" as const, ownerId: null, organizationId: null } : owner),
+      id: `iext_matrix_${++n}`, packageName, kind, isDefault: variant !== "sibling",
+      source: variant === "bundled" ? { type: "bundled", packageName, version: "1.0.0" } : {
+        type: "verdaccio", registryUrl, packageName, version: variant === "sibling" ? "3.0.0" : "1.0.0",
+        integrity: variant === "placeholder" ? "dispatcher-install" : "sha512-test",
+      },
+      requiredInProd: false, dependencies: [], manifestHash: null,
+    }, opts);
+  }
+
+  it.each(cases)("$kind $state / $place → $outcome", async ({ kind, state, place, outcome }) => {
+    const life = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    const journal = await import("@/lib/extension-install-ops");
+    const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+    const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
+    const { resolveAgentRuntimeMountDir } = await import("@cinatra-ai/agents/agent-runtime-mount");
+    const pkg = nameOf(kind);
+    const owner = state === "other org" ? orgA : WORKSPACE;
+    const orgId = owner.organizationId;
+    const runtime = path.join(resolveAgentRuntimeMountDir(), pkg.slice(1));
+    if (state === "placeholder" || state === "unfinished") {
+      const row = await seedRow(pkg, owner, kind, "placeholder");
+      if (state === "unfinished") {
+        // Materialize the old source without ever running its native handler.
+        const { runHostExtensionInstallAndActivate } = await import("@/lib/extension-runtime-activate");
+        await publish(kind, pkg, "1.0.0");
+        const result = await runHostExtensionInstallAndActivate(pkg, orgId, "1.0.0", { installedRowId: row.id });
+        expect(result.finalized).toBe(true);
+        await db.query(`UPDATE ${T("extension_install_ops")} SET phase = 'granted' WHERE package_name = $1`, [pkg]);
+      }
+    } else {
+      await publish(kind, pkg, "1.0.0");
+      await install(kind, pkg, ORG_A, owner);
+    }
+    const id = (await rowsOf(pkg))[0]!.id;
+    const dep = await seedRow(nameOf("artifact"), WORKSPACE, "artifact");
+    const edge = {
+      packageName: dep.packageName, kind: "artifact", edgeType: "runtime", requirement: "optional",
+      versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    } as const;
+    await life.recordExtensionDependencies(id, [edge], opts);
+    if (state === "other org") {
+      await install(kind, pkg, ORG_B, { ownerLevel: "organization", ownerId: ORG_B, organizationId: ORG_B });
+      // A fresh resolution now prefers this organization over the original workspace binding.
+      await seedRow(dep.packageName, orgA, "artifact");
+    }
+    if (state === "sibling" || state === "bundled") await seedRow(pkg, owner, kind, state);
+    if (state === "archived") await life.transitionExtensionLifecycle(id, "archive", opts);
+    if (state === "locked") await life.transitionExtensionLifecycle(id, "lock", opts);
+    if (place === "dependent") {
+      const consumer = await seedRow(nameOf("artifact"), owner, "artifact");
+      await life.recordExtensionDependencies(consumer.id, [{ ...edge, packageName: pkg, kind, requirement: "required" }], opts);
+    }
+    await publish(kind, pkg, "2.0.0", { brokenFlow: place === "handler" || place === "compensation" });
+    const stable = ({ updated_at: _time, ...fields }: Record<string, unknown>) => fields;
+    async function snapshot() {
+      const { rows, grants, template, ops, files } = await everythingOf(pkg);
+      const payload = await resolveFinalizedStorePayload({ packageName: pkg, orgId, expectedKind: kind });
+      const others = await Promise.all(rows.filter((r) => r.id !== id).map(async (row) => ({
+        row, edges: (await readInstalledExtensionById(row.id))?.dependencyEdges,
+      })));
+      return {
+        target: rows.find((r) => r.id === id),
+        edges: (await readInstalledExtensionById(id))?.dependencyEdges,
+        others, grants: grants.map(stable), template, ops, files,
+        runtime: kind === "agent" && existsSync(runtime) ? folderDigest(runtime) : null,
+        finalized: ops.filter((op) => op.phase === "finalized").map(stable),
+        payload, serving: files.filter(([dir]) => dir === payload?.storeDir),
+      };
+    }
+    const before = await snapshot();
+    if (["finished", "bundled", "other org", "sibling", "locked"].includes(state)) {
+      expect(before.payload?.version).toBe("1.0.0");
+      expect(before.serving).toHaveLength(1);
+    } else expect(before.payload).toBeNull();
+    if (kind === "agent" && state === "finished") {
+      expect(before.runtime).toBeTruthy();
+      expect(before.template).toMatchObject([{ status: "active", package_version: "1.0.0" }]);
+    }
+    expect(before.edges).toEqual([{ ...edge, resolvedInstallId: dep.id, resolutionReason: "scoped:platform" }]);
+    requests.length = 0;
+    failDownload = place === "download";
+    const finalize = journal.finalizeInstallOp;
+    const finish = vi.spyOn(journal, "finalizeInstallOp");
+    const archive = vi.spyOn(life, "transitionExtensionLifecycle");
+    const handler = registry.tryResolve("artifact")!;
+    const installSpy = vi.spyOn(handler, "install");
+    const updateSpy = vi.spyOn(handler, "update");
+    try {
+      if (place === "pipeline") finish.mockImplementationOnce(async () => {
+        const written = await readInstalledExtensionById(id);
+        if (written?.source.type !== "verdaccio" || written.source.version !== "2.0.0") {
+          throw new Error("new provenance missing");
+        }
+        throw new Error("before finalize");
+      });
+      if (place === "handler" || place === "compensation") {
+        installSpy.mockRejectedValueOnce(new Error("artifact handler"));
+        updateSpy.mockRejectedValueOnce(new Error("artifact handler"));
+      }
+      if (outcome === "archive failed") archive.mockRejectedValueOnce(new Error("archive failed"));
+      if (outcome === "lost binding") {
+        finish.mockImplementationOnce(async (...args) => {
+          const op = await finalize(...args);
+          await life.transitionExtensionLifecycle(dep.id, "uninstall", opts);
+          return op;
+        });
+      }
+      const error = await update(kind, pkg, "2.0.0", ORG_A).catch((err) => err);
+      const after = await snapshot();
+      expect(error).toBeInstanceOf(Error);
+      expect(after.others).toEqual(before.others);
+      expect(after.template).toEqual(before.template);
+      expect(after.runtime).toEqual(before.runtime);
+      if (outcome === "blocked" || outcome === "refused" || outcome === "same") {
+        if (outcome === "same") {
+          expect(error.message).toMatch(/did not finalize/);
+          expect(requests.some((url) => url.endsWith("2.0.0.tgz"))).toBe(true);
+        } else {
+          expect(error.code).toBe(outcome === "blocked" ? "ARCHIVED_UPDATE_TARGET" : "UPDATE_BREAKS_DEPENDENTS");
+          expect(requests).toEqual([]);
+        }
+        expect(after).toEqual(before);
+        return;
+      }
+      if (place === "pipeline") {
+        expect(error.message).toContain("before finalize");
+        expect(finish).toHaveBeenCalledOnce();
+      } else if (place === "download") {
+        expect(error.message).toMatch(/did not finalize/);
+        expect(requests.some((url) => url.endsWith("2.0.0.tgz"))).toBe(true);
+      } else {
+        expect(error.message).toMatch(kind === "agent" ? /failed to compile/ : /artifact handler/);
+      }
+      if (state === "placeholder" && place !== "download") {
+        expect(after.grants).toMatchObject([{ org_id: orgId, status: "pending", approved_ports: [] }]);
+      } else expect(after.grants).toEqual(before.grants);
+      if (outcome === "archived" || outcome === "archive failed") {
+        expect(after.target).toMatchObject({
+          id, status: outcome === "archived" ? "archived" : "active",
+          source: { type: "verdaccio", packageName: pkg, version: "2.0.0", integrity: expect.stringMatching(/^sha512-/) },
+        });
+        expect(after.edges).toEqual([]);
+        expect(after.finalized).toMatchObject([{ digest: after.target!.source.activeDigest }]);
+        if (outcome === "archive failed") {
+          expect(error.message).toMatch(/archive failed.*manual recovery/);
+          expect(after.payload?.version).toBe("2.0.0");
+          expect(after.serving).toHaveLength(1);
+        } else {
+          expect(error.message).not.toContain("manual recovery");
+          expect(after.payload).toBeNull();
+        }
+        return;
+      }
+      expect(after.finalized).toEqual(before.finalized);
+      for (const file of before.files) expect(after.files).toContainEqual(file);
+      expect(after.payload).toEqual(before.payload);
+      expect(after.serving).toEqual(before.serving);
+      if (place === "pipeline") {
+        expect(after.ops.filter((op) => op.phase === "rolled_back")).toHaveLength(1);
+      }
+      if (outcome === "removed") {
+        expect(after.target).toBeUndefined();
+        expect(after.edges).toBeUndefined();
+        return;
+      }
+      expect(stable(after.target!)).toEqual(stable(before.target!));
+      if (outcome === "lost binding") {
+        expect(error.message).toContain("restore incomplete");
+        expect(error.message).toContain(dep.packageName);
+        expect(after.edges).toEqual([{ ...edge, resolvedInstallId: null, resolutionReason: null }]);
+      } else {
+        expect(error.message).not.toContain("manual recovery");
+        expect(after.edges).toEqual(before.edges);
+      }
+    } finally {
+      finish.mockRestore();
+      archive.mockRestore();
+      installSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
+  });
+
+  it("a finalized sibling cannot stand in for the unfinished default", async () => {
+    const { beginInstallOp, finalizeInstallOp } = await import("@/lib/extension-install-ops");
+    const pkg = nameOf("artifact");
+    await seedRow(pkg, WORKSPACE, "artifact");
+    const sibling = await seedRow(pkg, WORKSPACE, "artifact", "sibling");
+    await beginInstallOp({ packageName: pkg, orgId: null, installOpId: pkg, phase: "granted" });
+    await beginInstallOp({ packageName: pkg, orgId: null, installOpId: sibling.id, version: "3.0.0" });
+    await finalizeInstallOp(sibling.id);
+    await publish("artifact", pkg, "2.0.0");
+    const before = await everythingOf(pkg);
+    failDownload = true;
+    const error = await update("artifact", pkg, "2.0.0", ORG_A).catch((err) => err);
+    const after = await everythingOf(pkg);
+    expect(error.message).toMatch(/did not finalize/);
+    expect(after.rows).toEqual(before.rows.filter((row) => row.id === sibling.id));
+    expect(after.ops).toEqual(before.ops);
+  });
+
+  it.each(["artifact", "agent"] as const)("finishes a placeholder %s on its original row", async (kind) => {
+    const pkg = nameOf(kind);
+    const row = await seedRow(pkg, WORKSPACE, kind, "placeholder");
+    await publish(kind, pkg, "2.0.0");
+    await update(kind, pkg, "2.0.0", ORG_A);
+    const { rows, template, ops } = await everythingOf(pkg);
+    const served = await servedVersion(kind, pkg, null);
+    expect(rows).toMatchObject([{ id: row.id, status: "active", source: { version: "2.0.0" } }]);
+    expect(ops).toMatchObject([{ phase: "finalized", digest: rows[0]!.source.activeDigest }]);
+    expect(served).toBe("2.0.0");
+    if (kind === "agent") expect(template).toMatchObject([{ status: "active", package_version: "2.0.0" }]);
+  });
 
   it("restores the agent when the batch grant covers only the broken update", async () => {
     const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");

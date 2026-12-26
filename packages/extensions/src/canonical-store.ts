@@ -397,6 +397,14 @@ async function replaceDependencyEdgesInTx(
   organizationId: string | null,
 ): Promise<void> {
   const resolved = await resolveDeclaredEdges(tx, dependencies, organizationId);
+  await writeResolvedEdges(tx, dependentId, resolved);
+}
+
+async function writeResolvedEdges(
+  tx: CanonicalDbLike,
+  dependentId: string,
+  resolved: readonly ResolvedDependencyEdge[],
+) {
   await tx
     .delete(extensionDependencyEdgeTable)
     .where(eq(extensionDependencyEdgeTable.dependentInstallId, dependentId));
@@ -405,6 +413,32 @@ async function replaceDependencyEdgesInTx(
       resolved.map((edge, index) => resolvedEdgeToRowValues(newEdgeId(), dependentId, edge, index)),
     );
   }
+}
+
+// Serialize replacements on the dependent. KEY SHARE keeps surviving targets
+// alive through insert and is compatible with a reciprocal NO KEY UPDATE.
+async function restoreEdgesInTx(tx: CanonicalDbLike, id: string, edges: readonly ResolvedDependencyEdge[]) {
+  const table = installedExtensionTable;
+  const [dependent] = await tx.select({ id: table.id }).from(table).where(eq(table.id, id)).for("no key update");
+  if (!dependent) throw new Error(`Missing dependent installation ${id}`);
+  const ids = edges.flatMap((edge) => edge.resolvedInstallId === null ? [] : [edge.resolvedInstallId]);
+  const targets = ids.length
+    ? await tx.select({ id: table.id }).from(table).where(inArray(table.id, ids)).for("key share")
+    : [];
+  const present = new Set(targets.map((row) => row.id));
+  const missing: string[] = [];
+  const restored = edges.map((edge) => {
+    if (edge.resolvedInstallId === null || present.has(edge.resolvedInstallId)) return edge;
+    missing.push(edge.packageName);
+    return { ...edge, resolvedInstallId: null, resolutionReason: null };
+  });
+  await writeResolvedEdges(tx, id, restored);
+  return missing;
+}
+
+export async function _internalRestoreDependencyEdges(id: string, edges: readonly ResolvedDependencyEdge[]) {
+  const db = await getDb();
+  return db.transaction((tx) => restoreEdgesInTx(tx, id, edges));
 }
 
 export async function readInstalledExtensionById(id: string): Promise<InstalledExtension | null> {
@@ -1002,6 +1036,7 @@ export async function _internalDeleteInstalledExtension(id: string): Promise<voi
 // Not part of the production surface: every production caller goes through
 // `replaceDependencyEdgesInTx` / `hydrateSingleRow`.
 export const __test = {
+  restoreEdgesInTx,
   resolvedEdgeToRowValues,
   edgeRowToResolved,
 };

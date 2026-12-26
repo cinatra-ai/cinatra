@@ -44,6 +44,14 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionById: vi.fn(async (id: string) => state.rows.find((r) => r.id === id) ?? null),
   listInstalledExtensions: vi.fn(async () => state.rows),
 }));
+vi.mock("@cinatra-ai/extensions/lifecycle-primitive", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  restoreExtensionDependencies: async (id: string, snapshot: typeof state.rows) => {
+    const row = state.rows.find((r) => r.id === id)!;
+    row.dependencyEdges = snapshot;
+    row.dependencies = snapshot.map(({ resolvedInstallId: _id, resolutionReason: _reason, ...edge }) => edge);
+  },
+}));
 const edges = vi.hoisted(() => ({ write: vi.fn() }));
 vi.mock("@cinatra-ai/extensions/manifest-dependencies", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -51,9 +59,19 @@ vi.mock("@cinatra-ai/extensions/manifest-dependencies", async (importOriginal) =
 }));
 vi.mock("../../../extensions/src/activate-hook", () => ({
   fireExtensionActivate: vi.fn(async (_pkg: string, _org: string | null, version: string) => {
+    const previousVersion = state.storeVersion;
+    const source = state.rows[0].source;
     state.storeVersion = version;
-    state.rows[0].source = { ...(state.rows[0].source as object), version };
-    return { finalized: true, activated: false };
+    state.rows[0].source = { ...(source as object), version };
+    return {
+      finalized: true,
+      activated: false,
+      restorePrevious: async () => {
+        state.storeVersion = previousVersion;
+        state.rows[0].source = source;
+        return { complete: true };
+      },
+    };
   }),
 }));
 vi.mock("@/lib/extension-store-payload", () => ({
@@ -290,6 +308,7 @@ beforeEach(() => {
         integrity: `sha512-${"a".repeat(86)}==`,
       },
       dependencies: OLD_EDGES,
+      dependencyEdges: OLD_EDGES.map((edge) => ({ ...edge, resolvedInstallId: "old", resolutionReason: "scoped:org" })),
     },
   ];
   state.skills = [
@@ -313,7 +332,11 @@ beforeEach(() => {
     state.versions.push(input.id);
   });
   edges.write.mockImplementation(async (targets: { id: string }[], next: unknown[]) => {
-    for (const row of state.rows) if (targets.some((t) => t.id === row.id)) row.dependencies = next;
+    for (const row of state.rows) {
+      if (!targets.some((t) => t.id === row.id)) continue;
+      row.dependencies = next;
+      row.dependencyEdges = next;
+    }
     return { patchedRowIds: [] };
   });
   // As the store does: an existing row keeps its access settings.

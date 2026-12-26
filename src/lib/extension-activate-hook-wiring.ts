@@ -68,16 +68,11 @@ export function wireExtensionActivateHook(): void {
   // import directly. Returns the phase string, or null (no journal row / read
   // failure → the dispatcher falls back to the integrity check).
   //
-  // cinatra#158: use the NON-FINALIZED-WINDOW reader (`readLatestInstallOpPhase`),
-  // NOT the anchor reader. With the append-only journal, a healthy install keeps
-  // its `finalized` op while a newer FAILED attempt is terminalized
-  // (`superseded`/`failed`/`rolled_back`); the window reader returns `finalized`
-  // whenever a finalized op exists (so the retained anchor never looks broken) and
-  // otherwise the latest attempt's phase (so a mid-flight or only-ever-terminal
-  // half-install is still flagged non-finalized → rollbackable).
+  // The dispatcher drives the default namespace. A finalized sibling
+  // cannot vouch for a half-installed default.
   setExtensionInstallOpPhaseReader(async (packageName, orgId) => {
-    const { readLatestInstallOpPhase } = await import("@/lib/extension-install-ops");
-    return (await readLatestInstallOpPhase(packageName, orgId)) ?? null;
+    const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
+    return (await readInstallOpForVersion(packageName, orgId, "0.0.0"))?.phase ?? null;
   });
 
   // Wire the hot-SWAP activation-generation bumper (cinatra#670). The hot-swap

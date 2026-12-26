@@ -10,7 +10,7 @@ import "server-only";
 //                                the `current` mirror (cinatra#792);
 //  - `readActiveDigest`        — the finalize-time cross-check basis (#792);
 //  - `readCurrentSource`       — the rollback capture of the prior source;
-//  - `readCurrentDependencies` — the rollback capture of the prior edges (#180);
+//  - `captureDependencyRestore` — the rollback capture of the prior edges (#180);
 //  - `persistDependencyEdges`  — the finalize-seam edge write (#180).
 //
 // Extracted VERBATIM from `extension-install-pipeline.ts`'s default factory
@@ -60,7 +60,7 @@ type CanonicalRowInstallDeps = Pick<
   | "recordProvenance"
   | "readActiveDigest"
   | "readCurrentSource"
-  | "readCurrentDependencies"
+  | "captureDependencyRestore"
   | "persistDependencyEdges"
   | "readCurrentAccessDeclaration"
   | "persistAccessDeclaration"
@@ -211,9 +211,14 @@ export function makeCanonicalRowInstallDeps(opts: {
     // CAPTURE (#180): the prior canonical row's persisted dependency edges —
     // restored by both unwind paths when an UPDATE fails after the finalize
     // seam overwrote them with the new manifest's edges.
-    readCurrentDependencies: async (packageName, orgId) => {
+    captureDependencyRestore: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
-      return target ? target.dependencies : null;
+      if (!target) return null;
+      const edges = target.dependencyEdges ?? [];
+      return async () => {
+        const { restoreExtensionDependencies } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+        await restoreExtensionDependencies(target.id, edges);
+      };
     },
     // EDGE PERSISTENCE at the finalize seam (#180): the sanctioned canonical
     // writer, bound to the SAME single (package, org) row the provenance write
@@ -235,7 +240,7 @@ export function makeCanonicalRowInstallDeps(opts: {
     },
     // CAPTURE (cinatra#951): the prior canonical row's cached connector access
     // DECLARATION — restored by both unwind paths when an UPDATE fails after
-    // the finalize seam overwrote it (mirrors readCurrentDependencies).
+    // the finalize seam overwrote it (mirrors captureDependencyRestore).
     readCurrentAccessDeclaration: async (packageName, orgId) => {
       const target = await resolveTarget(packageName, orgId);
       return target?.accessDeclaration ?? null;

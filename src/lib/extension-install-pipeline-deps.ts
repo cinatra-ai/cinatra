@@ -62,7 +62,7 @@ export async function makeDefaultInstallPipelineDeps(boundRowId?: string): Promi
   const { resolveExtensionDistIntegrity } = await import("@cinatra-ai/registries");
   const { materializePackageToStore } = await import("@/lib/extension-package-store");
   const [{ readRequestedHostPortsFromStore }, { makeHostPortGrantInstallDeps }] = await Promise.all([import("@/lib/extension-host-port-grants"), import("@/lib/extension-host-port-grant-install-deps")]);
-  const { beginInstallOp, advanceInstallOpPhase, finalizeInstallOp, readInstallOp } = await import("@/lib/extension-install-ops");
+  const { beginInstallOp, advanceInstallOpPhase, finalizeInstallOp, readInstallOpForVersion } = await import("@/lib/extension-install-ops");
   const { makeCanonicalRowInstallDeps } = await import("@/lib/extension-install-canonical-row-deps");
   const { isGatekeptInstallEnabled, resolveGatekeptInstallConfig } = await import("@/lib/gatekept-install");
 
@@ -211,7 +211,7 @@ export async function makeDefaultInstallPipelineDeps(boundRowId?: string): Promi
     // CANONICAL-ROW deps (extracted vertical slice — file-size ratchet):
     // recordProvenance (outcome-seam source write + `current` mirror, #792),
     // readActiveDigest (finalize cross-check basis, #792), readCurrentSource /
-    // readCurrentDependencies (rollback captures), persistDependencyEdges
+    // captureDependencyRestore (rollback captures), persistDependencyEdges
     // (finalize-seam edge write, #180). Gatekept install: provenance records
     // the FINAL registry identity, NEVER the broker URL (the loader classifies
     // trust on the recorded registry URL).
@@ -253,7 +253,7 @@ export async function makeDefaultInstallPipelineDeps(boundRowId?: string): Promi
     advanceInstallOpPhase: (a) => advanceInstallOpPhase(a).then(() => undefined),
     // cinatra#158: the SUPERSESSION seam — atomic demote-OLD + promote-NEW.
     finalizeInstallOp: (id) => finalizeInstallOp(id).then(() => undefined),
-    readInstallOp: (pkg, oid) => readInstallOp(pkg, oid),
+    readInstallOp: (pkg, oid) => readInstallOpForVersion(pkg, oid, "0.0.0"),
     // The HOT-UPDATE pre-finalize probe default: supersession detection + the
     // inert import/register probe (cinatra#793 metadata-only rule inside).
     verifyActivatableBeforeFinalize: async (i) => {
@@ -358,7 +358,7 @@ export function makeTestInstallPipelineDeps(
     finalizeInstallOp: noop,
     readInstallOp: async () => null,
     readCurrentSource: async () => null,
-    readCurrentDependencies: async () => null,
+    captureDependencyRestore: async () => null,
     activateInProcess: async () => ({ activated: false, reason: "no-activator" }),
     activateUpdateWithRollback: async () => ({ activated: false, reason: "no-activator" }),
     // The INERT test deps admit the fixture registry and allow unsigned

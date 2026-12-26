@@ -21,6 +21,7 @@ import {
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
   _internalUpdateInstalledExtensionSource as updateRowSource,
   _internalUpdateInstalledExtensionStatus as updateRowStatus,
+  _internalRestoreDependencyEdges,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
 } from "./canonical-store";
@@ -40,6 +41,7 @@ import {
   isSuppliedDigestSource,
   validateExtensionSource,
   type ExtensionDependency,
+  type ResolvedDependencyEdge,
   type ExtensionLifecycleStatus,
   type ExtensionSource,
   type InstallRowOwnership,
@@ -1052,6 +1054,12 @@ export async function recordExtensionDependencies(
     }
   }
   return _internalUpdateInstalledExtensionMetadata(id, { dependencies });
+}
+
+/** Replay a canonical snapshot. Report lost bindings only after the remaining edges commit. */
+export async function restoreExtensionDependencies(id: string, edges: readonly ResolvedDependencyEdge[]) {
+  const missing = await _internalRestoreDependencyEdges(id, edges);
+  if (missing.length) throw new Error(`Dependency restore incomplete for ${id}: missing ${missing.join(", ")}`);
 }
 
 /**

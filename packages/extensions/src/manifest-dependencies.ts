@@ -37,7 +37,7 @@
 //     gate that consumes the persisted row.
 import "server-only";
 
-import type { ExtensionDependency, VersionConstraint } from "./canonical-types";
+import type { ExtensionDependency, ResolvedDependencyEdge, VersionConstraint } from "./canonical-types";
 import {
   DEPENDENCY_EDGE_TYPES,
   DEPENDENCY_REQUIREMENTS,
@@ -305,7 +305,7 @@ export type CanonicalEdgeTarget = {
   id: string;
   packageName: string;
   /** The edges the row held at the read, for a caller that has to put them back. */
-  priorEdges?: ExtensionDependency[];
+  priorEdges?: ResolvedDependencyEdge[];
 };
 
 /**
@@ -344,7 +344,7 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
         (input.organizationId === undefined ||
           (r.organizationId ?? null) === (input.organizationId ?? null)),
     )
-    .map((r) => ({ id: r.id, packageName: r.packageName, priorEdges: r.dependencies }));
+    .map((r) => ({ id: r.id, packageName: r.packageName, priorEdges: r.dependencyEdges }));
 }
 
 /**

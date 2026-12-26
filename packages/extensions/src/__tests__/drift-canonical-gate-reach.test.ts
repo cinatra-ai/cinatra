@@ -166,6 +166,19 @@ describe("canonical lifecycle status reachability guard", () => {
   );
 
   it(
+    "only the primitive writes a recorded dependency snapshot back",
+    () => {
+      const self = "packages/extensions/src/__tests__/drift-canonical-gate-reach.test.ts";
+      const hits = findFilesWithPattern(/_internalRestoreDependencyEdges/).filter((f) => f !== self);
+      expect(hits.sort()).toEqual([
+        "packages/extensions/src/canonical-store.ts",
+        "packages/extensions/src/lifecycle-primitive.ts",
+      ]);
+    },
+    30_000,
+  );
+
+  it(
     "raw SQL inserts/updates against installed_extension are confined to the canonical store + DDL",
     () => {
       // Also catch raw SQL writes (Drizzle .insert,

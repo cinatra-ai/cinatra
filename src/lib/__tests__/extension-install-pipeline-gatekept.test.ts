@@ -78,6 +78,7 @@ vi.mock("@/lib/extension-install-ops", () => ({
   // The update-compensation path reads the prior (package, org) journal op; a fresh
   // gatekept install has none → null.
   readInstallOp: vi.fn(async () => null),
+  readInstallOpForVersion: vi.fn(async () => null),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: h.readInstalledExtensionsByPackageName,

@@ -237,10 +237,10 @@ export type InstallPipelineDeps = {
    * edges are not restored on rollback); the default factory wires the
    * canonical-store read.
    */
-  readCurrentDependencies: (
+  captureDependencyRestore: (
     packageName: string,
     orgId: string | null,
-  ) => Promise<ExtensionDependency[] | null>;
+  ) => Promise<(() => Promise<void>) | null>;
   /**
    * POST-COMMIT in-process activation for a FRESH install (no prior digest to
    * protect). Called AFTER finalize with the just-materialized store dir, so the

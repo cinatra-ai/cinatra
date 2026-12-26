@@ -69,3 +69,27 @@ describe("dependency-edge role round-trip", () => {
     expect(Object.keys(roundTrip(full)).sort()).toEqual(Object.keys(full).sort());
   });
 });
+
+it("locks the dependent and bound targets and restores in order, reporting only vanished targets", async () => {
+  expect(__test).toHaveProperty("restoreEdgesInTx");
+  const calls: string[] = [];
+  let written: Parameters<typeof edgeRowToResolved>[0][] = [];
+  const tx = {
+    select: () => ({ from: () => ({ where: () => ({
+      for: (lock: string) => {
+        calls.push(lock);
+        return [{ id: lock === "key share" ? "kept" : "dependent" }];
+      },
+    }) }) }),
+    delete: () => ({ where: () => calls.push("delete") }),
+    insert: () => ({ values: (rows: typeof written) => { calls.push("insert"); written = rows; } }),
+  };
+  const kept = edge({ resolvedInstallId: "kept", resolutionReason: "scoped:platform" });
+  const unbound = edge({ packageName: "@test/free", resolvedInstallId: null, resolutionReason: null });
+  const gone = edge({ packageName: "@test/missing", resolvedInstallId: "gone" });
+  const missing = await __test.restoreEdgesInTx(tx as never, "dependent", [kept, unbound, gone]);
+  const restored = written.map(edgeRowToResolved);
+  expect(calls).toEqual(["no key update", "key share", "delete", "insert"]);
+  expect(missing).toEqual([gone.packageName]);
+  expect(restored).toEqual([kept, unbound, { ...gone, resolvedInstallId: null, resolutionReason: null }]);
+});
