@@ -275,6 +275,54 @@ describe("createOrUpdateChatCaptureSkill", () => {
     expect(result?.content).toContain("Always answer in German.");
   });
 
+  const outcome = () => save().catch((error: unknown) => error);
+
+  it.each([true, false])("rechecks the third guard failure (shared: %s)", async (shared) => {
+    row = { ...original };
+    changeDuringDistillation({ ...original, content: "First edit" });
+    changeDuringDistillation({ ...original, content: "Second edit" });
+    changeDuringDistillation(shared
+      ? { ...original, content: "Second edit", accessPolicy: { runListVisibility: ["workspace"] } }
+      : { ...original, content: "Third edit" });
+
+    const result = await outcome();
+    if (shared) expect(result).toBeNull();
+    else expect(result).toEqual(new Error("cinatra.private_skill_changed"));
+    expect(upsertSkillMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, false])("rechecks after a model failure (shared: %s)", async (shared) => {
+    row = { ...original };
+    const failure = new Error("Model unavailable");
+    runResolvedDeterministicLlmTaskMock.mockImplementationOnce(async () => {
+      if (shared) packages = [sharedPackage];
+      throw failure;
+    });
+    expect(await outcome()).toBe(shared ? null : failure);
+    expect(upsertSkillMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("rechecks a failed insert (shared row appeared: %s)", async (shared) => {
+    const failure = new Error("Write failed");
+    upsertSkillMock.mockImplementationOnce(async () => {
+      if (shared) row = { ...original, ownerUserId: "someone-else" };
+      throw failure;
+    });
+    expect(await outcome()).toBe(shared ? null : failure);
+    expect(upsertSkillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("propagates a read failure (initial read: %s)", async (initial) => {
+    const failure = new Error("Catalog unavailable");
+    if (!initial) {
+      readSnapshotMock.mockResolvedValueOnce({ skills: [original], skillPackages: [] });
+      runResolvedDeterministicLlmTaskMock.mockRejectedValueOnce(new Error("Model unavailable"));
+    }
+    readSnapshotMock.mockRejectedValueOnce(failure);
+    expect(await outcome()).toBe(failure);
+    expect(upsertSkillMock).not.toHaveBeenCalled();
+  });
+
   it("fails loudly when no LLM runtime is configured", async () => {
     resolveConfiguredLlmRuntimeMock.mockResolvedValue(null as never);
     await expect(

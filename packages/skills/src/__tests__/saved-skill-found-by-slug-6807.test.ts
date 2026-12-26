@@ -72,7 +72,7 @@ vi.mock("@/lib/database", () => ({
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
         && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
         && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
-      if (!mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
+      if (own?.values?.length === 1 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
     db.generation += 1;
@@ -129,7 +129,7 @@ vi.mock("../llm-matching/skill-matches-store", async (orig) => ({
 
 import { runResolvedDeterministicLlmTask } from "@cinatra-ai/llm";
 import { runSkillAutosaveOnRunCompletion } from "../../../agents/src/skill-autosave";
-import { getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
+import { createOrUpdateChatCaptureSkill, getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
 import { upsertCustomSkill } from "../skills-store";
 import { readAgentsForSkillMatching } from "@/lib/agents-store";
 
@@ -219,6 +219,21 @@ describe("the skill the person made on the skills page", () => {
   });
   const updated = (id: string) => ({
     id, agentId: SLUG, name: "Mine", content: expect.stringContaining("Write short sentences."),
+  });
+
+  it("creates an owner-only chat skill in a workspace-shared Custom Skills package", async () => {
+    const packageId = "custom:personal-skills";
+    db.catalog.skillPackages.push({
+      id: packageId, packageId, name: "Custom Skills", slug: "custom-skills", description: "",
+      isCustom: true, level: "personal", accessPolicy: policy("workspace"),
+    });
+    const result = await createOrUpdateChatCaptureSkill({
+      ownerUserId: USER,
+      instruction: "Write short sentences.",
+      provenance: { threadId: "thread-1", turnId: "turn-1" },
+    }).catch((error: unknown) => error);
+    expect(result).toMatchObject({ packageId });
+    expect(saved()?.accessPolicy).toEqual(policy("owner"));
   });
 
   it("is updated by the autosave, under its own key and name, instead of getting a second one", async () => {
