@@ -1174,19 +1174,53 @@ reviewer.
   declared (a slot is looked for in the registering module only: in the impl
   it registers and the same-module functions that impl names), or a road
   longer than six edges;
-- an artifact-typed row written through the generic objects write with a type
-  chosen at run time (the `@cinatra-ai/host:objects-integration` capability
-  hands a connector the objects provider; a run-time refusal is outside these
-  gates);
 - an application MCP tool a connector calls.
 
 The connector's own side, classes 4 and 5, belongs to the conformance checker
 (`scripts/extensions/lib/conformance-rules.mjs`), not to these gates: its rules
 for a package of kind connector refuse a declared produced type or a claimed
 object type (class 4), and connector code that calls a road that creates an
-artifact (class 5). Those rules are the sibling change of cinatra#3821 and run
+artifact or writes an object through the objects provider (class 5). Those rules are the sibling change of cinatra#3821 and run
 in each connector's repository and over the materialized tree on the
 application's pull requests.
+
+**The object write rule** (`border.connector-writes-object`, cinatra#4529)
+refuses a connector that writes an object through the provider the host serves
+as `@cinatra-ai/host:objects-integration`.
+
+- *Which packages.* A package of kind connector whose published source names the
+  provider: the capability id, the SDK constant `objectsIntegration`, the type
+  `ObjectsProvider`, or `getObjectsProvider`, `requireObjectsProvider` or
+  `getObjectsProviderOrNull`.
+- *Which files.* Every published source file of that package that the other
+  source rules of the checker read, also one that does not name the provider
+  itself.
+- *Which positions.* `saveObject` taken off a value: a member access (plain,
+  optional or with a quoted name), called or not, and a destructured name, in a
+  declaration, a parameter or an assignment.
+- *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
+  on `this` or `super`; and a call whose request is an object literal, in place
+  or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
+  has a method of that name).
+- *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
+  per file and only shrinks. Its one entry is the CRM connector's pointer write:
+  the type, external id and name of an outside system's record, not authored
+  content.
+- *What it does not read.* A method name put together at run time; a write in
+  another package the connector depends on; and an application MCP tool a
+  connector calls.
+  A connector that names the provider and also calls its own client's
+  `saveObject` with a request the file does not show is refused: rename that
+  method.
+
+The same rule refuses a text the connector writes into the organization's
+knowledge graph through that provider, in the same packages and files.
+
+- *Which positions.* A call written as `<value>.addGraphitiEpisodeForObject(...)`
+  or `<value>?.addGraphitiEpisodeForObject(...)`, with any argument, where the
+  value is not `this` or `super`. Such a call is never recorded.
+- *Next stage.* The name in quotes, and the method cast, assigned or
+  destructured.
 
 ## The rendering gate — blocking mode (cinatra#3871, flipped by cinatra#3092)
 
@@ -1495,8 +1529,8 @@ uses, 3 `undeclaredToolOwnerDeps` (`list-curator-agent` declares
 `crm_account_get`, `crm_list_create` and `crm_list_member_add` as required in
 its `cinatra.consumes`; the inventory records them for the CRM connector,
 which the agent does not declare). 4 declared uses are printed as "owner not
-recorded" (`artifact_content_read`, `email_outreach_send_initial_start`,
-`email_outreach_send_initial_status`).
+recorded" (`artifact_content_read` and the start and status tools of the campaign send,
+which core deleted since, cinatra#4860).
 
 The owner is where the tool is registered, not which pack it needs at run
 time. Some tools are registered by core but work only when a pack is

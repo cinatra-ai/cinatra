@@ -15,6 +15,7 @@
 // `paths:` filter to a `merge_group` event, so each carries its changed-path
 // detection INSIDE the workflow and must end on a deterministic conclusion —
 // never a skipped required check.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -110,4 +111,28 @@ describe("the path-filtered suites detect the changed paths themselves", () => {
     // through: every battery guard is conditioned on the selection saying yes.
     expect(TEXT).toMatch(/needs\.select\.outputs\.applies == 'true' &&/);
   });
+});
+
+// The steps that choose a gate's comparison base from the event, wherever a
+// workflow has one. Each is run with the event's values filled in.
+describe("a gate's comparison base follows the event", () => {
+  const LADDER = /^ *if \[ -n "\$\{\{ github\.event\.pull_request\.base\.ref \}\}" \]; then\n[\s\S]*?^ *fi$/gm;
+  const ladders = fs.readdirSync(path.join(REPO_ROOT, ".github", "workflows"))
+    .filter((file) => /\.ya?ml$/.test(file))
+    .flatMap((file) => (read(file).match(LADDER) ?? []).map((text, i) => ({ file, name: `${file}, base step ${i + 1}`, text })));
+  const baseFor = (text, event) =>
+    execFileSync("bash", ["-c", `${text.replace(/\$\{\{ github\.event\.([a-z_.]+) \}\}/g, (_, key) => event[key] ?? "")}\nprintf %s "$base"`], { encoding: "utf8" });
+  const SHA = "a".repeat(40);
+
+  it("finds the base steps of the gate workflows", () => {
+    expect([...new Set(ladders.map((l) => l.file))]).toEqual(expect.arrayContaining(["build-image.yml", "gates.yml"]));
+    expect(ladders.filter((l) => l.file === "build-image.yml")).toHaveLength(2);
+  });
+  for (const { name, text } of ladders) {
+    it(`${name}: a merge group is compared with its own base, not with the branch`, () => {
+      expect(baseFor(text, { "merge_group.base_sha": SHA })).toBe(SHA);
+      expect(baseFor(text, { "pull_request.base.ref": "main" })).toBe("origin/main");
+      expect(baseFor(text, { before: SHA })).toBe(SHA);
+    });
+  }
 });
