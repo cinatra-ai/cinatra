@@ -1126,6 +1126,36 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(rememberFiledAnswerMock).toHaveBeenCalledWith(expect.objectContaining({ answer }));
   });
 
+  // red-first-expect: to be called 1 times
+  it.each([
+    { withSkills: false, extra: {} },
+    { withSkills: true, extra: { skillSelection: { droppedSkillIds: ["extra"], selectionReason: "limit" } } },
+  ])("records the text fallback for an answer too deep to serialize (skill selection: $withSkills)", async ({ extra }) => {
+    const text = '{"draft":"the text","other":' + "[".repeat(200000) + "0" + "]".repeat(200000) + "}";
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValueOnce({ text, artifacts: [], ...extra });
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    const { output, ...rest } = await res.json();
+    expect(output === text).toBe(true);
+    expect(rest).toEqual(extra);
+    expect(rememberFiledAnswerMock).toHaveBeenCalledTimes(1);
+    const { output: recorded, ...fields } = rememberFiledAnswerMock.mock.calls[0][0].answer as Record<string, unknown>;
+    expect(recorded === output).toBe(true);
+    expect(fields).toEqual(rest);
+  });
+
+  // red-first-expect: to be called with arguments
+  it.each([
+    { text: '{"draft":1e400}', draft: null },
+    { text: '{"draft":{"value":1e400}}', draft: { value: null } },
+  ])("records the null returned for an overflowing number in $text", async ({ text, draft }) => {
+    runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValueOnce({ text, artifacts: [] });
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    const answer = await res.json();
+    expect(answer).toEqual({ draft });
+    expect(rememberFiledAnswerMock).toHaveBeenCalledWith(expect.objectContaining({ answer }));
+  });
+
   // red-first-expect: to be called with arguments
   it("records a non-object answer with the step's output and skill selection", async () => {
     const skillSelection = { droppedSkillIds: ["extra"], selectionReason: "limit" };
@@ -1229,6 +1259,7 @@ describe("the answer of a model step is recorded for the step that files it", ()
     it.each(roads)("opens once before checking the attempt on the %s road and fills that invocation", async (road) => {
       const res = await POST(request(road));
       expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/json");
       expect(openModelStepAnswerMock).toHaveBeenCalledTimes(1);
       expect(openModelStepAnswerMock).toHaveBeenCalledWith(CTX, ATTEMPT, NODE);
       expect(openModelStepAnswerMock).toHaveBeenCalledBefore(verifyRunExecutedSourceMock);

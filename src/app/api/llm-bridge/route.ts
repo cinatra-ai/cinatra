@@ -1310,17 +1310,18 @@ async function readRunPolicyBeforeProvider(
 
 type FiledAnswer = { source: string; invocation: string };
 
-// cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. A
-// record that cannot be written does not fail this step: the filing step then finds none and is refused.
+// cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. What is
+// recorded is read back from the finished response, so it is what goes out. A record that cannot be written does not
+// fail this step: the filing step then finds none and is refused.
 async function recordFiledAnswer(
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
   filed: FiledAnswer | undefined,
-  answer: unknown,
+  response: Response,
 ): Promise<void> {
-  if (!verifiedExecutedSource || !filed || answer === undefined) return;
+  if (!verifiedExecutedSource || !filed) return;
   try {
     const { contextId, executionAttemptId, stepId } = verifiedExecutedSource;
-    await rememberFiledAnswer({ ...filed, contextId, executionAttemptId, stepId, answer });
+    await rememberFiledAnswer({ ...filed, contextId, executionAttemptId, stepId, answer: await response.clone().json() });
   } catch {
     console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
   }
@@ -1792,9 +1793,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         mediaCallerLabel,
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
-      const answer = { text: nativeUrlText };
-      await recordFiledAnswer(verifiedExecutedSource, nativeUrlRead.filed, answer);
-      return NextResponse.json(answer);
+      const response = NextResponse.json({ text: nativeUrlText });
+      await recordFiledAnswer(verifiedExecutedSource, nativeUrlRead.filed, response);
+      return response;
     }
 
     // File branch — fetch + stream-count + upload + transcribe.
@@ -1928,9 +1929,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
-      const answer = { text: fileText };
-      await recordFiledAnswer(verifiedExecutedSource, fileRead.filed, answer);
-      return NextResponse.json(answer);
+      const response = NextResponse.json({ text: fileText });
+      await recordFiledAnswer(verifiedExecutedSource, fileRead.filed, response);
+      return response;
     } finally {
       if (adapter.deleteFile) {
         adapter
@@ -2792,19 +2793,24 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       );
     }
 
-    let answer: unknown;
+    // An answer that is no JSON, or that cannot be written as JSON again, goes out as text.
+    let response: Response;
     try {
       const parsed = JSON.parse(text);
-      answer = skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? { ...parsed, skillSelection }
-        : skillSelection
-          ? { output: parsed, skillSelection }
-          : parsed;
+      response = NextResponse.json(
+        skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? { ...parsed, skillSelection }
+          : skillSelection
+            ? { output: parsed, skillSelection }
+            : parsed,
+      );
     } catch {
-      answer = skillSelection ? { output: text, skillSelection } : { output: text };
+      response = NextResponse.json(
+        skillSelection ? { output: text, skillSelection } : { output: text },
+      );
     }
-    await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, answer);
-    return NextResponse.json(answer);
+    await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, response);
+    return response;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;

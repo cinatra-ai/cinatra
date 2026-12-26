@@ -797,8 +797,8 @@ export function filedAnswerOutputs(source: string, stepId: string): string[] {
   return [...names];
 }
 
-/** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is the bridge's
- * answer object, whose keys are the step's outputs. */
+/** Record what the model bridge answers the proven step in the record its invocation opened. `answer` is what the
+ * bridge returned, read back from its response text. */
 export async function rememberFiledAnswer(input: { source: string; contextId: string; executionAttemptId: string; stepId: string;
   invocation: string; answer: unknown }): Promise<void> {
   const outputs = filedAnswerOutputs(input.source, input.stepId);
