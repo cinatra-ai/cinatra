@@ -215,7 +215,7 @@ export type AgenticRunPanelProps = {
   templateId?: string;
   // DB-hydrated initial text for external-A2A runs that completed before the
   // page opened. Passed through to useAgUiRunStream's options so the
-  // "Agent output" block renders on first paint from the DB value, without
+  // final response renders on first paint from the DB value, without
   // waiting for SSE reconnect. Empty string or undefined for internal runs.
   initialStreamedText?: string;
   // Chat prompt-window HITL. When this panel is mounted inside the chat thread
@@ -2405,42 +2405,15 @@ export function AgenticRunPanel({
   const showCompletionCard = status === "completed";
   const completionAgentId = agentId;
 
-  // ONE PLACE FOR A FINISHED RUN'S OUTPUT (cinatra#3002, fix leg 3).
-  //
-  // The ratified drawing's completed reading is the header pill and ONE card:
-  // "Run complete", the sentence, and "Start new run"
-  // (specs/app-artifact-review.html, example `run-schedule-step-fired`). The
-  // card's own sentence then names exactly one place the output lives — "Its
-  // output is in the run transcript below." The third proof round read a raw
-  // "Agent output" dump sitting ABOVE that card in every frame: a second panel
-  // the drawing does not give, carrying the same text the sentence had just
-  // pointed somewhere else. That is the "undrawn second panel" it recorded.
-  //
-  // So the raw stream panels are a LIVE-RUN reading. They stand down once the
-  // run is over AND the transcript below is actually carrying rows — and only
-  // then: an external run that finished with nothing but its stream has no
-  // transcript to be pointed at, and hiding its one panel would delete the
-  // output instead of drawing it once. That is the same rule the card's own
-  // sentence already follows, so the two can never disagree about where a
-  // finished run's output is.
-  // WHICH ROWS COUNT (convergence round, 2026-09-04). The test is not "the
-  // transcript has rows" but "the transcript carries the run's own produced
-  // output". A run window accepts turns from the reader (cinatra#2933), so a
-  // completed external run whose answer lives only in the accumulated stream
-  // can hold a transcript made of nothing but the reader's own text row with
-  // role "user" — and keying the stand-down on messages.length alone would
-  // hide that run's only copy of its answer behind a transcript that never
-  // carried it. The rows that DO carry produced output are the run's final
-  // message and any non-user text row; a tool call or a tool result is the
-  // run's working, not its answer.
+  // Reader turns and tool activity can precede a stream-only answer.
   const transcriptCarriesTheRunsOutput = messages.some(
     (m) =>
       m.body.messageType === "final" ||
       (m.body.messageType === "text" && m.body.role !== "user"),
   );
-  const showRawOutputPanels = !(
-    status === "completed" && transcriptCarriesTheRunsOutput
-  );
+  const showStreamedFinal =
+    showCompletionCard && !transcriptCarriesTheRunsOutput && !!streamedText?.trim();
+  const showStructuredOutput = !(showCompletionCard && transcriptCarriesTheRunsOutput);
 
   // THE SCREEN REGISTERS; THE PAGE OWNS THE WINDOW (cinatra#3487).
   //
@@ -3770,11 +3743,7 @@ export function AgenticRunPanel({
         </div>
       )}
 
-      {/* External A2A agents surface output through
-          TEXT_MESSAGE_CONTENT deltas accumulated in streamedText. When non-empty,
-          render inline. React's default JSX escaping sanitises the text node —
-          no dangerouslySetInnerHTML. Internal LangGraph runs never populate this field. */}
-      {streamedText && showRawOutputPanels && (
+      {streamedText && !showCompletionCard && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Agent output</h3>
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all font-mono">
@@ -3787,7 +3756,7 @@ export function AgenticRunPanel({
           Payload rendered via React JSX text-node escaping only — no raw-HTML
           injection prop is used. Block is conditional on non-empty frames so
           internal-LangGraph runs (which never emit DATA_PART) never see it. */}
-      {dataPartFrames.length > 0 && showRawOutputPanels && (
+      {dataPartFrames.length > 0 && showStructuredOutput && (
         <div className="soft-panel rounded-panel p-4 flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">Structured output</h3>
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all font-mono">
@@ -3808,12 +3777,7 @@ export function AgenticRunPanel({
           agentId={completionAgentId}
           launchBase={launchBase}
           outputHint="transcript"
-          // The panel already decided this synchronously, from its own
-          // `messages`, to stand the raw stream panels down. Handing the card
-          // the SAME fact is what keeps the two from disagreeing about where a
-          // finished run's output is during the paint before the card's own
-          // read lands (cinatra#3002, fix leg 4).
-          transcriptCarriesOutput={transcriptCarriesTheRunsOutput}
+          transcriptCarriesOutput={transcriptCarriesTheRunsOutput || showStreamedFinal}
         />
       )}
 
@@ -3839,6 +3803,14 @@ export function AgenticRunPanel({
         // "Waiting to start..." line used to stand here, above the window's
         // empty field, on every host that draws no rail; it stands nowhere now.
         null
+      )}
+      {showStreamedFinal && (
+        <ThreadRow
+          message={{
+            messageType: "final",
+            body: { messageType: "final", role: "assistant", text: streamedText },
+          }}
+        />
       )}
     </section>
     </>

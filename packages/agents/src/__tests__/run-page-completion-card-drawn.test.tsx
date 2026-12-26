@@ -89,6 +89,7 @@ vi.mock("next/navigation", () => ({
 // so it is mocked at module scope like every sibling panel suite.
 const hookState = {
   streamedText: "",
+  hasTranscript: true,
   dataPartFrames: [] as unknown[],
 };
 vi.mock("../use-ag-ui-run-stream", () => ({
@@ -110,14 +111,11 @@ vi.mock("../agent-ui-override-registry", () => ({
 vi.mock("../run-actions", () => ({
   resetAgentRun: vi.fn(async () => ({ ok: true })),
   createAndTriggerRun: vi.fn(async () => ({ ok: true, runId: "run-next" })),
-  // The run this suite draws executed on the agent runtime and left ONE final
-  // transcript row — exactly the shape fix leg 2's receipt writes and the third
-  // proof round measured in `agent_run_messages` (one row, role assistant, type
-  // final, per completed run).
+  // Stream-only answers can appear before the evidence read finds a transcript.
   readRunOutputEvidence: vi.fn(async () => ({
     ok: true,
     outputs: [],
-    hasTranscript: true,
+    hasTranscript: hookState.hasTranscript,
     hasStepResults: false,
     outputsUnavailable: false,
     unlinkableOutputs: 0,
@@ -210,6 +208,7 @@ function runPageProps(overrides: Partial<WatcherProps> = {}): WatcherProps {
 
 beforeEach(() => {
   hookState.streamedText = "";
+  hookState.hasTranscript = true;
   hookState.dataPartFrames = [];
   routerPush.mockClear();
   vi.stubGlobal(
@@ -310,19 +309,30 @@ describe("the completion card's drawn items on the run's own page", () => {
     // undrawn second panel the third proof round recorded.
     expect(screen.queryByText("Agent output")).toBeNull();
     expect(screen.queryByText("Structured output")).toBeNull();
-    // ...and the one place the sentence names still carries the answer.
-    expect(
-      document.querySelector('[data-run-transcript-row="final"]')?.textContent,
-    ).toContain(FINAL_ANSWER);
+    const rows = document.querySelectorAll('[data-run-transcript-row="final"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain(FINAL_ANSWER);
   });
 
-  it("still draws the raw output panel for a completed run that left no transcript", async () => {
+  it.each([false, true])("draws the streamed answer below the card (reader turn present: %s)", async (withReaderTurn) => {
     hookState.streamedText = FINAL_ANSWER;
-    render(<SetupCompletionWatcher {...runPageProps({ initialMessages: [] })} />);
+    hookState.hasTranscript = false;
+    await renderRunPage({ initialMessages: withReaderTurn ? [readerTurnRow()] : [] });
 
-    // Nothing is hidden that has nowhere else to live: an external run whose
-    // only output is its stream keeps its panel.
-    expect(await screen.findByText("Agent output")).toBeTruthy();
+    expect(screen.queryByText("Agent output")).toBeNull();
+    const card = document.querySelector("[data-run-completion]")!;
+    expect(card.textContent).toContain(
+      "This run finished. Its output is in the run transcript below.",
+    );
+    const rows = document.querySelectorAll('[data-run-transcript-row="final"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain(FINAL_ANSWER);
+    expect(card.compareDocumentPosition(rows[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (withReaderTurn) {
+      const reader = document.querySelector('[data-run-transcript-row="text"]')!;
+      expect(reader.textContent).toContain("any update?");
+      expect(reader.compareDocumentPosition(rows[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it("draws the 'Final response' row as the run's answer, not as a raw mono dump", async () => {
@@ -380,19 +390,6 @@ describe("the convergence round's three findings, pinned on the run's own page",
     expect(pill!.getAttribute("data-glyph")).toBe("dot");
     expect(pill!.querySelector('[data-slot="status-pill-dot"]')).not.toBeNull();
     expect(pill!.textContent).toContain("completed");
-  });
-
-  it("keeps the run's only output when the transcript carries nobody's work but the reader's", async () => {
-    // A completed external run whose answer lives only in the accumulated
-    // stream, whose transcript holds ONE row — the reader's own window turn.
-    // Standing the panel down on `messages.length` alone would delete the only
-    // copy of this run's answer.
-    hookState.streamedText = "the answer this run produced";
-
-    await renderRunPage({ initialMessages: [readerTurnRow()] });
-
-    expect(await screen.findByText("Agent output")).toBeTruthy();
-    expect(screen.queryByText("the answer this run produced")).not.toBeNull();
   });
 
   it("still stands the panel down when the transcript does carry the run's answer", async () => {

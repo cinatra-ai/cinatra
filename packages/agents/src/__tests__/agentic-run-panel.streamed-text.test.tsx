@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * AgenticRunPanel renders accumulated streamed text from
- * `useAgUiRunStream().streamedText` in a conditional "Agent output" section.
+ * `useAgUiRunStream().streamedText` as the output of an unfinished run or a completed run's final response.
  *
  *    cd packages/agent-builder && pnpm vitest run src/__tests__/agentic-run-panel.streamed-text.test.tsx
  */
@@ -127,13 +127,14 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("AgenticRunPanel — streamedText render block", () => {
-  it("renders 'Agent output' section with streamed text when non-empty", async () => {
+  it("renders 'Agent output' section with streamed text of a run that failed", async () => {
+    hookState.status = "failed";
     hookState.streamedText = "Hello from helloworld peer";
 
     render(
       <AgenticRunPanel
         runId="run-ext-render"
-        initialStatus="completed"
+        initialStatus="failed"
         initialError={null}
         initialMessages={[]}
         agentPackageName="@a2a-dev-localhost-10001/hello-world"
@@ -182,16 +183,13 @@ describe("AgenticRunPanel — streamedText render block", () => {
     expect(screen.queryByText("Agent output")).toBeNull();
   });
 
-  // Panel renders Agent output from initialStreamedText on first paint when no
-  // live SSE streamedText has arrived yet.
-  it("renders 'Agent output' from initialStreamedText prop when hook streamedText is empty", async () => {
-    // Hook mock returns empty streamedText — simulates a post-completion page load
-    // where SSE is closed but the DB has the persisted text.
+  it("renders hydrated streamed text as a final response even with the input step in the rail", async () => {
     hookState.streamedText = "persisted from DB via initial prop";
 
     render(
       <AgenticRunPanel
         runId="run-ext-hydrate"
+        inputStepInRail
         initialStatus="completed"
         initialError={null}
         initialMessages={[]}
@@ -201,8 +199,9 @@ describe("AgenticRunPanel — streamedText render block", () => {
       />,
     );
 
-    expect(await screen.findByText("Agent output")).toBeTruthy();
-    expect(await screen.findByText("persisted from DB via initial prop")).toBeTruthy();
+    const answer = await screen.findByText("persisted from DB via initial prop");
+    expect(answer.closest('[data-run-transcript-row="final"]')).not.toBeNull();
+    expect(screen.queryByText("Agent output")).toBeNull();
   });
 
   // Structured output block renders when hook returns non-empty dataPartFrames.
