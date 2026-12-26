@@ -81,7 +81,11 @@ vi.mock("../../llm-matching", async (importOriginal) => ({
   registerSkillMatchScheduleAtBoot: vi.fn(),
 }));
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { createSkillsPrimitiveHandlers } from "../handlers";
+import { registerSkillsPrimitives } from "../registry";
+import { buildActorFromMcpContextWithStore } from "../build-actor-from-context";
 
 const signIn = (id: string, role: string) => {
   state.session = { user: { id, role } };
@@ -144,6 +148,49 @@ describe.each(ADMIN_ONLY)("%s asks for the caller's own role", (name, input, rea
     expect(await call(name, actor({ userId: "user-admin" }), input)).toEqual(answer);
     expect(reached).toHaveBeenCalledTimes(1);
   });
+});
+
+const RUN = { userId: "user-admin", orgId: "org-1" };
+const CEILING = [{ tier: "organization", id: "org-1" }];
+/** Request frames of a call made for an administrator by something else, none of which states a role. */
+const FRAMES_ON_BEHALF: Array<[string, Record<string, unknown>]> = [
+  ["a run with a scope ceiling", { ...RUN, runId: "run-1", oboCeiling: CEILING }],
+  ["a run without a recorded ceiling", { ...RUN, runId: "run-1" }],
+  ["a run's job in the worker", { ...RUN, runAttempt: { runId: "run-1", resetGeneration: 0 } }],
+  ["a ceiling without a run id", { ...RUN, oboCeiling: CEILING }],
+  ["a delegated token", { ...RUN, delegatedActor: { delegation: "agent_run", userId: RUN.userId, orgId: RUN.orgId, runId: "run-1" } }],
+  ["another agent", { ...RUN, a2aActorContext: { userId: RUN.userId, orgId: RUN.orgId } }],
+  ["a borrowed user id", { ...RUN, userIsCaller: false }],
+];
+
+/** The registered tool, called inside a request frame: from the registry to the administrator check. */
+async function callRegistered(name: string, input: unknown, frame: Record<string, unknown>): Promise<unknown> {
+  const tools = new Map<string, (input: unknown) => Promise<{ structuredContent: unknown }>>();
+  registerSkillsPrimitives({
+    registerTool: (tool: string, _meta: unknown, run: never) => void tools.set(tool, run),
+  } as unknown as McpRuntimeToolServer);
+  try {
+    return (await mcpRequestContextStorage.run(frame as never, () => tools.get(name)!(input))).structuredContent;
+  } catch (error) {
+    return (error as { code?: string }).code ?? (error as Error).message;
+  }
+}
+
+// Catches: the stored role of a run's owner reaching the check of a call the run makes, and
+// refusing an administrator who calls with their own token.
+it.each(ADMIN_ONLY)("%s through the registry takes an administrator's own token, not a call made for them", async (name, input, reached, answer) => {
+  for (const [label, frame] of FRAMES_ON_BEHALF) {
+    expect(await callRegistered(name, input, frame), label).toBe("not_admin");
+    expect(reached, label).not.toHaveBeenCalled();
+  }
+  expect(await callRegistered(name, input, { ...RUN, userIsCaller: true })).toEqual(answer);
+  expect(reached).toHaveBeenCalledTimes(1);
+});
+
+// Catches: a registry that drops the ceiling before the role is decided.
+it("the actor of a skills tool carries the ceiling of the run", () => {
+  expect(buildActorFromMcpContextWithStore({ ...RUN, oboCeiling: CEILING } as never)).toMatchObject({ oboCeiling: CEILING });
+  expect(buildActorFromMcpContextWithStore(RUN)).not.toHaveProperty("oboCeiling");
 });
 
 // Catches: a tool that no longer lets a stated administrator through.

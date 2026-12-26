@@ -3,7 +3,7 @@
  * role. The agents tools use the stated organization or the caller's own session.
  * The tests exercise the actor adapter and the tools with mock sessions and stores.
  *
- * red-first-pin: an administrator beside their own session is an administrator
+ * red-first-pin: the caller's own session wins over the stored role
  * red-first-pin: a caller without a user id and without a session has no role
  * red-first-pin: a stated administrator passes every administrator-only tool
  * red-first-pin: a stated organization wins over the caller's own session
@@ -49,14 +49,20 @@ vi.mock("../store", async (importOriginal) => ({
   resolveDefaultOrgId: vi.fn(async () => "org-oldest"),
 }));
 
+vi.mock("../mcp/agent-tools-registry", () => ({ registerPublishedAgentTools: vi.fn(async () => undefined) }));
+vi.mock("../mcp/discovery", () => ({ registerAgentBuilderDiscovery: vi.fn(async () => undefined) }));
+
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
+import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { actorContextFromMcpRequest } from "../auth-policy";
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { registerAgentBuilderPrimitives } from "../mcp/registry";
 
 const ADMIN = "user-admin";
 const MEMBER = "user-member";
-const signIn = (id: string, org: string | null = `org-of-${id}`) => {
-  state.session = { user: { id, role: state.admins.has(id) ? "admin" : "user" }, session: { activeOrganizationId: org } };
+const signIn = (id: string, org: string | null = `org-of-${id}`, role = state.admins.has(id) ? "admin" : "user") => {
+  state.session = { user: { id, role }, session: { activeOrganizationId: org } };
 };
 const model = (over: Partial<PrimitiveActorContext> = {}): PrimitiveActorContext => ({
   actorType: "model",
@@ -73,6 +79,19 @@ beforeEach(() => {
   state.listQueries = [];
   vi.stubEnv("A2A_DEV_BYPASS", "");
 });
+
+const RUN = { userId: "user-admin", orgId: "org-1" };
+const CEILING = [{ tier: "organization", id: "org-1" }];
+/** Request frames of a call made for an administrator by something else, none of which states a role. */
+const FRAMES_ON_BEHALF: Array<[string, Record<string, unknown>]> = [
+  ["a run with a scope ceiling", { ...RUN, runId: "run-1", oboCeiling: CEILING }],
+  ["a run without a recorded ceiling", { ...RUN, runId: "run-1" }],
+  ["a run's job in the worker", { ...RUN, runAttempt: { runId: "run-1", resetGeneration: 0 } }],
+  ["a ceiling without a run id", { ...RUN, oboCeiling: CEILING }],
+  ["a delegated token", { ...RUN, delegatedActor: { delegation: "agent_run", userId: RUN.userId, orgId: RUN.orgId, runId: "run-1" } }],
+  ["another agent", { ...RUN, a2aActorContext: { userId: RUN.userId, orgId: RUN.orgId } }],
+  ["a borrowed user id", { ...RUN, userIsCaller: false }],
+];
 
 describe("the platform role of a caller", () => {
   it("a stated administrator is an administrator", async () => {
@@ -91,9 +110,12 @@ describe("the platform role of a caller", () => {
     expect(await roleOf(model({ userId: ADMIN, platformRole: "member" }))).toBe("member");
   });
 
-  it("an administrator beside their own session is an administrator", async () => {
-    signIn(ADMIN);
-    expect(await roleOf(model({ userId: ADMIN }))).toBe("platform_admin");
+  // Catches: skipping the caller's own session. Session and store name different roles here.
+  it("the caller's own session wins over the stored role", async () => {
+    signIn(MEMBER, "org-1", "admin");
+    expect(await roleOf(model({ userId: MEMBER }))).toBe("platform_admin");
+    signIn(ADMIN, "org-1", "user");
+    expect(await roleOf(model({ userId: ADMIN }))).toBe("member");
   });
 
   // Catches: taking a session's role without comparing its user with the caller.
@@ -127,10 +149,25 @@ describe("the platform role of a caller", () => {
   it.each([
     ["another agent", { actorType: "a2a" as const, source: "a2a" as const }],
     ["a token with bounded scopes", { tokenScopes: ["agent.read"] }],
-    ["a run with a scope ceiling", { oboCeiling: [{ tier: "organization", id: "org-1" }] }],
+    ["a run with a scope ceiling", { oboCeiling: CEILING }],
   ])("%s acting for an administrator is a member unless it states a role", async (_label, bound) => {
     signIn(ADMIN);
     expect(await roleOf(model({ userId: ADMIN, ...bound } as Partial<PrimitiveActorContext>))).toBe("member");
+  });
+
+  // Catches: a road that does not forward the ceiling of its run and so gets the stored role.
+  it.each(FRAMES_ON_BEHALF)("%s makes the call a member's, also when the envelope does not say so", async (_label, frame) => {
+    const roleIn = (over: Partial<PrimitiveActorContext>) => mcpRequestContextStorage.run(frame as never, () => roleOf(model(over)));
+    expect(await roleIn({ userId: ADMIN })).toBe("member");
+    signIn(ADMIN);
+    expect(await roleIn({ userId: ADMIN })).toBe("member");
+    expect(await roleIn({ userId: ADMIN, platformRole: "platform_admin" })).toBe("platform_admin");
+  });
+
+  // Catches: refusing the stored role to every call that has a request frame.
+  it("an administrator's own token keeps their stored role", async () => {
+    const own = { ...RUN, userIsCaller: true, projectContext: { projectId: null } };
+    expect(await mcpRequestContextStorage.run(own as never, () => roleOf(model({ userId: ADMIN })))).toBe("platform_admin");
   });
 
   // Catches: treating a failed session read as "no role" when the store can answer.
@@ -210,10 +247,45 @@ it("a stated administrator passes every administrator-only tool", async () => {
   }
 });
 
+describe("an administrator-only tool through the registry", () => {
+  const callRegistered = async (name: string, frame: Record<string, unknown>): Promise<string> => {
+    const tools = new Map<string, (input: unknown) => Promise<{ structuredContent: { error?: string } }>>();
+    await registerAgentBuilderPrimitives({
+      registerTool: (tool: string, _meta: unknown, run: never) => void tools.set(tool, run),
+      registerResource: () => undefined,
+      registerPrompt: () => undefined,
+      registerScreen: () => undefined,
+    } as unknown as McpRuntimeToolServer);
+    try {
+      return (await mcpRequestContextStorage.run(frame as never, () => tools.get(name)!(INPUT))).structuredContent.error ?? "";
+    } catch (error) {
+      if (REFUSED.test(String(error))) return String(error);
+      throw error;
+    }
+  };
+
+  // Catches: the stored role of a run's owner reaching the check of a call the run makes, and
+  // refusing an administrator who calls with their own token.
+  it.each(ADMIN_ONLY)("%s takes an administrator's own token, not a call made for them", async (name) => {
+    for (const [label, frame] of FRAMES_ON_BEHALF) expect(await callRegistered(name, frame), label).toMatch(REFUSED);
+    expect(await callRegistered(name, { ...RUN, userIsCaller: true })).toMatch(ANSWER_BEHIND_CHECK[name]);
+  });
+});
+
 describe("the organization of a caller", () => {
+  const NO_ORGANIZATION = "Access denied.";
+  /** The organization the list is read in, or the refusal. A refusal asks the store for nothing. */
   const listedOrg = async (actor: PrimitiveActorContext) => {
-    const error = await call("agent_list", actor, {});
-    return error ? { error } : state.listQueries.at(-1)?.organizationId;
+    state.listQueries = [];
+    const handlers = createAgentBuilderPrimitiveHandlers() as Record<string, (req: unknown) => Promise<unknown>>;
+    const request = { primitiveName: "agent_list", input: {}, actor, mode: "deterministic" };
+    const { error } = (await handlers.agent_list!(request)) as { error?: string };
+    if (error !== undefined) {
+      expect(state.listQueries).toEqual([]);
+      return { refused: error };
+    }
+    expect(state.listQueries).toHaveLength(1);
+    return state.listQueries[0]!.organizationId;
   };
 
   it("a stated organization wins over the caller's own session", async () => {
@@ -225,13 +297,13 @@ describe("the organization of a caller", () => {
   it("a caller beside their own session reads in its organization, another caller does not", async () => {
     signIn(MEMBER, "org-session");
     expect(await listedOrg(model({ userId: MEMBER }))).toBe("org-session");
-    expect(await listedOrg(model({ userId: "user-other" }))).toEqual({ error: expect.any(String) });
+    expect(await listedOrg(model({ userId: "user-other" }))).toEqual({ refused: NO_ORGANIZATION });
   });
 
   // Catches: lending the organization of whoever is signed in to a caller without a user id.
   it("a caller without a user id does not read in the organization of a session", async () => {
     signIn(MEMBER, "org-session");
-    expect(await listedOrg(model())).toEqual({ error: expect.any(String) });
+    expect(await listedOrg(model())).toEqual({ refused: NO_ORGANIZATION });
   });
 
   // Catches: the bypass giving the oldest organization to a caller beside the session of another
@@ -262,8 +334,8 @@ describe("the organization of a caller", () => {
         arrange();
         const key = `${name}, ${stated ? "organization stated" : "no organization stated"}`;
         const answer = await listedOrg(model({ ...who, platformRole: "member", ...(stated ? { orgId: stated } : {}) }));
-        answers[key] = typeof answer === "string" ? answer : "refused";
-        expected[key] = stated ?? org;
+        answers[key] = answer;
+        expected[key] = stated ?? (org === "refused" ? { refused: NO_ORGANIZATION } : org);
       }
     }
     expect(answers).toEqual(expected);

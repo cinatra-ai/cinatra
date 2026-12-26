@@ -33,6 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -74,6 +75,17 @@ export type CallerEnvelope = {
   oboCeiling?: unknown;
 };
 
+/** Whether the call is made for a person by something else: an agent, a run, a bounded or borrowed identity. */
+function actsOnBehalf(actor: CallerEnvelope): boolean {
+  if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) return true;
+  const frame = mcpRequestContextStorage.getStore();
+  return Boolean(
+    frame &&
+      (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor || frame.a2aActorContext ||
+        frame.userIsCaller === false),
+  );
+}
+
 /**
  * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
  *
@@ -83,7 +95,9 @@ export type CallerEnvelope = {
  *
  * A caller without a user id has no role (`undefined`), whoever is signed in on
  * the request. A caller that acts on a person's behalf (another agent, a token
- * with bounded scopes, a run with a scope ceiling) has only the role it states.
+ * with bounded scopes, a run) has only the role it states. The request frame is
+ * asked for that as well as the envelope, so a caller that forgets to forward
+ * the ceiling of its run still gets no more than `member`.
  * A failed read never answers `platform_admin`.
  */
 export async function resolveCallerPlatformRole(
@@ -94,9 +108,7 @@ export async function resolveCallerPlatformRole(
   }
   const userId = actor?.userId;
   if (!userId) return undefined;
-  if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) {
-    return "member";
-  }
+  if (actsOnBehalf(actor)) return "member";
   try {
     const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
     const session = await getAuthSession();

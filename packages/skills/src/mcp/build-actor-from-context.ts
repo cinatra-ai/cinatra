@@ -1,3 +1,5 @@
+import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+
 /**
  * Pure helper that builds the actor envelope passed to skills primitive
  * handlers from a snapshot of the MCP request store.
@@ -24,6 +26,9 @@ export type SkillsActorEnvelope = {
   // SAME userId/orgId pair forwarded below) — coherent with `orgId` in this
   // envelope by construction.
   orgRole?: "org_owner" | "org_admin" | "member";
+  // The scope ceiling of the agent run the request belongs to. The role of the
+  // caller is decided with it (`resolveCallerPlatformRole`).
+  oboCeiling?: OboCeilingChain;
 };
 
 export function buildActorFromMcpContextWithStore(
@@ -35,6 +40,7 @@ export function buildActorFromMcpContextWithStore(
         orgRole?: "org_owner" | "org_admin" | "member";
         /** False when `userId` is not the caller's own (see the MCP request context). */
         userIsCaller?: boolean;
+        oboCeiling?: OboCeilingChain;
       }
     | undefined,
 ): SkillsActorEnvelope {
@@ -46,5 +52,6 @@ export function buildActorFromMcpContextWithStore(
     // A caller recorded under another user's id holds no platform role of that user.
     platformRole: ctx?.platformRole ?? (ctx?.userId && ctx.userIsCaller === false ? "member" : undefined),
     orgRole: ctx?.orgRole,
+    ...(ctx?.oboCeiling ? { oboCeiling: ctx.oboCeiling } : {}),
   };
 }
