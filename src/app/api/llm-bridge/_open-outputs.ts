@@ -128,16 +128,24 @@ function sentence(reason: string): string {
 
 const EMPTY_ANSWER = "the model gave an empty answer";
 
+function takesPlainText(properties: unknown): boolean {
+  if (!isObject(properties) || Object.keys(properties).join() !== "output") return false;
+  return isObject(properties.output) && properties.output.type === "string";
+}
+
 /**
  * For a step with `output_schema`: the sentence that stops it when its answer is
  * empty or holds none of the outputs its root requires. One missing output does
  * not stop it: the loader requires every declared output, and a step can be told
  * to leave one out, for example when nothing changed. Types are not checked here.
+ * `prose` says that the answer was plain text: the route puts it under `output`,
+ * and that is an answer only where one text named `output` is all the step declares.
  */
-export function requiredOutputMismatch(text: string, answer: unknown, required: unknown): string | null {
+export function requiredOutputMismatch(text: string, answer: unknown, schema: unknown, prose: boolean): string | null {
+  const { required, properties } = isObject(schema) ? schema : {};
   if (!Array.isArray(required) || !required.length) return null;
   if (!text.trim()) return sentence(EMPTY_ANSWER);
-  if (isObject(answer) && required.some((name) => Object.hasOwn(answer, String(name)))) return null;
+  if ((!prose || takesPlainText(properties)) && isObject(answer) && required.some((name) => Object.hasOwn(answer, String(name)))) return null;
   return sentence(`its answer holds none of the declared outputs ${required.join(", ")}`);
 }
 

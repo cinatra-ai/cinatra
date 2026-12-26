@@ -356,6 +356,18 @@ describe("a step whose outputs are fully declared", () => {
       expect(console.warn).toHaveBeenCalledExactlyOnceWith(`[llm-bridge] ${message} (agent="worker") (422 STEP_OUTPUT_MISMATCH)`);
     });
 
+  it.each([
+    ["one output that is no text", { output: { type: "integer" } }, "output"],
+    ["a text output beside another one", { output: TEXT, title: TEXT }, "output, title"],
+  ])("stops on plain text for a step with %s", async (_what, properties, names) => {
+    const res = await step({ output_schema: root(properties) }, "SECRET words");
+    expect(res).toMatchObject({
+      status: 422,
+      body: { code: "STEP_OUTPUT_MISMATCH", message: `The step stopped: its answer holds none of the declared outputs ${names}.` },
+    });
+    expect(JSON.stringify(res.body)).not.toContain("SECRET");
+  });
+
   it("goes on when the answer leaves out one of its outputs", async () => {
     const body = { output_schema: root({ title: TEXT, proposal: TEXT }) };
     expect(await step(body, { title: "T" })).toEqual({ status: 200, body: { title: "T" } });

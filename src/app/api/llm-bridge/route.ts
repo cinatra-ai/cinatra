@@ -2741,12 +2741,14 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(openOutputs.removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
     }
     let parsed: unknown;
+    let prose = false;
     try {
       parsed = JSON.parse(text);
     } catch {
       parsed = { output: text };
+      prose = true;
     }
-    const mismatch = openOutputs?.mismatch ?? requiredOutputMismatch(text, parsed, body.output_schema?.required);
+    const mismatch = openOutputs?.mismatch ?? requiredOutputMismatch(text, parsed, body.output_schema, prose);
     if (mismatch) {
       console.warn(
         `[llm-bridge] ${mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
