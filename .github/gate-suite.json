@@ -89,7 +89,8 @@
     "packages/agents/src/__tests__/run-window-request-builder.invariant.test.ts",
     "src/lib/lifecycle/__tests__/run-window-full-capabilities-3487.test.ts",
     "packages/agents/src/__tests__/run-page-chrome-one-window-3487.test.tsx",
-    "tests/e2e/agents-run/tool-manifest-parity-3487.spec.ts"
+    "tests/e2e/agents-run/tool-manifest-parity-3487.spec.ts",
+    "scripts/audit/connector-behaviour.recorded.json"
   ],
   "lastAuditedAt": "2026-11-14",
   "auditEvidence": "2026-11-14 re-audit: both requiredContexts exist at main - source-leak-gate.yml and truthful-attribution-gate.yml, whose jobs with the called jobs of the same ids produce the two declared context names; pins 00ac7b92 (source-leak-gate) and 7c767fe7 (truthful-attribution-gate) equal their callers' uses: and ref: SHAs; the attribution callerPath equals that caller's own path and its allowedEvents (pull_request, push, merge_group) equal that caller's triggers, the source-leak entry declaring neither; 7c767fe7 is a supported engine SHA of the merge road; the central high-risk defaults read version 2026.06 with 35 globs at each of the nine supported engine SHAs and all 35 are in the 56 highRiskPaths (none missing; 21 repository extensions); accountable unchanged (Sandro Groganz, sandro@cinatra.ai, groganz); recorded, not changed: the gate callers at main, the active branch ruleset requiring actions-pinned-gate, gitignore-gate, source-leak-gate and secret-scan-gate, and both suite contexts concluded success at the main head read. Commands: checkout reads of the suite and both callers, gh api contents reads of both reusable workflows at their pins and of config/high-risk-defaults.json at each supported engine, ruleset and check-run reads. Only lastAuditedAt and auditEvidence changed; the version stays, as an audit refresh changes no context, pin or high-risk path."
