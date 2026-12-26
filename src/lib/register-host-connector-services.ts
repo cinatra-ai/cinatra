@@ -1370,10 +1370,9 @@ export function registerHostConnectorServices(): void {
         );
       return { id: persisted.id, connectionId: persisted.connectionId };
     },
-    // Credential-rotate eviction (cinatra#2018 S3 §6 event 4): the dev
-    // reconcile already evicted the probe cache here; the per-instance catalog
-    // snapshots now go with it so a rotated application password never serves
-    // a snapshot resolved under the dead credential.
+    // The connector's save handler calls this after every shared save, as does
+    // the development reconcile. Despite its legacy "dev" name, it evicts site
+    // probes and matching instance catalogs in every mode.
     devInvalidateProbeCache: invalidateWordPressCatalogBySiteUrl,
     // --- cinatra#2018 S3 — multi-server enrollment surface (S7 consumes) -----
     // Org-admin gated INSIDE each member; implementation lives in the sibling
