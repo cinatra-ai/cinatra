@@ -3,7 +3,6 @@
 // notice takes the radius of the Alert, and each other box keeps its 14px.
 // The retro theme draws both as before.
 
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -20,18 +19,36 @@ const NOTICES: Array<[string, string]> = [
   ["packages/extensions/src/screens/extension-resolution-panel.tsx", "soft-panel rounded-2xl p-3"],
 ];
 
+// Each box by itself: its mark for the retro theme together with its 14px. The
+// final row of a transcript sets both apart from each other, so it has two rows.
+const BOXES: Array<[string, string]> = [
+  ['packages/agents/src/agentic-run-panel.tsx', '? "rounded-xl border border-line bg-surface-strong px-4 py-3"'],
+  ['packages/agents/src/agentic-run-panel.tsx', 'data-corner={isFinal ? "box" : undefined}'],
+  ['packages/agents/src/import-form.tsx', 'data-corner="box" className="soft-panel flex flex-col gap-3 rounded-xl p-4"'],
+  ['packages/agents/src/orchestrator-sub-agent-node.tsx', 'data-corner="box" className="soft-panel rounded-xl flex items-center gap-3 px-4 py-3"'],
+  ['packages/agents/src/publish-decision-card-view.tsx', 'data-corner="box" className="mt-1 min-w-0 max-w-full overflow-x-auto rounded-xl border border-line"'],
+  ['packages/extensions/src/screens/extension-resolution-panel.tsx', 'data-corner="box" className="soft-panel rounded-xl p-3 flex flex-col gap-2"'],
+  ['src/app/configuration/skills/_matches-cron-picker.tsx', 'data-corner="box" className="rounded-xl border border-line bg-surface px-4 py-3"'],
+  ['src/app/configuration/webhooks/_components/webhooks-table.tsx', 'data-corner="box" className="overflow-hidden rounded-xl border border-line bg-surface"'],
+  ['src/app/design-fixtures/marketplace-detail-modal/modal-fixtures.tsx', 'data-corner="box" className="flex items-center justify-between gap-4 rounded-xl border'],
+  ['src/app/design-fixtures/sidebar-fixture.tsx', 'data-corner="box" className="relative w-[280px] overflow-hidden rounded-xl border'],
+  ['src/app/design-fixtures/sidebar-fixture.tsx', 'data-corner="box" className="relative w-[72px] overflow-hidden rounded-xl border'],
+  ['src/app/design-fixtures/sidebar-fixture.tsx', 'data-corner="box" className="relative w-[288px] overflow-hidden rounded-xl border'],
+  ['src/app/setup/model/anthropic-provider-step.tsx', 'data-corner="box" className="mt-4 flex items-start gap-3 rounded-xl border'],
+  ['src/components/marketplace-detail-header.tsx', 'data-corner="box" className="relative mt-4 flex min-h-[150px] flex-col justify-between gap-6 overflow-hidden rounded-xl border'],
+];
+
 describe("the corners of the boxes that are not cards", () => {
   it.each(NOTICES)("the notice in %s takes the radius of the Alert", (file, classes) => {
     expect(read("src/components/ui/alert.tsx")).toContain("rounded-2xl");
     expect(read(file)).toContain(classes);
   });
 
-  it("each box that keeps its corner writes 14px, and retro.css gives it the retro card corner", () => {
-    const files = execFileSync("git", ["grep", "-l", "data-corner=", "--", "src/**/*.tsx", "packages/**/*.tsx", ":!*__tests__*"], { encoding: "utf8" })
-      .trim()
-      .split("\n");
-    expect(files.length).toBeGreaterThan(9);
-    for (const file of files) expect(read(file), file).toContain("rounded-xl");
+  it.each(BOXES)("the box in %s keeps its 14px and its mark: %s", (file, box) => {
+    expect(read(file)).toContain(box);
+  });
+
+  it("retro.css gives a marked box the retro card corner", () => {
     expect(read("packages/design/src/retro.css")).toMatch(
       /\[data-theme="retro"\] \[data-corner="box"\] \{\s*border-radius: var\(--radius-card\);/,
     );
