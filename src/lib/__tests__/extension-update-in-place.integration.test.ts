@@ -882,17 +882,91 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(before.rows).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
   });
 
-  it("agent: when the new version does not compile, the previous agent is back", async () => {
+  // The store retains inactive digests and the journal retains superseded attempts.
+  async function activeInstallation(pkg: string, kind: "agent" | "artifact") {
+    const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+    const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
+    const { files, rows, grants, ops, ...rest } = await everythingOf(pkg);
+    const row = await readInstalledExtensionById(rows[0]!.id);
+    const payload = await resolveFinalizedStorePayload({ packageName: pkg, orgId: null, expectedKind: kind });
+    const stable = ({ updated_at: _time, ...fields }: Record<string, unknown>) => fields;
+    return {
+      ...rest,
+      rows: rows.map(stable),
+      grants: grants.map(stable),
+      edges: row?.dependencyEdges,
+      payload,
+      files: files.filter(([dir]) => dir === payload?.storeDir),
+      finalized: ops.filter((op) => op.phase === "finalized").map(stable),
+    };
+  }
+
+  it("restores the agent when the batch grant covers only the broken update", async () => {
+    const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+    const { resolveAgentRuntimeMountDir } = await import("@cinatra-ai/agents/agent-runtime-mount");
     const pkg = nameOf("agent");
-    await publish("agent", pkg, "1.0.0");
+    await publish("agent", pkg, "1.0.0", { dependencies: [{
+      packageName: "@x7108/optional", kind: "artifact", edgeType: "runtime", requirement: "optional",
+      versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    }] });
     await install("agent", pkg, ORG_A, WORKSPACE);
-    const template = await templateOf(pkg);
+    const runtime = path.join(resolveAgentRuntimeMountDir(), pkg.slice(1));
+    const folder = folderDigest(runtime);
+    const before = await activeInstallation(pkg, "agent");
     await publish("agent", pkg, "2.0.0", { brokenFlow: true });
+    requests.length = 0;
+    vi.stubEnv("CINATRA_GATEKEPT_INSTALL", "true");
+    try {
+      const deps = await makeDefaultInstallBatchSagaDeps();
+      deps.authorizeRoot = async () => ({
+        config: { registryUrl, packageScope: SCOPE, token: "read-token", uiUrl: null },
+        authorize: {
+          kind: "agent", resolvedVersion: "2.0.0", closure: [],
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+      const error = await installExtensionWithDependencies({
+        packageName: pkg, version: "2.0.0", rootAction: "update", actor: adminOf(ORG_A), rowOwnership: WORKSPACE,
+      }, deps).catch((err) => err);
+      const after = await activeInstallation(pkg, "agent");
+      const restoredFolder = folderDigest(runtime);
+      expect(error.message).toMatch(/^\[buildAgentTemplateInstallSeed\] failed to compile/);
+      expect(error.message).not.toContain("manual recovery");
+      expect(before.edges).toHaveLength(1);
+      expect(before.payload?.version).toBe("1.0.0");
+      expect(before.files).toHaveLength(1);
+      expect(after.finalized).toMatchObject([{ digest: before.payload?.digest }]);
+      expect(after).toEqual(before);
+      expect(restoredFolder).toBe(folder);
+      expect(requests.some((url) => url.includes("1.0.0"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
-    await expect(update("agent", pkg, "2.0.0", ORG_A)).rejects.toThrow();
-
-    expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
-    expect(await templateOf(pkg)).toEqual(template);
+  it.each(["2.0.0", "1.0.0"])("restores the artifact after a failed direct update to %s", async (version) => {
+    const pkg = nameOf("artifact");
+    await publish("artifact", pkg, "1.0.0");
+    await install("artifact", pkg, ORG_A, WORKSPACE);
+    const before = await activeInstallation(pkg, "artifact");
+    if (version !== "1.0.0") await publish("artifact", pkg, version);
+    requests.length = 0;
+    const failure = new Error("artifact handler failed");
+    const handler = vi.spyOn(registry.tryResolve("artifact")!, "update").mockRejectedValueOnce(failure);
+    const bridge = await import("@/lib/extension-artifact-bridge-rescan");
+    const rescan = vi.spyOn(bridge, "rescanArtifactBridgeFromStore");
+    try {
+      const error = await update("artifact", pkg, version, ORG_A).catch((err) => err);
+      const after = await activeInstallation(pkg, "artifact");
+      expect(error).toBe(failure);
+      expect(after.finalized).toMatchObject([{ digest: before.payload?.digest }]);
+      expect(after).toEqual(before);
+      expect(rescan).toHaveBeenCalledTimes(2);
+      if (version !== "1.0.0") expect(requests.some((url) => url.includes("1.0.0"))).toBe(false);
+    } finally {
+      rescan.mockRestore();
+      handler.mockRestore();
+    }
   });
 
   /** Registers once (the check before the commit), then throws. */

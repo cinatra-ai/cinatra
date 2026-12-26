@@ -1495,7 +1495,30 @@ export async function runHostExtensionInstallAndActivate(
     // road runs, so an artifact is observable whichever road installed it.
     await projectFinalizedArtifactInstall({ packageName, row, result });
 
+    const { restorePrevious } = result;
+    const previousSource = row.source;
     return {
+      ...(restorePrevious && {
+        restorePrevious: async () => {
+          const restored = await restorePrevious();
+          if (!restored.complete || row.kind !== "artifact") return restored;
+          // `row` was read before the update, so its source names the previous version.
+          const { activeDigest, version: previousVersion } = previousSource;
+          if (!activeDigest) return { complete: false, reason: "previous artifact folder unknown" };
+          const { storeDigestDirV2 } = await import("@/lib/extension-package-store-core");
+          const { resolveExtensionDataRoot } = await import("@/lib/extension-data-root");
+          await projectFinalizedArtifactInstall({
+            packageName,
+            row,
+            result: {
+              installed: true,
+              storeDir: storeDigestDirV2(resolveExtensionDataRoot(), "artifact", packageName, activeDigest),
+              version: previousVersion,
+            },
+          });
+          return restored;
+        },
+      }),
       finalized: result.installed === true,
       activated: result.activated,
       // Surface the durable-rollback verdict so the extensions_update

@@ -434,6 +434,8 @@ export type InstallDurableRestoreFailureEvent = {
 };
 
 export type InstallPipelineResult = {
+  /** Restore the finalized installation if the native handler fails. */
+  restorePrevious?: () => Promise<{ complete: boolean; reason?: string }>;
   packageName: string;
   version: string;
   storeDir: string;

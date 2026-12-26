@@ -1251,11 +1251,7 @@ export class CanonicalRowCompensationFailedError extends Error {
 //     restorable lifecycle primitive — NOT a delete: the payload/provenance are
 //     real). A retry re-activates it, re-fires the (idempotent) pipeline, and
 //     re-runs the handler.
-//   - update of a previously-healthy install: RE-FIRE the pipeline for the
-//     CAPTURED PRIOR version — a forward re-install of OLD (re-materializes the
-//     OLD digest, re-records provenance/activeDigest, re-pins `current`,
-//     finalizes a new journal op) so the canonical row again matches the run
-//     surface the native store still holds.
+//   - healthy update: restore the state captured by the pipeline.
 // Returns `{ ok:false, detail }` instead of throwing so the caller can surface
 // BOTH the original handler error and the compensation failure.
 // ---------------------------------------------------------------------------
@@ -1269,7 +1265,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
   op: "install" | "update";
   rowId: string;
   ownsRollback: boolean;
-  capturedPriorVersion: string | null;
+  restorePrevious?: import("./activate-hook").ExtensionActivateResult["restorePrevious"];
   takeBack?: () => Promise<void>;
   replaced?: InstalledExtension;
   /** Registers the replaced version with its kind again, where the kind's handler
@@ -1303,36 +1299,15 @@ async function compensateHandlerFailureAfterFinalize(input: {
       };
     }
   }
-  // UPDATE of a previously-healthy install → forward re-install of OLD.
   if (input.op === "update" && !input.ownsRollback) {
-    if (!input.capturedPriorVersion) {
-      return {
-        ok: false,
-        detail:
-          "the prior version could not be captured before the pipeline ran, so the OLD install " +
-          "cannot be re-pinned",
-      };
-    }
+    if (!input.restorePrevious) return { ok: false, detail: "previous installation restore unavailable" };
     try {
-      const { fireExtensionActivate } = await import("./activate-hook");
-      const res = await fireExtensionActivate(
-        input.packageName,
-        input.orgId,
-        input.capturedPriorVersion,
-        { ownerLevel: input.ownerLevel, installedRowId: input.rowId },
-      );
-      if (res.finalized !== true) {
-        return {
-          ok: false,
-          detail: `re-install of the prior version ${input.capturedPriorVersion} did not finalize (${res.reason ?? "unknown"})`,
-        };
-      }
-      return { ok: true };
+      const result = await input.restorePrevious();
+      return result.complete === true
+        ? { ok: true }
+        : { ok: false, detail: result.reason ?? "previous installation restore incomplete" };
     } catch (err) {
-      return {
-        ok: false,
-        detail: `re-install of the prior version ${input.capturedPriorVersion} threw (${err instanceof Error ? err.message : String(err)})`,
-      };
+      return { ok: false, detail: `restore threw (${err instanceof Error ? err.message : String(err)})` };
     }
   }
   // FRESH install / retried broken row / re-activated archived row → archive
@@ -1566,8 +1541,7 @@ class ExtensionRegistryImpl {
   //        + finalizes against the row from step 1) runs here; for connector the
   //        handler is a model-B no-op / requires-rebuild gate. A handler throw
   //        AFTER a finalized step-1.5 pipeline triggers the COMPENSATION
-  //        (archive a fresh row / re-fire the pipeline at the captured prior
-  //        version) so no ACTIVE row is left without a run surface;
+  //        (archive a fresh row / restore the prior installation) so no ACTIVE row is left without a run surface;
   //   3.   for a kind that ships a hot-loadable runtime module (connector), fires
   //        the host activate hook = the REAL-integrity pipeline (materialize →
   //        provenance → finalize → in-process activate); and
@@ -1717,26 +1691,8 @@ class ExtensionRegistryImpl {
     //    inside the hook). The connector keeps its handler-first order (step 3)
     //    — its handler is the requires-rebuild refusal gate, which must refuse
     //    BEFORE anything materializes.
-    let pipelineFinalizedBeforeHandler = false;
-    let capturedPriorVersion: string | null = null;
+    let finalizedPipeline: import("./activate-hook").ExtensionActivateResult | undefined;
     if (ensure.needsPipeline && KINDS_WITH_STORE_PIPELINE_BEFORE_HANDLER.has(typeId)) {
-      // Capture the HEALTHY prior install's version BEFORE the pipeline rewrites
-      // the row's provenance — the basis of the handler-failure compensation
-      // (forward re-install of OLD). Only meaningful for an update of a healthy
-      // live row (ownsRollback:false); a fresh/retried row has no prior version.
-      if (op === "update" && !ensure.ownsRollback && ensure.rowId) {
-        try {
-          const { readInstalledExtensionById } = await import("./canonical-store");
-          const prior = await readInstalledExtensionById(ensure.rowId);
-          const src = prior?.source as { type?: string; version?: string } | null | undefined;
-          if (src?.type === "verdaccio" && typeof src.version === "string" && src.version) {
-            capturedPriorVersion = src.version;
-          }
-        } catch {
-          /* capture is best-effort — compensation degrades to the loud manual-recovery signal */
-        }
-      }
-
       const { fireExtensionActivate } = await import("./activate-hook");
       // `ref.version` = the REQUESTED install/target version (see step 3's
       // comment — on an UPDATE the row still carries the OLD version).
@@ -1798,7 +1754,7 @@ class ExtensionRegistryImpl {
               `(${result.reason ?? "unknown"})${result.rollbackComplete === true ? "; the previous version is retained" : " and the durable rollback is INCOMPLETE — manual recovery required"}.`,
           );
         }
-        pipelineFinalizedBeforeHandler = true;
+        finalizedPipeline = result;
       }
     }
 
@@ -1808,8 +1764,7 @@ class ExtensionRegistryImpl {
     //    store payload from step 1.5. A handler throw propagates — but first:
     //    - if the store pipeline ALREADY FINALIZED (step 1.5), run the
     //      COMPENSATION: a finalized canonical row must never be left ACTIVE with
-    //      no run surface (fresh install → archive the row; update → re-fire the
-    //      pipeline for the captured PRIOR version);
+    //      no run surface (fresh install → archive the row; update → restore the prior state);
     //    - otherwise roll back a placeholder row THIS attempt owns, so a failed
     //      handler never leaves a live-but-non-anchorable row.
     try {
@@ -1824,7 +1779,7 @@ class ExtensionRegistryImpl {
         await handler.install(ref, actor, options);
       }
     } catch (err) {
-      if (pipelineFinalizedBeforeHandler && ensure.rowId) {
+      if (finalizedPipeline && ensure.rowId) {
         const comp = await compensateHandlerFailureAfterFinalize({
           packageName: ref.packageName,
           orgId: rowOrgId,
@@ -1832,7 +1787,7 @@ class ExtensionRegistryImpl {
           op,
           rowId: ensure.rowId,
           ownsRollback: ensure.ownsRollback,
-          capturedPriorVersion,
+          restorePrevious: finalizedPipeline.restorePrevious,
           takeBack: ensure.takeBack,
           replaced: ensure.replaced,
           // The agent handler put its own agent back before it threw; the skill

@@ -285,7 +285,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     );
   });
 
-  it("cinatra#793 COMPENSATION (update): a handler.update throw AFTER a finalized pipeline RE-FIRES the pipeline at the CAPTURED PRIOR version", async () => {
+  it.each(["complete", "incomplete", "throws", "missing"])("restores a failed update: %s", async (outcome) => {
     rows = [
       {
         id: "iext_prior",
@@ -298,42 +298,32 @@ describe("dispatcher host-install ordering + rollback", () => {
     const handler = makeHandler("skill");
     (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("native swap boom"));
     extensionRegistry.register(handler);
-    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: false, reason: "metadata-only-kind" });
+    const restorePrevious = vi.fn(async () => {
+      if (outcome === "throws") throw new Error("restore boom");
+      return { complete: outcome === "complete", reason: "journal failed" };
+    });
+    fireExtensionActivate.mockResolvedValue({
+      finalized: true,
+      activated: false,
+      restorePrevious: outcome === "missing" ? undefined : restorePrevious,
+    });
 
-    await expect(
-      extensionRegistry.update("skill", { registryUrl: "", packageName: "@v/upd-skill", version: "2.0.0" }, orgActor),
-    ).rejects.toThrow(/native swap boom/);
+    const error = await extensionRegistry.update(
+      "skill", { registryUrl: "", packageName: "@v/upd-skill", version: "2.0.0" }, orgActor,
+    ).catch((err) => err);
 
-    // First fire: the NEW version's pipeline. Second fire: the compensation's
-    // forward re-install of the CAPTURED PRIOR version (0.9.0).
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0", { installedRowId: "iext_prior" });
-    expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0", { installedRowId: "iext_prior" });
-    // The previously-working row is never deleted.
+    expect(fireExtensionActivate).toHaveBeenCalledTimes(1);
+    expect(fireExtensionActivate).toHaveBeenCalledWith("@v/upd-skill", "org-1", "2.0.0", { installedRowId: "iext_prior" });
+    expect(restorePrevious).toHaveBeenCalledTimes(outcome === "missing" ? 0 : 1);
+    if (outcome === "complete") {
+      expect(error.message).toBe("native swap boom");
+    } else {
+      expect(error.message).toMatch(/native swap boom.*compensation ALSO failed .*manual recovery required/);
+      if (outcome === "throws") expect(error.message).toContain("restore boom");
+      if (outcome === "incomplete") expect(error.message).toContain("journal failed");
+    }
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
     expect(rows.find((r) => r.id === "iext_prior")).toBeDefined();
-  });
-
-  it("cinatra#793 COMPENSATION failure surfaces a MANUAL-RECOVERY aggregate error (original + compensation failure)", async () => {
-    rows = [
-      {
-        id: "iext_prior2",
-        packageName: "@v/upd2-skill",
-        status: "active",
-        organizationId: "org-1",
-        source: { type: "verdaccio", integrity: "sha512-v1", version: "0.9.0" } as never,
-      },
-    ];
-    const handler = makeHandler("skill");
-    (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("native swap boom"));
-    extensionRegistry.register(handler);
-    // NEW pipeline finalizes; the compensation re-fire does NOT.
-    fireExtensionActivate
-      .mockResolvedValueOnce({ finalized: true, activated: false, reason: "metadata-only-kind" })
-      .mockResolvedValueOnce({ finalized: false, activated: false, reason: "registry-down" });
-
-    await expect(
-      extensionRegistry.update("skill", { registryUrl: "", packageName: "@v/upd2-skill", version: "2.0.0" }, orgActor),
-    ).rejects.toThrow(/compensation ALSO failed .*manual recovery required/);
   });
 
   it("Finding 1: an already-finalized CONNECTOR row RE-FIRES the activate hook on install (idempotent re-activate; no new row, never deleted)", async () => {

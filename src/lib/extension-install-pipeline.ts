@@ -1353,20 +1353,17 @@ async function runInstallPipelineCore(
 
   const isSupersedingUpdate = isUpdate && priorOp!.digest !== mat.digest;
 
-  if (isSupersedingUpdate && deps.activateUpdateWithRollback) {
-    // Build the DURABLE ROLLBACK closure from the CAPTURED prior state. Runs (only)
-    // when the NEW digest fails live activation: re-pins every durable axis to OLD —
-    // provenance/source, the host-port grant, the dependency edges, and the install-op
-    // JOURNAL. cinatra#158 (append-only): the NEW op's `finalizeInstallOp` above
-    // DEMOTED the OLD finalized op to `superseded` and promoted NEW to `finalized`.
-    // So the journal re-pin is NOT the deleted re-begin choreography — it is a single
-    // phase flip of rows that STILL EXIST: terminalize NEW (failed→rolled_back) and
-    // re-promote the OLD `superseded` row back to `finalized`. Each step is
-    // best-effort + isolated; a FAILED restore step emits a structured operational
-    // event (cinatra#158 (d)). The closure returns a CLEAN-vs-PARTIAL verdict (a
-    // clean rollback requires EVERY applicable step to succeed); a not-applicable
-    // step (no prior source / grant / dep) is NOT a failure.
-    const restoreDurableAnchor = async (): Promise<{ complete: boolean; reason?: string }> => {
+  let restoreDurableAnchor: InstallPipelineResult["restorePrevious"];
+  if (isUpdate) {
+    // Build the DURABLE ROLLBACK closure from the CAPTURED prior state. Runs when the
+    // NEW digest fails live activation or the kind's handler fails: re-pins every durable
+    // axis to OLD — provenance/source, the host-port grant, the dependency edges, and the
+    // install-op JOURNAL. The NEW op's `finalizeInstallOp` above demoted the OLD op to
+    // `superseded` (cinatra#158, append-only), also for the same digest, so the journal
+    // re-pin promotes that row back to `finalized`. Each step is best-effort + isolated; a
+    // FAILED one emits a structured operational event. The verdict is complete only when
+    // EVERY applicable step succeeded.
+    restoreDurableAnchor = async () => {
       const failedSteps: string[] = [];
       const recordFailure = (step: InstallDurableRestoreFailureEvent["step"], e: unknown) => {
         failedSteps.push(step);
@@ -1503,7 +1500,9 @@ async function runInstallPipelineCore(
         ? { complete: true }
         : { complete: false, reason: `failed restore steps: ${failedSteps.join(", ")}` };
     };
+  }
 
+  if (isSupersedingUpdate && restoreDurableAnchor && deps.activateUpdateWithRollback) {
     try {
       const res = await deps.activateUpdateWithRollback({
         packageName: input.packageName,
@@ -1578,6 +1577,7 @@ async function runInstallPipelineCore(
     installed: true,
     activated,
     ...(rolledBack ? { rolledBack: true, rollbackComplete } : {}),
+    ...(!rolledBack && priorSource && restoreDurableAnchor ? { restorePrevious: restoreDurableAnchor } : {}),
     ...(activationReason ? { reason: activationReason } : {}),
   };
 }

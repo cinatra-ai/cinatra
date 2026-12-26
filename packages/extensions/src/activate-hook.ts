@@ -23,6 +23,8 @@ import type { InstalledExtension } from "./canonical-types";
 
 /** The result of a hot-activate attempt. */
 export type ExtensionActivateResult = {
+  /** Restore the finalized installation if the native handler fails. */
+  restorePrevious?: () => Promise<{ complete: boolean; reason?: string }>;
   /** True when the package was activated (registered) in-process this call. The
    *  activation half is best-effort: an `activated:false` with `finalized:true`
    *  means the install COMMITTED (durable; the boot loader will pick it up) but
