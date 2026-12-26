@@ -8462,3 +8462,208 @@ describe("core/extension border — vendor-provider-name-in-core", () => {
     });
   });
 });
+
+describe("core/extension border — vendor-connection-key-name-in-core", () => {
+  const RULE = "vendor-connection-key-name-in-core";
+  const PROVIDER = "vendor-provider-name-in-core";
+  const INCLUDES = "vendor-short-name-includes-in-core";
+  const PACKAGES = ["@example-org/nib-connector", "@example-org/leaf-artifact"];
+  type Names = Map<string, { packages: string[]; host: string }>;
+  const keysGate = gate as unknown as {
+    deriveConnectionKeyShortNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
+  };
+  const names = (...keys: string[]): Names => new Map(keys.map((key) => [key, { packages: [PACKAGES[0]], host: "fixture" }]));
+
+  const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>, read: (root: string) => T): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-declared-names-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: packages.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put("packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  const manifest = (connectionKeys: string[]) => JSON.stringify({ cinatra: { kind: "connector", connectionKeys } });
+  const connector = "extensions/example-org/nib-connector/package.json";
+  const artifact = "extensions/example-org/leaf-artifact/package.json";
+
+  it("omits whole workspace prefixes, carried names, artifacts and unpinned declarations", () => {
+    const files = {
+      [connector]: manifest(["relay", "relayServer", "relayed", "a2aClient", "a2able", "inkPad", "quill",
+        "quillLogin", "skyBlue", "sky-blue-sync", "sable", "brisk_cloud", "plume"]),
+      [artifact]: JSON.stringify({ cinatra: { kind: "artifact", connectionKeys: ["leaf"] } }),
+      "extensions/example-org/loose/package.json": manifest(["loose"]),
+    };
+    withDeclaredTree(PACKAGES, files, (root) => {
+      const workspace = new Set(["@x/relay", "@x/a2a", "@x/ink-pad-connection"]);
+      const known = names("quill", "sky-blue", "sable", "briskCloud");
+      const derived = keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace);
+      expect([...derived.keys()].sort()).toEqual(["a2able", "inkPad", "plume", "relayed"]);
+      expect(derived.get("plume")).toEqual({ packages: [PACKAGES[0]], host: "the connection key it declares" });
+      writeFileSync(path.join(root, connector), "{");
+      expect(() => keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, workspace)).toThrow(/nib-connector/);
+    });
+  });
+
+  const scan = (files: Record<string, string>, providers = names(), vendors = names(), keys = ["quill"]) =>
+    withDeclaredTree(PACKAGES, { ...files, [connector]: manifest(keys), [artifact]: "{}" }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const known = new Map([...vendors, ...providers]);
+      return keysGate.scanRepository({
+        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+        declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+        vendorShortNames: vendors, providerShortNames: providers,
+        connectionKeyShortNames: keysGate.deriveConnectionKeyShortNames(root, PACKAGES, known, new Set()),
+      }).violations.filter((f) =>
+        f.rule === RULE || f.rule === PROVIDER || f.rule.startsWith("vendor-short-name-") || f.rule.includes("-imports-vendor-"));
+    });
+
+  const code = (text: string) => ({ "src/lib/mark.ts": text });
+  const moduleFiles = (key: string) => ({ [`src/lib/${key}-sync.ts`]: "export const value = 1;" });
+  const readings: [string, string, (key: string) => Record<string, string>][] = [
+    ["identity", "vendor-short-name-decision-in-core", (k) => code(`const a = provider === "${k}";`)],
+    ["screen", "vendor-short-name-decision-in-core-screen", (k) => ({ "src/app/view.tsx": `const a = selected === "${k}";` })],
+    ["code", "vendor-short-name-decision-in-core-code", (k) => code(`const a = stored === "${k}";`)],
+    ["tag", "vendor-short-name-decision-in-core-code", (k) => code(`const a = providerKind === "${k}";`)],
+    ["lookup", "vendor-short-name-lookup-in-core", (k) => code(`const a = ["${k}"].includes(stored);`)],
+    ["includes", INCLUDES, (k) => code(`const a = h.includes("${k}");`)],
+    ["call", "vendor-short-name-call-in-core", (k) => code(`const a = enabled.has("${k}");`)],
+    ["object key", "vendor-short-name-key-in-core", (k) => code(`const A: Record<string, number> = { ${k}: 1 };`)],
+    ["type", "vendor-short-name-type-in-core", (k) => code(`type A = Ctx["${k}"];`)],
+    ["file", "vendor-short-name-in-core-name", moduleFiles],
+    ["folder", "vendor-short-name-in-core-name", (k) => ({ [`src/lib/${k}/index.ts`]: "export {};" })],
+    ["route", "vendor-short-name-in-core-name", (k) => ({ [`src/app/${k}/page.tsx`]: "export default function P() { return null; }" })],
+    ["page import", "core-page-imports-vendor-named-module", (k) => ({
+      ...moduleFiles(k), "src/app/page.tsx": `import "../lib/${k}-sync";`,
+    })],
+    ["page package import", "core-page-imports-vendor-named-package-export", (k) => ({
+      "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: { ".": `./src/${k}-sync.ts` } }),
+      [`packages/x/src/${k}-sync.ts`]: "export const value = 1;",
+      "src/app/page.tsx": 'import "@example-org/x";',
+    })],
+    ["app file import", "core-app-file-imports-vendor-named-module", (k) => ({
+      ...moduleFiles(k), "src/app/panel.tsx": `import "../lib/${k}-sync";`,
+    })],
+    ["table", "vendor-short-name-in-core-table", (k) => code(`import { pgTable } from "drizzle-orm/pg-core"; export const t = pgTable("${k}_rows", {});`)],
+    ["job", "vendor-short-name-in-core-job", (k) => ({
+      "src/lib/background-jobs-names.ts": `export const BACKGROUND_JOB_NAMES = { RUN: "${k}-sync" } as const;`,
+    })],
+    ["export", "vendor-short-name-in-core-export", (k) => code(`export const ${k}Parts = () => [];`)],
+  ];
+
+  it.each(readings)("refuses a connection key and accepts a neutral name in a %s", (_, reading, files) => {
+    const hits = scan(files("quill")).filter((f) => f.rule === RULE && f.detail.endsWith(`[${reading}]`));
+    expect(hits).toHaveLength(1);
+    expect(hits[0].detail).toContain("quill");
+    expect(scan(files("local"))).toEqual([]);
+  });
+
+  it("reports only the key in a mixed identity union and ignores an open vocabulary", () => {
+    for (const [providers, vendors] of [[names("plume"), names()], [names(), names("plume")]]) {
+      const read = (extra: string) => scan(code(`type ConnectorKey = "quill" | "plume"${extra};`), providers, vendors);
+      expect(read("")).toMatchObject([{ rule: RULE, detail: expect.stringMatching(/^quill vs ConnectorKey /) }]);
+      expect(read(' | "unknown"')).toEqual([]);
+    }
+  });
+
+  it.each(["host", "provider"])("keeps the existing %s findings for shared places", (source) => {
+    const vendors = source === "host" ? names("plume") : names();
+    const providers = source === "provider" ? names("plume") : names();
+    const files = {
+      "src/lib/plume-quill.ts": "export const PlumeQuill = 1;",
+      "src/app/page.tsx": 'import "../lib/plume-quill";',
+    };
+    const existing = scan(files, providers, vendors, []);
+    expect(existing).toHaveLength(3);
+    expect(scan(files, providers, vendors)).toEqual(existing);
+
+    // The existing import can also come from a parent folder of the key-named module.
+    const nested = scan({
+      "src/lib/plume/quill.ts": "export {};",
+      "src/app/page.tsx": 'import "../lib/plume/quill";',
+    }, providers, vendors);
+    expect(nested.filter((f) => f.file === "src/app/page.tsx").map((f) => f.rule))
+      .toEqual([source === "host" ? "core-page-imports-vendor-named-module" : PROVIDER]);
+  });
+
+  it.each(["host", "provider"])("a key carrying a %s name changes no reading", (source) => {
+    const vendors = source === "host" ? names("quill") : names();
+    const providers = source === "provider" ? names("quill") : names();
+    for (const key of ["quill", "quillLogin"]) {
+      const files = {
+        [`src/lib/${key}.ts`]: `export const ${key}Client = stored === "${key}" || sourceKind === "${key}";`,
+      };
+      expect(scan(files, providers, vendors, [key])).toEqual(scan(files, providers, vendors, []));
+    }
+  });
+
+  const EXPORT = "vendor-short-name-in-core-export";
+  it("lists all remaining keys on one finding", () => {
+    expect(scan(code("export const QuillPlume = 1;"), names(), names(), ["quill", "plume"])).toMatchObject([
+      { rule: RULE, detail: `export QuillPlume carries plume, quill [${EXPORT}]` },
+    ]);
+  });
+
+  it("records each word place once across all three groups in the real ledger", () => {
+    const readings = new Set([
+      "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
+      "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
+      "core-app-file-imports-vendor-named-module",
+    ]);
+    const places = new Set<string>();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const { rule, key } of doc.entries as { rule: string; key: string }[]) {
+      const declared = rule === RULE || rule === PROVIDER;
+      const reading = declared ? key.match(/ \[([^\]]+)\]$/)?.[1] : rule;
+      if (!reading || !readings.has(reading)) continue;
+      const detail = key.replace(/ \[[^\]]+\]$/, "");
+      const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
+      const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
+      const place = `${reading}::${subject}${occurrence}`;
+      expect(places.has(place), place).toBe(false);
+      places.add(place);
+    }
+    expect(places.size).toBeGreaterThan(0);
+  });
+
+  it("matches the real tree exactly and records a removing issue for each entry", () => {
+    const found = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH })
+      .findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.map((x) => x.key).sort()).toEqual(found);
+    for (const entry of entries) expect(entry.reason).toMatch(/cinatra#\d+ removes it\.$/);
+  }, 60_000);
+
+  it("is seeded once against a base that does not list the rule, then a new row is refused", () => {
+    const row = { rule: RULE, key: `src/lib/x.ts::quill vs h (includes argument) [${INCLUDES}]`, reason: "a standing test recorded in a fixture ledger" };
+    const growth = (baseRules: string[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [row] } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    expect(growth([...gate.KNOWN_RULES].filter((r) => r !== RULE)).ok).toBe(true);
+    expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${RULE}::${row.key}`]);
+  });
+});
