@@ -701,6 +701,11 @@ or the value type of an enclosing table property. An explicit assertion or `sati
 counts on an argument or return expression. The rule follows parentheses, `!` and the first
 argument of `Object.freeze`.
 
+In `.js`, `.mjs`, `.cjs` and `.jsx` files, the rule reads JSDoc `@type {T}` and
+`@satisfies {T}` on `const`, `let` and `var` declarations, class properties and parenthesized
+expressions. A cast such as `/** @type {T} */ ({ ... })` counts even in an argument or return
+value. The innermost recognized table still wins. TypeScript files ignore JSDoc.
+
 For a nested property assignment, the first recognized enclosing table supplies the value
 type. A numeric literal key or a quoted key matching `^(?:0|[1-9][0-9]*)$` takes the first
 `number` signature if present. Otherwise the rule takes the first signature whose key type
@@ -711,6 +716,10 @@ The rule follows parentheses and the unqualified wrappers `Readonly<T>`, `Partia
 `Required<T>`. It resolves unqualified names without type arguments in their own scope to a
 single non-generic alias or interface declaration in the same file. Interfaces must have no
 heritage clauses.
+
+JSDoc tables can use `Record<K, V>`, an index signature such as `{ [id: string]: V }`,
+or the JavaScript-only forms `Object<K, V>` and `Object.<K, V>`. The rule follows a name
+that resolves in scope to one non-generic `@typedef` in the same file.
 
 At least one key type of that first table must be `string`, unqualified `PropertyKey`, a type
 reference whose final name ends in `provider`, `connectorId`, `connectorKey`, `slug`, `vendor`
