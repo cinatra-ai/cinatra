@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
+import { agentFilesShippedFromTree, builtInRules, checkExtensionFiles, checkManifest as checkManifestOfList, isInScope, packageTree, readLicenseMarker, readmeBlocks, readmeContractProblems, ScannerError } from "../../../packages/extensions/check/src/index.mjs";
 import { checkManifest, loadLiveRules } from "../lib/conformance-rules.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
 
@@ -374,6 +374,191 @@ describe("a file list and a folder give the manifest rules the same answers", ()
       expect(read(checkManifestOfList(packageTree(fileList(files)), pkg, rules))).toEqual(read(checkManifest(onDisk(files), pkg, rules)));
     });
   }
+});
+
+// These cases follow the marketplace submission rule. The package check also
+// requires UTF-8 text with at least one visible character. The unpacking step
+// handles links, duplicate paths and paths outside the package folder.
+const MISSING = "manifest.license-missing";
+const LIST = "manifest.license-list";
+const TOO_LONG = "manifest.license-too-long";
+const UNCLEAR = "manifest.license-unclear";
+const NO_TEXT = "manifest.license-file-missing";
+const TOO_LARGE = "manifest.license-file-too-large";
+const MIB = 1024 * 1024;
+
+const one = (license) => ({ license });
+const list = (...licenses) => ({ licenses });
+const own = { LICENSE: "Terms." };
+const eula = { "EULA.txt": "Terms." };
+const file = (path, data = "Terms.") => ({ [path]: data });
+const mark = (...head) => Uint8Array.from(head);
+const U = one("UNLICENSED");
+const SEE = one("SEE LICENSE IN EULA.txt");
+
+// [what it shows, the fields of package.json, the files, the finding or null]
+const LICENSE_CASES = [
+  // nothing that a person can see
+  ["no field", {}, own, MISSING],
+  ["null", one(null), own, MISSING],
+  ["null, and a list", { license: null, licenses: ["MIT"] }, {}, LIST],
+  ["empty, and a list", { license: "", licenses: ["MIT"] }, {}, MISSING],
+  ["number", one(5), own, MISSING],
+  ["true", one(true), own, MISSING],
+  ["false", one(false), own, MISSING],
+  ["empty list", one([]), own, MISSING],
+  ["object without a type", one({ url: "https://example.com" }), own, MISSING],
+  ["object, type is a list", one({ type: ["MIT"] }), own, MISSING],
+  ["tab and line break", one("\t\n"), own, MISSING],
+  ["no-break and zero-width space", one("\u{A0}\u{200B}\u{FEFF}"), own, MISSING],
+  ["Hangul filler", one("\u{3164}"), own, MISSING],
+  ["other filler letters", one("\u{115F}\u{1160}\u{FFA0}\u{2800}"), own, MISSING],
+  ["a combining mark alone", one("\u{301}"), own, MISSING],
+  ["list, all entries empty", list("", null), own, MISSING],
+
+  // every other text
+  ["MIT", one("MIT"), {}, null],
+  ["blanks around it", one(" MIT\n"), {}, null],
+  ["object form", one({ type: "MIT", url: "x" }), {}, null],
+  ["expression", one("(MIT OR(Apache-2.0)) AND ISC"), {}, null],
+  ["Unlicense is a license", one("Unlicense"), {}, null],
+  ["The Unlicense, in an expression", one("MIT OR Unlicense"), {}, null],
+  ["a reference with the word in it", one("LicenseRef-Unlicensed OR MIT"), {}, null],
+  ["prose", one("Freeware; see the licence on our site"), {}, null],
+  ["words that begin alike", one("See license information; UNLICENSEDX"), {}, null],
+  ["not Latin", one("\u041B\u0438\u0446\u0435\u043D\u0437\u0438\u044F Acme"), {}, null],
+  ["255 bytes", one("a".repeat(255)), {}, null],
+  ["256 bytes", one("a".repeat(256)), {}, TOO_LONG],
+  ["128 letters of two bytes", one("\u00E4".repeat(128)), {}, TOO_LONG],
+  ["blanks do not count as length", one(`${" ".repeat(300)}MIT`), {}, null],
+
+  // a list is not a declaration
+  ["a list in license", one(["MIT", "ISC"]), own, LIST],
+  ["a list of one in license", one(["MIT"]), own, LIST],
+  ["a list in the old licenses field", list("MIT", "ISC"), own, LIST],
+  ["list, second entry invisible", list("MIT", "\u{3164}"), own, LIST],
+  ["list, nested list", list("MIT", ["MIT"]), own, LIST],
+
+  // a whole value inside another text
+  ["OR", one("MIT OR UNLICENSED"), own, UNCLEAR],
+  ["OR and a bracket, no space", one("MIT OR(UNLICENSED)"), own, UNCLEAR],
+  ["bracket around it", one("(UNLICENSED)"), own, UNCLEAR],
+  ["quotes around it", one('"UNLICENSED"'), own, UNCLEAR],
+  ["slash", one("MIT/UNLICENCED"), own, UNCLEAR],
+  ["tab and line break as separators", one("MIT\tOR\nunlicensed"), own, UNCLEAR],
+  ["no-break space as separator", one("MIT\u{A0}OR\u{A0}UNLICENSED"), own, UNCLEAR],
+  ["full stop", one("UNLICENSED."), own, UNCLEAR],
+  ["invisible letter inside", one("UNLI\u{200B}CENSED"), own, UNCLEAR],
+  ["filler behind it", one("UNLICENSED\u{3164}"), own, UNCLEAR],
+  ["file phrase behind OR", one("MIT OR SEE LICENSE IN EULA.txt"), eula, UNCLEAR],
+  ["file phrase in brackets", one("(SEE LICENSE IN EULA.txt)"), eula, UNCLEAR],
+  ["file phrase in prose", one("Commercial, see licence in EULA.txt"), eula, UNCLEAR],
+  ["reference beside the whole value", one("LicenseRef-A OR(UNLICENSED)"), own, UNCLEAR],
+
+  // UNLICENSED
+  ["UNLICENSED, no file", U, {}, NO_TEXT],
+  ["UNLICENCED, no file", one("UNLICENCED"), {}, NO_TEXT],
+  ["small letters, no file", one("unlicensed"), {}, NO_TEXT],
+  ["UNLICENSED, LICENSE", U, own, null],
+  ["UNLICENCED, LICENSE", one("UNLICENCED"), own, null],
+  ["zero-width space behind it", one("UNLICENSED\u{200B}"), own, null],
+  ["License.TXT", U, file("License.TXT"), null],
+  ["copying", U, file("copying"), null],
+  ["LICENCE is no known name", U, file("LICENCE"), NO_TEXT],
+  ["LICENSE in a folder", U, file("docs/LICENSE"), NO_TEXT],
+  ["empty file", U, file("LICENSE", ""), NO_TEXT],
+  ["filler letters only", U, file("LICENSE", "\u{3164}\n\u{2800}"), NO_TEXT],
+  ["one byte 0xff", U, file("LICENSE", mark(0xff)), NO_TEXT],
+  ["a binary head", U, file("LICENSE", mark(0x89, 0x50, 0x4e, 0x47)), NO_TEXT],
+  ["control characters only", U, file("LICENSE", mark(0x01, 0x02, 0x7f)), NO_TEXT],
+  ["UTF-8 text in another script", U, file("LICENSE", "\u{423}\u{441}\u{43B}\u{43E}\u{432}\u{438}\u{44F}"), null],
+  ["one unreadable file and a good one", U, { LICENSE: mark(0xff), COPYING: "Terms." }, null],
+  ["UTF-8 byte order mark only", U, file("LICENSE", mark(0xef, 0xbb, 0xbf)), NO_TEXT],
+  ["UTF-16 byte order mark only", U, file("LICENSE", mark(0xff, 0xfe)), NO_TEXT],
+  ["the other UTF-16 mark only", U, file("LICENSE", mark(0xfe, 0xff)), NO_TEXT],
+  ["byte order mark and blanks", U, file("LICENSE", mark(0xef, 0xbb, 0xbf, 0x20, 0x09, 0x0d, 0x0a)), NO_TEXT],
+  ["UTF-16 mark and blanks", U, file("LICENSE", mark(0xff, 0xfe, 0x20, 0x00, 0x0d, 0x00, 0x0a, 0x00)), NO_TEXT],
+  ["byte order mark and text", U, file("LICENSE", mark(0xef, 0xbb, 0xbf, 0x54)), null],
+  ["UTF-16 mark and text", U, file("LICENSE", mark(0xff, 0xfe, 0x54, 0x00)), NO_TEXT],
+  ["an old encoding", U, file("LICENSE", mark(0xcb, 0xe8, 0xf6)), NO_TEXT],
+  ["named file, mark only", SEE, file("EULA.txt", mark(0xef, 0xbb, 0xbf)), NO_TEXT],
+  ["named file, mark and text", SEE, file("EULA.txt", mark(0xef, 0xbb, 0xbf, 0x54)), null],
+  ["exactly 1 MiB", U, file("LICENSE", "T".padEnd(MIB)), null],
+  ["over 1 MiB", U, file("LICENSE", "T".padEnd(MIB + 1)), TOO_LARGE],
+  ["over 1 MiB, and a good one", U, { LICENSE: "T".padEnd(MIB + 1), COPYING: "Terms." }, null],
+
+  // SEE LICENSE IN <file>
+  ["named file present", SEE, eula, null],
+  ["named file absent", SEE, own, NO_TEXT],
+  ["other spelling, small letters", one("see licence in EULA.txt"), eula, null],
+  ["tab and line break in the phrase", one("SEE\tLICENSE  IN\nEULA.txt"), eula, null],
+  ["no file named", one("SEE LICENSE IN"), own, UNCLEAR],
+  ['name with "and", whole', one("SEE LICENSE IN Terms and Conditions.txt"), file("Terms and Conditions.txt"), null],
+  ['name with "and", only a part', one("SEE LICENSE IN Terms and Conditions.txt"), file("Terms"), NO_TEXT],
+  ["text behind the name", one("SEE LICENSE IN EULA.txt OR MIT"), eula, NO_TEXT],
+  ["two phrases", one("SEE LICENSE IN EULA.txt OR SEE LICENSE IN B"), eula, NO_TEXT],
+  ["name with brackets", one("SEE LICENSE IN EULA (EU).txt"), file("EULA (EU).txt"), null],
+  ["name in <>", one("SEE LICENSE IN <EULA.txt>"), eula, NO_TEXT],
+  ["name in quotes", one('SEE LICENSE IN "./EULA.txt"'), eula, UNCLEAR],
+  ["one quote only", one('SEE LICENSE IN "EULA.txt'), eula, NO_TEXT],
+  ["name with an apostrophe", one("SEE LICENSE IN Acme's terms"), file("Acme's terms"), null],
+  ["file called UNLICENSED", one("SEE LICENSE IN UNLICENSED"), file("UNLICENSED"), null],
+  ["folder", one("SEE LICENSE IN legal/EULA.txt"), file("legal/EULA.txt"), UNCLEAR],
+  ["the folder itself", one("SEE LICENSE IN legal"), file("legal/EULA.txt"), NO_TEXT],
+  ["path out of the package", one("SEE LICENSE IN ../EULA.txt"), eula, UNCLEAR],
+  ["path from the root", one("SEE LICENSE IN /EULA.txt"), eula, UNCLEAR],
+  ["wrong case", one("SEE LICENSE IN eula.txt"), eula, NO_TEXT],
+  ["web address", one("SEE LICENSE IN https://example.com"), own, UNCLEAR],
+  ["named file is blank", SEE, file("EULA.txt", " \n"), NO_TEXT],
+  ["named file over 1 MiB", SEE, file("EULA.txt", "a".repeat(MIB + 1)), TOO_LARGE],
+  ["the name with ./", one("SEE LICENSE IN ./EULA.txt"), eula, null],
+  ["twice ./", one("SEE LICENSE IN ././EULA.txt"), eula, UNCLEAR],
+  ["a dot segment inside", one("SEE LICENSE IN legal/./EULA.txt"), file("legal/EULA.txt"), UNCLEAR],
+  ["backslash", one("SEE LICENSE IN legal\\EULA.txt"), file("legal/EULA.txt"), UNCLEAR],
+  ["only a dot", one("SEE LICENSE IN ."), own, UNCLEAR],
+  ["only two dots", one("SEE LICENSE IN .."), own, UNCLEAR],
+  ["package.json", one("SEE LICENSE IN package.json"), {}, NO_TEXT],
+  ["package.json in a folder", one("SEE LICENSE IN docs/package.json"), file("docs/package.json"), UNCLEAR],
+  [".env", one("SEE LICENSE IN .env.local"), file(".env.local"), NO_TEXT],
+  ["a name of digits", one("SEE LICENSE IN 2026"), file("2026"), null],
+  ["NUL bytes only", SEE, file("EULA.txt", "\0\0 \n"), NO_TEXT],
+  [".env in a folder", one("SEE LICENSE IN config/.env.local"), file("config/.env.local"), UNCLEAR],
+  ["Package.json", one("SEE LICENSE IN Package.json"), file("Package.json"), NO_TEXT],
+  // An agent definition beside the program file of the connector is judged too.
+  ["cinatra/oas.json", one("SEE LICENSE IN cinatra/oas.json"), file("cinatra/oas.json"), [UNCLEAR, "roles.extension-tool-step", "roles.program-file-in-agent"]],
+
+  // the old field, when it holds no list
+  ["the old field as one string", { licenses: "MIT" }, {}, null],
+  ["the old field as one object", { licenses: { type: "UNLICENSED" } }, {}, NO_TEXT],
+];
+
+describe("the license declaration of a package", () => {
+  // A sound connector with the declaration and the files of the case, so the
+  // whole list holds only what the license rule says.
+  const found = (fields, files) => {
+    const { license: _license, ...rest } = JSON.parse(connector["package.json"]);
+    const all = { ...connector, "package.json": JSON.stringify({ ...rest, ...fields }), ...files };
+    return checkExtensionFiles(Object.entries(all).map(([path, data]) => ({ path, bytes: typeof data === "string" ? bytes(data) : data }))).findings;
+  };
+
+  it.each(LICENSE_CASES)("%s", (_label, fields, files, expected) => {
+    expect(found(fields, files).map((f) => f.rule)).toEqual(expected === null ? [] : [expected].flat());
+  });
+
+  it("says how to write a list as one text", () => {
+    expect(found(one(["MIT", "ISC"]), {})[0].detail).toContain('"MIT OR ISC"');
+  });
+
+  it("says what a name with a folder lacks", () => {
+    expect(found(one("SEE LICENSE IN docs/LICENSE"), file("docs/LICENSE"))[0].detail).toContain("not a name with a folder");
+    expect(readLicenseMarker("SEE LICENSE IN ")).toEqual({ kind: "unclear", why: "no-file" });
+    expect(readLicenseMarker("SEE LICENSE IN terms OR conditions AND notes.txt")).toEqual({ kind: "see-file", file: "terms OR conditions AND notes.txt" });
+  });
+
+  it("reads the license text only when LICENSE is in the file list", () => {
+    expect(found(U, {}).map((f) => f.rule)).toEqual([NO_TEXT]);
+    expect(found(U, own).map((f) => f.rule)).toEqual([]);
+  });
 });
 
 // The rules read the files of a foreign package, so a long hostile text has to
