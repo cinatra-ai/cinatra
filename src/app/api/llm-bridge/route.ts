@@ -111,6 +111,7 @@ import {
   verifySourceBoundRunStep,
   verifyRunStepPublishDecision,
   RUN_PUBLISH_DECISION_HEADER, RUN_PUBLISH_DECISION_ATTESTATION_HEADER,
+  verifyRunStepCall, RUN_STEP_CALL_HEADER, RUN_STEP_CALL_ATTESTATION_HEADER,
   RUN_RAW_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER,
   RUN_STEP_NODE_HEADER,
   RUN_STEP_ATTESTATION_HEADER,
@@ -1541,6 +1542,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
   // takes a claim below must name it (cinatra#6042).
   let verifiedPublishDecisionId: string | undefined;
+  // cinatra#6469: the id of the one visit of the model step this call belongs to, signed beside the same pair (s4).
+  let verifiedStepCallId: string | undefined;
+  const namesPublishDecision = req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
+    req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null;
+  const namesStepCall = req.headers.get(RUN_STEP_CALL_HEADER) !== null || req.headers.get(RUN_STEP_CALL_ATTESTATION_HEADER) !== null;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
     const sourceAttestation = verifySourceBoundRunStep({ key: stepAttestKey,
@@ -1555,7 +1561,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       verifiedExecutedSource = await verifyRunExecutedSource(runFromToken.id, runFromToken.orgId, sourceAttestation);
       verifiedStepId = verifiedExecutedSource.stepId;
       // A call that names a publish decision must carry its valid signature over this same pair; else it is refused.
-      if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null || req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
+      if (namesPublishDecision) {
         const decision = verifyRunStepPublishDecision({ key: stepAttestKey, proof: sourceAttestation,
           publishDecisionId: req.headers.get(RUN_PUBLISH_DECISION_HEADER),
           attestation: req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER),
@@ -1563,12 +1569,20 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         if (decision === null) throw new Error("publish_decision_invalid");
         verifiedPublishDecisionId = decision;
       }
+      // The step call id is read the same way (cinatra#6469).
+      if (namesStepCall) {
+        const stepCall = verifyRunStepCall({ key: stepAttestKey, proof: sourceAttestation,
+          stepCallId: req.headers.get(RUN_STEP_CALL_HEADER),
+          attestation: req.headers.get(RUN_STEP_CALL_ATTESTATION_HEADER),
+          stepAttestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER) });
+        if (stepCall === null) throw new Error("step_call_invalid");
+        verifiedStepCallId = stepCall;
+      }
     } catch {
       return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
     }
-  } else if (req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
-      req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null) {
-    // A decision is signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
+  } else if (namesPublishDecision || namesStepCall) {
+    // Both are signed only beside a source-bound pair; a call that names one without that pair cannot prove it,
     // and is refused as a bad signature is, never served as a call that names none.
     return NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 });
   }
@@ -2524,6 +2538,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                   ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
                   // `pdc` claim (cinatra#3745): the call's verified publish decision, only beside its proof.
                   ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
+                  // `sci` claim (cinatra#6469): the visit of the model step, only beside its proof.
+                  ...(verifiedExecutedSource && verifiedStepCallId ? { verifiedStepCallId } : {}),
                 },
                 issueAgentRunMcpActorToken,
                 cinatraMcpAllowedTools,

@@ -70,6 +70,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 import urllib.parse as _urlparse
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -1517,6 +1518,39 @@ def _step_proof(
     return headers, sig, expiry
 
 
+def _sign_beside_step_proof(
+    prefix: str,
+    value: str,
+    attest_key: str,
+    ctx_id: str,
+    proof: Tuple[Dict[str, str], str, int],
+) -> str:
+    """The attestation `<prefix>:<expiry>:<hex>` of a value sent beside a call's
+    step pair (`s3` a publish decision, `s4` a step call id): signed over the
+    values of that pair, the value and the pair's own s2 signature, with the s2
+    expiry, so it is valid only beside that one pair. Material:
+    `<prefix>\n<ctx>\n<node>\n<attempt>\n<raw>\n<executed>\n<declaration>\n<value>\n<s2hex>\n<expiry>`."""
+    headers, step_sig, expiry = proof
+    material = "\n".join(
+        (
+            prefix,
+            ctx_id,
+            headers["X-Cinatra-Step-Node"],
+            headers["X-Cinatra-Execution-Attempt"],
+            headers["X-Cinatra-Raw-Source"],
+            headers["X-Cinatra-Executed-Source"],
+            headers["X-Cinatra-Declaration-Source"],
+            value,
+            step_sig,
+            str(expiry),
+        )
+    )
+    sig = hmac.new(
+        attest_key.encode("utf-8"), material.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    return f"{prefix}:{expiry}:{sig}"
+
+
 #: cinatra#6415: the sentence of a failure of an optional step that could not
 #: be recorded. The run stops with it (a plain RuntimeError, which no catch node names).
 _OPTIONAL_FAILURE_NOT_RECORDED = (
@@ -1796,6 +1830,8 @@ def _patch_api_call_step_bridge_token() -> None:
                         "x-cinatra-execution-attempt",
                         "x-cinatra-publish-decision",
                         "x-cinatra-publish-decision-attestation",
+                        "x-cinatra-step-call",
+                        "x-cinatra-step-call-attestation",
                     ):
                         del request["headers"][_hname]
                 _step_id = getattr(self, "id", "") or ""
@@ -1803,12 +1839,10 @@ def _patch_api_call_step_bridge_token() -> None:
                 _attempt = _WAYFLOW_EXECUTION_ATTEMPT.get()
                 _proof = _step_proof(attest_key, _ctx_id, _step_id, _attempt, _loaded)
                 if _proof is not None:
-                    _proof_headers, _step_sig, _step_expiry = _proof
-                    request["headers"].update(_proof_headers)
+                    request["headers"].update(_proof[0])
                     # cinatra#3745: the publish decision of this task's visit,
-                    # signed over the same values plus the decision id and this
-                    # call's s2 signature (`s3`), with the s2 expiry, in headers
-                    # of its own so the s2 pair stays unchanged.
+                    # signed beside this call's s2 pair (`s3`), in headers of
+                    # its own so the s2 pair stays unchanged.
                     _decision = _WAYFLOW_PUBLISH_DECISION.get()
                     if (
                         _decision
@@ -1816,16 +1850,19 @@ def _patch_api_call_step_bridge_token() -> None:
                         and "\r" not in _decision
                         and len(_decision) <= _RUN_SOURCE_PROOF_FIELD_MAX_CHARS
                     ):
-                        _decision_sig = hmac.new(
-                            attest_key.encode("utf-8"),
-                            f"s3\n{_ctx_id}\n{_step_id}\n{_attempt}\n{_loaded['sourceSha256']}\n{_loaded['executedSourceSha256']}\n{_loaded['declarationSourceSha256']}\n{_decision}\n{_step_sig}\n{_step_expiry}".encode(
-                                "utf-8"
-                            ),
-                            hashlib.sha256,
-                        ).hexdigest()
                         request["headers"]["X-Cinatra-Publish-Decision"] = _decision
                         request["headers"]["X-Cinatra-Publish-Decision-Attestation"] = (
-                            f"s3:{_step_expiry}:{_decision_sig}"
+                            _sign_beside_step_proof("s3", _decision, attest_key, _ctx_id, _proof)
+                        )
+                    # cinatra#6469: the id of this one visit of a model step,
+                    # signed beside the same s2 pair (`s4`). WayFlow's own
+                    # retries run inside `_original` with this one request, so
+                    # they carry the same id; the next visit gets another one.
+                    if _route == "llm-bridge":
+                        _step_call = str(uuid.uuid4())
+                        request["headers"]["X-Cinatra-Step-Call"] = _step_call
+                        request["headers"]["X-Cinatra-Step-Call-Attestation"] = (
+                            _sign_beside_step_proof("s4", _step_call, attest_key, _ctx_id, _proof)
                         )
         # ApiNode timeout policy — aligned for batch LLM workloads.
         #
