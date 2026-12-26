@@ -40,8 +40,11 @@ async function answered<T>(answer: Promise<T>): Promise<T> {
   }
 }
 
-async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promise<IndexerKeyValue | null> {
-  if (bound && !providers.includes(bound)) return { provider: bound, state: "unsupported" };
+async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promise<{
+  row: IndexerKeyValue | null;
+  retry?: boolean;
+}> {
+  if (bound && !providers.includes(bound)) return { row: { provider: bound, state: "unsupported" } };
 
   let unreadable = false;
   for (const provider of bound ? [bound] : providers) {
@@ -52,8 +55,7 @@ async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promi
       key = (await answered(surface.getConfiguredAPIKey()))?.trim();
     } catch {
       if (prior?.state === "configured" && prior.provider === provider) {
-        console.warn("[graphiti] Could not refresh the provider key. The previous key remains stored.");
-        return null;
+        return { row: null, retry: true };
       }
       unreadable = true;
       continue;
@@ -63,22 +65,22 @@ async function nextRow(bound: string | null, prior: IndexerKeyRow | null): Promi
     const aad = `${INDEXER_KEY}:${provider}`;
     if (prior?.state === "configured" && prior.provider === provider) {
       try {
-        if (decryptSecret(prior.apiKey, aad) === key) return null;
+        if (decryptSecret(prior.apiKey, aad) === key) return { row: null, retry: unreadable };
       } catch {
         // Replace a broken seal with the live connector's key.
       }
     }
     try {
-      return { provider, state: "configured", apiKey: encryptSecret(key, aad) };
+      return { row: { provider, state: "configured", apiKey: encryptSecret(key, aad) }, retry: unreadable };
     } catch {
-      return { provider, state: "unreadable" };
+      return { row: { provider, state: "unreadable" } };
     }
   }
 
-  return { provider: bound, state: unreadable ? "unreadable" : "absent" };
+  return { row: { provider: bound, state: unreadable ? "unreadable" : "absent" }, retry: unreadable };
 }
 
-export async function refreshKnowledgeGraphIndexerKey(startup = true): Promise<void> {
+export async function refreshKnowledgeGraphIndexerKey(startup = true): Promise<string | void> {
   try {
     let raw = readRawMetadataStringInternal(INDEXER_KEY);
     if (raw === null) {
@@ -88,22 +90,26 @@ export async function refreshKnowledgeGraphIndexerKey(startup = true): Promise<v
       if (readRawMetadataStringInternal(INDEXER_KEY) !== raw) return;
       invalidateKnowledgeGraphIndexingCache();
     }
-    await refreshSnapshot(raw, startup);
+    return await refreshSnapshot(raw, startup);
   } catch {
-    console.warn("[graphiti] Indexer key refresh did not finish. The stored key may be stale.");
+    // The store did not answer. The queue logs this and reads again.
+    return "unfinished";
   }
 }
 
-async function refreshSnapshot(raw: string, startup: boolean): Promise<void> {
+async function refreshSnapshot(raw: string, startup: boolean): Promise<string | void> {
   const prior = readIndexerKeyRow(raw)!;
   const provider = readIndexerProvider();
-  const next = await nextRow(provider, startup ? prior : null);
+  const { row: next, retry } = await nextRow(provider, startup ? prior : null);
   const chosen = readIndexerProvider();
   const changed = chosen !== provider;
-  if (!changed && !next) return;
+  const repeat = retry ? prior.generation : undefined;
+  if (!changed && !next) return repeat;
   const value = JSON.stringify(changed ? pending(chosen) : { generation: prior.generation, ...next });
-  if (value === raw || !compareAndSwapMetadataValueInternal(INDEXER_KEY, value, raw)) return;
+  if (value === raw) return repeat;
+  if (!compareAndSwapMetadataValueInternal(INDEXER_KEY, value, raw)) return;
   invalidateKnowledgeGraphIndexingCache();
   // Only a choice change without an announcement needs another read.
-  if (changed) await refreshSnapshot(value, false);
+  if (changed) return refreshSnapshot(value, false);
+  return repeat;
 }

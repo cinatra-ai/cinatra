@@ -3,10 +3,10 @@
 // connector branch. A hook fires only when connectorKey/scope match; hook
 // failures never fail the save response.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-const refresh = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: refresh }));
+import { key, resolve, row, storedKey, surface } from "@/lib/__tests__/indexer-key-fixture";
+import { POST as webhook } from "@/app/api/nango/webhook/route";
 vi.mock("server-only", () => ({}));
 // The route now also gates app-scope on manage authority.
 // Mock the caller as a platform admin so the post-save-hook behaviour under
@@ -30,7 +30,7 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
     })),
 }));
 
-import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { LLM_PROVIDER_SURFACE_CAPABILITY, NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
   __resetCapabilityRegistry,
@@ -45,6 +45,10 @@ const handleNangoConnectionSaveRequest = vi.fn(async () => ({
   status: 200,
 }));
 
+const saved: { connectionId: string }[] = [];
+let notice: "ignored" | "changed" | "unreadable" = "ignored";
+let handled = false;
+
 function registerNangoSurface() {
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
     packageName: "@cinatra-ai/nango-connector",
@@ -52,7 +56,21 @@ function registerNangoSurface() {
       isNangoConfigured: () => true,
       getNangoStatus: () => ({ status: "connected", detail: "" }),
       getNangoSettings: () => ({}),
-      providerConfigKeys: {},
+      providerConfigKeys: { model: "model-config", other: "other-config" },
+      connectorDefinitions: {
+        model: { key: "model", providerConfigKey: "model-config" },
+        other: { key: "other", providerConfigKey: "other-config" },
+      },
+      listSavedNangoConnections: () => {
+        if (handled && notice === "unreadable") throw new Error();
+        return saved;
+      },
+      handleNangoWebhookRequest: async () => {
+        expect(resolve().key).toBe(key);
+        handled = true;
+        if (notice === "changed") saved.push({ connectionId: "new" });
+        return { body: { ok: true } };
+      },
       handleNangoConnectionSaveRequest,
     },
   });
@@ -74,9 +92,14 @@ function registerHook(connectorKey: string, scope: "app" | "user" | undefined, r
 }
 
 beforeEach(() => {
-  refresh.mockClear();
+  saved.length = 0;
+  handled = false;
+  notice = "ignored";
   installed.keysOf = { "@made-up/mail-connector": ["gmail"], "@made-up/people-connector": ["apollo"] };
+  installed.keysOf["@example/model"] = ["model"];
+  installed.keysOf["@example/other"] = ["other"];
   __resetCapabilityRegistry();
+  registerCapabilityProvider(LLM_PROVIDER_SURFACE_CAPABILITY, { packageName: "@example/model", impl: {} });
   registerNangoSurface();
   handleNangoConnectionSaveRequest.mockResolvedValue({
     body: { success: true },
@@ -85,19 +108,51 @@ beforeEach(() => {
 });
 
 describe("nango connection-save route — registration-driven post-save hooks", () => {
-  it.each(["app", undefined])("refreshes after all hooks even on failure (%s)", async (scope) => {
-    const run = vi.fn(async () => { throw new Error(); });
-    registerHook("gmail", undefined, run);
-    await POST(saveRequest({ connectorKey: "gmail", scope }));
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(run).toHaveBeenCalledBefore(refresh);
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+  it.each(["app", undefined])("refreshes after provider hooks even on failure (%s)", async (scope) => {
+    await storedKey();
+    surface.mockReturnValue(null);
+    let during: string | null = null;
+    registerHook("model", undefined, async () => {
+      during = resolve().key;
+      throw new Error();
+    });
+    await POST(saveRequest({ connectorKey: "model", scope }));
+    expect(during).toBe(key);
+    expect(resolve().key).toBeNull();
+  });
+
+  it.each(["other", "model"])("keeps the key on an unrelated or user save (%s)", async (connectorKey) => {
+    await storedKey();
+    surface.mockReturnValue(null);
+    const generation = row().generation;
+    const scope = connectorKey === "model" ? "user" : "app";
+    expect((await POST(saveRequest({ connectorKey, scope }))).status).toBe(200);
+    expect(row().generation).toBe(generation);
+    expect(resolve().key).toBe(key);
+  });
+
+  it.each([
+    ["model-config", "ignored", key],
+    ["other-config", "changed", key],
+    ["model-config", "changed", null],
+    ["model-config", "unreadable", null],
+  ] as const)("checks saved connections for %s (%s)", async (providerConfigKey, state, expected) => {
+    await storedKey();
+    surface.mockReturnValue(null);
+    const generation = row().generation;
+    notice = state;
+    const response = await webhook(saveRequest({ type: "auth", providerConfigKey, connectionId: "new" }));
+    expect(response.status).toBe(200);
+    expect(resolve().key).toBe(expected);
+    expect(row().generation === generation).toBe(expected === key);
   });
 
   it("runs the matching hook with the session user id", async () => {
     const run = vi.fn(async () => {});
     registerHook("gmail", "user", run);
     const res = await POST(saveRequest({ connectorKey: "gmail", scope: "user" }));
-    expect(refresh).not.toHaveBeenCalled();
     expect(res.status).toBe(200);
     expect(run).toHaveBeenCalledWith({ userId: "user-1" });
   });
@@ -134,7 +189,6 @@ describe("nango connection-save route — registration-driven post-save hooks", 
     const run = vi.fn(async () => {});
     registerHook("gmail", "app", run);
     const res = await POST(saveRequest({ connectorKey: "gmail", scope: "app" }));
-    expect(refresh).not.toHaveBeenCalled();
     expect(res.status).toBe(400);
     expect(run).not.toHaveBeenCalled();
   });

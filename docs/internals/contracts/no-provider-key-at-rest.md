@@ -52,6 +52,17 @@ generation. At boot a connector that gives no answer can retain its own
 key in an unchanged generation. After a change that failure means `unreadable`.
 The boot log and usage probe read the state without opening the seal.
 
+Provider actions announce even on reads because the host cannot tell which
+actions write. App saves announce for provider connectors. Successful webhooks
+announce when a provider connector's saved connections change or the comparison
+fails. Each process retries unanswered reads and failed clears after 5 seconds,
+doubling the pause up to 5 minutes. A new announcement resets the pause.
+Unsupported choices and sealing failures do not trigger retries.
+
+Each change holds reads in its process for at most 30 seconds. A late finish
+still announces. During a disconnect, another process can read and store the
+old key until the disconnect ends. The closing announcement clears it.
+
 `scripts/gen-graphiti-env.mjs` checks the current choice before opening the
 seal. With no choice it accepts the row's provider. A mismatch or a row
 still pending after 15 seconds starts the indexer without a key. An unreadable

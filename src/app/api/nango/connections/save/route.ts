@@ -1,3 +1,4 @@
+import { offersProvider } from "../../provider-connection";
 import { NextResponse } from "next/server";
 import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
 import { getNangoSystem } from "@/lib/nango-system";
@@ -158,6 +159,8 @@ export async function POST(request: Request) {
     }
   }
 
-  if (scope === "app" && result.body.success === true) requestKnowledgeGraphKeyRefresh();
+  if (scope === "app" && result.body.success === true && body?.connectorKey && await offersProvider(body.connectorKey)) {
+    requestKnowledgeGraphKeyRefresh();
+  }
   return NextResponse.json(result.body, result.status ? { status: result.status } : undefined);
 }

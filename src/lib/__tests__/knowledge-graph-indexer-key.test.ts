@@ -1,46 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resolveKnowledgeGraphProviderKey as resolve } from "@/lib/knowledge-graph-indexing";
-
-import { refreshKnowledgeGraphIndexerKey as refresh, raiseKnowledgeGraphIndexerKey as raise } from "@/lib/knowledge-graph-indexer-key";
+import {
+  resetIndexer, resolve, refresh, raise, surface, rows, write, handoff, committed, selection, key, row, answers,
+} from "./indexer-key-fixture";
 import {
   armKnowledgeGraphKeyRefresh as arm,
   requestKnowledgeGraphKeyRefresh as request,
   withProviderChange,
 } from "@/lib/knowledge-graph-key-refresh";
 
-vi.mock("server-only", () => ({}));
-vi.mock("../../../docker/graphiti/extraction-providers.json", () => ({ default: ["first", "second"] }));
-const surface = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/llm-provider-surfaces", () => ({ getLlmProviderSurface: surface }));
-const rows = new Map<string, string>();
-const write = vi.fn((id: string, value: unknown) => rows.set(id, JSON.stringify(value)));
-vi.mock("@/lib/database-metadata", () => ({
-  readRawMetadataStringInternal: (id: string) => rows.get(id) ?? null,
-  writeMetadataValueIfAbsentInternal: (id: string, value: unknown) => {
-    if (!rows.has(id)) write(id, value);
-  },
-  compareAndSwapMetadataValueInternal: (id: string, value: string, expected: string) => {
-    if (rows.get(id) !== expected) return false;
-    write(id, JSON.parse(value));
-    return true;
-  },
-  writeMetadataValueInternal: (id: string, value: unknown) => write(id, value),
-}));
-
-const handoff = "knowledge_graph_indexer_key";
-const committed = "connector_config:llm_default_provider";
-const selection = "connector_config:setup_provider_selection";
-const key = "sk-fake-stored-2582";
-const row = () => JSON.parse(rows.get(handoff)!);
-const answers = (value: string | null) => ({ getConfiguredAPIKey: async () => value });
-
-beforeEach(() => {
-  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ac".repeat(32));
-  Reflect.deleteProperty(globalThis, Symbol.for("cinatra.knowledge-graph-key-refresh"));
-  rows.clear();
-  write.mockClear();
-  surface.mockReset().mockReturnValue(answers(key));
-});
+beforeEach(resetIndexer);
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 it("uses the wizard until commit, seals by provider and skips unchanged writes", async () => {
@@ -72,8 +40,10 @@ it("removes a key for an unsupported selection without asking any connector", as
   await refresh();
   rows.set(selection, '"third"');
   surface.mockClear();
-  await refresh();
-  await refresh();
+  vi.useFakeTimers();
+  await arm(refresh, raise)();
+  expect(resolve().key).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
   expect(surface).not.toHaveBeenCalled();
   expect(row()).toMatchObject({ provider: "third", state: "unsupported" });
   expect(write).toHaveBeenCalledTimes(3);
@@ -87,7 +57,7 @@ it.each([null, {}, { getConfiguredAPIKey: () => { throw new Error(key); } }])(
     surface.mockReturnValue(missing);
     await refresh();
     expect(write).toHaveBeenCalledTimes(2);
-    expect(logs[0]).toHaveBeenCalledWith(expect.stringContaining("previous key remains stored"));
+    expect(resolve().key).toBe(key);
     rows.set(committed, '"second"');
     await refresh();
     expect(row()).toMatchObject({ provider: "second", state: "unreadable" });
@@ -207,9 +177,10 @@ it.each(cases)("$change $order a read, failure: $step", async ({ order, provider
   if (step === "seal") vi.stubEnv("CINATRA_ENCRYPTION_KEY", "");
   if (step === "connector") current.reject(new Error(key));
   else if (step !== "timeout") current.resolve(value);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(step === "timeout" ? 10_000 : 0);
   await earlier;
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ac".repeat(32));
+  if (step === "seal") expect(vi.getTimerCount()).toBe(0);
   expect(row()).toMatchObject({ generation, state: step !== "none" ? "unreadable" : value ? "configured" : "absent" });
   expect(resolve()).toMatchObject({ key: step === "none" ? value : null, provider, storedReadFailed: false });
 });
@@ -284,9 +255,14 @@ it("keeps the same key on a startup timeout", async () => {
   await vi.advanceTimersByTimeAsync(10_000);
   await boot;
   expect(resolve().key).toBe(key);
+  surface.mockReturnValue(answers("rotation"));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(resolve().key).toBe("rotation");
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("makes up an early request before reading", async () => {
+  vi.useFakeTimers();
   await refresh();
   request();
   surface.mockReturnValue(null);
@@ -298,6 +274,7 @@ it("makes up an early request before reading", async () => {
 });
 
 it("retries a failed raise before reading and logs no details", async () => {
+  vi.useFakeTimers();
   rows.set(committed, '"first"');
   await refresh();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -306,9 +283,10 @@ it("retries a failed raise before reading and logs no details", async () => {
   write.mockImplementationOnce(() => { throw new Error(key); });
   request();
   expect(resolve()).toMatchObject({ key: null, pending: true });
-  await vi.waitFor(() => expect(row().state).toBe("unreadable"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(row().state).toBe("unreadable");
   expect(resolve().key).toBeNull();
-  expect(warn.mock.calls).toEqual([["[graphiti] Could not clear the indexer key."]]);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(key);
 });
 
 it("clears before a slow change and again on failure", async () => {
@@ -328,4 +306,124 @@ it("clears before a slow change and again on failure", async () => {
   await expect(change).rejects.toThrow("failed");
   expect(row().generation).not.toBe(generation);
   expect(resolve().key).toBeNull();
+});
+
+it("recovers after a hanging read without accepting its late answer", async () => {
+  vi.useFakeTimers();
+  rows.set(committed, '"first"');
+  await arm(refresh, raise)();
+  const gate = delayRead();
+  request();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(resolve()).toMatchObject({ key: null, reason: expect.stringContaining("no readable key") });
+  await vi.advanceTimersByTimeAsync(5_000);
+  gate.resolve("stale");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resolve().key).toBe(key);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("repeats a failed clear before reading the replacement", async () => {
+  vi.useFakeTimers();
+  await arm(refresh, raise)();
+  surface.mockReturnValue(answers("replacement"));
+  const fail = () => { throw new Error(); };
+  write.mockImplementationOnce(fail).mockImplementationOnce(fail).mockImplementationOnce(fail);
+  request();
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(resolve().key).toBe(key);
+  expect(vi.getTimerCount()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(resolve().key).toBe("replacement");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("repeats a refresh whose result could not be stored", async () => {
+  vi.useFakeTimers();
+  await arm(refresh, raise)();
+  surface.mockReturnValue(answers("replacement"));
+  write.mockImplementationOnce((id, value) => rows.set(id, JSON.stringify(value)))
+    .mockImplementationOnce(() => { throw new Error(); });
+  request();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resolve()).toMatchObject({ key: null, pending: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(resolve().key).toBe("replacement");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(changes)("cancels the waiting read on $change", async ({ provider, value }) => {
+  vi.useFakeTimers();
+  rows.set(committed, '"first"');
+  await arm(refresh, raise)();
+  surface.mockReturnValue(null);
+  request();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resolve().key).toBeNull();
+  expect(vi.getTimerCount()).toBe(1);
+  rows.set(committed, JSON.stringify(provider));
+  surface.mockReturnValue(answers(value));
+  request();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resolve()).toMatchObject({ key: value, provider });
+  expect(vi.getTimerCount()).toBe(0);
+  surface.mockReturnValue(answers(key));
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(resolve()).toMatchObject({ key: value, provider });
+});
+
+it("backs off once per process and resets on announcement", async () => {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await arm(refresh, raise)();
+  surface.mockReturnValue(null);
+  for (let i = 0; i < 3; i++) {
+    request();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(vi.getTimerCount()).toBe(1);
+  }
+  expect(warn).toHaveBeenCalledTimes(3);
+  const raw = rows.get(handoff);
+  write.mockClear();
+  warn.mockClear();
+  for (const seconds of [10, 20, 40, 80, 160, 300, 300]) {
+    expect(vi.getTimerCount()).toBe(1);
+    const start = Date.now();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(Date.now() - start).toBe(seconds * 1000);
+    expect(resolve().key).toBeNull();
+    expect(rows.get(handoff)).toBe(raw);
+  }
+  expect(write).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
+  request();
+  await vi.advanceTimersByTimeAsync(0);
+  surface.mockReturnValue(answers(key));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(resolve().key).toBe(key);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("releases a thenable once and announces its late settlement", async () => {
+  vi.useFakeTimers();
+  await arm(refresh, raise)();
+  const gate = Promise.withResolvers<void>();
+  const change = withProviderChange(() => ({ then: gate.promise.then.bind(gate.promise) }));
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(resolve()).toMatchObject({ key: null, pending: true });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(resolve().key).toBe(key);
+  const other = Promise.withResolvers<void>();
+  const second = withProviderChange(() => other.promise);
+  const generation = row().generation;
+  surface.mockReturnValue(answers(null));
+  gate.resolve();
+  await change;
+  expect(row().generation).not.toBe(generation);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resolve()).toMatchObject({ key: null, pending: true });
+  other.resolve();
+  await second;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(resolve()).toMatchObject({ key: null, reason: expect.stringContaining("no extraction key") });
 });

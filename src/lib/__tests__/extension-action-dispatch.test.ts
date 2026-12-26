@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
+import { answers, key, resolve, row, storedKey, surface } from "./indexer-key-fixture";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { dispatchExtensionUiAction, type DispatchExtensionUiActionDeps } from "@/lib/extension-action-dispatch";
 import type { ExtensionUiAction } from "@/lib/extension-ui-registry";
 
@@ -186,42 +187,52 @@ describe("dispatchExtensionUiAction — non-default version-keyed serve (S9)", (
   });
 });
 
-import { armKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
-const requestRefresh = vi.fn();
-armKnowledgeGraphKeyRefresh(async () => {}, requestRefresh);
 vi.mock("@/lib/extension-capabilities-registry", () => ({
   resolveCapabilityProviders: (id: string) => id === "llm-provider-surface" ? [LIVE] : [],
 }));
 
 describe("provider refresh after handler settlement", () => {
   const input = { installId: "i", actionId: "do-thing", input: {}, actor: ACTOR };
-  it.each([true, false])("refreshes on success or error (success %s)", async (success) => {
-    requestRefresh.mockClear();
+  beforeEach(storedKey);
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+  it.each([true, false])("recovers after a settings read during an outage (success %s)", async (success) => {
+    surface.mockReturnValue(null);
     const handler = async () => {
       if (!success) throw new Error();
       return true;
     };
     await dispatchExtensionUiAction(input, deps({ resolveAction: () => makeAction(handler) }));
-    expect(requestRefresh).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resolve().key).toBeNull();
+    surface.mockReturnValue(answers(key));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(resolve().key).toBe(key);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("waits for the handler after dispatch times out", async () => {
-    requestRefresh.mockClear();
+  it("reads after the limit and clears again when the handler finishes", async () => {
     const gate = Promise.withResolvers<void>();
-    const result = await dispatchExtensionUiAction(input, deps({
+    const result = dispatchExtensionUiAction(input, deps({
       resolveAction: () => makeAction(() => gate.promise), timeoutMs: 1,
     }));
-    expect(result.status).toBe(504);
-    expect(requestRefresh).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).status).toBe(504);
+    expect(resolve()).toMatchObject({ pending: true, key: null });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(resolve().key).toBe(key);
+    surface.mockReturnValue(answers(null));
     gate.resolve();
-    await vi.waitFor(() => expect(requestRefresh).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resolve().key).toBeNull();
   });
 
   it("skips other packages", async () => {
-    requestRefresh.mockClear();
+    const generation = row().generation;
     await dispatchExtensionUiAction(input, deps({
       resolveInstall: async () => ({ ...LIVE, packageName: "other" }),
     }));
-    expect(requestRefresh).not.toHaveBeenCalled();
+    expect(row().generation).toBe(generation);
+    expect(resolve().key).toBe(key);
   });
 });

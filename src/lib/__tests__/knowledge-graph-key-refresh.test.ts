@@ -81,6 +81,7 @@ it("follows a write of the default provider", async () => {
 });
 
 it("skips the read if the raise still fails and preserves the action error", () => {
+  vi.useFakeTimers();
   const failure = new Error();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
@@ -90,6 +91,7 @@ it("skips the read if the raise still fails and preserves the action error", () 
     expect(refresh).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(2);
   } finally {
+    vi.useRealTimers();
     warn.mockRestore();
   }
 });
