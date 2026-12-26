@@ -159,6 +159,9 @@ or `/kites/${}`.
 A saved address can be an identifier or a property read with a listed name,
 such as `siteUrl`, `row.serverUrl`, `row?.instanceUrl` or `row["siteUrl"]`.
 It can include chained calls to `replace`, `replaceAll`, `trim` or `trimEnd`.
+For table keys, saved addresses and method calls, the rule reads a plain name,
+a quoted name or computed text. Computed text is a string literal or a template
+without substitutions, even inside parentheses or type wrappers.
 
 Read each template and addition independently, counting a chain's left spine
 once through parentheses and type wrappers. Expand template operands into
@@ -177,6 +180,15 @@ route segment.
 Each record holds `{ file, name, path, issue }`. The file, the enclosing function
 or table name and the path are its key. A new finding and a stale record both
 fail.
+
+### Limit
+
+The check treats a page or route file inside a Next.js private folder (a folder
+whose name starts with an underscore) as a served route. This can exempt a path
+that core does not serve.
+
+The constructor is read where it is written as `URL`, also in parentheses or a
+type wrapper. `new globalThis.URL(path, siteUrl)` is not read.
 
 ### Next stage
 

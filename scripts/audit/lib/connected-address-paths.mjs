@@ -1,8 +1,15 @@
 import ts from "typescript";
 
 const K = ts.SyntaxKind;
-const nameOf = (n) => n?.name?.text ?? n?.text;
 const literal = (n) => n && ts.isStringLiteralLike(n) ? n.text : undefined;
+
+function nameOf(n, unwrap) {
+  if (ts.isElementAccessExpression(n)) return literal(unwrap(n.argumentExpression));
+  if (!ts.isPropertyAssignment(n) && !ts.isPropertyAccessExpression(n)) return undefined;
+  const key = n.name;
+  if (ts.isComputedPropertyName(key)) return literal(unwrap(key.expression));
+  return ts.isIdentifier(key) ? key.text : literal(key);
+}
 
 function walk(node, visit) {
   visit(node);
@@ -51,7 +58,7 @@ function tablePaths(obj, name, report, unwrap) {
   }
   const all = strings.every(({ path }) => path);
   for (const { p, path } of strings) {
-    if (path && (all || /^(path|.*Path)$/.test(nameOf(p)))) report(p, path, name);
+    if (path && (all || /(?:^path|Path)$/.test(nameOf(p, unwrap)))) report(p, path, name);
   }
 }
 
@@ -61,11 +68,10 @@ function savedAddress(expr, unwrap) {
   const e = unwrap(expr);
   if (!e) return false;
   if (ts.isIdentifier(e)) return fields.has(e.text);
-  if (ts.isPropertyAccessExpression(e)) return fields.has(e.name.text);
-  if (ts.isElementAccessExpression(e)) return fields.has(literal(unwrap(e.argumentExpression)));
-  return ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) &&
-    ["replace", "replaceAll", "trim", "trimEnd"].includes(e.expression.name.text) &&
-    savedAddress(e.expression.expression, unwrap);
+  if (!ts.isCallExpression(e)) return fields.has(nameOf(e, unwrap));
+  const callee = unwrap(e.expression);
+  return ["replace", "replaceAll", "trim", "trimEnd"].includes(nameOf(callee, unwrap)) &&
+    savedAddress(callee.expression, unwrap);
 }
 
 const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
@@ -120,7 +126,7 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     } else if (addition(n) && !leftSpine.has(n)) {
       const [first, ...rest] = operands(n, unwrap, leftSpine);
       if (savedAddress(first, unwrap)) report(n, readPath(rest.flatMap(pieces), true));
-    } else if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "URL" &&
+    } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1], unwrap)) {
       const arg = unwrap(n.arguments[0]);
       report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(pieces), false));

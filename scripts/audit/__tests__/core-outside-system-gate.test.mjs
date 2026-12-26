@@ -464,9 +464,28 @@ describe("connected-address-path", () => {
     ["Path key", 'const routes = { path: "/kites/view", label: "open" }', 'const routes = { path: "/kites" }'],
     ["Nested Path suffix", 'const routes = { kite: { viewPath: "/kites/view", label: "open" } } as const', 'const routes = { kite: { viewPath: "/api/a2a" } }'],
     ["Only paths", 'const routes = { home: "/kites/view" }', 'const routes = { home: "/api/a2a" }'],
+    ["Plain key", 'const r = { path: "/kites/view", label: "Open" }', 'const r = { home: "/kites/view", label: "Open" }'],
+    ["Quoted key", 'const r = { "path": "/kites/view", label: "Open" }', 'const r = { "home": "/kites/view", label: "Open" }'],
+    ["Computed key", 'const r = { ["path"]: "/kites/view", label: "Open" }', 'const r = { ["home"]: "/kites/view", label: "Open" }'],
+    ["Template key", 'const r = { [(`viewPath` as const)]: "/kites/view", label: "Open" }', 'const r = { [path]: "/kites/view", label: "Open" }'],
+    ["Plain address", '`${row.siteUrl}/kites/view`', '`${row.root}/kites/view`'],
+    ["Quoted address", 'row["siteUrl"] + "/kites/view"', 'row["root"] + "/kites/view"'],
+    ["Computed address", 'new URL("/kites/view", row[(`siteUrl` as const)])', 'new URL("/kites/view", row[`root`])'],
+    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.slice() + "/kites/view"'],
+    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["slice"]() + "/kites/view"'],
+    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`slice`]() + "/kites/view"'],
+    ["Wrapped constructor", 'new (URL)("/kites/view", siteUrl)', 'new (Kite)("/kites/view", siteUrl)'],
   ])("%s distinguishes an outside path from an accepted case", (_, refused, accepted) => {
     rejects(refused);
     passes(accepted, local);
+  });
+
+  it("checks the Path suffix even after a line break in a key", () => {
+    rejects('const r = { "view\\nPath": "/kites/view", label: "Open" }');
+  });
+
+  it("leaves nonliteral address and method keys unnamed", () => {
+    passes('row[siteUrl] + "/kites/view"; siteUrl[trim]() + "/kites/view"');
   });
 
   it("reads a URL argument along its left spine", () => {
