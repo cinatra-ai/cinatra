@@ -293,31 +293,11 @@ describe("retention-policy-gate — core's own table", () => {
     }
   });
 
-  it("keeps the entries of core's own types", async () => {
-    const declared = await loadDeclaredTypes();
-    expect(declared).toContain("@cinatra-ai/objects:cms-content-snapshot");
-    expect(declared).toContain("@cinatra-ai/objects:cms-preview-capture");
-  });
-});
-
-describe("retention-policy-gate — namespaced declarations present", () => {
-  const REQUIRED_NAMESPACED = [
-    "@cinatra-ai/entity-contacts:contact",
-    "@cinatra-ai/entity-accounts:account",
-    "@cinatra-ai/agent-builder:agent-template",
-    "@cinatra-ai/lists:list",
-    "@cinatra-ai/assets:blog-project",
-    "@cinatra-ai/assets:blog-idea",
-    "@cinatra-ai/assets:blog-post",
-    "@cinatra-ai/artifacts:artifact-ref",
-    "@cinatra-ai/artifact:object",
-  ];
-
-  it("keeps the entries that are still declared", async () => {
-    const declared = await loadDeclaredTypes();
-    for (const t of REQUIRED_NAMESPACED) {
-      expect(declared, `RETENTION_POLICIES is missing "${t}"`).toContain(t);
-    }
+  it("declares only the two CMS policies", async () => {
+    expect(await loadDeclaredTypes()).toEqual(new Set([
+      "@cinatra-ai/objects:cms-content-snapshot",
+      "@cinatra-ai/objects:cms-preview-capture",
+    ]));
   });
 });
 
