@@ -12,9 +12,6 @@
     "cta :: packages/agents/src/cta-renderer.tsx": {
       "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
     },
-    "email-drafts-review :: packages/agents/src/email-drafts-review-renderer.tsx": {
-      "owner": "@cinatra-ai/email-artifacts"
-    },
     "list-picker :: packages/agents/src/list-picker-renderer.tsx": {
       "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
@@ -64,20 +61,6 @@
         "src/components/ui/textarea"
       ],
       "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
-    },
-    "packages/agents/src/email-drafts-review-renderer.tsx": {
-      "topLevel": 2,
-      "imports": [
-        "packages/agents/src/email-outreach-stage-actions",
-        "packages/agents/src/output-extract",
-        "react",
-        "src/components/ui/button",
-        "src/components/ui/input",
-        "src/components/ui/label",
-        "src/components/ui/textarea",
-        "src/lib/cinatra-toast"
-      ],
-      "owner": "@cinatra-ai/email-artifacts"
     },
     "packages/agents/src/grouped-setup-form-renderer.tsx": {
       "topLevel": 2,

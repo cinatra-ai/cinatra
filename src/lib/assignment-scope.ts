@@ -221,3 +221,49 @@ export function agentRunAssignmentScopeSchemaQueries(
     { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS assignment_scope_snapshot jsonb` },
   ];
 }
+
+// ---------------------------------------------------------------------------
+// The STANDING WRITE CONSENT of agent runs (cinatra#6433), as DDL: a person no
+// longer wants to be asked before a run writes through one connector in one
+// scope. Its store is `src/lib/agent-run-write-consent-store.ts`; the statement
+// lives here for the reason given above.
+//
+// ONE ROW is one consent: the exact scope it holds in, the connector, who gave
+// it and when, and, once it was taken back, by whom and when. A row is never
+// deleted or given again: a new consent is a new row, so the record of a write
+// can name the consent it relied on. `org_id` is the organization the consent
+// was given in; it covers runs of that organization only, a personal, project
+// or team scope included. The workspace is the instance itself, so a consent
+// there covers the runs of every organization and is one record for all of them:
+// its `org_id` says where it was given, never where it holds.
+//
+// NET-NEW table, so it lives in the idempotent bootstrap alone and needs no
+// numbered migration (migrations/README.md).
+// ---------------------------------------------------------------------------
+
+export const AGENT_RUN_WRITE_CONSENT_TABLE = "agent_run_write_consent";
+
+export function agentRunWriteConsentSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    {
+      text: `CREATE TABLE IF NOT EXISTS "${s}"."agent_run_write_consent" (
+      id text PRIMARY KEY,
+      org_id text NOT NULL,
+      scope_kind text NOT NULL,
+      scope_id text NOT NULL,
+      connector_package text NOT NULL,
+      given_by text NOT NULL,
+      given_at timestamptz NOT NULL DEFAULT now(),
+      ended_by text,
+      ended_at timestamptz,
+      CONSTRAINT agent_run_write_consent_ended_chk CHECK ((ended_by IS NULL) = (ended_at IS NULL)),
+      ${assignmentScopeConstraintsSql(AGENT_RUN_WRITE_CONSENT_TABLE)}
+    )`,
+    },
+    {
+      // At most one open consent per organization, scope and connector; at the workspace scope one for the instance.
+      text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_write_consent_open_idx ON "${s}"."agent_run_write_consent" (connector_package, scope_kind, scope_id, (CASE WHEN scope_kind = 'workspace' THEN '' ELSE org_id END)) WHERE ended_at IS NULL`,
+    },
+  ];
+}

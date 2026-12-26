@@ -1353,13 +1353,13 @@
     },
     "chat-composer-field": {
       "manifest": "app-lifecycle-cards",
-      "selector": "[data-surface-id=\"chat-composer-primary-field\"] [data-conformance-id=\"chat-composer-primary\"] \u2014 the REAL PromptField, the one component the conversation column and the embedded widget both mount as the conversation's chat box, carrying the two declarations the column makes on it: `primary`, which is what gives it the heavier `border-line-strong` edge a card's subordinate note field never takes, and the conformance id naming the role it plays. The surface declares no field, action or state: \u00a7I's contract here is the input's STANDING, not what it sends.",
+      "selector": "[data-surface-id=\"chat-composer-primary-field\"] [data-conformance-id=\"chat-composer-primary\"] \u2014 the REAL PromptField, the one component the conversation column and the embedded widget both mount as the conversation's chat box, carrying the two declarations the column makes on it: `primary`, which is what draws it as the filled field primitive (`bg-input/50`, no visible edge at rest) that a card's subordinate note field never takes, and the conformance id naming the role it plays. The surface declares no field, action or state: \u00a7I's contract here is the input's STANDING, not what it sends.",
       "requires": [
         {
           "file": "packages/sdk-ui/src/prompt-field.tsx",
           "literals": [
             "conformanceId?: string;",
-            "primary ? \"border-line-strong\" : \"border-line\""
+            "primary ? \"rounded-2xl border border-transparent bg-input/50 "
           ]
         },
         {

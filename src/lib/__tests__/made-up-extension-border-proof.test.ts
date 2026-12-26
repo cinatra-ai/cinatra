@@ -304,7 +304,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1276,12 +1276,11 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvider } from "@/lib/email-system";
-import type { EmailConnector, EmailConnectorDefinition } from "@cinatra-ai/sdk-extensions";
+import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
-import { resolveEmailSystemFacade } from "@/lib/email-transport-provider";
 import { resolveCrmListReader } from "@/lib/crm-integration-providers";
-import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
+import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
 import { lookupCrmProvider, lookupPmProvider } from "@cinatra-ai/sdk-extensions";
@@ -3480,8 +3479,16 @@ const POINTS: Record<string, () => Promise<void>> = {
     const receipt = await chosen!.publishPost({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
   },
-  // The email-system facade and the CRM list reader (cinatra#5118): the same rule.
+  // The email-system capability and the CRM list reader (cinatra#5118): the same
+  // rule. Core has no reader of its own for the first one, so the generic chooser
+  // is asked for it.
   "family.email-system": async () => {
+    const resolveEmailSystemFacade = () =>
+      chooseCapabilityProvider(
+        EMAIL_SYSTEM_CAPABILITY,
+        (impl): impl is EmailSystemProvider =>
+          typeof (impl as { sendEmail?: unknown } | null)?.sendEmail === "function",
+      );
     expect(resolveEmailSystemFacade(), "two email providers and no choice: none is returned").toBeNull();
     setCapabilityProviderChoice(EMAIL_SYSTEM_CAPABILITY, CONNECTOR);
     const chosen = resolveEmailSystemFacade();
@@ -4389,4 +4396,10 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
+  it("the transport provider module is gone, so that point asks the generic chooser", () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+  });
 });
