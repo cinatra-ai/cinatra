@@ -259,8 +259,7 @@
 // (`providerKind === "<provider>"`). This rule only reads provider names declared by pinned packages.
 //
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): read pinned non-artifact
-// connection keys in the provider positions, including tags. Omit keys starting with a whole core
-// package name or carrying a host or provider name. Keep existing findings for shared places.
+// connection keys outside core package prefixes. Keep shared names with their existing readings.
 //
 // THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
 // folders each keep their own rule and one matching name. Each file records a member once
@@ -2524,6 +2523,13 @@ function isTagOperand(node) {
   return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
 }
 
+function exemptTag(readTags, sf) {
+  if (readTags === "connection") {
+    return (node) => isTagOperand(node) && !/connector|connection/i.test(unwrap(node).getText(sf));
+  }
+  return readTags ? () => false : isTagOperand;
+}
+
 /** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
  *  scanVendorScreenDecisions reads a `.tsx` file (the same forms, the same derived vendor set, the
  *  same hand-off of an identity operand to `vendor-short-name-decision-in-core`), in the files the
@@ -2541,10 +2547,10 @@ function isTagOperand(node) {
  *  `readTags`, and there a tag operand is read like any other, in every reading that has the
  *  exemption. */
 export function scanVendorCodeDecisions({ file, text, vendors, readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   if (!CODE_FILE_RE.test(file) || DECLARATION_FILE_RE.test(file)) return [];
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags, sf);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -2611,9 +2617,9 @@ export const VENDOR_LOOKUP_RULE = "vendor-short-name-lookup-in-core";
  *  (`list["includes"](x)`) and a method taken off its receiver (`const has = list.includes.bind(list)`)
  *  are not read, as they take a disguise. */
 export function scanVendorLookups({ file, text, vendors, shortNames = new Map(), readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags, sf);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -2673,9 +2679,9 @@ export const VENDOR_INCLUDES_RULE = "vendor-short-name-includes-in-core";
  *  read, and neither is a method taken off its receiver (`list.includes.bind(list)`); each takes a
  *  disguise. */
 export function scanVendorIncludesArguments({ file, text, vendors, readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags, sf);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
@@ -2780,9 +2786,9 @@ function literalListValues(node) {
  *  (`set.has(QUILL)`), and other lookup methods (`.get`, `.find`, `.findIndex`, `.lastIndexOf`,
  *  `.every`, `.filter`), with the bindings and lookup functions above. */
 export function scanVendorCallLookups({ file, text, vendors, portNames = new Set(), shortNames = new Map(), readTags = false }) {
-  const isTag = readTags ? () => false : isTagOperand;
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
+  const isTag = exemptTag(readTags, sf);
   const out = [];
   const counts = new Map();
   const report = (name, operand, node, position) => {
@@ -3109,7 +3115,7 @@ export function scanVendorObjectKeys({ file, text, vendors, portNames = new Set(
     if (declared) {
       if (!tableKeyTypes(declared, resolve).some(isIdentityKeyType)) return;
       table = name ?? declared.getText(sf);
-    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, readTags ? () => false : isTagOperand)).has(`${decl.getStart(sf)}:${decl.end}`)) {
+    } else if (decl !== null && (lookedUp ??= lookedUpDeclarations(file, text, exemptTag(readTags, sf))).has(`${decl.getStart(sf)}:${decl.end}`)) {
       table = name;
       lookup = true;
     } else return;
@@ -4825,11 +4831,11 @@ export function deriveConnectionKeyShortNames(repoRoot, pinnedPacks, known, work
   const knownNames = [...known.keys()];
   const names = new Map();
   for (const [name, packages] of loadManifestShortNames(repoRoot, pinnedPacks, fields)) {
-    if (known.has(name)) continue;
     const parts = nameWordParts(name);
     if (core.some((words) => words.length && words.every((word, i) => parts[i] === word))) continue;
-    if (knownNames.some((s) => carriesShortName(parts, s))) continue;
-    names.set(name, { packages, host: "the connection key it declares" });
+    const key = { packages, host: "the connection key it declares" };
+    if (knownNames.some((s) => carriesShortName(parts, s))) key.literalOnly = true;
+    names.set(name, key);
   }
   return names;
 }
@@ -6118,9 +6124,13 @@ export function scanRepository({
   const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
   if (providers.size) nameSets.push({ names: providers, filed: (found) => found.map(asProviderFinding) });
   const knownNames = new Map([...(vendors ?? []), ...declaredProviders]);
-  const keys = connectionKeyShortNames ?? (!vendors || vendorShortNames
+  const declaredKeys = connectionKeyShortNames ?? (!vendors || vendorShortNames
     ? new Map()
     : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, knownNames, workspacePackages));
+  const hostKeys = new Map([...declaredKeys].filter(([name]) => vendors?.has(name) && !declaredProviders.has(name)));
+  const literalKeys = new Map([...declaredKeys].filter(([name]) => !knownNames.has(name)));
+  const literals = new Map([...knownNames, ...literalKeys]);
+  const keys = new Map([...literalKeys].filter(([, key]) => !key.literalOnly));
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
   const knownPaths = new Set();
@@ -6167,13 +6177,16 @@ export function scanRepository({
         };
         const found = read(vendors, false);
         findings.push(...found);
-        if (declaredProviders.size && holdsName(text, declaredProviders.keys())) {
+        const additional = (names, readTags, filed) => {
+          if (!names.size || !holdsName(text, names.keys())) return;
           const reported = new Set(found.map((f) => `${f.rule}::${f.detail}`));
-          findings.push(...read(declaredProviders, true).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(asProviderFinding));
-        }
+          findings.push(...read(names, readTags).filter((f) => !reported.has(`${f.rule}::${f.detail}`)).map(filed));
+        };
+        additional(declaredProviders, true, asProviderFinding);
+        additional(hostKeys, "connection", asConnectionKeyFinding);
         // A mixed identity union needs the whole vocabulary. Only its connection keys belong here.
-        if (keys.size && holdsName(text, keys.keys())) {
-          findings.push(...read(combined, true).filter((f) => keys.has(f.shortName)).map(asConnectionKeyFinding));
+        if (literalKeys.size && holdsName(text, literalKeys.keys())) {
+          findings.push(...read(literals, true).filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
         }
       }
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));

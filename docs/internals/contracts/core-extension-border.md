@@ -1662,19 +1662,26 @@ lock file pins.
 
 The rule takes the nonempty strings in the `cinatra.connectionKeys` array of every pinned
 non-artifact package. The gate fails if it cannot read a pinned manifest or parse its JSON.
-Two exclusions apply before this rule scans core.
+It skips keys whose first words spell the entire unscoped name of a core workspace package.
+For example, `@example/relay-server` excludes `relayServerLogin`. An exact declared provider
+name stays with the provider and host readings.
 
-1. The first words of the key spell the entire unscoped name of a core workspace package.
-   For example, a workspace package named `@example/relay-server` excludes `relayServerLogin`.
-2. The key carries a host-derived name or a declared provider name. `carriesShortName` compares
-   consecutive whole word parts joined together, ignoring case. Thus `quill-cloud` excludes
-   `quillCloud`, and `quill` excludes both `quill` and `quillLogin`.
+For a key equal to a host-derived name alone, the rule adds only findings the host reading
+skips because of a type or kind tag. The tag operand must contain `connector` or `connection`,
+ignoring case, as in `row.connectorKind`, `connector.type` or `connection.kind`. This applies
+to comparisons, switch cases, computed table lookups and the argument or receiver wherever
+`.includes`, `.has`, `.indexOf` or `.some` exempts a tag. Plain tags such as `source.type`,
+`v.type`, `sourceKind` and `kind` stay exempt.
 
-The remaining keys are read in the same positions as `vendor-provider-name-in-core`. The extra
-literal scan reads identity, screen and code decisions, lookups, `.includes` arguments, call
-lookups, object keys and type positions, including tag operands. It matches literal spellings
-exactly. It knows all three sets of names so it can recognize an identity union mixing them,
-but files findings only for the remaining keys. Existing readings and their findings stay unchanged.
+All other keys, including a longer key such as `quillLogin` alongside `quill`, are read by
+exact spelling in identity, screen and code decisions, lookups, `.includes` arguments, call
+lookups, object keys and type positions, including tags. The literal scan recognizes identity
+unions mixing all three sets of names but files findings only for these keys.
+
+If a key carries a host or provider name as consecutive whole word parts joined without
+regard to case, all name positions stay with that earlier name. This includes files, folders,
+routes, exports, tables, jobs, imports, SDK members, host service ids, package folders and
+stack files. For example, only `quill` counts in the file name `quillLogin.ts`.
 
 File, folder, route, table, job and export names use the whole-word comparison. A name carrying
 a host or provider name gets no additional finding. Several matching keys share one detail,
@@ -1686,13 +1693,6 @@ target module takes precedence, even when it names a different folder on the pat
 The ledger stores the rule id separately. The key is `<path>::<detail> [<original reading>]`,
 including any occurrence number in the detail.
 
-**Next stage**
-
-Keys already supplied by a host or provider are outside this rule in every position. Where
-the host reading exempts a tag operand (for example a value named `sourceKind` or `sourceType`
-in a TypeScript code comparison), these name rules leave a host-only name unread. The provider
-reading covers declared provider names there.
-
 The Twenty and Plane connectors declare no connection key. The word `plane` also refers to
 core's own execution plane. Both connectors need a manifest field naming the outside system
 for this check to identify it.
@@ -1700,7 +1700,7 @@ for this check to identify it.
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 
 These rules use one set of host-derived names, declared provider names and the connection
-keys retained above. They compare consecutive whole word parts joined together, ignoring
+keys retained for name positions above. They compare consecutive whole word parts joined together, ignoring
 case. Each name matches independently, even when it contains another name in the set.
 
 Each position's own rule records one name per place. A match already recorded for that
