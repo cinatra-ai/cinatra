@@ -652,10 +652,12 @@ export async function generateGraphitiEnv({
     warn,
   });
 
+  const production = command?.includes("docker-compose.yml") && !command.includes("docker-compose.dev.yml");
+  const again = production ? "kg:up:prod" : "kg:refresh";
   const resolved = await resolve({ baseEnv, waitForApplication, now, sleep, started });
   const { env, hasKey, embedder, rejected } = buildGraphitiEnv(resolved?.key, resolved?.provider);
   if (!resolved || rejected) {
-    warn("The indexer key could not be verified, so the running container was left untouched — run `npm run kg:refresh` once the application is ready.");
+    warn(`The indexer key could not be verified, so the running container was left untouched — run \`npm run ${again}\` once the application is ready.`);
     return { state: "unreadable", ran: false, status: 1, wrote: false, swept, sweptKeyBearing };
   }
 
@@ -724,7 +726,7 @@ export async function generateGraphitiEnv({
   }
   warn(
     "[gen-graphiti-env] Knowledge-graph extraction is off. Local recall still works. " +
-      "Connect a supported provider in the app and run `npm run kg:refresh`.",
+      `Connect a supported provider in the app and run \`npm run ${again}\`.`,
   );
   return {
     state: "absent",

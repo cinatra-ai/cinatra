@@ -77,6 +77,14 @@ for (const [label, reply] of Object.entries({
   });
 }
 
+test("names the production command after a production start", async () => {
+  const command = ["docker", "compose", "-f", "docker-compose.yml", "up", "-d", "graphiti"];
+  for (const reply of [() => new Response(null, {status: 404}), () => Response.json({state: "absent", provider: null})]) {
+    const { output } = await attempt(reply, { command });
+    assert.match(output.join(), /npm run kg:up:prod/);
+  }
+});
+
 for (const late of [true, false]) {
   test(late ? "late application" : "ten minute limit", async () => {
     let now = 0;

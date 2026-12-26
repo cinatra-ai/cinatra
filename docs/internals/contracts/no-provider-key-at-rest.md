@@ -54,7 +54,8 @@ the indexer keyless. `make dev` starts one background handoff alongside Next.js,
 retrying startup failures for up to ten minutes. Plain `pnpm dev` skips it.
 Run `npm run kg:refresh` with the application running after connecting, rotating
 or disconnecting a provider. It scopes compose to the checkout before running
-`kg:up`. The boot note reports connector presence only.
+`kg:up`. A production installation uses `npm run kg:up:prod` instead; the setup
+names it in its last line. The boot note reports connector presence only.
 
 - **The residual exposure is a credential in a process environment**, readable
   by the same user: this script, the `docker compose` child, and — because that
