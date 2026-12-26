@@ -2395,6 +2395,7 @@ describe("core/extension border — unbounded-port-member", () => {
 
 describe("host service members with a free name", () => {
   const rule = "unbounded-host-service-member";
+  const injected = "unbounded-injected-service-member";
   const src = "packages/sdk-extensions/src";
   const contract = "host-connector-services-contract.ts";
   const other = "quill.ts";
@@ -2420,7 +2421,26 @@ describe("host service members with a free name", () => {
   const scan = (file: string, text: string) => read({ [contract]: body(""), [file]: text });
   const typed = "run(name: string, input: number): void";
   const safeFn = "(name: string, input: number) => void";
+  const store = (member: string) => `interface QuillStore { ${member} }`;
+  const setter = "export function setQuillStore(impl: QuillStore) {}";
+  const wiredAlias = (member: string) =>
+    `export function setQuill(id: string, impl: (Quill | null)) {} type Quill = { ink: { ${member} } }`;
+  const wiredHost = (member: string) =>
+    `export function setQuill(impl: HostQuillService) {} export type HostQuillService = { ink?: ({ ${member} } | null) | undefined }`;
+  const resolver = (type: string) => `export function setQuillResolver(impl: (${type}) | null) {}`;
   it.each([
+    ["wired store", `${store(method)} ${setter}`, `${store(typed)} ${setter}`, `QuillStore: ${run}`],
+    ["wired alias", wiredAlias(method), wiredAlias(typed), `Quill.ink: ${run}`],
+    ["resolver", resolver(fn), resolver(safeFn), "setQuillResolver: ( name : string , input : unknown ) => void"],
+  ])("%s checks the injected signature", (_, refused, accepted, detail) => {
+    expect(scan(other, refused)).toEqual([`${injected}::${src}/${other}::${detail}`]);
+    expect(scan(other, accepted)).toEqual([]);
+  });
+
+  it.each([
+    ["nested object", other, `export interface HostQuillService { ink: { ${method} } }`,
+      `export interface HostQuillService { ink: { ${typed} } }`, `HostQuillService.ink: ${run}`],
+    ["wired host service", other, wiredHost(method), wiredHost(typed), `HostQuillService.ink: ${run}`],
     ["contract interface", contract, body(method), body(typed), `Quill: ${run}`],
     ["contract alias", contract, `export type Ink = { ${method} }`, `export type Ink = { ${typed} }`, `Ink: ${run}`],
     ["service name", other, service, body(method), `HostQuillService: ${run}`],
@@ -2454,7 +2474,10 @@ describe("host service members with a free name", () => {
     ["default", other, `export default interface HostQuillService { ${method} }`],
     ["class", other, `export class HostQuillService { ${method} {} }`],
     ["inheritance", other, `interface Ink { ${method} } export interface HostQuillService extends Ink {}`],
-    ["nested object", other, `export interface HostQuillService { ink: { ${method} } }`],
+    ["store without setter", other, store(method)],
+    ["private setter", other, `${store(method)} function setQuillStore(impl: QuillStore) {}`],
+    ["two levels down", other, `export interface HostQuillService { ink: { nib: { ${method} } } }`],
+    ["named object", other, `${store(method)} export interface HostQuillService { ink: QuillStore }`],
     ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
@@ -2513,7 +2536,7 @@ describe("host service members with a free name", () => {
       writeFileSync(baselinePath, JSON.stringify(doc));
       const { violations, stale } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath });
       expect(violations.map(gate.keyOf)).toEqual([gate.keyOf(found)]);
-      expect(stale).toEqual([`${rule}::${entry.key}`]);
+      expect(stale).toEqual([`${entry.rule}::${entry.key}`]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2524,20 +2547,26 @@ describe("host service members with a free name", () => {
     expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
   });
 
-  it("matches the real ledger and names the issue removing each entry", () => {
-    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule);
+  it("matches both service rules against the real ledger", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule || e.rule === injected);
     const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
-    expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${rule}::${e.key}`).sort());
-    for (const e of entries) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
+    expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${e.rule}::${e.key}`).sort());
+    for (const e of entries) {
+      if (e.rule === rule) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
+      else expect(e.reason).toContain("cinatra#7329");
+    }
   });
 
   const row = { rule, key: `${src}/${contract}::Quill: ${run}`, reason: "A fixture service accepts any input." };
-  it("allows the seed once and refuses a new row after that", () => {
+  it.each([
+    row,
+    { ...row, rule: injected, key: `${src}/${other}::QuillStore: ${run}` },
+  ])("$rule allows the seed once and refuses a new row after that", (seed) => {
     const rules = [...gate.KNOWN_RULES];
     const growth = (baseRules: string[]) => {
       const f = floorFixture.makeFloorRepo({
         base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: [] } },
-        head: { [gate.FLOOR_FILE]: { rules, entries: [row] } },
+        head: { [gate.FLOOR_FILE]: { rules, entries: [seed] } },
       });
       try {
         return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
@@ -2545,8 +2574,8 @@ describe("host service members with a free name", () => {
         f.cleanup();
       }
     };
-    expect(growth(rules.filter((r) => r !== rule)).ok).toBe(true);
-    expect(growth(rules).growth).toEqual([`new entry: ${rule}::${row.key}`]);
+    expect(growth(rules.filter((r) => r !== seed.rule)).ok).toBe(true);
+    expect(growth(rules).growth).toEqual([`new entry: ${seed.rule}::${seed.key}`]);
   });
 
   it("reports a stale row", () => {

@@ -756,7 +756,7 @@ the TypeScript library are skipped. The rule cannot tell a tunnel from a key-val
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
 
-### `unbounded-host-service-member` (cinatra#7329, stage 1)
+### `unbounded-host-service-member` and `unbounded-injected-service-member` (cinatra#7329)
 
 An extension receives host services through its capabilities. A member such as
 `run(name: string, input: unknown): void` lets the caller choose both the operation
@@ -768,11 +768,22 @@ and its input. The rule reads the following syntax with the TypeScript parser.
 - In `host-connector-services-contract.ts`, the rule selects every top-level interface
   and object or function type alias with a named `export` on the declaration. The file
   must exist and contain a selected type. Elsewhere the declaration's own name must
-  also match `/^Host.*Service$/`.
+  also match `/^Host.*Service$/` for `unbounded-host-service-member` to apply.
+- For each exported top-level function declaration matching `/^set[A-Z]/`, the
+  parser reads every parameter type, looking through parentheses and each part
+  of a union. A plain name without type arguments selects a top-level interface
+  or type alias in the same file, even a private one. An inline function type
+  supplies one signature keyed by the setter's name. These findings use
+  `unbounded-injected-service-member`. If both rules select a type, only
+  `unbounded-host-service-member` reports it.
 - In an interface or object type literal, the rule reads direct method signatures
   (including optional methods and each overload separately), properties written
   with function types, and call signatures. Member names can be identifiers or
   string literals. A function type alias supplies its own signature.
+- Both rules also read members one level inside a property written as an object
+  type literal. The property can be optional and the literal can appear in a
+  union with `null` or `undefined`. The key includes the property name, as in
+  `HostQuillService.ink: run ( name : string , input : unknown ) : void`.
 - Two different ordinary parameters in one signature must pair a plain `string`
   with `any`, `unknown`, or the plain name of a type parameter declared by that
   signature without `extends`. Parentheses around types are ignored throughout.
@@ -786,9 +797,13 @@ and its input. The rule reads the following syntax with the TypeScript parser.
 A service with the same shape written in any of these forms passes today.
 
 - A declaration in a `.d.ts` file.
-- An unexported type, an export list such as `export { X }`, a re-export,
-  an `export default interface`, a class, a type inside a namespace, or an ambient module.
-- An inherited member, a member of an object member, or a service returned by a method.
+- A private type, export list such as `export { X }`, or `export default interface`
+  without a matching setter.
+- A re-export, a class, a type inside a namespace, or an ambient module.
+- A type a `set…` function names from another file or through a type argument.
+- A contract an extension binds for itself, such as its own configuration store.
+- An object member two levels down or typed by a name.
+- An inherited member or a service returned by a method.
 - A member with a computed name, such as `["run"]`, or a numeric name.
 - An index signature, a construct signature or an accessor.
 - A rest parameter, a `this` parameter, or one object parameter holding both values.
