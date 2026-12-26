@@ -924,8 +924,9 @@ describe.skipIf(!HAS_REAL_DB)(
 
     describe("a Graphiti episode hand-over", () => {
       beforeEach(() => {
-        setKnowledgeGraphIndexingProbe(() => ({
+        setKnowledgeGraphIndexingProbe(async () => ({
           providerKey: "configured",
+          provider: "first",
           reason: "stored connection carries a key (integration fixture)",
         }));
       });
@@ -942,7 +943,7 @@ describe.skipIf(!HAS_REAL_DB)(
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({
           source: "graphiti",
-          provider: "openai",
+          provider: "first",
           operation: "episode",
           model: null,
           input_tokens: 0,
@@ -955,7 +956,7 @@ describe.skipIf(!HAS_REAL_DB)(
       });
 
       it("books nothing when the indexer has no key — no key, no spend", async () => {
-        setKnowledgeGraphIndexingProbe(() => ({
+        setKnowledgeGraphIndexingProbe(async () => ({
           providerKey: "absent",
           reason: "no key in the stored configuration (integration fixture)",
         }));
@@ -1021,8 +1022,9 @@ describe.skipIf(!HAS_REAL_DB)(
           getConfiguredConnection: async () => ({ apiKey: "fake-key-never-used-on-a-network" }),
           listAvailableModels: async () => ["gpt-5.5"],
         };
-        setKnowledgeGraphIndexingProbe(() => ({
+        setKnowledgeGraphIndexingProbe(async () => ({
           providerKey: "configured",
+          provider: "first",
           reason: "stored connection carries a key (integration fixture)",
         }));
 

@@ -204,12 +204,6 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 // ---------------------------------------------------------------------------
 // Knowledge-graph provider-key state (cinatra#2582).
 //
-// Whether the indexer can index at all depends on a fact this package cannot
-// read: does the app's stored provider configuration hold an OpenAI key (the key
-// the bring-up materializes into the container)? Extraction runs BEFORE the
-// Neo4j write, so with no key an episode is accepted and then never stored —
-// the silent-empty-graph behaviour the issue reports.
-//
 // The host binds a probe at boot (`src/lib/register-objects-provider.ts`). Three
 // answers, and what each does here:
 //
@@ -229,6 +223,7 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 // ---------------------------------------------------------------------------
 
 export type KnowledgeGraphProviderKeyState = {
+  provider?: string | null;
   providerKey: "configured" | "absent" | "unknown";
   /** Operator-facing explanation. NEVER carries a key or any part of one. */
   reason: string;
@@ -239,7 +234,7 @@ const UNKNOWN_PROVIDER_KEY_STATE: KnowledgeGraphProviderKeyState = {
   reason: "no knowledge-graph indexing probe is bound in this process",
 };
 
-let indexingProbe: (() => KnowledgeGraphProviderKeyState) | null = null;
+let indexingProbe: (() => Promise<KnowledgeGraphProviderKeyState>) | null = null;
 let warnedIndexingOff = false;
 
 /**
@@ -248,21 +243,18 @@ let warnedIndexingOff = false;
  * the key itself.
  */
 export function setKnowledgeGraphIndexingProbe(
-  probe: (() => KnowledgeGraphProviderKeyState) | null,
+  probe: (() => Promise<KnowledgeGraphProviderKeyState>) | null,
 ): void {
   indexingProbe = probe;
 }
 
 /** Resolve the current state. A throwing probe degrades to `unknown`. */
-export function readKnowledgeGraphProviderKeyState(): KnowledgeGraphProviderKeyState {
+export async function readKnowledgeGraphProviderKeyState(): Promise<KnowledgeGraphProviderKeyState> {
   if (!indexingProbe) return UNKNOWN_PROVIDER_KEY_STATE;
   try {
-    return indexingProbe();
-  } catch (err) {
-    return {
-      providerKey: "unknown",
-      reason: `provider-key probe failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    return await indexingProbe();
+  } catch {
+    return { providerKey: "unknown", reason: "Provider key check failed." };
   }
 }
 
@@ -282,7 +274,7 @@ export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResu
   // hand-over is what causes the provider fan-out; an acknowledgement whose
   // SHAPE we fail to recognize is still an episode Graphiti accepted and billed,
   // and dropping its row would put the spend back where this change found it.
-  recordEpisodeUsage();
+  setImmediate(() => void recordEpisodeUsage());
   return addEpisodeResultSchema.parse(raw);
 }
 
@@ -297,25 +289,21 @@ export async function addEpisode(input: AddEpisodeInput): Promise<AddEpisodeResu
  * Never throws: metering must not break the projection path (the bus emitter
  * swallows too, this is the second belt).
  */
-function recordEpisodeUsage(): void {
+async function recordEpisodeUsage(): Promise<void> {
   try {
-    const state = readKnowledgeGraphProviderKeyState();
+    const state = await readKnowledgeGraphProviderKeyState();
     if (state.providerKey === "absent") {
       if (!warnedIndexingOff) {
         warnedIndexingOff = true;
         console.warn(
-          "[graphiti] knowledge-graph indexing is OFF — no provider key in the app's stored " +
-            `configuration (${state.reason}). Episodes are accepted by the indexer and then ` +
-            "dropped: extraction runs before the graph write, so the graph stays empty. " +
-            "Configure an OpenAI provider key, then re-run the bring-up so the indexer " +
-            "container picks it up.",
+          "[graphiti] knowledge-graph indexing is OFF — no provider key is available for extraction.",
         );
       }
       return;
     }
     emitUsageEvent({
       source: "graphiti",
-      provider: "openai",
+      provider: state.provider ?? "unknown",
       operation: "episode",
       model: null,
       idempotencyKey: `graphiti:episode:${randomUUID()}`,

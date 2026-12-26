@@ -49,12 +49,8 @@
 # nothing leaves the host. `scripts/gen-graphiti-env.mjs` restores the real
 # endpoint when a key is actually configured.
 #
-# THE KEYLESS STATE IS DELIBERATE. With no provider variables in the environment
-# of the bring-up (a fresh checkout, a bare `docker compose up`, or an install
-# with no provider configured), the server starts with no LLM key
-# and extraction is off. That is a REPORTED state, not a silent one — the
-# bring-up says so, the app says so at boot, and the projection path says so
-# once per process. See src/lib/knowledge-graph-indexing.ts.
+# Extraction stays off until compose receives a key from the running app.
+# The boot note reports connector presence. Refresh to update the container.
 
 server:
   transport: "http"
@@ -62,8 +58,8 @@ server:
   port: 8000
 
 llm:
-  # Overridden by LLM__PROVIDER / LLM__MODEL / LLM__PROVIDERS__*__API_KEY from
-  # the generated env file. `openai` here is only the shape the server falls
+  # Overridden by LLM__PROVIDER / LLM__PROVIDERS__*__API_KEY from
+  # the compose environment. `openai` here is only the shape the server falls
   # back to when nothing is configured; with no key it extracts nothing.
   provider: "openai"
   model: "gpt-5.5"
@@ -71,7 +67,7 @@ llm:
   providers:
     openai:
       # See the header: a named sentinel + a no-egress URL, both overridden by
-      # the generated env file when a provider is actually configured.
+      # the compose environment when a provider is actually configured.
       api_key: "cinatra-no-extraction-provider-configured"
       api_url: "http://kg-embedder:8080/v1"
     anthropic:
@@ -80,7 +76,7 @@ llm:
 
 embedder:
   # Overridden by EMBEDDER__PROVIDER / EMBEDDER__MODEL / EMBEDDER__DIMENSIONS /
-  # EMBEDDER__PROVIDERS__OPENAI__API_URL from the generated env file.
+  # EMBEDDER__PROVIDERS__OPENAI__API_URL from the compose environment.
   #
   # The embedder is ALWAYS addressed through the `openai` provider shape,
   # whether it is hosted OpenAI or the local `kg-embedder` service — upstream's

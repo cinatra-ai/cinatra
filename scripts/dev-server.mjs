@@ -9,6 +9,7 @@
 //
 // Precedence (unchanged from Next.js): real shell PORT > .env.local PORT > 3000.
 
+import { startIndexerHandoff } from "./lib/dev-indexer.mjs";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import { writeFileSync, mkdirSync, rmSync } from "node:fs";
@@ -628,6 +629,15 @@ const child = spawn(nextBin, nextArgs, {
   env: process.env,
 });
 
+const stopIndexer = process.env.CINATRA_DEV_INDEXER === "1" && !planRefused
+  ? startIndexerHandoff({
+      ...process.env,
+      ...composeHostPortPlan.portEnv,
+      ...(composeProjectName ? { COMPOSE_PROJECT_NAME: composeProjectName } : {}),
+    })
+  : () => {};
+process.once("exit", stopIndexer);
+
 function writePidFile() {
   try {
     mkdirSync(path.dirname(pidFilePath), { recursive: true });
@@ -661,6 +671,7 @@ function clearPidFile() {
 writePidFile();
 
 child.on("exit", (code, signal) => {
+  stopIndexer();
   clearPidFile();
   if (signal) {
     // Re-raise the child's terminating signal to self so the wrapper exits with
@@ -674,5 +685,8 @@ child.on("exit", (code, signal) => {
 });
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => child.kill(sig));
+  process.on(sig, () => {
+    stopIndexer();
+    child.kill(sig);
+  });
 }
