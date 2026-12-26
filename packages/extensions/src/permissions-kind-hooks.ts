@@ -196,22 +196,9 @@ export type ExtensionKindHooks = {
    * payload column so matching/visibility readers continue to work until
    * those callers migrate to the canonical accessPolicy.
    *
-   * The polymorphic write has already succeeded when this runs. A failure is
-   * logged via console.warn; `saveExtensionAccessPolicy` reports it as a failed
-   * save only for a kind that sets `afterPolicyWriteDecidesStarts`, else the
-   * legacy mirror is best-effort. addExtensionCoOwner / removeExtensionCoOwner
-   * do NOT surface hook failures in their return value. Install-time
-   * callers (importAgentTemplate / installGitHubSkillExtension) wrap their
-   * own warnings[] separately for the operator-facing toast pipeline.
+   * These projections are best-effort. Callers log failures after commit.
    */
   afterPolicyWrite?: (resourceId: string, policy: AgentAuthPolicy) => Promise<void>;
-
-  /**
-   * True when what `afterPolicyWrite` writes is what a start of the resource
-   * reads (cinatra#7093). Its failure then fails the save: until a save writes
-   * it, the access set before is the one in force.
-   */
-  afterPolicyWriteDecidesStarts?: boolean;
 
   /**
    * Compatibility dual-write hooks. Fires AFTER a successful polymorphic
@@ -311,7 +298,7 @@ async function agentRunHooks(): Promise<ExtensionKindHooks> {
 }
 
 async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
-  const { readAgentTemplateById, updateAgentTemplateAuthPolicy } = await import(
+  const { readAgentTemplateById } = await import(
     "@cinatra-ai/agents/store"
   );
   return {
@@ -325,16 +312,6 @@ async function agentTemplateHooks(): Promise<ExtensionKindHooks> {
       // first granting themselves a co-owner row.
       const template = await readAgentTemplateById(id);
       return template?.creatorId ? [template.creatorId] : [];
-    },
-    // Dual-write so the run enforcement path sees a generic-surface policy edit
-    // (admin-parity P4, cinatra#1129). The polymorphic write lands the policy in
-    // extension_access_policy, which the permissions page shows; a run and a
-    // start read run.authPolicy ?? agent_templates.agent_auth_policy ?? DEFAULT.
-    // The template column is therefore the access in force, and a failed write
-    // of it fails the save (cinatra#7093). Saving again writes both.
-    afterPolicyWriteDecidesStarts: true,
-    afterPolicyWrite: async (id, policy) => {
-      await updateAgentTemplateAuthPolicy(id, policy);
     },
     selfRemoveRedirect: "/configuration/extensions",
   };

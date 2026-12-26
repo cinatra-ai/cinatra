@@ -21,8 +21,8 @@ import rootConfig from "../../vitest.config";
 // The suite self-skips without one, so any OTHER config that picks it up keeps
 // the ordinary skip; under this config a missing database is a hard failure.
 //
-// IN CI it runs as the second half of `pnpm test:lifecycle-c-w4` (an `&&`
-// chain), so the #3028 tier's own real-database step runs both tiers against
+// IN CI it runs as the second command in `pnpm test:lifecycle-c-w4` (an `&&`
+// chain), so the #3028 tier's own real-database step runs these tiers against
 // the same job's Postgres, and direction 4 of
 // `scripts/audit/ci-pinned-tests-exist.mjs` credits this config through that
 // aggregate script.

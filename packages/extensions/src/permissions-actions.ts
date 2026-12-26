@@ -456,14 +456,16 @@ export async function saveExtensionAccessPolicy(
       throw err;
     }
   } else {
-    await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    try {
+      await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    } catch (err) {
+      if (kind !== "agent_template") throw err;
+      console.warn("[extensions/permissions-actions] Could not save agent access", resourceId);
+      return { ok: false, error: "access_not_saved" };
+    }
   }
 
-  // Per-kind post-write side effects (e.g. skill's compatibility projection
-  // back into (level, scope)). Wrapped to keep the first write durable. A
-  // failure is logged; it fails the save where the hook writes what a start
-  // reads (`afterPolicyWriteDecidesStarts`, cinatra#7093).
-  let startAccessNotSaved = false;
+  // Remaining projections (such as skill level and scope) are best-effort.
   try {
     await hooks.afterPolicyWrite?.(resourceId, validatedPolicy);
   } catch (err) {
@@ -473,11 +475,10 @@ export async function saveExtensionAccessPolicy(
       resourceId,
       err instanceof Error ? err.message : err,
     );
-    startAccessNotSaved = hooks.afterPolicyWriteDecidesStarts === true;
   }
 
   revalidateForKind(kind);
-  return startAccessNotSaved ? { ok: false, error: "start_access_not_saved" } : { ok: true };
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

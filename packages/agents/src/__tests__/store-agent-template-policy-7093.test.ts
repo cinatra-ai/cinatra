@@ -1,27 +1,57 @@
-/**
- * cinatra#7093: a write of an agent\x27s access that reaches no row is a failed write, so the save
- * that asked for it is not reported as saved.
- *
- * Real: the writer. Double: the database.
- */
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { writeAgentTemplateAccessPolicy } from "../store-agent-template-policy";
 
-const rows = vi.hoisted(() => ({ written: [] as { id: string }[] }));
-vi.mock("server-only", () => ({}));
+const lock = vi.hoisted(() => vi.fn());
+const execute = vi.hoisted(() => vi.fn());
+const returning = vi.hoisted(() => vi.fn());
 vi.mock("../db", () => ({
-  db: { update: () => ({ set: () => ({ where: () => ({ returning: async () => rows.written }) }) }) },
+  db: {
+    transaction: (work: (tx: unknown) => Promise<void>) => work({
+      select: () => ({ from: () => ({ where: () => ({ for: lock }) }) }),
+      execute,
+      update: () => ({ set: () => ({ where: () => ({ returning }) }) }),
+    }),
+  },
 }));
 
-import { updateAgentTemplateAuthPolicy } from "../store-agent-template-policy";
+const save = () => writeAgentTemplateAccessPolicy("tpl-1", {
+  runListVisibility: ["owner"],
+  runDataVisibility: ["owner"],
+  runExecuteVisibility: ["owner"],
+  allowRunSharing: false,
+}, "cinatra");
 
-describe("the write of the access a start reads (cinatra#7093)", () => {
-  it("fails when the agent is gone", async () => {
-    rows.written = [];
-    await expect(updateAgentTemplateAuthPolicy("tpl-gone", null)).rejects.toThrow("tpl-gone");
+beforeEach(() => {
+  vi.clearAllMocks();
+  lock.mockResolvedValue([{ id: "tpl-1" }]);
+  execute.mockResolvedValue({ rowCount: 1 });
+  returning.mockResolvedValue([{ id: "tpl-1" }]);
+});
+
+describe("agent template access transaction (cinatra#7093)", () => {
+  it("stops before the upsert if the template is gone", async () => {
+    lock.mockResolvedValueOnce([]);
+    await expect(save()).rejects.toThrow("tpl-1");
+    expect(lock).toHaveBeenCalledWith("update");
+    expect(execute).not.toHaveBeenCalled();
+    expect(returning).not.toHaveBeenCalled();
   });
 
-  it("succeeds when the row is written", async () => {
-    rows.written = [{ id: "tpl-1" }];
-    await expect(updateAgentTemplateAuthPolicy("tpl-1", null)).resolves.toBeUndefined();
+  it("rejects a suppressed policy upsert", async () => {
+    execute.mockResolvedValueOnce({ rowCount: 0 });
+    await expect(save()).rejects.toThrow("tpl-1");
+    expect(returning).not.toHaveBeenCalled();
+  });
+
+  it("rejects a suppressed template update", async () => {
+    returning.mockResolvedValueOnce([]);
+    await expect(save()).rejects.toThrow("tpl-1");
+  });
+
+  it("locks before writing either record", async () => {
+    await expect(save()).resolves.toBeUndefined();
+    expect(lock).toHaveBeenCalledWith("update");
+    expect(lock).toHaveBeenCalledBefore(execute);
+    expect(execute).toHaveBeenCalledBefore(returning);
   });
 });

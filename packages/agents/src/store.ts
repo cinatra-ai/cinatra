@@ -2274,11 +2274,7 @@ export async function updateAgentRunAuthPolicy(
     .where(eq(agentRuns.id, id));
 }
 
-// `updateAgentTemplateAuthPolicy` (admin-parity P4 dual-write, cinatra#1129) is
-// a vertical-slice extraction into ./store-agent-template-policy to keep this
-// hub under the file-size ratchet ceiling; re-exported here so
-// `@cinatra-ai/agents/store` consumers are unchanged.
-export { updateAgentTemplateAuthPolicy } from "./store-agent-template-policy";
+export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
 
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
