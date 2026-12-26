@@ -1215,12 +1215,6 @@ export function registerHostConnectorServices(): void {
     },
   } satisfies HostExternalMcpRegistrySetupSurface);
 
-  // Answers NO headers (cinatra#6784): the instance's own MCP client id and secret
-  // never reach a connector. The id stays registered only because a pinned
-  // connector may still call it on every request and fails without it; it goes
-  // once no pinned connector resolves it.
-  register(svc.mcpSelfClient, { buildHeaders: () => ({}) });
-
   register(svc.instanceIdentity, { read: readInstanceIdentity });
 
   // Objects-integration surface (lazy/guarded host-access cutover): the

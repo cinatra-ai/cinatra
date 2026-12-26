@@ -2262,7 +2262,6 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
       expect(members.map(([name]) => name)).toEqual(
         expect.arrayContaining([
           `${HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig}.read`,
-          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient}.buildHeaders`,
         ]),
       );
 
@@ -2303,10 +2302,7 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
     expect(callCounts()).toEqual(before);
   });
 
-  it("the service a pinned connector may still call answers no headers", () => {
-    const svc = resolveSingle<{ buildHeaders(): Record<string, string> }>(
-      HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient,
-    );
-    expect(svc.buildHeaders()).toEqual({});
+  it("the MCP self-client service is not published", () => {
+    expect(resolveCapabilityProviders("@cinatra-ai/host:mcp-self-client")).toEqual([]);
   });
 });
