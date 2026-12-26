@@ -27,6 +27,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
+import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "./stop-resume-refusals";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { captureHitlPromptForContinue, hasHitlPromptForStep, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
@@ -37,15 +38,14 @@ import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
 import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
 
+export { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL };
+
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The refusal when the paused step cannot be identified, with what a person can do. */
 export const CHOICE_STEP_UNKNOWN_REFUSAL =
   "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
-/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
-export const CHOICE_STOP_RESUME_REFUSAL =
-  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
 
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
@@ -175,7 +175,9 @@ export async function decisionAnswerRefusalForPause(input: {
   }
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  return declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  return declaredDecisionRefusal(
+    gate.inputSchema, resumeText, gate.values, input.afterStop ? DECISION_STOP_RESUME_REFUSAL : undefined,
+  );
 }
 
 /**

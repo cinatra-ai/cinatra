@@ -57,11 +57,12 @@ vi.mock("../run-produced-review-hold", () => ({
 
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(async () => "queued") }));
 
+const publishAgUiEvent = vi.hoisted(() => vi.fn(async (..._event: unknown[]) => undefined));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
     ...actual,
-    publishAgUiEvent: vi.fn(async () => undefined),
+    publishAgUiEvent,
     readLatestAgUiInterrupt: vi.fn(async () => null),
     enrichSchemaWithResolvedData: vi.fn(async (schema: unknown) => ({ ...(schema as object) })),
     DualAdapterDispatch: class {
@@ -288,6 +289,20 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
     }) as never);
     await run();
     expect(failedWith()).toBe("the step failed");
+    expect(publishAgUiEvent).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ type: "RUN_ERROR", message: "the step failed" }));
+  });
+
+  it("stores and publishes only the host sentence for a refused passthrough step", async () => {
+    const error = "The tool does not accept the arguments of this call.";
+    const body = JSON.stringify({ error, code: "passthrough_step_arguments_invalid" });
+    const text = `error executing POST request to http://app.test:3000/api/agents/passthrough: 403, ${body}`;
+    sendTask.mockImplementationOnce(async () => ({
+      id: "task-1", contextId: "ctx-1", kind: "task",
+      status: { state: "failed", message: { role: "agent", parts: [{ kind: "text", text }] } },
+    }) as never);
+    await run();
+    expect(failedWith()).toBe(error);
+    expect(publishAgUiEvent).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ type: "RUN_ERROR", message: error }));
   });
 
   // red-first-pin: cinatra#5989: a first dispatch is no answer: its message is not marked as one

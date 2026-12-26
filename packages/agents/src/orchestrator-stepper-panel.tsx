@@ -74,6 +74,7 @@ import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-r
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
+import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "./stop-resume-refusals";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
   cancelOrchestratorAction,
@@ -1898,6 +1899,12 @@ function FailedCard({
 // CancelledCard — Stopped state (hard cancel, not user-paused)
 // ---------------------------------------------------------------------------
 
+function resumeErrorMessage(error: string): string {
+  return error === CHOICE_STOP_RESUME_REFUSAL || error === DECISION_STOP_RESUME_REFUSAL
+    ? error
+    : "Could not resume this run. Try again or start fresh.";
+}
+
 function CancelledCard({
   runId,
   agentId,
@@ -1927,7 +1934,7 @@ function CancelledCard({
               "This run can't be resumed. Start a fresh run instead.",
             );
           } else {
-            toast.error("Could not resume this run. Try again or start fresh.");
+            toast.error(resumeErrorMessage(r.error));
           }
         }
       } catch {
@@ -3044,7 +3051,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           if (r.error === "no-context") {
             toast.error("This run can't be resumed — no checkpoint found.");
           } else {
-            toast.error("Could not resume this run. Try again or start fresh.");
+            toast.error(resumeErrorMessage(r.error));
           }
         } else {
           setIsPaused(false);

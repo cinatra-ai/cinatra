@@ -146,7 +146,7 @@ describe("cinatra#6455 — the resume after a stop runs the decision check", () 
     pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect((outcome as { error?: string }).error).toBe('Decision answer rejected: "verdict" has no answer');
+    expect((outcome as { error?: string }).error).toBe("This run was stopped while a step waited for a decision. Start a new run to answer it.");
     expect(sendTask).not.toHaveBeenCalled();
     expect(lastMove()).toEqual(["queued", "stopped"]);
   });

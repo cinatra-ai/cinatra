@@ -50,6 +50,7 @@ import {
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
+import { readPassthroughStepRefusal } from "@/lib/passthrough-step-refusal";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
@@ -3659,9 +3660,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   if (taskState === "failed") {
     const firstFailPart = task.status?.message?.parts?.[0] as { text?: string } | undefined;
     // cinatra#5989: an answer the runtime refused for want of a conversation fails the run with a reason a person can
-    // act on; any other failure keeps its own text.
+    // act on. cinatra#6409: a step the host refused fails it with the host's own sentence, and the runtime's text stays
+    // in the log. Any other failure keeps its own text.
     const refused = refusedAnswerReason((task as { history?: ReadonlyArray<HistoryMessage> }).history);
-    await failWayflowRun(refused ?? firstFailPart?.text ?? "WayFlow task failed", "wayflow failed");
+    const error = refused ?? firstFailPart?.text ?? "WayFlow task failed";
+    const step = readPassthroughStepRefusal(error);
+    if (step) console.warn(`[wayflow] run=${runId} passthrough step refused code=${step.code}: ${error}`);
+    await failWayflowRun(step?.sentence ?? error, "wayflow failed");
     return;
   }
 

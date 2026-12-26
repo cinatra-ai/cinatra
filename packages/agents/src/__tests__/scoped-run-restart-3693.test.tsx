@@ -128,6 +128,9 @@ vi.mock("../review-gate-card", () => ({
   ReviewGateCard: () => <div data-testid="review-gate-card" />,
 }));
 
+import { toast } from "@/lib/cinatra-toast";
+import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../stop-resume-refusals";
 import { RunCompletionCard } from "../run-completion-affordances";
 import { OrchestratorStepperPanel, type OrchestratorStepperPanelProps } from "../orchestrator-stepper-panel";
 import { AgenticRunPanel } from "../agentic-run-panel";
@@ -314,5 +317,24 @@ describe("D3: a personal run's next run starts at the personal launcher (cinatra
     await press(/start new run/i);
     await waitFor(() => expect(routerPush).toHaveBeenCalledWith(PERSONAL_LAUNCHER));
     expect(createAndTriggerRun).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(["stopped card", "inline pause"])("resume from the %s", (surface) => {
+  it.each([
+    [DECISION_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL],
+    [CHOICE_STOP_RESUME_REFUSAL, CHOICE_STOP_RESUME_REFUSAL],
+    ["other error", "Could not resume this run. Try again or start fresh."],
+  ])("shows the expected toast for %s", async (error, message) => {
+    vi.mocked(resumeStoppedOrchestratorAction).mockResolvedValueOnce({ ok: false, error });
+    const props = stepperProps({
+      initialStatus: surface === "inline pause" ? "running" : "stopped",
+      initialError: null,
+      lgThreadId: "thread-1",
+    });
+    render(<OrchestratorStepperPanel {...props} />);
+    if (surface === "inline pause") fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
   });
 });

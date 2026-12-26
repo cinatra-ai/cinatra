@@ -1607,7 +1607,9 @@ export function schemaDeclaresDecision(schema: unknown): boolean {
  * reason. It adds no other rule about the other fields: what an answer means
  * for the flow is the agent's business.
  */
-export function declaredDecisionRefusal(schema: unknown, resumeText: string | null, gateValues?: unknown): string | null {
+export function declaredDecisionRefusal(
+  schema: unknown, resumeText: string | null, gateValues?: unknown, missingAnswerMessage?: string,
+): string | null {
   const fault = decisionDeclarationFault(schema);
   if (fault !== null) return `the step's decision cannot be read: ${fault}`;
   const declared = declaredDecisions(schema);
@@ -1637,7 +1639,7 @@ export function declaredDecisionRefusal(schema: unknown, resumeText: string | nu
   for (const { name, answers } of decisions) {
     const value = ownValue(answer, name);
     if (value === undefined) {
-      if (reading.required.includes(name)) return `"${name}" has no answer`;
+      if (reading.required.includes(name)) return missingAnswerMessage ?? `"${name}" has no answer`;
       continue;
     }
     if (typeof value !== "string" || value.trim() === "" || !answers.some((a) => a.value === value)) {
