@@ -1622,11 +1622,12 @@ describe("core/extension border — pack-step-kind-in-core", () => {
     });
   });
 
-  it("finds the standing kinds in the real table, each held by the ledger", () => {
+  it.each(["pack-step-kind-in-core", "unused-step-kind"])("the real table and ledger are clear of %s", (rule) => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
-    const kinds = r.findings.filter((f) => f.rule === "pack-step-kind-in-core");
-    expect(kinds.length).toBeGreaterThan(0);
-    expect(kinds.filter((f) => r.violations.includes(f))).toEqual([]);
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(rule);
+    expect(doc.entries.filter((e: { rule: string }) => e.rule === rule)).toEqual([]);
+    expect(r.findings.filter((f) => f.rule === rule)).toEqual([]);
   });
 
   it("the committed ledger lists every rule it ratchets", () => {
@@ -1769,7 +1770,17 @@ describe("core/extension border — a step kind that one extension family uses",
     ]);
   });
 
-  it("reads the manifests of the pinned extensions of a made-up tree", () => {
+  it("ratchets unused-step-kind from an empty ledger", () => {
+    const rule = "unused-step-kind";
+    const rules = [...gate.KNOWN_RULES];
+    expect(rules).toContain(rule);
+    const row = { rule, key: "src/steps.ts::note-input", reason: "made up" };
+    const head = { rules, entries: [row] };
+    expect(gate.baselineGrowth({ rules: rules.filter((r) => r !== rule), entries: [] }, head)).toEqual([]);
+    expect(gate.baselineGrowth({ rules, entries: [] }, head)).toEqual([`new entry: ${rule}::${row.key}`]);
+  });
+
+  it("reads pinned manifests, refusing an unused kind and accepting a shared kind", () => {
     const root = mkdtempSync(path.join(tmpdir(), "single-family-kind-"));
     const put = (f: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -1782,9 +1793,9 @@ describe("core/extension border — a step kind that one extension family uses",
         "@example-org/maple-agent": bind("row-choice", "@example-org/maple-agent:choose"),
         "@other-org/fern-agent": bind("row-choice", "@other-org/fern-agent:choose"),
       };
-      const lock = JSON.stringify({ packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
+      const lock = (...names: string[]) => JSON.stringify({ packages: names.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock("@example-org/quill-agent"));
+      put("cinatra-dev-extensions.lock.json", lock("@example-org/maple-agent", "@other-org/fern-agent"));
       for (const [name, m] of Object.entries(manifests)) {
         put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...(m as object) }));
       }
@@ -1795,6 +1806,10 @@ describe("core/extension border — a step kind that one extension family uses",
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map() });
+      expect(r.violations.filter((f) => f.rule === "unused-step-kind").map((f) => [f.file, f.line, f.detail])).toEqual([
+        ["packages/agents/src/synthetic-kind-table.ts", 4, "note-input"],
+      ]);
+      expect(r.violations.filter((f) => f.detail === "row-choice")).toEqual([]);
       expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.detail, f.message.includes("(@example-org/quill-agent)")])).toEqual([["ledger-pick", true]]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -5037,7 +5052,14 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     const manifests = Object.fromEntries(
       PACKAGES.map((n) => [
         `extensions/${n.slice(1)}/package.json`,
-        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+        JSON.stringify({
+          name: n,
+          cinatra: {
+            // The synthetic table's one kind is shared by unrelated packages.
+            fieldRenderers: [{ id: `${n}:pick`, kind: "list-picker" }],
+            ...(n.endsWith("-artifact") ? { artifact: { objectTypes: [{ type: `${n}:note` }] } } : {}),
+          },
+        }),
       ]),
     );
     const got = withTree(
@@ -7958,7 +7980,14 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     const manifests = Object.fromEntries(
       PACKAGES.map((n) => [
         `extensions/${n.slice(1)}/package.json`,
-        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+        JSON.stringify({
+          name: n,
+          cinatra: {
+            // The synthetic table's one kind is shared by unrelated packages.
+            fieldRenderers: [{ id: `${n}:pick`, kind: "list-picker" }],
+            ...(n.endsWith("-artifact") ? { artifact: { objectTypes: [{ type: `${n}:note` }] } } : {}),
+          },
+        }),
       ]),
     );
     const got = withTree(

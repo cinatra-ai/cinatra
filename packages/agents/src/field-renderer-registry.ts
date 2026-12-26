@@ -3,7 +3,6 @@ import type {
   FieldRendererProps,
   FieldRendererContext,
 } from "@cinatra-ai/sdk-ui/field-renderer-props";
-import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 
 // ---------------------------------------------------------------------------
 // Public props contract (cinatra#1625, epic #1620 S8 — M3)
@@ -80,7 +79,7 @@ export type FieldRendererEntry = {
    * the answer HERE rather than in a list of renderer ids. A wire id does not
    * determine which component is mounted: manifest bindings map an arbitrary id
    * (`@scope/agent:output`) onto a host kind
-   * (`cta`), and an extension binding loads a component this
+   * (`campaign-recipients-review`), and an extension binding loads a component this
    * repository has never seen. Any predicate over the id is therefore guessing.
    * The flag travels with the ENTRY, so every binding of a kind inherits its
    * kind's answer and anything unrecognized stays unsafe by construction.
@@ -113,8 +112,6 @@ export type FieldRendererEntry = {
    * component is mounted.
    */
   drawsOwnSubmit?: boolean;
-  /** cinatra#3035: this kind's component commits a pick as `userResponse`, and a gate drawn by it holds the card's Continue until a pick is made. */
-  holdsContinueUntilPicked?: boolean;
   /**
    * The declaration this entry was made from, as one string (cinatra#5849).
    * The caller knows it; the registry does not (a renderer made from it is a new
@@ -198,65 +195,3 @@ class FieldRendererRegistryImpl {
 }
 
 export const fieldRendererRegistry = new FieldRendererRegistryImpl();
-
-// ---------------------------------------------------------------------------
-// Kind facts (cinatra#5445)
-// ---------------------------------------------------------------------------
-//
-// What a step IS comes from the binding KIND its agent declares
-// (`cinatra.fieldRenderers[].kind`, validated against KNOWN_FIELD_RENDERER_KINDS
-// in scripts/extensions/agent-binding-kinds.mjs), never from the end of the
-// step's renderer id: an id is a name an extension chooses. The facts below
-// are host-neutral kind names and draw nothing, so the run panels and the gate
-// submit module read them without loading the renderer component table.
-
-/** The binding kinds whose step is a flow's setup form (cinatra#5445). */
-export const SETUP_FORM_BINDING_KINDS: ReadonlySet<string> = new Set(["wayflow-setup-form"]);
-
-// The declared kind of each binding that arrived at runtime (packages
-// installed after the build; see use-runtime-field-renderer-bindings.ts).
-// Build-time bindings are read from the generated map directly.
-const runtimeBindingKinds = new Map<string, string>();
-
-/**
- * Record the declared kind of each runtime binding (cinatra#5445). Called with
- * the same validated bindings the runtime registration receives; a later
- * declaration of an id replaces the earlier one, like the registry does.
- */
-export function noteFieldRendererBindingKinds(
-  bindings: ReadonlyArray<{ readonly id: string; readonly kind: string }>,
-): void {
-  for (const b of bindings) {
-    if (typeof b?.id === "string" && typeof b?.kind === "string") {
-      runtimeBindingKinds.set(b.id, b.kind);
-    }
-  }
-}
-
-/** The kind a binding declares for this exact renderer id, if any. */
-export function declaredBindingKind(xRenderer: string): string | undefined {
-  return (
-    runtimeBindingKinds.get(xRenderer) ??
-    GENERATED_FIELD_RENDERER_BINDINGS.find((b) => b.id === xRenderer)?.kind
-  );
-}
-
-/**
- * Whether a binding declares this exact renderer id a setup form (cinatra#5445).
- * Strict id equality, like the mid-run lookup: a bare alias and an id that only
- * ends like a declared one do not count.
- */
-export function hasSetupFormBinding(xRenderer: string): boolean {
-  const kind = declaredBindingKind(xRenderer);
-  return kind !== undefined && SETUP_FORM_BINDING_KINDS.has(kind);
-}
-
-/** Whether a gate's Continue still waits for a pick: its entry declares the hold and the buffered `userResponse` is not a non-empty string (cinatra#3035). */
-export function continueAwaitsAPick(
-  entry: FieldRendererEntry | null | undefined,
-  buffered: Record<string, unknown>,
-): boolean {
-  if (entry?.holdsContinueUntilPicked !== true) return false;
-  const pick = buffered.userResponse;
-  return !(typeof pick === "string" && pick.length > 0);
-}

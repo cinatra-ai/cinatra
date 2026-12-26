@@ -13,7 +13,6 @@ import {
   ensureDefaultFieldRenderersRegistered,
   registerFieldRendererBindings,
 } from "../register-default-renderers";
-import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 
 // The strict slice is registry-driven (cinatra#151 Stage 5): the flagged IDs
 // come from each agent's manifest `midRunHitl: true` declaration via the
@@ -54,11 +53,7 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:scrape-schema-review")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:final-list-review")).toBe(true);
-    // The setup form step is found by its declared kind, not by the id's end
-    // (cinatra#5445): a made-up agent that declares it is, a look-alike is not.
-    noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
     expect(classifyMidRunHitl("@cinatra/whatever:setup-form")).toBe(false);
-    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
   });
 
   it("non-HITL renderer ids return false", () => {

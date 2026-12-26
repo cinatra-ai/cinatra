@@ -117,7 +117,7 @@ import { ensureOrCheckRunNameAction } from "./run-name-actions";
 import { approveReviewTask } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
-import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
@@ -169,7 +169,7 @@ import {
 } from "./run-surface-status";
 import { useRunRowWatch } from "./use-run-row-watch";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
+import { fieldRendererRegistry } from "./field-renderer-registry";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import {
   ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
@@ -801,9 +801,6 @@ function HitlApprovalCard({
   // only for non-null keys, so a transient null changes nothing.
   const bufferKey =
     interruptContext != null ? hitlGateIdentityKey(interruptContext) : null;
-  // cinatra#3035: the mounted gate renderer reports here when it settles on the
-  // floor, for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferKey);
   const [prevBufferKey, setPrevBufferKey] = useState<string | null>(null);
   if (bufferKey !== null && bufferKey !== prevBufferKey) {
     setPrevBufferKey(bufferKey);
@@ -973,9 +970,7 @@ function HitlApprovalCard({
   // cinatra#5444: read off the binding's declared A2UI output translator, not
   // an id suffix.
   const isOutputHitl = hasMidRunOutputBinding(interruptContext.xRenderer);
-  const isGroupedSetup = isGroupedSetupRenderer(interruptContext.xRenderer, {
-    includeSetupFormSuffix: true,
-  });
+  const isGroupedSetup = isGroupedSetupRenderer(interruptContext.xRenderer);
   // cinatra#3380 — a mid-run gate that declares a value its renderer must
   // produce (`hitl-gate-submit.ts`) keeps its outer Continue unavailable
   // until the renderer has written one. A gate that declares none is held by
@@ -1112,7 +1107,7 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (list-picker / setup-form /
+    // Renderer-specific approvalNote lifts (list-picker /
     // scrape-schema-review / final-list-review) — snapshot exactly what was
     // approved at this gate for the downstream continuation. Shared with
     // agentic-run-panel via ./hitl-gate-submit.
@@ -1298,8 +1293,7 @@ function HitlApprovalCard({
   // Outreach Agent's wizard is drawn HERE — not by the agentic panel the first
   // leg taught. Its setup-loop branch below submits ON CHANGE, because the
   // renderer's own button was the send. A renderer that declares no submit
-  // control (`FieldRendererEntry.drawsOwnSubmit` absent — the pack-bound `cta`
-  // kind is the reported one) therefore offered the reader nothing to press:
+  // control (`FieldRendererEntry.drawsOwnSubmit` absent) therefore offered the reader nothing to press:
   // every keystroke went straight to the server and the field could not be
   // passed deliberately at all.
   //
@@ -1320,8 +1314,7 @@ function HitlApprovalCard({
     !isGroupedSetup &&
     entry?.drawsOwnSubmit !== true;
   // WHAT THE FIELD SHOWS WHILE ITS ANSWER IS STAGED. A field renderer is
-  // CONTROLLED by the `value` prop — CtaRenderer's textarea reads it and keeps
-  // no state of its own — so a staging path that changed nothing here would
+  // CONTROLLED by the `value` prop, so a staging path that changed nothing here would
   // clear the box after every keystroke and leave the Continue passing the last
   // character. Held as state, because it is drawn; keyed by the gate, so a
   // draft never seeds the next question.
@@ -1578,7 +1571,6 @@ function HitlApprovalCard({
         {RendererComponent && !isGenericObjectSchema && !fallbackGateIsMalformed ? (
           <GateContinueHoldContext.Provider value={fallbackGateAsksForFields}>
           <GateBoxContext.Provider value={isSetupGateTaskId(interruptContext.reviewTaskId) ? null : putGateBox}>
-          <RendererFloorReportContext.Provider value={setRendererFloored}>
           <GateValidityOwner
             renderer={RendererComponent}
             store={gateValidity}
@@ -1657,9 +1649,6 @@ function HitlApprovalCard({
                           approved: true,
                           approvedAt: new Date().toISOString(),
                         };
-                        // Renderer approvalNote lift — for the grouped-setup
-                        // path only the `:setup-form` suffix matches (the
-                        // other lifted renderers are never grouped-setup).
                         const groupedLift = liftRendererApprovalNote(
                           interruptContext.xRenderer,
                           nextBuffered,
@@ -1775,7 +1764,6 @@ function HitlApprovalCard({
                 : undefined
             }
           />
-          </RendererFloorReportContext.Provider>
           </GateBoxContext.Provider>
           </GateContinueHoldContext.Provider>
         ) : !isGenericObjectSchema ? (
@@ -1800,19 +1788,16 @@ function HitlApprovalCard({
 
         {showContinueButton && (
           <div className="flex justify-end pt-2 border-t border-line">
-            {/* cinatra#3380: held while the gate's declared renderer value is unwritten.
-                cinatra#3035: held while a gate whose kind declares the hold has no pick. */}
+            {/* cinatra#3380: held while the gate's declared renderer value is unwritten. */}
             <Button
               size="sm"
               // Unavailable while the gate's renderer reports its value
               // unsendable (cinatra#3562), while the gate's declared renderer
-              // value is unwritten (cinatra#3380), or while a gate whose kind
-              // declares the hold has no pick (cinatra#3035).
+              // value is unwritten (cinatra#3380).
               disabled={
                 isApproving ||
                 gateReportedInvalid ||
-                continueAwaitsRendererValue ||
-                (!rendererFloored && continueAwaitsAPick(entry, bufferedHitlValue))
+                continueAwaitsRendererValue
               }
               onClick={handleContinue}
               className="gap-1.5"

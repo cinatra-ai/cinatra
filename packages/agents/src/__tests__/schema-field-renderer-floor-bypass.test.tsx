@@ -109,7 +109,7 @@ describe("SchemaOnlyFloorRenderer — true registry-bypass floor (no heuristic r
   });
 
   it("a plain `senderEmail` field with the sender's addresses is drawn as the schema form's select (cinatra#5849)", () => {
-    registerFieldRendererBindings([{ id: SENDER_BINDING_ID, kind: "cta", priority: 100 }]);
+    registerFieldRendererBindings([{ id: SENDER_BINDING_ID, kind: "campaign-recipients-review", priority: 100 }]);
     const schema = { type: "string", enum: ["me@example.com"], "x-enum-titles": ["Me <me@example.com>"] };
     const { container } = render(<SchemaFieldRenderer {...senderProps()} schema={schema} />);
     expect(container.querySelector('[role="combobox"]')).toBeTruthy();

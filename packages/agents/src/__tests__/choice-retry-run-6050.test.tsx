@@ -263,10 +263,17 @@ function lastFrame() {
   };
 }
 
+/** Wait for the press to be done: the run parked at its next pause, or it was not waiting. The first press loads modules lazily, so no fixed sleep fits. */
+const answered = async (taskBefore: unknown) => {
+  await waitFor(() => expect(world.run.status !== "pending_approval" ? world.run.status === "stopped" : world.run.a2aTaskId !== taskBefore).toBe(true), { timeout: 10_000 });
+  await settle();
+};
+
 async function pressTryAgain() {
   await waitFor(() => expect(button("Try again"), "the failed read offers Try again").toBeDefined());
+  const taskBefore = world.run.a2aTaskId;
   fireEvent.click(button("Try again")!);
-  await settle();
+  await answered(taskBefore);
 }
 
 class EventSourceStub {
@@ -380,9 +387,10 @@ describe("cinatra#6050: a run whose list read fails", () => {
     const { steps } = await startRun("rows");
     await waitFor(() => expect(button("Try again"), "the failed read offers Try again").toBeDefined());
     const again = button("Try again")!;
+    const taskBefore = world.run.a2aTaskId;
     fireEvent.click(again);
     fireEvent.click(again);
-    await settle();
+    await answered(taskBefore);
     expect(world.sent).toEqual([RETRY]);
     expect(steps.reads).toBe(2);
     // The same press, sent again from another window after the run went on.

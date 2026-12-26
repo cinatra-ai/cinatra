@@ -53,7 +53,7 @@ describe("collectInstalledFieldRendererBindings", () => {
       name: "@custom-scope/future-agent",
       cinatra: {
         fieldRenderers: [
-          { id: "@custom-scope/future-agent:gate", kind: "cta", priority: 70 },
+          { id: "@custom-scope/future-agent:gate", kind: "campaign-recipients-review", priority: 70 },
         ],
       },
     });
@@ -61,7 +61,7 @@ describe("collectInstalledFieldRendererBindings", () => {
     expect(entries).toEqual([
       {
         id: "@custom-scope/future-agent:gate",
-        kind: "cta",
+        kind: "campaign-recipients-review",
         priority: 70,
         declaredBy: "@custom-scope/future-agent",
       },
@@ -74,9 +74,9 @@ describe("collectInstalledFieldRendererBindings", () => {
       name: "@s/bad-agent",
       cinatra: {
         fieldRenderers: [
-          { id: "not-namespaced", kind: "cta", priority: 70 },
+          { id: "not-namespaced", kind: "campaign-recipients-review", priority: 70 },
           { id: "@s/bad-agent:ok", kind: "no-such-kind", priority: 70 },
-          { id: "@s/bad-agent:fine", kind: "cta", priority: 70 },
+          { id: "@s/bad-agent:fine", kind: "campaign-recipients-review", priority: 70 },
         ],
       },
     });
@@ -104,11 +104,11 @@ describe("collectInstalledFieldRendererBindings", () => {
     // pick the wrong winner if traversal were unsorted.
     writePkg("s", "zz-agent", {
       name: "@s/zz-agent",
-      cinatra: { fieldRenderers: [{ id: "@s/shared:gate", kind: "cta", priority: 10 }] },
+      cinatra: { fieldRenderers: [{ id: "@s/shared:gate", kind: "campaign-recipients-review", priority: 10 }] },
     });
     writePkg("s", "aa-agent", {
       name: "@s/aa-agent",
-      cinatra: { fieldRenderers: [{ id: "@s/shared:gate", kind: "cta", priority: 90 }] },
+      cinatra: { fieldRenderers: [{ id: "@s/shared:gate", kind: "campaign-recipients-review", priority: 90 }] },
     });
     const entries = collectInstalledFieldRendererBindings();
     const hit = entries.filter((e) => e.id === "@s/shared:gate");
@@ -125,7 +125,7 @@ describe("collectInstalledFieldRendererBindings", () => {
     expect(collectInstalledFieldRendererBindings()).toEqual([]);
     writePkg("s", "late-agent", {
       name: "@s/late-agent",
-      cinatra: { fieldRenderers: [{ id: "@s/late-agent:g", kind: "cta", priority: 70 }] },
+      cinatra: { fieldRenderers: [{ id: "@s/late-agent:g", kind: "campaign-recipients-review", priority: 70 }] },
     });
     expect(collectInstalledFieldRendererBindings()).toEqual([]); // cached
     __clearInstalledFieldRendererBindingsCache();
@@ -140,7 +140,7 @@ describe("getMergedFieldRendererBindings — generated precedence", () => {
     writePkg("s", "shadow-agent", {
       name: "@s/shadow-agent",
       cinatra: {
-        fieldRenderers: [{ id: generated.id, kind: "cta", priority: 1 }],
+        fieldRenderers: [{ id: generated.id, kind: "campaign-recipients-review", priority: 1 }],
       },
     });
     const merged = getMergedFieldRendererBindings();

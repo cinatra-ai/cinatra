@@ -15,7 +15,6 @@
 
 import {
   fieldRendererRegistry,
-  hasSetupFormBinding,
   type FieldRendererEntry,
 } from "./field-renderer-registry";
 
@@ -54,14 +53,11 @@ export function hasMidRunOutputBinding(xRenderer: string): boolean {
  *     registry (hasMidRunHitlBinding) to close the namespace-collision
  *     hazard, and so do bindings that declare an A2UI mid-run translator
  *     (hasMidRunOutputBinding, cinatra#5444);
- *   - a step whose binding declares the setup form kind is found by that
- *     declaration (cinatra#5445);
  *   - some renderer families still use the `endsWith(...)` fallback until
  *     they can be narrowed by a dedicated audit.
  */
 export function classifyMidRunHitl(xRenderer: string): boolean {
   if (hasMidRunHitlBinding(xRenderer) || hasMidRunOutputBinding(xRenderer)) return true;
-  if (hasSetupFormBinding(xRenderer)) return true;
   return (
     xRenderer.endsWith(":list-picker") || // list-based recipient selection
     xRenderer.endsWith(":scrape-schema-review") || // Gate 1 - list-curator

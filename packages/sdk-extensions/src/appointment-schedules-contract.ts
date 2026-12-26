@@ -1,12 +1,7 @@
 // Appointment-schedules capability contract (cinatra#151 Stage 4).
 //
-// A connector that holds per-user bookable appointment schedules (e.g. the
-// google-calendar connector's synced appointment booking pages) contributes
-// them STRUCTURED through the generic capability registry — the
-// chat-user-context pattern's structured sibling. The host's CTA server
-// action (packages/agents cta-actions) resolves the live providers instead
-// of importing a connector package by name.
 //
+// The host resolves providers through the capability registry.
 // Contract expectations for providers:
 //   - `getSchedules` is called with the CURRENT user's id (or undefined for
 //     an anonymous/system context). It must be cheap and local (read

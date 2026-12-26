@@ -151,7 +151,7 @@ vi.mock("../use-ag-ui-run-stream", () => ({
 /**
  * A PACK-SHAPED RENDERER THAT DRAWS NO SUBMIT CONTROL — the shape #3532 was
  * reported on. It holds what the reader typed and hands it out through
- * `onChange`, exactly as `CtaRenderer` does, and draws no button at all.
+ * `onChange`, and draws no button at all.
  */
 const CONTROL_LESS_RENDERER_ID = "@cinatra-test/pack-agent:cta-like";
 

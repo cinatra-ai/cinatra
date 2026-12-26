@@ -9,9 +9,8 @@
 //     generation and therefore the byte-pinned `--check` CI step; nothing
 //     invalid can become exempt generated data);
 //   - packages/agents/src/field-renderer-bindings.server.ts (runtime: the
-//     installed-package collector applies the SAME validator SKIP-WARN — a
-//     hostile/typo'd runtime manifest can never break the host, it is just
-//     not registered).
+//     installed-package collector skips invalid bindings and warns. It
+//     keeps otherwise valid bindings of unknown kinds for the plain form).
 //
 // KIND names are deliberately host-neutral (no extension package names): the
 // host's component table in packages/agents/src/register-default-renderers.ts
@@ -22,14 +21,10 @@
 // `allowJs`, and tests).
 
 export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
-  "blog-idea-selection",
   "campaign-recipients-review",
   "context-selector",
-  "cta",
   "final-list-review",
-  "list-picker",
   "scrape-schema-review",
-  "wayflow-setup-form",
 ]);
 
 // Mirrors RENDERER_NAMESPACE_RE in packages/agents/src/field-renderer-registry.ts

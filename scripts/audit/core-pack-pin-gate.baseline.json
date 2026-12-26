@@ -43,12 +43,6 @@
       "@cinatra-ai/anthropic-connector": 1,
       "@cinatra-ai/planner-agent": 1
     },
-    "packages/agents/src/__tests__/agent-hitl-screen-card-idea-hold-3035.test.tsx": {
-      "@cinatra-ai/blog-pipeline-agent": 1
-    },
-    "packages/agents/src/__tests__/agent-hitl-screen-card.test.tsx": {
-      "@cinatra-ai/email-outreach-agent": 1
-    },
     "packages/agents/src/__tests__/agent-run-hitl-prompts-primitives.test.ts": {
       "@cinatra-ai/author-agent": 1
     },
@@ -69,9 +63,6 @@
     "packages/agents/src/__tests__/agentic-run-panel.hitl.test.tsx": {
       "@cinatra-ai/email-drafting-agent": 1,
       "@cinatra-ai/email-recipient-selection-agent": 1
-    },
-    "packages/agents/src/__tests__/agentic-run-panel.idea-step-holds-continue-3035.test.tsx": {
-      "@cinatra-ai/blog-pipeline-agent": 1
     },
     "packages/agents/src/__tests__/agentic-run-panel.no-audit-button.test.tsx": {
       "@cinatra-ai/email-drafting-agent": 1
@@ -263,7 +254,7 @@
       "@cinatra-ai/text-artifact": 1
     },
     "packages/agents/src/__tests__/grouped-setup-form-renderer.test.tsx": {
-      "@cinatra-ai/email-outreach-agent": 2
+      "@cinatra-ai/email-outreach-agent": 1
     },
     "packages/agents/src/__tests__/hitl-context-parked-on-produced-review.test.ts": {
       "@cinatra-ai/context-selection-agent": 1

@@ -23,6 +23,7 @@
     "pack-type-id-in-core",
     "port-shape",
     "single-family-step-kind-in-core",
+    "unused-step-kind",
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
@@ -1790,11 +1791,6 @@
       "rule": "pack-slug-in-core-root-json",
       "key": "package.json::author-agent (@cinatra-ai/author-agent) at /cinatra/vendoredSkillBundles/0/skills/skill-creator/matchWhen/agent_id",
       "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed. cinatra#5320 removes it."
-    },
-    {
-      "rule": "pack-step-kind-in-core",
-      "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
-      "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
     },
     {
       "rule": "pack-type-id-in-core",

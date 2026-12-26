@@ -13,12 +13,7 @@
 
 import { describe, it, expect, beforeAll } from "vitest";
 import type { ComponentType } from "react";
-import {
-  fieldRendererRegistry,
-  hasSetupFormBinding,
-  noteFieldRendererBindingKinds,
-  SETUP_FORM_BINDING_KINDS,
-} from "../field-renderer-registry";
+import { fieldRendererRegistry } from "../field-renderer-registry";
 import {
   ensureDefaultFieldRenderersRegistered,
   knownFieldRendererKinds,
@@ -32,10 +27,8 @@ import * as bindingKinds from "../../../../scripts/extensions/agent-binding-kind
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { ListPickerRenderer } from "../list-picker-renderer";
 import { ContextSelectorRenderer } from "../context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "../campaign-recipients-review-renderer";
-import { CtaRenderer } from "../cta-renderer";
 import { SchemaOnlyFloorRenderer } from "../schema-field-renderer";
 import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { classifyMidRunHitl, hasMidRunHitlBinding } from "../orchestrator-mid-run-hitl";
@@ -67,11 +60,6 @@ beforeAll(() => {
 const PARITY_TABLE: ReadonlyArray<
   [string, ComponentType<never>, number, Record<string, unknown>?]
 > = [
-  // The outreach agent's `:list-picker` binding (and the bare `list-picker` alias) LEFT the
-  // table with the email artifact package's pin of c41b8292 (cinatra#3828): the list step is
-  // a declared choice the application draws. The kind stays in the host table; the retirement
-  // case and the runtime-path case below pin that the ids resolve to nothing at this pin and
-  // that an older pack installed at runtime still gets the host's list picker at priority 90.
   ["@cinatra-ai/context-selection-agent:context-selector", ContextSelectorRenderer as never, 90],
   ["context-selector", ContextSelectorRenderer as never, 90],
   // MIGRATED field-renderer COMPONENTS (cinatra#1625 S8/M3): list-curator's
@@ -82,10 +70,6 @@ const PARITY_TABLE: ReadonlyArray<
   // draft-confirm (cinatra#3650, #4150) and blog-linkedin's draft-review
   // (cinatra#4150) are retired: their ids resolve to no renderer, asserted in
   // their own cases below.
-  // The email artifact package's step screens left the generated component map
-  // with its pin of c41b8292 (cinatra#3828), and core keeps only the list and
-  // recipients-review kinds of them (cinatra#4852): the retirement case and the
-  // kind cases below pin both.
   // The outreach agent's `:setup-form` and `:cta` bindings left its package
   // with its pin at 4840232a (its start inputs and call-to-action step are now
   // generic steps); they resolve to no renderer, asserted in their own case
@@ -218,11 +202,8 @@ describe("resolution parity with the retired hand map", () => {
   // the agents that named its screens declare no such binding any more (the list
   // step and the recipients review are declared choices; the send waits on the
   // publish card). Every id below was a bundled binding at the previous pin; each
-  // is now in no bundled binding and resolves to no renderer. The list and
-  // recipients-review kinds stay in the host's vocabulary for an older version of a
-  // pack installed at runtime; the other five left it (cinatra#4852), and an older
-  // pack's step of one of them is drawn by the plain form (the runtime-path cases
-  // below).
+  // is now in no bundled binding and resolves to no renderer. The recipients
+  // review kind still serves the generated output binding.
   const RETIRED_EMAIL_SCREEN_IDS = [
     "@cinatra-ai/email-outreach-agent:list-picker",
     "list-picker",
@@ -258,7 +239,7 @@ describe("resolution parity with the retired hand map", () => {
     expect(GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.kind === "campaign-recipients-review")).toHaveLength(1);
   });
 
-  it.each(["list-picker", "campaign-recipients-review"])("the %s kind stays in the host's vocabulary", (kind) => {
+  it.each(["campaign-recipients-review"])("the %s kind stays in the host's vocabulary", (kind) => {
     expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
     expect(knownFieldRendererKinds()).toContain(kind);
   });
@@ -266,6 +247,10 @@ describe("resolution parity with the retired hand map", () => {
   // cinatra#4852: no pinned agent, no bundled binding and no default branch used
   // these, so core keeps neither the kind nor a screen for it.
   it.each([
+    "blog-idea-selection",
+    "cta",
+    "list-picker",
+    "wayflow-setup-form",
     "email-drafts-review",
     "follow-up-cadence",
     "gmail-sender",
@@ -274,18 +259,6 @@ describe("resolution parity with the retired hand map", () => {
   ])("the %s kind left the host's vocabulary", (kind) => {
     expect(KNOWN_FIELD_RENDERER_KINDS).not.toContain(kind);
     expect(knownFieldRendererKinds()).not.toContain(kind);
-  });
-
-  it("an older outreach pack installed at runtime keeps its list step on the host's list picker, mid-run, at priority 90", () => {
-    // The declaration the pack shipped before this pin (version 0.1.10).
-    const id = "@example-org/older-outreach-agent:list-picker";
-    registerFieldRendererBindings([{ id, kind: "list-picker", priority: 90 }]);
-    const entry = resolveWith(id);
-    expect(entry?.renderer).toBe(ListPickerRenderer);
-    expect(entry?.priority).toBe(90);
-    // No manifest flag: the `:list-picker` suffix makes it mid-run, as before.
-    expect(hasMidRunHitlBinding(id)).toBe(false);
-    expect(classifyMidRunHitl(id)).toBe(true);
   });
 
   it("an older delivery pack installed at runtime keeps its send-confirmation gate on the floor, with its Continue and held mid-run", () => {
@@ -446,33 +419,8 @@ describe("mid-run HITL classification parity", () => {
 
   it("neither :output nor :setup-form decides by the id's end (#5444, #5445)", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(false);
-    // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
-    noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
-    expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
-  });
-});
-
-describe("setup form kind facts (cinatra#5445)", () => {
-  it("every setup form kind is a core binding kind", () => {
-    expect(SETUP_FORM_BINDING_KINDS.size).toBeGreaterThan(0);
-    for (const kind of SETUP_FORM_BINDING_KINDS) {
-      expect(KNOWN_FIELD_RENDERER_KINDS).toContain(kind);
-    }
-  });
-
-  it("a build-time binding is a setup form exactly when its declared kind is one", () => {
-    for (const b of GENERATED_FIELD_RENDERER_BINDINGS) {
-      expect(hasSetupFormBinding(b.id)).toBe(SETUP_FORM_BINDING_KINDS.has(b.kind));
-    }
-  });
-
-  it("a later declaration of an id replaces the earlier one", () => {
-    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "wayflow-setup-form" }]);
-    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(true);
-    noteFieldRendererBindingKinds([{ id: "@example-org/swap-agent:step", kind: "cta" }]);
-    expect(hasSetupFormBinding("@example-org/swap-agent:step")).toBe(false);
   });
 });
 
@@ -551,24 +499,24 @@ describe("registerFieldRendererBindings (runtime path)", () => {
 
   it("registers a runtime binding idempotently and draws an unknown kind by the plain form, with a warning", () => {
     registerFieldRendererBindings([
-      { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
-      { id: "@cinatra-ai/future-agent:unknown", kind: "no-such-kind", priority: 70, midRunHitl: true },
+      { id: "@example/steps:thing", kind: "context-selector", priority: 70 },
+      { id: "@example/steps:unknown", kind: "no-such-kind", priority: 70, midRunHitl: true },
     ]);
-    expect(resolveWith("@cinatra-ai/future-agent:thing")?.renderer).toBe(CtaRenderer);
+    expect(resolveWith("@example/steps:thing")?.renderer).toBe(ContextSelectorRenderer);
     // cinatra#5849: the binding is kept on the plain schema form, which draws its
     // own Continue and needs no session; its declared mid-run flag is kept.
-    const unknown = resolveWith("@cinatra-ai/future-agent:unknown");
+    const unknown = resolveWith("@example/steps:unknown");
     expect(unknown?.renderer).toBe(SchemaOnlyFloorRenderer);
     expect(unknown).toMatchObject({ priority: 70, drawsOwnSubmit: true, credentialSafe: true });
-    expect(classifyMidRunHitl("@cinatra-ai/future-agent:unknown")).toBe(true);
+    expect(classifyMidRunHitl("@example/steps:unknown")).toBe(true);
     // An id with no binding at all still resolves to nothing.
-    expect(resolveWith("@cinatra-ai/future-agent:unbound")).toBeNull();
+    expect(resolveWith("@example/steps:unbound")).toBeNull();
     // replace-by-id idempotency
     registerFieldRendererBindings([
-      { id: "@cinatra-ai/future-agent:thing", kind: "cta", priority: 70 },
+      { id: "@example/steps:thing", kind: "context-selector", priority: 70 },
     ]);
     expect(
-      fieldRendererRegistry.list().filter((e) => e.id === "@cinatra-ai/future-agent:thing"),
+      fieldRendererRegistry.list().filter((e) => e.id === "@example/steps:thing"),
     ).toHaveLength(1);
   });
 });
