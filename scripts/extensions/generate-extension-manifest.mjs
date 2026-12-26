@@ -6,7 +6,7 @@
 // registrars never drag `server-only`/DB across the React "use client" boundary:
 //   - src/lib/generated/extensions.server.ts          — server-side static manifest (data)
 //   - src/lib/generated/connector-setup-pages.ts      — literal dynamic-import map (Turbopack-safe)
-//   - src/lib/generated/extensions.client.tsx         — true client widgets (scaffold)
+//   - src/lib/generated/extensions.client.tsx         — client widgets and connect window
 //   - src/lib/generated/widget-stream-public-paths.ts — widget-stream public path list
 //   - src/lib/generated/__tests__/guarded-optional-loaders.test.ts
 //                                                      — generated test pinning the
@@ -1145,6 +1145,17 @@ export function assertArtifactRendererPackaging({
   }
 }
 
+export function resolveConnectWindow(records, repoRoot = REPO_ROOT) {
+  const windows = records.filter(
+    (r) => r.kind === "connector" && existsSync(join(repoRoot, r.sourceDir, "src/connect-window.ts")),
+  );
+  if (windows.length > 1) {
+    throw new Error(`[extension-manifest] Multiple connectors ship src/connect-window.ts: ${windows.map((r) => r.packageName).join(", ")}`);
+  }
+  if (!windows.length) return null;
+  return { packageName: windows[0].packageName };
+}
+
 export async function buildManifest() {
   const inv = await buildInventory();
   // Generator-owned presence classification (cinatra#7): `"required"` =
@@ -2075,6 +2086,7 @@ export async function buildManifest() {
 
   return {
     records,
+    connectWindow: resolveConnectWindow(records),
     connectorSetupPages,
     connectorSettingsPages,
     connectorSkillsSettingsTabs,
@@ -3223,15 +3235,25 @@ function emitGuardedOptionalLoadersTest({
   );
 }
 
-function emitClient() {
+// The connect window loads in the browser, without the server load guard.
+export function emitClient(connectWindow) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
+  const entry = connectWindow
+    ? `{ packageName: ${JSON.stringify(connectWindow.packageName)}, load: () => import(${JSON.stringify(`${connectWindow.packageName}/connect-window`)}) }`
+    : "null";
   return (
     `${HEADER(script)}"use client";\n\n` +
-    `import type { ComponentType } from "react";\n\n` +
+    `import type { ComponentType } from "react";\n` +
+    `import type { OpenConnectWindow } from "@cinatra-ai/sdk-ui/connect-window";\n\n` +
     `// TRUE client widgets only (no server-only). Connector setup/settings pages\n` +
     `// are server components loaded via connector-setup-pages.ts, NOT here.\n` +
     `// Populated as extensions expose genuine client widgets (currently none).\n` +
-    `export const GENERATED_CLIENT_WIDGETS: Record<string, ComponentType<unknown>> = {};\n`
+    `export const GENERATED_CLIENT_WIDGETS: Record<string, ComponentType<unknown>> = {};\n\n` +
+    `// One connector may supply the shared connect window.\n` +
+    `export const GENERATED_CONNECT_WINDOW: {\n` +
+    `  packageName: string;\n` +
+    `  load: () => Promise<{ openConnectWindow: OpenConnectWindow }>;\n` +
+    `} | null = ${entry};\n`
   );
 }
 
@@ -3501,6 +3523,7 @@ async function main() {
   const args = process.argv.slice(2);
   const {
     records,
+    connectWindow,
     connectorSetupPages,
     connectorSettingsPages,
     connectorSkillsSettingsTabs,
@@ -3523,7 +3546,7 @@ async function main() {
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
-    [OUT_CLIENT, emitClient()],
+    [OUT_CLIENT, emitClient(connectWindow)],
     [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
