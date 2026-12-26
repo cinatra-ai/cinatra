@@ -56,6 +56,7 @@ import {
 import { buildLifecycleActorFromSession } from "../lifecycle-actor";
 import {
   describeLifecycleCapabilities,
+  isPlatformAdminActor,
   lifecycleRowSelectorFor,
 } from "../lifecycle-target-resolver";
 import { ExtensionAccessControl } from "./extension-access-control";
@@ -336,7 +337,12 @@ export async function ExtensionSettingsScreen({
   let archiveSignInPeople = 0;
   try {
     const { countPeopleWhoOnlySignInThrough } = await import("../sign-in-use");
-    archiveSignInPeople = await countPeopleWhoOnlySignInThrough(packageName);
+    if (resolution.ok) {
+      archiveSignInPeople = await countPeopleWhoOnlySignInThrough(
+        packageName,
+        isPlatformAdminActor(lifecycleActor) ? undefined : resolution.row.id,
+      );
+    }
   } catch {
     // preview omitted — the gate still refuses on the real removal.
   }

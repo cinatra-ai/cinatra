@@ -14,15 +14,13 @@ vi.mock("server-only", () => ({}));
 const deleteIfUnbound =
   vi.fn<(rowId: string) => Promise<{ deleted: boolean; boundDependents: string[] }>>();
 
-// Mock ONLY the two canonical-store members `deleteScopedCanonicalRow` touches
-// (`readInstalledExtensionById` static import + `_internalDeleteSideBySideRowIfUnbound`
-// dynamic import). lifecycle-primitive's other static `_internal*` imports bind
-// to `undefined` under the partial mock — harmless, as this function never calls
-// them. Deliberately NOT listing the canonical `_internal*` status writers here:
-// the drift-canonical-gate-reach guard scans for those identifiers, and this
-// test does not exercise them.
+// Mock only the two row readers and the conditional delete used by
+// deleteScopedCanonicalRow and deleteSideBySideVersionRow. The other
+// lifecycle-primitive imports go unused here. Leave the internal status
+// writers out because drift-canonical-gate-reach scans for their names.
 vi.mock("../canonical-store", () => ({
   readInstalledExtensionById: vi.fn(),
+  readInstalledExtensionsByPackageName: vi.fn(),
   _internalDeleteSideBySideRowIfUnbound: (rowId: string) => deleteIfUnbound(rowId),
 }));
 
@@ -32,7 +30,7 @@ vi.mock("../permissions-store", () => ({
 }));
 
 import * as store from "../canonical-store";
-import { LifecycleTransitionError, deleteScopedCanonicalRow } from "../lifecycle-primitive";
+import { LifecycleTransitionError, deleteScopedCanonicalRow, deleteSideBySideVersionRow } from "../lifecycle-primitive";
 
 function makeRow(over: Partial<InstalledExtension> = {}): InstalledExtension {
   return {
@@ -131,4 +129,17 @@ describe("deleteScopedCanonicalRow", () => {
     expect(deleteIfUnbound).toHaveBeenCalledWith("iext_fresh");
     warn.mockRestore();
   });
+});
+
+// red-first-pin: side-by-side rollback and teardown require another live row in the same scope
+it("side-by-side rollback and teardown require another live row in the same scope", async () => {
+  const target = makeRow({ isDefault: false });
+  vi.mocked(store.readInstalledExtensionById).mockResolvedValue(target);
+  vi.mocked(store.readInstalledExtensionsByPackageName).mockResolvedValue([
+    target,
+    makeRow({ id: "archived", status: "archived" }),
+    makeRow({ id: "other", organizationId: "org-b" }),
+  ]);
+  await expect(deleteSideBySideVersionRow(target.id)).rejects.toThrow("only live row");
+  expect(deleteIfUnbound).not.toHaveBeenCalled();
 });

@@ -126,9 +126,9 @@ vi.mock("../protected-extension", () => ({
     resolveDeclaredProtectionMock(...(a as [string])),
 }));
 
-const countPeopleWhoOnlySignInThrough = vi.fn(async (_pkg: string) => 0);
+const countPeopleWhoOnlySignInThrough = vi.fn(async (_pkg: string, _id?: string) => 0);
 vi.mock("@/lib/sign-in-use-host", () => ({
-  countPeopleWhoOnlySignInThrough: (pkg: string) => countPeopleWhoOnlySignInThrough(pkg),
+  countPeopleWhoOnlySignInThrough: (pkg: string, id?: string) => countPeopleWhoOnlySignInThrough(pkg, id),
 }));
 
 const INPUT = { packageName: "@cinatra-ai/x", packageVersion: "1.0.0" };
@@ -270,7 +270,7 @@ describe("cinatra#2696 — fail-closed rollback of a workspace-anchored install"
     const res = await runAction({ ...INPUT, accessTarget: { level: "workspace", id: "org-1" } });
 
     expect(res).toEqual({ ok: false, category: "unrecoverable", stage: "access-partial" });
-    expect(countPeopleWhoOnlySignInThrough).toHaveBeenCalledWith("@cinatra-ai/x");
+    expect(countPeopleWhoOnlySignInThrough).toHaveBeenCalledWith("@cinatra-ai/x", "iext_ws123");
     expect(deleteScopedCanonicalRowMock).not.toHaveBeenCalled();
   });
 

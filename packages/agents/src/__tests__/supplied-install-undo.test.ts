@@ -367,12 +367,22 @@ describe("an undo of a package that somebody signs in through by now", () => {
 
     expect(result).toMatchObject({ ok: false, stage: "access-partial" });
     expect(!result.ok && result.error).toContain("may still be installed with its default access");
+    expect(signIn.countPeopleWhoOnlySignInThrough.mock.calls).toEqual([[PACK, undefined], [PACK, "iext-new"]]);
     expect(db.rows).toEqual([expect.objectContaining({ id: "iext-new", status: "active" })]);
     expect(db.template).not.toBeNull();
   });
 
-  it("is taken back while another organization's installation keeps the package in use", async () => {
+  it("keeps the supplied row when the other installation does not supply its method", async () => {
     signIn.countPeopleWhoOnlySignInThrough.mockResolvedValue(1);
+    db.rows = [row("iext-other", "org-2")];
+    await install(ORGANIZATION);
+    expect(db.rows.map(({ id, status }) => [id, status])).toEqual([
+      ["iext-other", "active"], ["iext-new", "active"],
+    ]);
+  });
+
+  it("is taken back while another organization's installation keeps the package in use", async () => {
+    signIn.countPeopleWhoOnlySignInThrough.mockResolvedValue(0);
     db.rows = [row("iext-other", "org-2")];
 
     await install(ORGANIZATION);

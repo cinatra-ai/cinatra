@@ -75,18 +75,18 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
 
   beforeEach(() => __resetCapabilityRegistry());
 
-  /** Installed, active, and registered in this process with a readable client. */
-  async function installSupplier(packageName: string, signInId: string) {
-    const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+  async function installSupplier(packageName: string, signInId: string, organizationId: string | null = null) {
+    const { installExtensionManifest, recordExtensionConnectorConnectionDeclaration } =
+      await import("@cinatra-ai/extensions/lifecycle-primitive");
     const id = `iext_${randomUUID()}`;
     await installExtensionManifest(
       {
         id,
         packageName,
         kind: "connector",
-        ownerLevel: "workspace",
-        ownerId: "__platform__",
-        organizationId: null,
+        ownerLevel: organizationId ? "organization" : "workspace",
+        ownerId: organizationId ?? "__platform__",
+        organizationId,
         requiredInProd: false,
         manifestHash: null,
         dependencies: [],
@@ -101,6 +101,11 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
       } as Parameters<typeof installExtensionManifest>[0],
       { actor: { source: "worker" }, reason: "integration fixture" },
     );
+    await recordExtensionConnectorConnectionDeclaration(id, { signInMethods: [signInId] }, {
+      actor: { source: "worker" },
+      reason: "integration fixture",
+    });
+    if (organizationId) return id;
     registerCapabilityProvider("sign-in-client", {
       packageName,
       impl: { signInId, readClient: async () => ({ clientId: "id", clientSecret: "secret" }) },
@@ -125,10 +130,7 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
     await person({ provider: "credential", password: "hash" });
     await person({ provider: "other" });
 
-    registerCapabilityProvider("sign-in-client", {
-      packageName: "@acme/login-connector",
-      impl: { signInId: method, readClient: async () => ({ clientId: "id", clientSecret: "secret" }) },
-    });
+    await installSupplier("@acme/login-connector", method);
     const { countPeopleWhoOnlySignInThrough } = await import("@/lib/sign-in-use-host");
     expect(await countPeopleWhoOnlySignInThrough("@acme/login-connector")).toBe(3);
   });
@@ -150,6 +152,43 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
     expect(await countPeopleWhoOnlySignInThrough("@acme/first-connector")).toBe(1);
   });
 
+  async function connectorRegistry() {
+    const { extensionRegistry } = await import("@cinatra-ai/extensions");
+    const nothing = async () => {};
+    extensionRegistry._resetForTesting();
+    extensionRegistry.register({
+      typeId: "connector",
+      install: nothing,
+      update: nothing,
+      uninstall: nothing,
+      archive: nothing,
+      restore: nothing,
+    });
+    return extensionRegistry;
+  }
+
+  it("a second process permits only the organization archive that leaves a live supplier", async () => {
+    const packageName = "@acme/shared-connector";
+    const shared = `acme-${randomUUID().slice(0, 8)}`;
+    await person({ provider: shared });
+    const first = await installSupplier(packageName, shared, "org-a");
+    const last = await installSupplier(packageName, shared, "org-b");
+    const registry = await connectorRegistry();
+    const ref = { packageName, registryUrl: "", version: "1.0.0" };
+    const archive = (orgId: string, platform: boolean) => registry.archive("connector", ref, {
+      ...admin, orgId, orgRole: "org_admin", platformRole: platform ? "platform_admin" : "member",
+    });
+    const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+    const refusal = { code: "SIGN_IN_METHOD_IN_USE", people: 1 };
+    await expect(archive("org-a", true)).rejects.toMatchObject(refusal);
+    expect((await readInstalledExtensionById(first))?.status).toBe("active");
+    await archive("org-a", false);
+    expect((await readInstalledExtensionById(first))?.status).toBe("archived");
+    await expect(archive("org-b", false)).rejects.toMatchObject(refusal);
+    await expect(archive("org-b", true)).rejects.toMatchObject(refusal);
+    expect((await readInstalledExtensionById(last))?.status).toBe("active");
+  });
+
   it.each(["forceDelete", "archive", "uninstall"] as const)(
     "of two packages with the same method, only one goes when both are removed at once by %s",
     async (road) => {
@@ -158,17 +197,7 @@ describe.skipIf(!enabled)("people who can sign in only through a package, on Pos
       const packages = [`@acme/${shared}-a-connector`, `@acme/${shared}-b-connector`];
       for (const packageName of packages) await installSupplier(packageName, shared);
 
-      const { extensionRegistry } = await import("@cinatra-ai/extensions");
-      const nothing = async () => {};
-      extensionRegistry._resetForTesting();
-      extensionRegistry.register({
-        typeId: "connector",
-        install: nothing,
-        update: nothing,
-        uninstall: nothing,
-        archive: nothing,
-        restore: nothing,
-      });
+      const extensionRegistry = await connectorRegistry();
       const results = await Promise.allSettled(
         packages.map((packageName) =>
           extensionRegistry[road]("connector", { registryUrl: "", packageName, version: "1.0.0" }, admin),

@@ -1,11 +1,12 @@
 import "server-only";
 
-// How many people could no longer sign in if a package went away.
+// How many people would lose access if an installation or package went away?
+// We count people whose account has only the lost sign-in method and no password.
+// We name no package or method and use stored rows because this process's
+// registry may lack a connector that another process restored.
 //
-// An OAuth connector supplies the client of a sign-in method under the
-// `sign-in-client` capability. A person whose account has only that method, and
-// no password, depends on the package. This is the host's reader behind
-// `@cinatra-ai/extensions/sign-in-use`; it names no package and no method.
+// Another package takes over only if a live row declares the same method
+// and this process has a complete client registered for it.
 
 import { sql } from "drizzle-orm";
 import type { SignInClientProvider } from "@cinatra-ai/sdk-extensions";
@@ -33,38 +34,52 @@ async function suppliesClient(supplier: Supplier): Promise<boolean | null> {
   }
 }
 
-async function anySupplies(suppliers: Supplier[]): Promise<boolean> {
-  if (suppliers.length === 0) return false;
-  const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
-  const status = await readEffectiveStatusByPackageNames(suppliers.map((supplier) => supplier.packageName));
-  const active = suppliers.filter((supplier) => status.get(supplier.packageName) === "active");
-  return (await Promise.all(active.map(suppliesClient))).includes(true);
-}
-
-/**
- * The sign-in methods that only this package offers now. A client that cannot be
- * read counts as offered: the package may be what these people need.
- *
- * The same method of another package takes over only when its client can be read
- * and its stored status is active. This process may still have a package
- * registered that another process has archived.
- */
-async function methodsOnlyThisPackageOffers(packageName: string): Promise<string[]> {
-  const suppliers = listSuppliers();
-  const methods: string[] = [];
-  for (const own of suppliers.filter((supplier) => supplier.packageName === packageName)) {
-    if ((await suppliesClient(own)) === false) continue;
-    const others = suppliers.filter(
-      (supplier) => supplier.packageName !== packageName && supplier.signInId === own.signInId,
-    );
-    if (!(await anySupplies(others))) methods.push(own.signInId);
+async function removedMethods(packageName: string, installationId?: string): Promise<string[]> {
+  const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+  const removed = new Set<string>();
+  const remaining = new Map<string, Set<string>>();
+  for (const row of await listInstalledExtensions()) {
+    if (row.status !== "active" && row.status !== "locked") continue;
+    const declaration = row.connectorConnectionDeclaration;
+    if (declaration == null || !Object.hasOwn(declaration, "signInMethods")) continue;
+    const goes = row.packageName === packageName && (installationId === undefined || row.id === installationId);
+    const methods = declaration.signInMethods;
+    if (
+      !Array.isArray(methods) ||
+      methods.length === 0 ||
+      methods.some((id) => typeof id !== "string" || !id.trim())
+    ) {
+      if (goes) throw new Error(`Invalid signInMethods on installation ${row.id}`);
+      continue;
+    }
+    for (const method of methods) {
+      if (goes) removed.add(method);
+      else {
+        const packages = remaining.get(method) ?? new Set<string>();
+        packages.add(row.packageName);
+        remaining.set(method, packages);
+      }
+    }
   }
-  return methods;
+
+  if (!removed.size) return [];
+  const suppliers = listSuppliers();
+  const lost: string[] = [];
+  for (const method of removed) {
+    const survivors = remaining.get(method);
+    if (survivors?.has(packageName)) continue;
+    const matching = suppliers.filter((supplier) => supplier.signInId === method);
+    const own = matching.find((supplier) => supplier.packageName === packageName);
+    // Only a successful read can rule out dependence or confirm a replacement.
+    if (own && (await suppliesClient(own)) === false) continue;
+    const others = matching.filter((supplier) => survivors?.has(supplier.packageName));
+    if (!(await Promise.all(others.map(suppliesClient))).includes(true)) lost.push(method);
+  }
+  return lost;
 }
 
-/** Rejects when the accounts cannot be read, so that the caller removes nothing. */
-export async function countPeopleWhoOnlySignInThrough(packageName: string): Promise<number> {
-  const methods = await methodsOnlyThisPackageOffers(packageName);
+export async function countPeopleWhoOnlySignInThrough(packageName: string, installationId?: string): Promise<number> {
+  const methods = await removedMethods(packageName, installationId);
   if (methods.length === 0) return 0;
 
   const { betterAuthDb } = await import("@/lib/better-auth-db");
@@ -78,5 +93,9 @@ export async function countPeopleWhoOnlySignInThrough(packageName: string): Prom
         WHERE p."userId" = a."userId" AND p."providerId" = 'credential' AND p."password" IS NOT NULL
       )
   `);
-  return result.rows[0].people;
+  const people = result.rows[0]?.people;
+  if (typeof people !== "number" || !Number.isSafeInteger(people) || people < 0) {
+    throw new Error("Invalid sign-in account count");
+  }
+  return people;
 }

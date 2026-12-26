@@ -211,10 +211,10 @@ export async function assertNoLockedCanonicalRow(
   // the package declares, the host enforces.
   const { assertExtensionNotProtected } = await import("./protected-extension");
   await assertExtensionNotProtected(packageName, op);
-  // Nobody is locked out: a package that supplies a sign-in method stays while
-  // somebody can sign in only through it. An unreadable answer refuses too.
-  const { assertNobodyOnlySignsInThrough } = await import("./sign-in-use");
-  await assertNobodyOnlySignsInThrough(packageName, op);
+  if (op === "force_delete" || op === "purge" || op === "registry_remove") {
+    const { assertNobodyOnlySignsInThrough } = await import("./sign-in-use");
+    await assertNobodyOnlySignsInThrough(packageName, op);
+  }
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   let rows: Awaited<ReturnType<typeof readInstalledExtensionsByPackageName>> | null = null;
   try {
@@ -2236,6 +2236,9 @@ class ExtensionRegistryImpl {
       actor,
       options?.rowSelector,
     );
+    const { assertNobodyOnlySignsInThrough } = await import("./sign-in-use");
+    // A platform admin tears down capabilities for the whole package across all organizations.
+    await assertNobodyOnlySignsInThrough(ref.packageName, "uninstall", isPlatformAdminActor(actor) ? undefined : row.id);
     const { fireExtensionCapabilityTeardown } = await import("./capability-teardown-hook");
 
     // ORG-ADMIN parity: uninstall routes to the SOFT (archive) path only. The
@@ -2399,6 +2402,9 @@ class ExtensionRegistryImpl {
       actor,
       options?.rowSelector,
     );
+    const { assertNobodyOnlySignsInThrough } = await import("./sign-in-use");
+    // A platform admin tears down capabilities for the whole package across all organizations.
+    await assertNobodyOnlySignsInThrough(ref.packageName, "archive", isPlatformAdminActor(actor) ? undefined : row.id);
     await this.resolve(typeId).archive(ref, actor);
     // cinatra#1454: FAIL-CLOSED artifact claim archival before the durable row
     // transition — retire the extension's type claims + archive its governed rows,

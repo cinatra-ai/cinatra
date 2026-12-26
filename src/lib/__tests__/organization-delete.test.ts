@@ -246,6 +246,17 @@ describe("deleteOrganizationReferenceGuarded — the exclusive-fence statement s
     }
   });
 
+  // red-first-pin: even archived installations block organization deletion because the count has no status filter
+  it("even archived installations block organization deletion because the count has no status filter", async () => {
+    counts = { ...ZERO_COUNTS, installedExtensions: "1" };
+    await expect(deleteOrganizationReferenceGuarded(ORG, ACTOR)).resolves.toMatchObject({
+      ok: false, reason: "blocked", blockers: { installedExtensions: 1 },
+    });
+    const count = issued.find(({ text }) => text.includes('AS "installedExtensions"'));
+    expect(count?.text).toMatch(/"installed_extension" WHERE "organization_id" = \$\d+\) AS "installedExtensions"/);
+    expect(issued.some(({ text }) => text.startsWith("DELETE"))).toBe(false);
+  });
+
   it("table-driven: one planted row per block-ruling → refusal with the exact per-kind count", async () => {
     const kinds: (keyof OrganizationDeleteBlockers)[] = [
       "teams",

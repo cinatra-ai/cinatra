@@ -1,16 +1,10 @@
-// An extension that the sign-in page needs is not removed while somebody would be
-// locked out by it.
-//
-// `assertNoLockedCanonicalRow` asks this on every removal road (archive,
-// uninstall, force delete, purge, registry removal), and the undo of an install
-// that already gave its lock back asks it too. An update is not refused.
-//
-// The roads that take a package out of service ask while they have the lifecycle
-// lock (`withInstallLock`). Its outer lock is one for all packages of a process,
-// so of two packages that offer the same sign-in method the second removal sees
-// the first one done.
-// Core names no package: whether the sign-in page needs one is read from the
-// client it registered and from the accounts.
+// Row-only removals check the methods lost with that installation.
+// Package teardown checks all live installations, including those registered
+// only in another process. An unreadable answer stops the removal.
+// Archive and uninstall ask once they know the installation. Package-wide
+// removals ask in assertNoLockedCanonicalRow. Undoing an install also asks.
+// Every road that changes an installation asks while it has the lifecycle lock,
+// so the second of two removals sees the result of the first.
 
 import { signInUseSentence } from "./removal-failure";
 
@@ -28,28 +22,40 @@ export class SignInMethodInUseError extends Error {
   }
 }
 
-/** The people who can sign in only through this package. Rejects when that
- * cannot be read. Loaded when asked: the host reader pulls in the auth store. */
-export async function countPeopleWhoOnlySignInThrough(packageName: string): Promise<number> {
-  const host = await import("@/lib/sign-in-use-host");
-  return host.countPeopleWhoOnlySignInThrough(packageName);
+export class SignInUseCheckError extends Error {
+  readonly code = "SIGN_IN_USE_CHECK_FAILED";
+  constructor(packageName: string, op: string) {
+    super(`Cannot ${op} ${packageName}. We could not check whether anyone needs this extension to sign in. Nothing was changed. Please try again.`);
+    this.name = "SignInUseCheckError";
+  }
 }
 
-export async function assertNobodyOnlySignsInThrough(packageName: string, op: string): Promise<void> {
-  const people = await countPeopleWhoOnlySignInThrough(packageName);
+export async function countPeopleWhoOnlySignInThrough(
+  packageName: string,
+  installationId?: string,
+  op = "archive",
+): Promise<number> {
+  try {
+    const host = await import("@/lib/sign-in-use-host");
+    return await host.countPeopleWhoOnlySignInThrough(packageName, installationId);
+  } catch (error) {
+    console.error("[sign-in-use]", op, packageName, error);
+    throw new SignInUseCheckError(packageName, op);
+  }
+}
+
+export async function assertNobodyOnlySignsInThrough(
+  packageName: string,
+  op: string,
+  installationId?: string,
+): Promise<void> {
+  const people = await countPeopleWhoOnlySignInThrough(packageName, installationId, op);
   if (people > 0) throw new SignInMethodInUseError(packageName, op, people);
 }
 
-/** For the undo of one installation. It takes nothing out of service when it is
- * archived already, or while another installation of the package is in use. */
 export async function assertNobodyOnlySignsInThroughInstallation(
-  row: { id: string; packageName: string; status: string },
+  row: { id: string; packageName: string },
   op: string,
 ): Promise<void> {
-  const isLive = ({ status }: { status: string }) => status === "active" || status === "locked";
-  if (!isLive(row)) return;
-  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-  const rows = await readInstalledExtensionsByPackageName(row.packageName);
-  if (rows.some((other) => other.id !== row.id && isLive(other))) return;
-  await assertNobodyOnlySignsInThrough(row.packageName, op);
+  await assertNobodyOnlySignsInThrough(row.packageName, op, row.id);
 }

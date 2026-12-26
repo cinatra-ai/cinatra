@@ -158,6 +158,15 @@ export async function undoSuppliedInstall(input: {
     return otherRows(row).length > 0 || (!wasThereBefore(row) && before.agentRegistered);
   }
 
+  async function withCheckedRow(row: InstalledExtension, op: string, change: () => Promise<void>) {
+    const { assertNobodyOnlySignsInThroughInstallation } = await import("@cinatra-ai/extensions/sign-in-use");
+    const { withInstallLock } = await import("./materialize-agent-package");
+    await withInstallLock(packageName, async () => {
+      await assertNobodyOnlySignsInThroughInstallation(row, op);
+      await change();
+    });
+  }
+
   async function takeBack(row: InstalledExtension): Promise<void> {
     const { extensionRegistry } = await import("@cinatra-ai/extensions");
     const { deleteScopedCanonicalRow, transitionExtensionLifecycle } = await import(
@@ -180,14 +189,16 @@ export async function undoSuppliedInstall(input: {
     if (otherRows(row).some(isLive)) {
       // Another installation is in use. The dispatcher's archive would also drop
       // the package's in-process registrations, which that installation needs.
-      if (reactivated) {
-        await transitionExtensionLifecycle(row.id, "archive", {
-          actor: transitionActor,
-          reason: "undo of a supplied install",
-        });
-      } else {
-        await deleteScopedCanonicalRow(row.id);
-      }
+      await withCheckedRow(row, reactivated ? "archive" : "uninstall", async () => {
+        if (reactivated) {
+          await transitionExtensionLifecycle(row.id, "archive", {
+            actor: transitionActor,
+            reason: "undo of a supplied install",
+          });
+        } else {
+          await deleteScopedCanonicalRow(row.id);
+        }
+      });
       return;
     }
     await extensionRegistry.archive(row.kind, ref, actor as never, options);
@@ -202,12 +213,7 @@ export async function undoSuppliedInstall(input: {
         const { transitionExtensionLifecycle } = await import(
           "@cinatra-ai/extensions/lifecycle-primitive"
         );
-        const { assertNobodyOnlySignsInThroughInstallation } = await import(
-          "@cinatra-ai/extensions/sign-in-use"
-        );
-        const { withInstallLock } = await import("./materialize-agent-package");
-        await withInstallLock(packageName, async () => {
-          await assertNobodyOnlySignsInThroughInstallation(row, "archive");
+        await withCheckedRow(row, "archive", async () => {
           await transitionExtensionLifecycle(row.id, "archive", {
             actor: transitionActor,
             reason: "undo of a supplied install whose removal failed",
