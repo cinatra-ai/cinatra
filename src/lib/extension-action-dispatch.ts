@@ -19,6 +19,7 @@ import "server-only";
 // (canonical-store read), `authorize` (the uniform-access check), `resolveAction`
 // (registry read), and a pre-resolved `actor`.
 
+import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
 import type { ExtensionUiAction } from "@/lib/extension-ui-registry";
@@ -226,7 +227,7 @@ export async function dispatchExtensionUiAction(
   // into a connector — a capability facade the tool dispatch and the
   // deterministic passthrough reach, which never enters a ui action — is
   // bounded by this same code instead of by a second spelling of it.
-  const isProvider = resolveCapabilityProviders("llm-provider-surface")
+  const isProvider = resolveCapabilityProviders(LLM_PROVIDER_SURFACE_CAPABILITY)
     .some((entry) => entry.packageName === install.packageName);
   // A timed-out handler can still finish a connection write.
   const outcome = await runBoundedInExtensionEgressScope(async () => {
