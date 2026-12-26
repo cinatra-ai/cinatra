@@ -49,10 +49,12 @@ import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 import { providersForCaller, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import {
   devReownRefusedFixtureConnection,
+  getDevInstallConnectionOwner,
   setDevActorForExternalMcp,
 } from "@/lib/external-mcp-registry";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
-import { GENERATED_DEV_SETUP_MODULES } from "@/lib/generated/extensions.server";
+import { GENERATED_DEV_SETUP_MODULES, STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { openDevSetupPorts } from "@/lib/extension-host-context";
 import { isDegradedExtensionLoad } from "@/lib/extension-load-guard";
 import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { setExtensionInstallAccess } from "@cinatra-ai/extensions/install-access-contract";
@@ -455,7 +457,17 @@ async function runDevSetupHooks(): Promise<DevSetupHookResult[]> {
     }
     let status: ExtensionDevSetupStatus;
     try {
-      status = await mod.runDevSetup(buildDevSetupContext(ext.packageName));
+      const ctx = buildDevSetupContext(ext.packageName);
+      const owner = getDevInstallConnectionOwner();
+      const ports = owner && openDevSetupPorts(ext.packageName, owner.organizationId);
+      if (ports) {
+        const requested = STATIC_EXTENSION_MANIFEST[ext.packageName]?.requestedHostPorts;
+        if (requested?.includes("settings")) ctx.settings = ports.settings;
+        if (requested?.includes("secrets")) ctx.secrets = ports.secrets;
+        status = await ports.run(() => mod.runDevSetup(ctx));
+      } else {
+        status = await mod.runDevSetup(ctx);
+      }
     } catch (err) {
       // A hook is contract-bound never to throw (it soft-fails by returning a
       // status). A throw is a contract violation — and its message can carry

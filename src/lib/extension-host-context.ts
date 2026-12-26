@@ -24,6 +24,7 @@ import "@/lib/register-connection-ownership-readers";
 // `@cinatra-ai/email-connector` (the host itself used to violate the boundary).
 
 import type {
+  ExtensionDevSetupStatus,
   ExtensionHostContext,
   HostLoggerPort,
   HostRuntimePort,
@@ -1015,9 +1016,63 @@ function makeNango(packageName: string): ExtensionHostContext["nango"] {
 // automatic default here.
 // ---------------------------------------------------------------------------
 
-async function settingsKey(packageName: string, key: string): Promise<string> {
-  const orgId = await requireExtensionOrganizationId(packageName);
-  return `ext:${packageName}:${orgId}:${key}`;
+/**
+ * The settings and secrets ports for one run of a connector's dev setup hook
+ * (cinatra#5574). The caller opens them only on a development or preview boot,
+ * for the install owner's organization; environment overrides are not applied.
+ * When the hook returns a status or throws, both ports close in that same step.
+ * If it returns a promise, they close in the host's first step after it settles.
+ * The host waits for calls already started to finish. Both ports refuse every
+ * later call. A hook that never answers keeps its ports.
+ * The host logs failed calls by package only and handles their rejections.
+ */
+export function openDevSetupPorts(packageName: string, organizationId: string) {
+  const settings = makeSettings(packageName, {}, async () => organizationId);
+  const secrets = makeSecrets(packageName, {}, async () => organizationId);
+  const pending = new Set<Promise<unknown>>();
+  let ended = false;
+
+  function wrap<Args extends unknown[], T>(call: (...args: Args) => Promise<T>) {
+    return (...args: Args) => {
+      const result = ended
+        ? Promise.reject<T>(new Error(`${packageName}: dev setup hook has ended`))
+        : call(...args);
+      if (!ended) pending.add(result);
+      void result.then(
+        () => pending.delete(result),
+        () => {
+          pending.delete(result);
+          console.error(`[dev-auto-setup:${packageName}] dev setup port call failed`);
+        },
+      );
+      return result;
+    };
+  }
+
+  return {
+    settings: { get: wrap(settings.get), set: wrap(settings.set), delete: wrap(settings.delete) },
+    secrets: { get: wrap(secrets.get), set: wrap(secrets.set), delete: wrap(secrets.delete) },
+    run(hook: () => ExtensionDevSetupStatus | PromiseLike<ExtensionDevSetupStatus>) {
+      return new Promise<ExtensionDevSetupStatus>((resolve, reject) => {
+        function finish(status: ExtensionDevSetupStatus) {
+          ended = true;
+          resolve(status);
+        }
+        function fail(error: unknown) {
+          ended = true;
+          reject(error);
+        }
+        try {
+          const answer = hook();
+          const then = "then" in answer ? answer.then : undefined;
+          if (typeof then === "function") Reflect.apply(then, answer, [finish, fail]);
+          else finish(answer as ExtensionDevSetupStatus);
+        } catch (error) {
+          fail(error);
+        }
+      }).finally(() => Promise.allSettled(pending));
+    },
+  };
 }
 
 /**
@@ -1040,22 +1095,27 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
+  organizationId = () => requireExtensionOrganizationId(packageName),
 ): ExtensionHostContext["settings"] {
+  async function settingsKey(key: string): Promise<string> {
+    const orgId = await organizationId();
+    return `ext:${packageName}:${orgId}:${key}`;
+  }
   return {
     get: async <T = unknown>(key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue as unknown as T;
-      return readConnectorConfigFromDatabase<T | null>(await settingsKey(packageName, key), null);
+      return readConnectorConfigFromDatabase<T | null>(await settingsKey(key), null);
     },
     set: async <T = unknown>(key: string, value: T) => {
-      const orgId = await requireExtensionOrganizationId(packageName);
+      const orgId = await organizationId();
       writeConnectorConfigToDatabase(`ext:${packageName}:${orgId}:${key}`, value);
       // A direct write makes this row USER-owned: drop any dev-fixture
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
       deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
     },
     delete: async (key: string) => {
-      const orgId = await requireExtensionOrganizationId(packageName);
+      const orgId = await organizationId();
       // True row delete (not a write of JSON "null"), so an extension's config
       // surface is genuinely cleared and the lifecycle teardown leaves no residue.
       deleteConnectorConfig(`ext:${packageName}:${orgId}:${key}`);
@@ -1073,33 +1133,33 @@ function makeSettings(
 // different org / package / key and still decrypt.
 // ---------------------------------------------------------------------------
 
-async function secretMeta(packageName: string, key: string): Promise<{ storeKey: string; aad: string }> {
-  const orgId = await requireExtensionOrganizationId(packageName);
-  const storeKey = `ext-secret:${packageName}:${orgId}:${key}`;
-  return { storeKey, aad: storeKey };
-}
-
 function makeSecrets(
   packageName: string,
   envByKey: Record<string, string> = {},
+  organizationId = () => requireExtensionOrganizationId(packageName),
 ): ExtensionHostContext["secrets"] {
+  async function secretMeta(key: string): Promise<{ storeKey: string; aad: string }> {
+    const orgId = await organizationId();
+    const storeKey = `ext-secret:${packageName}:${orgId}:${key}`;
+    return { storeKey, aad: storeKey };
+  }
   return {
     get: async (key: string) => {
       const envValue = readEnvOverride(envByKey, key);
       if (envValue !== undefined) return envValue;
-      const { storeKey, aad } = await secretMeta(packageName, key);
+      const { storeKey, aad } = await secretMeta(key);
       const stored = readConnectorConfigFromDatabase<{ ciphertext: string; iv: string } | null>(storeKey, null);
       if (!stored) return null;
       const { decryptSecret } = await import("@/lib/instance-secrets");
       return decryptSecret(stored, aad);
     },
     set: async (key: string, value: string) => {
-      const { storeKey, aad } = await secretMeta(packageName, key);
+      const { storeKey, aad } = await secretMeta(key);
       const { encryptSecret } = await import("@/lib/instance-secrets");
       writeConnectorConfigToDatabase(storeKey, encryptSecret(value, aad));
     },
     delete: async (key: string) => {
-      const { storeKey } = await secretMeta(packageName, key);
+      const { storeKey } = await secretMeta(key);
       // True row delete — never leave a decryptable-shaped residue behind.
       deleteConnectorConfig(storeKey);
     },

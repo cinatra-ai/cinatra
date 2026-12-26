@@ -3,8 +3,7 @@
 //
 // A connector MAY declare `cinatra.devSetup` (a package-relative module path,
 // recommended `./src/dev-setup`) whose module exposes a `runDevSetup(ctx)` entry.
-// On a dev boot the host's dev-only orchestration shell (server-side, gated on
-// `CINATRA_RUNTIME_MODE==="development"`, fire-and-forget, soft-fail) discovers
+// On development and preview boots the host's orchestration shell discovers
 // each MATERIALIZED connector declaring the hook, dynamically imports it, builds
 // an `ExtensionDevSetupContext`, and invokes `runDevSetup(ctx)` IDEMPOTENTLY —
 // the same "core owns the orchestration MECHANISM, the connector owns its own
@@ -13,8 +12,7 @@
 // Unlike `./dev-fixtures` (DECLARATIVE data — `setting`/`object` surfaces only),
 // a devSetup hook is IMPERATIVE: it wires a local docker fixture (mint a
 // credential, register an instance row, push a widget config) that cannot be
-// expressed as static data. It runs ONLY in dev, ONLY against localhost, and
-// reaches host services through the capability port on its context — never a
+// expressed as static data. It reaches host services through its context — never a
 // host `@/` import (the host-peer value-import ban). The imperative IO it needs
 // (docker exec, HTTP probes) is supplied by the host through `helpers`, so the
 // connector never imports `node:child_process` for provisioning.
@@ -24,9 +22,9 @@
 // contract that every connector `dev-setup.ts` and the host shell share; the
 // guard is hand-rolled (no zod) to keep the package dependency-free.
 //
-// NOT part of the FROZEN `register(ctx)` ABI (see `./register`): the devSetup
-// context is a SEPARATE, host-owned, dev-only shape. A change to it is a dev-DX
-// concern, not an SDK ABI break.
+// The devSetup context is separate from the context passed to `register(ctx)`.
+
+import type { HostSecretsPort, HostSettingsPort } from "./host-context";
 
 /**
  * The soft-fail status a devSetup hook returns to the host shell (mirrors the
@@ -121,11 +119,24 @@ export type ExtensionDevSetupCapabilities = {
 };
 
 /**
- * The context the host's dev-only shell passes to a connector's `runDevSetup`.
- * DEV-ONLY and NOT part of the frozen `register(ctx)` ABI — a separate,
- * host-owned shape scoped to dev-boot provisioning.
+ * The context the host passes to a connector's `runDevSetup`.
+ *
+ * Settings and secrets hold this connector's values for the install owner's
+ * organization, the same values its `register(ctx)` ports read for that
+ * organization. Here `get` reads the stored value without declared environment
+ * overrides. Each port is present only if the boot found an owner and the
+ * manifest requests it in `cinatra.requestedHostPorts`. Check for each port
+ * you need and report a missing port in the hook status.
+ *
+ * When the hook returns a status or throws, both ports close in that same step.
+ * If it returns a promise, they close in the host's first step after it settles.
+ * The host waits for calls already started to finish. Both ports refuse every
+ * later call. A hook that never answers keeps its ports.
+ * Extensions that need these ports declare an `sdkAbiRange` from 2.23.0 on.
  */
 export type ExtensionDevSetupContext = {
+  settings?: HostSettingsPort;
+  secrets?: HostSecretsPort;
   /** Host service resolution (see `ExtensionDevSetupCapabilities`). */
   capabilities: ExtensionDevSetupCapabilities;
   /** Host-provided imperative IO helpers (see `ExtensionDevSetupHelpers`). */
