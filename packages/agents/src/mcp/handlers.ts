@@ -1712,8 +1712,9 @@ async function handleAgentBuilderDelete(
     // cinatra#1061: re-apply the removal gate this dispatcher-bypassing delete
     // would otherwise skip, then delete + audit — all in deleteAgentTemplateGuarded
     // (a returned refusal names the blocking dependents; MCP renders it, unmasked).
-    const outcome = await deleteAgentTemplateGuarded(template, {
-      cleanupForAgent,
+    const outcome = await deleteAgentTemplateGuarded(template.packageName, templateId, {
+      authorized: template,
+      cleanupForAgent: (packageName) => cleanupForAgent(packageName),
       logAuditEvent,
       actor: request.actor,
       policyVersion: POLICY_VERSION,

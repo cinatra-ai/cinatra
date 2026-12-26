@@ -306,6 +306,20 @@ describe("materializeAgentPackageToDisk", () => {
     expect(inner).toBe(true);
   });
 
+  it("withInstallLock different keys run in parallel", async () => {
+    const start = Date.now();
+    await Promise.all([
+      withInstallLock("@cinatra/bar", async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      }),
+      withInstallLock("@cinatra/baz", async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      }),
+    ]);
+    // ~30ms total if parallel; ~60ms if serialized.
+    expect(Date.now() - start).toBeLessThan(80);
+  });
+
   it("rejects target path escaping agentInstallDir even if regex passed", async () => {
     // The regex guarantees no path separator chars, but assert containment too.
     // Construct a fake agentInstallDir at a benign place and ensure the

@@ -162,11 +162,12 @@ it.each(["@fixture/one", null])("waits before checking and deleting %s", async (
   readAgentTemplateById.mockResolvedValue(template);
   deleteAgentTemplate.mockResolvedValue(true);
   const cleanupForAgent = vi.fn();
-  const pending = deleteAgentTemplateGuarded(template, {
-    cleanupForAgent, logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
+  const pending = deleteAgentTemplateGuarded(packageName, "template", {
+    authorized: template, cleanupForAgent, logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
   });
   try {
-    await Promise.resolve();
+    // Long enough for a delete that does not wait to reach its first call.
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
     expect(readAgentTemplateById).not.toHaveBeenCalled();
     expect(listInstalledExtensions).not.toHaveBeenCalled();
     expect(deleteAgentTemplate).not.toHaveBeenCalled();
@@ -183,8 +184,8 @@ it.each(["@fixture/one", null])("waits before checking and deleting %s", async (
 it("refuses a template that changed owners after authorization", async () => {
   const template = { id: "template", packageName: "@fixture/one", orgId: "org", ownerLevel: "team", ownerId: "a" };
   readAgentTemplateById.mockResolvedValue({ ...template, ownerId: "b" });
-  await expect(deleteAgentTemplateGuarded(template, {
-    cleanupForAgent: vi.fn(), logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
+  await expect(deleteAgentTemplateGuarded(template.packageName, "template", {
+    authorized: template, cleanupForAgent: vi.fn(), logAuditEvent: vi.fn(), actor: undefined, policyVersion: "test",
   })).resolves.toEqual({ deleted: false });
   expect(deleteAgentTemplate).not.toHaveBeenCalled();
 });

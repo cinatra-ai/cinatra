@@ -168,15 +168,17 @@ export async function listActiveAgentTemplateDependents(packageName: string): Pr
  * bypass does not grow the tracked bottleneck file (file-size ratchet).
  */
 export async function deleteAgentTemplateGuarded(
-  template: Pick<AgentTemplateRecord, "id" | "packageName" | "orgId" | "ownerLevel" | "ownerId">,
+  packageName: string | null | undefined,
+  templateId: string,
   ctx: {
+    /** The owner the caller authorized the delete for. */
+    authorized: Pick<AgentTemplateRecord, "orgId" | "ownerLevel" | "ownerId">;
     cleanupForAgent: (packageName: string) => Promise<void>;
     logAuditEvent: (event: AuditEventInput) => void;
     actor: { userId?: string; actorType?: string; source?: string } | undefined;
     policyVersion: AuditEventInput["policyVersion"];
   },
 ): Promise<{ error: string } | { deleted: boolean }> {
-  const { id: templateId, packageName } = template;
   const auditBase: Omit<AuditEventInput, "decision"> = {
     actorPrincipalId: ctx.actor?.userId,
     actorPrincipalType: (ctx.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
@@ -191,8 +193,9 @@ export async function deleteAgentTemplateGuarded(
     const current = await readAgentTemplateById(templateId);
     // Keep the package and ownership checked by the caller.
     if (
-      !current || current.packageName !== packageName || current.orgId !== template.orgId ||
-      current.ownerLevel !== template.ownerLevel || current.ownerId !== template.ownerId
+      !current || (current.packageName ?? null) !== (packageName ?? null) ||
+      current.orgId !== ctx.authorized.orgId ||
+      current.ownerLevel !== ctx.authorized.ownerLevel || current.ownerId !== ctx.authorized.ownerId
     ) {
       return { deleted: false };
     }
