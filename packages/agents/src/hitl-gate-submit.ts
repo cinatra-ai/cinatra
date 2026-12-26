@@ -1482,7 +1482,56 @@ export function buildSchemaFieldGatePayload(args: {
   return payload;
 }
 
-/** Leave other screens and unanswered forms to the caller's existing submit path. */
+/**
+ * The form a step is answered with: the fields it asks, the required ones
+ * first, and whether its one question is a decision. Read-only fields are no
+ * part of it. Null: a setup question, a step with a component of its own, or a
+ * step that declares no fields.
+ */
+function readAskedForm(gate: { reviewTaskId: string; xRenderer: string; schema: unknown }) {
+  if (isSetupGateTaskId(gate.reviewTaskId) || namesItsComponent(gate.schema, gate.xRenderer)) return null;
+  const reading = readSchemaFieldGate(gate.schema);
+  if (reading.kind !== "fields") return null;
+  const { properties } = reading.renderSchema;
+  const required = reading.renderSchema.required as string[];
+  const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))]
+    .filter((name) => !isFactProperty(properties, name));
+  const decides = asked.some((name) => isDecisionProperty(properties, name));
+  return { asked, decides, onlyDecides: decides && asked.length === 1 };
+}
+
+/**
+ * The files that travel with a step's answer. A step that asks only for a
+ * decision takes none; every other step takes the files it is given. Whoever
+ * puts files around an answer takes them from here.
+ */
+export function gateAnswerFiles(
+  gate: { reviewTaskId: string; xRenderer: string; schema: unknown },
+  attachments: ReadonlyArray<LlmAttachmentRef>,
+): ReadonlyArray<LlmAttachmentRef> {
+  return attachments.length > 0 && readAskedForm(gate)?.onlyDecides ? [] : attachments;
+}
+
+/** What a form leaves with when nothing it asks is answered: a bare approval, for the server to judge. */
+export function unansweredGateFormPayload(args: {
+  reviewTaskId: string;
+  xRenderer: string;
+  schema: unknown;
+  attachments: ReadonlyArray<LlmAttachmentRef>;
+  now?: string;
+}): Record<string, unknown> | null {
+  if (readAskedForm(args) === null) return null;
+  return applyAttachmentEnvelopeUserResponseOnly(
+    { approved: true, approvedAt: args.now ?? new Date().toISOString() },
+    gateAnswerFiles(args, args.attachments),
+  );
+}
+
+/**
+ * The value a form's answer leaves with, by a button and by asking: the
+ * answered fields the step asks, with its files (`gateAnswerFiles`). Null: the
+ * step is not such a form, or nothing it asks is answered.
+ */
 export function buildGateFormPayload(args: {
   reviewTaskId: string;
   xRenderer: string;
@@ -1491,28 +1540,26 @@ export function buildGateFormPayload(args: {
   attachments: readonly LlmAttachmentRef[];
   now?: string;
 }): Record<string, unknown> | null {
-  if (isSetupGateTaskId(args.reviewTaskId) || namesItsComponent(args.schema, args.xRenderer)) return null;
   if (!isPlainSchemaObject(args.next)) return null;
-  const reading = readSchemaFieldGate(args.schema);
+  const form = readAskedForm(args);
+  if (form === null) return null;
+  const attachments = gateAnswerFiles(args, args.attachments);
   // The schema decides, not the drawn form: a decision with a given value is drawn by the generic form.
-  if (reading.kind === "fields" && reading.fields.some((name) => isDecisionProperty(reading.renderSchema.properties, name))) {
-    const required = reading.renderSchema.required as string[];
-    const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))]
-      .filter((name) => !isFactProperty(reading.renderSchema.properties, name));
-    const answer = answeredFields(asked, args.next);
+  if (form.decides) {
+    const answer = answeredFields(form.asked, args.next);
     if (Object.keys(answer).length === 0) return null;
     return buildChatGateSubmitPayload({
       reviewTaskId: args.reviewTaskId,
       value: answer,
       buffered: {},
-      pendingAttachments: asked.length === 1 ? [] : args.attachments,
+      pendingAttachments: attachments,
       now: args.now,
     }).payload;
   }
   const payload = buildSchemaFieldGatePayload({
     schema: args.schema, next: args.next, now: args.now, answeredOnly: true,
   });
-  return isText(payload.userResponse) ? applyAttachmentEnvelopeUserResponseOnly(payload, args.attachments) : null;
+  return isText(payload.userResponse) ? applyAttachmentEnvelopeUserResponseOnly(payload, attachments) : null;
 }
 
 // ---------------------------------------------------------------------------

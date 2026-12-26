@@ -1306,14 +1306,14 @@ export async function buildScreenSubmitValues(input: {
   }
   const mod = await import("@cinatra-ai/agents/hitl-gate-submit");
   const attachments = input.attachments as Parameters<BuildChatGateSubmitPayload>[0]["pendingAttachments"];
-  const form = mod.buildGateFormPayload({
+  const gate = {
     reviewTaskId: input.reviewTaskId,
     schema: input.schema,
     xRenderer: input.xRenderer,
-    next: shown,
     attachments,
     now: input.now,
-  });
+  };
+  const form = mod.buildGateFormPayload({ ...gate, next: shown }) ?? mod.unansweredGateFormPayload(gate);
   if (form) return form;
   const build = input.buildPayload ?? mod.buildChatGateSubmitPayload;
   const { payload } = build({

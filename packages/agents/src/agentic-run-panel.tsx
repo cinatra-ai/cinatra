@@ -97,7 +97,9 @@ import {
   applyAttachmentEnvelopeUserResponseOnly,
   applyRendererApprovalNote,
   buildChatGateSubmitPayload,
+  buildGateFormPayload,
   carryGateAnswer,
+  gateAnswerFiles,
   GATE_ANSWER_MISSING_TEXT,
   createGateValidityStore,
   gateAwaitsRendererValue,
@@ -1529,7 +1531,17 @@ export function AgenticRunPanel({
       // as the Continue drawn for the gate does.
       const gateKey = hitlGateIdentityKey(ctx);
       if (gateValidity.isHeld(gateKey)) return;
-      const { payload, payloadFieldName } = buildChatGateSubmitPayload({
+      const isFields = value !== null && typeof value === "object" && !Array.isArray(value);
+      const form = isFields
+        ? buildGateFormPayload({
+            reviewTaskId: ctx.reviewTaskId,
+            xRenderer: ctx.xRenderer,
+            schema: ctx.inputSchema,
+            next: { ...bufferedHitlValueRef.current, ...value },
+            attachments: pendingAttachmentsRef.current,
+          })
+        : null;
+      const { payload, payloadFieldName } = form ? { payload: form, payloadFieldName: undefined } : buildChatGateSubmitPayload({
         reviewTaskId: ctx.reviewTaskId,
         fieldName: ctx.fieldName,
         value,
@@ -2424,12 +2436,13 @@ export function AgenticRunPanel({
             approvalNoteLift,
           );
           if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
+            const files = gateAnswerFiles(
+              { ...effectiveHitlContext, schema: effectiveHitlContext.inputSchema },
+              pendingAttachmentsRef.current,
+            );
             nextBuffered = approvalNoteLift
-              ? applyAttachmentEnvelope(nextBuffered, pendingAttachmentsRef.current)
-              : applyAttachmentEnvelopeUserResponseOnly(
-                  nextBuffered,
-                  pendingAttachmentsRef.current,
-                );
+              ? applyAttachmentEnvelope(nextBuffered, files)
+              : applyAttachmentEnvelopeUserResponseOnly(nextBuffered, files);
           }
           // #817: context-selector gate — synthesize the selection envelope
           // when the renderer emitted none (zero-candidate slot). A real

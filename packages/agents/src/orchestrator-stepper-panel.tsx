@@ -132,6 +132,7 @@ import {
   buildGateFormPayload,
   buildSchemaFieldGatePayload,
   carryGateAnswer,
+  gateAnswerFiles,
   GATE_ANSWER_MISSING_TEXT,
   withGateBoxAnswer,
   gateSubmitFailureText,
@@ -879,10 +880,15 @@ function HitlApprovalCard({
           payload,
         })
       : payload;
+  // The pending files this step's answer takes (`gateAnswerFiles`): none on a
+  // step that asks only for a decision.
+  const answerFiles = () =>
+    interruptContext ? gateAnswerFiles(interruptContext, pendingAttachmentsRef.current) : [];
   const withAttachmentEnvelope = (handedOver: unknown): unknown => {
     const payload = withAnswer(handedOver);
-    if (pendingAttachmentsRef.current.length === 0) return payload;
     if (!interruptContext) return payload;
+    const files = answerFiles();
+    if (files.length === 0) return payload;
     if (isSetupGateTaskId(interruptContext.reviewTaskId)) return payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       // Primitive / array payloads are renderer-shaped and don't have
@@ -892,7 +898,7 @@ function HitlApprovalCard({
     }
     return applyAttachmentEnvelope(
       payload as Record<string, unknown>,
-      pendingAttachmentsRef.current,
+      files,
     );
   };
 
@@ -1148,13 +1154,14 @@ function HitlApprovalCard({
     // Fallback "[Approved by operator]" mirrors review-task-actions.ts
     // server default when no userResponse text exists.
     const isSetupGate = isSetupGateTaskId(interruptContext.reviewTaskId);
-    if (!isSetupGate && pendingAttachmentsRef.current.length > 0) {
+    const files = answerFiles();
+    if (!isSetupGate && files.length > 0) {
       // Share the precedence-and-wrap pure helper with the renderer-inline
       // submits. Server-side precedence userResponse → approvalNote → default
       // is mirrored inside `pickLegacyResumeText`.
       nextBuffered = applyAttachmentEnvelope(
         nextBuffered,
-        pendingAttachmentsRef.current,
+        files,
       );
     }
     // cinatra#3380 — on a mid-run gate, a key the gate declares and the renderer
@@ -1366,13 +1373,15 @@ function HitlApprovalCard({
   const submitSetupFieldPayload = async (
     payload: unknown,
     payloadFieldName: string | undefined,
+    /** The payload already holds the answer with its files: it is sent as it is. */
+    isFinal = false,
   ): Promise<"accepted" | "blocked"> => {
     // Wrap setup-loop fallback submit with the attachment envelope.
     // Setup-* gates short-circuit inside the helper because the
     // paperclip is hidden there; for any non-setup path that
     // resolves here we mirror the envelope rather than drop a
     // pending chat-prompt attachment.
-    const wrappedPayload = withAttachmentEnvelope(payload);
+    const wrappedPayload = isFinal ? payload : withAttachmentEnvelope(payload);
     try {
       const outcome = readApproveOutcome(
         await approveReviewTask(
@@ -1422,14 +1431,17 @@ function HitlApprovalCard({
       // Built BEFORE the press is taken: an answer JSON cannot carry (a number
       // that is not finite) is refused here, the card stays, nothing is sent.
       let gatePayload: Record<string, unknown>;
+      let isFinal: boolean;
       try {
-        gatePayload = buildGateFormPayload({
+        const answer = buildGateFormPayload({
           reviewTaskId: gateKey,
           xRenderer: interruptContext.xRenderer,
           schema: interruptContext.schema,
           next,
-          attachments: [],
-        }) ?? buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+          attachments: pendingAttachmentsRef.current,
+        });
+        isFinal = answer !== null;
+        gatePayload = answer ?? buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
       } catch (err) {
         toast.error(gateSubmitFailureText(err));
         return;
@@ -1437,7 +1449,7 @@ function HitlApprovalCard({
       if (!(await checkRunName())) return;
       onApproved?.();
       try {
-        const outcome = await submitSetupFieldPayload(gatePayload, undefined);
+        const outcome = await submitSetupFieldPayload(gatePayload, undefined, isFinal);
         if (outcome === "blocked") onApproveRejected?.();
       } catch (err) {
         onApproveRejected?.();
