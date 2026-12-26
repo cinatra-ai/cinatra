@@ -8580,6 +8580,7 @@ describe("core/extension border — settings-id-key-in-core", () => {
         name: pinned[1], cinatra: { artifact: { objectTypes: [{ type: `${pinned[1]}:note` }] } },
       }),
       "src/lib/table.ts": "const INKS: Record<string, number> = { plume_ink: 1 };",
+      "packages/sdk-extensions/src/host-connector-services-contract.ts": "export interface HostNotesService {}\n",
       "packages/sdk-extensions/src/host-context.ts": 'export const HOST_PORT_NAMES = ["settings"] as const;',
       "packages/sdk-extensions/src/register.ts": [
         "export interface ExtensionServerContext { readonly logger: { info(message: string): void }; }",
