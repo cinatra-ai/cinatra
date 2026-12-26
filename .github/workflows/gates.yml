@@ -89,6 +89,7 @@ jobs:
               # the gate's committed-pack-file rule lists the tracked extensions/ files
               - 'extensions/**'
               - 'scripts/audit/**'
+              - '{scripts,tests,vitest}/**/*.{ts,tsx,mjs,mts,js}'
               # the helper files the border steps import or run outside
               # scripts/audit (cinatra#5431): scripts/ci (the core/extension
               # border gate's lib, the clone action's script), scripts/extensions
@@ -469,6 +470,15 @@ jobs:
         env:
           CORE_EXTENSION_BORDER_BASE: ${{ steps.border-base.outputs.base }}
         run: node scripts/ci/core-extension-border-gate.mjs
+
+      # Use the merge group or PR base SHA, or the pre-push SHA on main.
+      # A moving branch can lose baseline entries after the merge commit is built.
+      - name: Unused code ratchet
+        env:
+          UNUSED_CODE_RATCHET_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || 'origin/main' }}
+        run: |
+          pnpm exec next typegen
+          node scripts/audit/unused-code-ratchet.mjs
 
   # Every pinned design conformance manifest still matches the one that is
   # published. Its OWN job, not a step in `gates`: `gates` is a required
