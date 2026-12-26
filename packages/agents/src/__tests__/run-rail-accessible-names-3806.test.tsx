@@ -65,6 +65,7 @@ vi.mock("../agent-ui-override-registry", () => ({
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
 }));
 vi.mock("../run-actions", () => ({
   startDevChildPreviewRun: vi.fn(async () => ({ ok: false })),
