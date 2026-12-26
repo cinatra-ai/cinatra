@@ -15,6 +15,7 @@
 // resume entry — so what these cases prove is WHICH authority each road demands
 // and WHAT reaches the screen, which is the whole of the acceptance.
 
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "@cinatra-ai/agents/agent-builder-ids";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-w5c-fill-road";
@@ -414,6 +415,8 @@ describe("the submit sends what the screen was shown holding", () => {
     expect(
       await buildScreenSubmitValues({
         reviewTaskId: SCREEN,
+        schema: SCREEN_FORM,
+        xRenderer: screenResolution.xRenderer,
         fieldName: undefined,
         current: {},
         fills: [],
@@ -425,6 +428,8 @@ describe("the submit sends what the screen was shown holding", () => {
   it("the files attached beside the message are NOT left behind by the press", async () => {
     const built = await buildScreenSubmitValues({
       reviewTaskId: SCREEN,
+      schema: SCREEN_FORM,
+      xRenderer: screenResolution.xRenderer,
       fieldName: undefined,
       current: {},
       fills: [{ subject: "Hello" }],
@@ -435,6 +440,26 @@ describe("the submit sends what the screen was shown holding", () => {
       })) as never,
     });
     expect(built).toEqual({ subject: "Hello", attachmentCount: 1 });
+  });
+
+  it("a read-only text of the screen is not part of the answer", async () => {
+    const built = await buildScreenSubmitValues({
+      reviewTaskId: SCREEN,
+      schema: {
+        type: "object",
+        properties: {
+          summary: { type: "string", readOnly: true },
+          decision: { type: "string", oneOf: [{ const: "send", title: "Send" }, { const: "wait", title: "Wait" }] },
+        },
+      },
+      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+      fieldName: undefined,
+      current: { summary: "Shown only" },
+      fills: [{ decision: "send" }],
+      attachments: [],
+    });
+    expect(built).toMatchObject({ approved: true, decision: "send" });
+    expect(JSON.stringify(built)).not.toContain("Shown only");
   });
 });
 
