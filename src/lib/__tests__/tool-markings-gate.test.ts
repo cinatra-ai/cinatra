@@ -555,11 +555,12 @@ describe("the recorded values of the pinned connectors' tools (cinatra#7223)", (
       write_(list({ item: ITEM, ...read, reason }));
       expect(compare().ok).toBe(true);
       // The base's tree holds the list but its content cannot be read: that is no first introduction.
-      write_(list({ item: ITEM, ...read }));
+      // The list at head keeps its reason, so the unreadable base is the one cause.
       const blob = String(git("rev-parse", `HEAD:${gate.VALUES_REL}`)).trim();
       rmSync(path.join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
       const unreadable = compare();
       expect(unreadable.ok, unreadable.lines.join("\n")).toBe(false);
+      expect(unreadable.lines.join("\n")).toContain(`${gate.VALUES_REL} cannot be compared with the base`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

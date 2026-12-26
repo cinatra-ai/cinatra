@@ -154,7 +154,8 @@ hint it declares: `readOnlyHint`, `destructiveHint`, `idempotentHint`,
   src/lib/__tests__/tool-markings-gate.test.ts` prints them.
 - On a pull request's run the list is compared with the base's copy
   (`GITHUB_BASE_REF`, or `TOOL_MARKINGS_BASE`). A hint that turns less careful
-  needs a `reason` of one sentence in its entry, new for that change: a write
+  needs a `reason` of one sentence in its entry (at least six words of three
+  letters or more, four of them different), new for that change: a write
   becomes a read, a destructive tool becomes not destructive, a tool that reaches
   an outside system becomes one that does not. An undeclared hint counts with the
   careful value. The reviewer of the pull request reads the reason.
