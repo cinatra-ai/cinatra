@@ -559,7 +559,7 @@ async function _installAgentPackageWithDependenciesImpl(
   });
   const planDeps = buildAgentDependencyPlanDeps({
     config: resolvedConfig,
-    rootManifest: input.packageVersion && input.registryManifest?.version === input.packageVersion
+    rootManifest: input.packageVersion && input.registryManifest
       ? { packageName: input.packageName, version: input.packageVersion, manifest: input.registryManifest }
       : undefined,
     rowOwnership,

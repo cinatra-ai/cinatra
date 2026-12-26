@@ -83,7 +83,7 @@ let work = "";
 /** Every path the registry was asked for. */
 const requests: string[] = [];
 let failDownload = false;
-/** Runs before the registry hands out the next package file, for at most five
+/** Runs before the registry hands out the next package file, for at most fifteen
  *  seconds: a step that waits for a lock the download runs under fails its case. */
 let beforeDownload: (() => Promise<void>) | null = null;
 
@@ -103,7 +103,7 @@ function serveRegistry(): Promise<void> {
       if (!hit) return res.writeHead(404).end();
       const first = beforeDownload;
       beforeDownload = null;
-      const bound = new Promise<void>((resolve) => { if (first) setTimeout(resolve, 5_000).unref(); else resolve(); });
+      const bound = new Promise<void>((resolve) => { if (first) setTimeout(resolve, 15_000).unref(); else resolve(); });
       return void Promise.race([first?.() ?? bound, bound]).then(() => {
         res.writeHead(200, { "content-type": "application/octet-stream" });
         res.end(hit[1].tarball);
@@ -628,6 +628,46 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(after.files).toEqual(files);
   });
 
+  it.each(KINDS)("%s: an update refuses a replacement installed during download", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A, WORKSPACE);
+    const [original] = await rowsOf(pkg);
+    await publish(kind, pkg, "2.0.0");
+    let replacement: Awaited<ReturnType<typeof everythingOf>> | undefined;
+    beforeDownload = async () => {
+      await registry.forceDelete(kind, ref(pkg, "1.0.0"), adminOf(ORG_A));
+      await install(kind, pkg, ORG_A, WORKSPACE);
+      replacement = await everythingOf(pkg);
+    };
+
+    await expect(update(kind, pkg, "2.0.0", ORG_B)).rejects.toThrow(
+      `the installation of ${pkg} to be updated is no longer there`,
+    );
+    expect(replacement?.rows).toMatchObject([{ status: "active", source: { version: "1.0.0" } }]);
+    expect(replacement?.rows[0]?.id).not.toBe(original!.id);
+    expect(await everythingOf(pkg)).toEqual(replacement);
+  });
+
+  it("an update without a version does not undo one that lands during its download", async () => {
+    const pkg = nameOf("connector");
+    await publish("connector", pkg, "1.0.0");
+    await install("connector", pkg, ORG_A, WORKSPACE);
+    await publish("connector", pkg, "2.0.0");
+    // Other bytes under the installed version, or it comes from the download cache.
+    await publish("connector", pkg, "1.0.0", { register: "export function register() {}\n" });
+    let landed = false;
+    beforeDownload = async () => {
+      await update("connector", pkg, "2.0.0", ORG_A);
+      landed = true;
+    };
+    await expect(
+      registry.update("connector", { registryUrl: "", packageName: pkg }, adminOf(ORG_A)),
+    ).rejects.toThrow(/a concurrent update won/);
+    expect(landed).toBe(true);
+    expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version: "2.0.0" } }]);
+  });
+
   it.each(["skill", "connector"] as const)("%s: archive waits for the entire update", async (kind) => {
     const pkg = nameOf(kind);
     await publish(kind, pkg, "1.0.0");
@@ -694,6 +734,33 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(lockedAt).toBeGreaterThanOrEqual(2);
     expect(requests).toHaveLength(lockedAt);
     expect(await servedVersion(kind, pkg, null)).toBe("2.0.0");
+  });
+
+  it.each(KINDS)("%s: updates without an embedded version and by latest make no registry requests under lock", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A, WORKSPACE);
+    const spy = vi.spyOn(registry.tryResolve(kind)!, "update");
+    try {
+      for (const [requested, version] of [["2.0.0", "2.0.0"], ["latest", "3.0.0"]] as const) {
+        await publish(kind, pkg, version);
+        if (requested !== "latest") delete published.get(pkg)!.get(version)!.manifest.version;
+        requests.length = 0;
+        let lockedAt = -1;
+        beforeDownload = async () => {
+          reads.at = 1;
+          reads.before = async () => { lockedAt = requests.length; };
+        };
+        await expect(update(kind, pkg, requested, ORG_A)).resolves.toBeUndefined();
+        expect(lockedAt).toBeGreaterThanOrEqual(2);
+        expect(requests).toHaveLength(lockedAt);
+        expect(spy.mock.calls.at(-1)?.[0].version).toBe(version);
+        expect(await rowsOf(pkg)).toMatchObject([{ status: "active", source: { version } }]);
+        expect(await servedVersion(kind, pkg, null)).toBe(version);
+      }
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("refuses an organization row behind a workspace installation before fetching", async () => {

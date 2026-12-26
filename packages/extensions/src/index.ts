@@ -1644,15 +1644,28 @@ class ExtensionRegistryImpl {
   ): Promise<void> {
     // An update reads the registry and downloads before the lock (cinatra#7108). A
     // failure is carried in: the checks inside answer first.
+    // The installation found then; null = the lookup failed. `version` is set when the
+    // caller named none and the installed one was read: it must still be installed.
+    let early: { rowId: string; version?: string } | null | undefined;
     let prefetched: import("./activate-hook").ExtensionActivateAnchor["prefetched"];
     if (op === "update" && KINDS_ROUTED_THROUGH_STORE_PIPELINE.has(typeId) && resolveRefSourceRoad(ref) === "registry") {
       const { getUpdatePrefetchHook } = await import("./activate-hook");
       const prefetch = getUpdatePrefetchHook();
       if (prefetch) {
         try {
-          const { row: { source } } = await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector);
-          if (source.type === "verdaccio") {
-            prefetched = await prefetch(ref.packageName, ref.version || source.version || "0.0.0");
+          early = null;
+          const { row } = await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector);
+          early = { rowId: row.id };
+          if (row.source.type === "verdaccio") {
+            const requested = ref.version || row.source.version || "0.0.0";
+            prefetched = await prefetch(ref.packageName, requested);
+            if (prefetched && "record" in prefetched) {
+              if (prefetched.packageName !== ref.packageName || prefetched.version !== requested) {
+                throw new Error("Unexpected update package or version");
+              }
+              if (!ref.version) early.version = requested;
+              ref = { ...ref, version: prefetched.record.resolvedVersion };
+            }
           }
         } catch (error) {
           prefetched = { error };
@@ -1673,7 +1686,7 @@ class ExtensionRegistryImpl {
     // Dynamic import: @cinatra-ai/agents → @cinatra-ai/extensions is a static cycle.
     const { withInstallLock } = await import("@cinatra-ai/agents");
     return withInstallLock(ref.packageName, async () => {
-      await this.runHostInstallLocked(typeId, ref, actor, op, options, prefetched);
+      await this.runHostInstallLocked(typeId, ref, actor, op, options, prefetched, early);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:
       // All" / "Workspace: Admins only" install has now FINALIZED, so the
       // package's organization rows are redundant: archive them IN PLACE. It
@@ -1712,6 +1725,7 @@ class ExtensionRegistryImpl {
       replaceInstalledRowId?: string;
     },
     prefetched?: import("./activate-hook").ExtensionActivateAnchor["prefetched"],
+    early?: { rowId: string; version?: string } | null,
   ): Promise<void> {
     const handler = this.resolve(typeId);
 
@@ -1739,6 +1753,16 @@ class ExtensionRegistryImpl {
     const updateTarget = op === "update"
       ? await resolveUpdateTarget(ref.packageName, actor, options?.rowSelector)
       : null;
+
+    // Installed only after the update began: the early refusal stands.
+    if (early === null && prefetched && "error" in prefetched) throw prefetched.error;
+    if (early && updateTarget?.row.id !== early.rowId) {
+      throw new Error(`the installation of ${ref.packageName} to be updated is no longer there`);
+    }
+    const installed = (updateTarget?.row.source as { version?: string } | undefined)?.version ?? null;
+    if (early?.version !== undefined && installed !== early.version) {
+      throw new ExpectedInstalledVersionMismatchError(ref.packageName, early.version, installed);
+    }
 
     // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
     //    version that VIOLATES any live dependent's install-blocking edge —
@@ -1854,12 +1878,7 @@ class ExtensionRegistryImpl {
     // Updates and upload replacements select the same row throughout activation.
     const boundRowId = updateTarget?.row.id ?? ensure.replaced?.id;
     const source = updateTarget?.row.source;
-    if (source?.type !== "verdaccio") {
-      prefetched = undefined;
-    } else if (prefetched && "record" in prefetched &&
-        (prefetched.packageName !== ref.packageName || prefetched.version !== (ref.version || source.version || "0.0.0"))) {
-      prefetched = { error: new Error("Unexpected update package or version") };
-    }
+    if (source?.type !== "verdaccio") prefetched = undefined;
     // cinatra#5567: a replacement names the uploaded bytes to the pipeline; the
     // row still names the installed ones.
     const activateAnchor =

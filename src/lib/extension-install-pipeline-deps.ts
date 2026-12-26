@@ -136,7 +136,7 @@ export async function makeDefaultInstallPipelineDeps(boundRowId?: string, prefet
     resolveIntegrity: async (packageName, version) => {
       if (prefetched) {
         if ("error" in prefetched) throw prefetched.error;
-        if (packageName !== prefetched.packageName || version !== prefetched.version) {
+        if (packageName !== prefetched.packageName || version !== prefetched.record.resolvedVersion) {
           throw new Error("Unexpected update package or version");
         }
         return prefetched.record;
