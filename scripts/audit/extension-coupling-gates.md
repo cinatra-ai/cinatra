@@ -1073,7 +1073,19 @@ module that faces connectors to a module that creates an artifact.
 - A creating module calls a builder of `src/lib/artifacts/artifact-writer-witness.ts`
   (the witness every host writer that mints an artifact emits), also through a
   module that re-exports it, or passes a claimed type id as the value of a
-  `typeHint` property.
+  `typeHint` property. The gate reads a string literal, a same-file `const`
+  bound to a string literal (also shorthand), or a member (property access)
+  of a same-file `const` bound to an object literal whose member value is a
+  string literal. An object literal is read when nothing after the member can
+  replace it, that is no spread and no computed key after it; with one of them
+  the member is not read. The gate looks through parentheses, `as`, `satisfies`,
+  type assertions and non-null assertions on the value, the object before
+  the property access, the `const` initializer and the member value.
+  Optional property access reads like plain access. The gate reads only an
+  object that supplies values, not a destructuring assignment target (left
+  of `=`, `for ... of` or `for ... in` target, nested patterns included).
+  A member assigned to after the object literal is still
+  read as the literal writes it.
 - The reach follows value-import edges only (static imports and re-exports,
   side-effect imports, literal dynamic `import()`, `require()`; `import type`
   and `export type` are skipped), resolved through `@/`, relative paths and
@@ -2543,9 +2555,12 @@ The rules the helper holds for every gate:
 
 - **Where the base comes from**, in this order: the gate's own variable when
   the workflow sets one (a git revision: the remote base branch on a pull
-  request, the previous tip on a push); else the platform's variable for a pull
-  request's base branch (`GITHUB_BASE_REF`), read as the remote branch of that
-  name (`origin/main` for `main`). A job whose checkout holds the base branch
+  request, the previous tip on a push); else, on a merge queue group's run, the
+  commit the group is built on (`merge_group.base_sha` of the event file
+  `GITHUB_EVENT_PATH`), never a branch, because main can move while a group
+  runs; else the platform's variable for a pull request's base branch
+  (`GITHUB_BASE_REF`), read as the remote branch of that name (`origin/main`
+  for `main`). A job whose checkout holds the base branch
   (`fetch-depth: 0`) reads it there, and nothing is fetched.
 - **A checkout of one commit**: when the base comes from the pull request's
   base branch and is not in the checkout, the helper fetches that branch
@@ -2565,14 +2580,18 @@ The rules the helper holds for every gate:
   job token that a checkout stored as a header is never sent. A remote address that holds a user part is never printed; the
   remote is then named by its name only. A fetch that fails fails the gate with
   its reason. A base named by the gate's own variable is a revision the
-  workflow chose, and it is never fetched. `FLOOR_BASE_FETCH=0` switches the
+  workflow chose, and it is never fetched. The base
+  commit of a merge group that is not in the checkout is fetched the same way,
+  by its object name (`git fetch --depth=1 --no-tags origin <base_sha>`), with
+  no reference written. `FLOOR_BASE_FETCH=0` switches the
   fetch off, so a missing base fails closed without it; the tests that run a
   gate in the real checkout set it, so they never reach the network.
-- **No pull request, no base**: on a run that is no pull request (a push to the
-  default branch, a local run) and no base is named, the guard says so in one
+- **No pull request, no base**: on a run that is neither a pull request nor a
+  merge queue group (a push to the default branch, a local run) and no base is named, the guard says so in one
   line and passes; the gate's own check against the tree still runs.
-- **Fail closed**: on a pull request's run a base that cannot be read fails the
-  gate with a line that names the reason — a flag-like or malformed reference,
+- **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
+  gate with a line that names the reason — a flag-like or malformed reference, a merge
+  group's event file that is unreadable or names no base commit,
   a reference that does not resolve, a floor file that is not on the base, a
   base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed

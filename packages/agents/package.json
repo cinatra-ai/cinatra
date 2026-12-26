@@ -32,6 +32,7 @@
     "./llm-provider-policy": "./src/llm-provider-policy.ts",
     "./store": "./src/store.ts",
     "./run-crumb-identity": "./src/run-crumb-identity.ts",
+    "./run-reader": "./src/run-reader.ts",
     "./review-task-actions": "./src/review-task-actions.ts",
     "./lifecycle-coordinator": "./src/lifecycle-coordinator.ts",
     "./builtin-assistant-template": "./src/builtin-assistant-template.ts",

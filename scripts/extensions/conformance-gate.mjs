@@ -59,9 +59,9 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
@@ -81,6 +81,7 @@ import {
   SETUP_PAGE_FILES,
   setupPageExportFindings,
   loadTypeScriptParser,
+  moduleSpecifiers,
   checkAgentKindRoles,
   extensionKindFindings,
   uiImportFindings,
@@ -985,7 +986,45 @@ export function baselineGrowth(base, head) {
 
 /** The lock files that pin the extension packages. */
 export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]);
-const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
+// Where the rules file of a commit lies: in the package folder, or, at a commit
+// from before the move, at the old path.
+const MANIFEST_RULES_RELS = Object.freeze(["packages/extensions/check/src/conformance-rules.mjs", "scripts/extensions/lib/conformance-rules.mjs"]);
+
+/** The rules file at the base `ref`, as `readFileAtBase` answers, with the path it was read from. */
+function rulesFileAtBase(repoRoot, ref, readFileAtBase) {
+  const [moved, old] = MANIFEST_RULES_RELS;
+  const first = readFileAtBase(repoRoot, ref, moved);
+  return first.ok ? { ...first, rel: moved } : { ...readFileAtBase(repoRoot, ref, old), rel: old };
+}
+
+/**
+ * The module `rel` of the base `ref` and every module it names by a relative path, as a map of the
+ * repository path to the text. Throws when a file cannot be read.
+ */
+function readModulesAtBase({ repoRoot, ref, rel, readFileAtBase }) {
+  const wanted = [rel];
+  const modules = new Map();
+  while (wanted.length > 0) {
+    const next = wanted.pop();
+    if (modules.has(next)) continue;
+    const read = next.startsWith("../") ? { ok: false } : readFileAtBase(repoRoot, ref, next);
+    if (!read.ok) throw new Error(read.reason ?? `cannot read ${next} at the base "${ref}"`);
+    modules.set(next, read.text);
+    for (const specifier of moduleSpecifiers(next, read.text)) {
+      if (specifier.startsWith(".")) wanted.push(posix.join(posix.dirname(next), specifier));
+    }
+  }
+  return modules;
+}
+
+/** Writes the modules of the base (`readModulesAtBase`) into `dir` at their repository paths. */
+function writeModules(dir, modules) {
+  for (const [rel, text] of modules) {
+    const to = join(dir, ...rel.split("/"));
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, text);
+  }
+}
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
 const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -1083,14 +1122,15 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
 }
 
 /**
- * The head entries the base could not have recorded: their rule id, as an exact
- * string literal (`"<id>"`), is nowhere in the base's copy of the rules
- * (`baseRulesText`), as `{ pkg, key }`.
+ * Return the head entries whose rule id appears nowhere in single or double
+ * quotes in the base rules text or its imports, as `{ pkg, key }`.
  * Nothing is admitted when the lock files differ or the base's rules cannot be
- * read (`baseRulesText` is not a string).
+ * read.
  */
 export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
-  if (locksEqual !== true || typeof baseRulesText !== "string") return [];
+  if (locksEqual !== true) return [];
+  const texts = typeof baseRulesText === "string" ? [baseRulesText] : baseRulesText;
+  if (!Array.isArray(texts) || !texts.every((text) => typeof text === "string")) return [];
   const out = [];
   for (const pkg of Object.keys(head).sort()) {
     const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
@@ -1098,10 +1138,26 @@ export function newRuleKeys({ base, head, locksEqual, baseRulesText }) {
       const rule = key.split("::")[0];
       // The exact rule id as a string literal of the base's rules: a rule whose id merely begins
       // like another rule's (`roles.ui-import-in-agent` beside `roles.ui-import-in-agent-skill-or-workflow`) is new.
-      if (!Object.prototype.hasOwnProperty.call(had, key) && rule.startsWith("roles.") && !baseRulesText.includes(`"${rule}"`)) out.push({ pkg, key });
+      if (
+        !Object.prototype.hasOwnProperty.call(had, key) &&
+        rule.startsWith("roles.") &&
+        !texts.some((text) => text.includes(`"${rule}"`) || text.includes(`'${rule}'`))
+      ) out.push({ pkg, key });
     }
   }
   return out;
+}
+
+/** The texts of the rules file of the base and of the files it imports; null when one cannot be read. */
+function ruleTextsAtBase(repoRoot, ref, readFileAtBase) {
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
+  if (!rulesAtBase.ok) return null;
+  try {
+    const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+    return [...modules.values()];
+  } catch {
+    return null;
+  }
 }
 
 /** True when both lock files hold the same text at the base `ref` and at the head. */
@@ -1135,24 +1191,25 @@ function pinnedManifests(repoRoot) {
   return out;
 }
 
-/** The proven splits of a grown list against `ref`; `[]` when anything cannot be read. */
+/** The proven splits and any error loading the base rules. */
 async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
   const { readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const locksEqual = pinLocksEqual(repoRoot, ref, readFileAtBase);
-  if (!locksEqual) return [];
-  const rulesAtBase = readFileAtBase(repoRoot, ref, MANIFEST_RULES_REL);
-  if (!rulesAtBase.ok) return [];
-  const tmp = mkdtempSync(join(tmpdir(), "conformance-base-rules-"));
+  if (!locksEqual) return { proven: [] };
+  const rulesAtBase = rulesFileAtBase(repoRoot, ref, readFileAtBase);
+  if (!rulesAtBase.ok) return { proven: [], reason: rulesAtBase.reason };
+  const tmp = mkdtempSync(join(realpathSync(tmpdir()), "conformance-base-rules-"));
   try {
-    const at = join(tmp, "conformance-rules.mjs");
-    writeFileSync(at, rulesAtBase.text);
     let baseRules;
     try {
-      baseRules = await import(pathToFileURL(at).href);
-    } catch {
-      return [];
+      const modules = readModulesAtBase({ repoRoot, ref, rel: rulesAtBase.rel, readFileAtBase });
+      writeModules(tmp, modules);
+      baseRules = await import(pathToFileURL(join(tmp, ...rulesAtBase.rel.split("/"))).href);
+    } catch (err) {
+      const reason = String(err?.message ?? err).replaceAll(pathToFileURL(tmp).href + "/", "").replaceAll(tmp + sep, "");
+      return { proven: [], reason };
     }
-    if (typeof baseRules.checkAgentKindRoles !== "function") return [];
+    if (typeof baseRules.checkAgentKindRoles !== "function") return { proven: [] };
     // The base copy lives outside the tree and cannot resolve the TypeScript parser itself: it is
     // given the head's (the same pinned package). A base without the reader reads nothing for it.
     if (typeof baseRules.loadTypeScriptParser === "function") baseRules.loadTypeScriptParser(() => loadTypeScriptParser());
@@ -1169,7 +1226,7 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
           : []),
       ];
     };
-    return provenSplitKeys({
+    const proven = provenSplitKeys({
       base,
       head,
       locksEqual,
@@ -1177,6 +1234,7 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
       baseRead: readWith(baseRules),
       headRead: readWith({ checkAgentKindRoles, setupPageExportFindings, uiImportFindings, loadTypeScriptParser }),
     });
+    return { proven };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -1205,24 +1263,26 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
   });
   if (result.status === "grew" && result.ref && result.baseFloor) {
     const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
-    const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
-    const rulesAtBase = readFileAtBase(repoRoot, result.ref, MANIFEST_RULES_REL);
+    const { proven, reason } = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
+    const notices = [];
+    if (reason !== undefined) notices.push(`[${gate}] NOTICE — the split proof could not load the base rules, so no split is admitted: ${reason}`);
     const seeded = newRuleKeys({
       base: result.baseFloor,
       head,
       locksEqual: pinLocksEqual(repoRoot, result.ref, readFileAtBase),
-      baseRulesText: rulesAtBase.ok ? rulesAtBase.text : null,
+      baseRulesText: ruleTextsAtBase(repoRoot, result.ref, readFileAtBase),
     });
     if (proven.length + seeded.length > 0) {
       const admitted = new Set([...proven, ...seeded].map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
       const growth = result.growth.filter((g) => !admitted.has(g));
-      const notices = proven.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} splits the base entry of its rule and file; the base's reader names the same crossings of this package (cinatra#5424).`);
+      notices.push(...proven.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} splits the base entry of its rule and file; the base's reader names the same crossings of this package (cinatra#5424).`));
       notices.push(...seeded.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} is recorded with its new rule; the base does not know the rule (cinatra#3828).`));
       if (growth.length === 0) {
         return { ...result, status: "held", ok: true, growth, lines: [`[${gate}] floor base guard: ${BASELINE_REL} does not grow against the base "${result.ref}".`, ...notices] };
       }
       return { ...result, growth, lines: [result.lines[0], ...growth.map((g) => `  + ${g}`), ...notices] };
     }
+    result.lines.push(...notices);
   }
   if (result.status === "unreadable" && result.ref && !readFileAtBase(repoRoot, result.ref, BASELINE_REL).ok) {
     const scriptAtBase = readFileAtBase(repoRoot, result.ref, SCRIPT_REL);

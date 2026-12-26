@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveScope } from "@/lib/mcp-tool-scope";
 // Sealed-room read filter for artifacts.
@@ -138,70 +138,83 @@ const TOOL_META = {
     description:
       "List artifacts (files, documents, dashboards, connector refs) for the active organization, newest first. Each summary carries the semantic identity (`primaryExtension`, `eligibleExtensions`). Optionally filter to artifacts eligible for a given `extensionPackageName`, or to a set of object `types`. Returns `{artifacts, nextCursor}`: pass `nextCursor` back as `cursor` for the next page (null when the listing is exhausted). Read-only.",
     inputSchema: listSchema,
+    annotations: { title: "List artifacts", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifacts_get: {
     description:
       "Fetch one artifact's metadata (type, mime, size, origin, latest representation revision, semantic identity) by id. Read-only.",
     inputSchema: idSchema,
+    annotations: { title: "Read an artifact", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifacts_tombstone: {
     description:
       "Tombstone (soft-delete) an artifact through the canonical object soft-delete path (emits an object change event + outbox delete projection; returns `changeSetId` for Undo). Requires canonical `object.delete` authorization on the row. A version still referenced by a run/message is retained and stays replay-resolvable; bytes are reclaimed only after retention. Never hard-deletes.",
     inputSchema: idSchema,
+    annotations: { title: "Delete an artifact", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   // Semantic identity reads.
   artifact_assertion_list: {
     description:
       "List the active semantic assertions for an artifact: which extensions classify this row (matcher drafts + eligible non-default + the default-artifact floor). Pass `includeDrafts: true` to include matcher drafts; default returns eligible only. Read-only.",
     inputSchema: assertionListSchema,
+    annotations: { title: "List type assignments", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_assertion_get: {
     description:
       "Fetch one assertion by its immutable id (replay-safe — returns the row regardless of CURRENT eligibility, including archived). Read-only.",
     inputSchema: assertionByIdSchema,
+    annotations: { title: "Read a type assignment", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_representation_list: {
     description:
       "List the immutable representation revisions of an artifact, oldest→newest. Each row pins (resourceId, revision, form) and is the basis for `representationRevisionId`-keyed serve URLs. Read-only.",
     inputSchema: idSchema,
+    annotations: { title: "List artifact revisions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_representation_get: {
     description:
       "Fetch one representation revision by its immutable id. The row itself is append-only and replay-safe, but the parent-artifact actor-visibility gate filters tombstoned (objects.deleted_at IS NOT NULL) parents, so a tombstoned-but-retained representation returns 404 until the deleted-allowed branch is used alongside semantic-aware tombstoning. Read-only.",
     inputSchema: representationByIdSchema,
+    annotations: { title: "Read an artifact revision", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_representation_latest: {
     description:
       "Fetch the LATEST representation revision for an artifact. Convenience for downstream readers; identical to the highest-revision row from `artifact_representation_list`. Read-only.",
     inputSchema: idSchema,
+    annotations: { title: "Read the latest artifact revision", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // Chat-driven authoring primitives.
   artifact_extension_search: {
     description:
       "Search installed semantic artifact extensions by intent words, matched against each extension's short label (taken from its package name). Returns a score-ranked list of candidates with `{packageName, label, acceptedMimes, authorableMimes, hasAuthoringSkill, score}`. `authorableMimes` is the SUBSET of `acceptedMimes` you may pass as `declaredMime` to `artifact_authoring_emit` (text/markdown, text/plain, text/html, application/json, application/xml, and an application/<x>+json type the extension declares, whose content must parse as JSON). Binary MIMEs in `acceptedMimes` are for the upload route only — passing them to emit returns `mime-not-text-authorable`. Use this BEFORE `artifact_authoring_emit` to pick the right extension. Read-only.",
     inputSchema: artifactExtensionSearchSchema,
+    annotations: { title: "Search artifact extensions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_extension_get: {
     description:
       "Fetch the semantic manifest view for one artifact extension by package name (a `packageName` returned by `artifact_extension_search`). Returns `{packageName, label, acceptedMimes, authorableMimes, authoringSkillIds, matcherSkillIds, agentDependencies}`. The chat reads `authoringSkillIds[0]` (the authoring skill to follow) and picks a `declaredMime` from `authorableMimes` (NOT `acceptedMimes` — the latter includes binary upload-only MIMEs). Use AFTER `artifact_extension_search`. Read-only.",
     inputSchema: artifactExtensionGetSchema,
+    annotations: { title: "Read an artifact extension", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_authoring_emit: {
     description:
       "Emit a chat-authored semantic artifact. Server validates: (1) extension installed, (2) extension accepts the `file` form (extensions that only declare `dashboard` or `connectorRef` forms are refused with `extension-not-file-form`), (3) `manifest.skills.authoring` non-empty (extensions without an authoring skill are refused with `extension-has-no-authoring-skill`; use `createArtifactFromTemplate` for those), (4) `declaredMime` in `manifest.acceptedMimes` (else `mime-not-accepted`) AND in `manifest.authorableMimes` (text MIMEs only — binary MIMEs return `mime-not-text-authorable`, use upload route instead), (5) content ≤ 10MB, (6) content of an application/<x>+json type parses as JSON (else `content-not-json`). Opens a recursion-ledger step (refuses on `cycle`, `depth-cap-exceeded`, or `parent-not-found`). Writes via createSemanticArtifact (`skipFallbackClassification: true`) with `originKind: 'agent_generated'`, asserts the type with `assertedBy: 'authoring_skill'`, and commits the ledger. Returns `{artifactId, representationRevisionId, depth, authoringStepId}`. Structured errors expose `error.reason`, one of: `extension-not-found` | `extension-not-file-form` | `extension-has-no-authoring-skill` | `mime-not-accepted` | `mime-not-text-authorable` | `content-too-large` | `content-not-json` | `cycle` | `depth-cap-exceeded` | `parent-not-found`.",
     inputSchema: artifactAuthoringEmitSchema,
+    annotations: { title: "Create an artifact", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   artifact_authoring_chain_get: {
     description:
       "Inspect the authoring-recursion-ledger chain for one step (debug / replay surface). Returns ancestors from root to the named step. Read-only.",
     inputSchema: z.object({ authoringStepId: z.string().min(1) }),
+    annotations: { title: "Read an authoring chain", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   artifact_promote_request: {
     description:
       "Request a row-scope visibility promotion (widen) for one artifact the caller can see: private → `team` (requires `targetTeamId`) or → `organization`. Opens a PENDING request in the approvals area (the unified /notifications inbox; also listable via `approvals_list`) — it does NOT widen the row; only an admin approve there does, re-checked against never-narrow + a fail-closed secret/PII scan and CAS-bound to the row version captured here (an edit after the request supersedes it). Structured refusals (`ok: false`) carry `code`: `not_found` (row absent OR not visible to the caller) | `narrowing` (target does not widen the current visibility) | `invalid_state` (team target without `targetTeamId`) | `conflict` (a pending request already exists for this row) | `not_authorized` (caller has no attributable user principal).",
     inputSchema: promoteRequestSchema,
+    annotations: { title: "Request wider artifact access", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
-} as const;
+} as const satisfies Record<string, { description: string; inputSchema: z.ZodType; annotations: McpToolMarkings }>;
 
 function envelope(payload: unknown) {
   const resolved = payload === undefined ? null : payload;

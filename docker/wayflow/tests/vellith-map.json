@@ -1,0 +1,91 @@
+{
+  "agentspec_version": "26.1.0",
+  "component_type": "Flow", "id": "vellith-map", "name": "Vellith map",
+  "metadata": {"cinatra": {"type": "flow"}, "madeUpFlow": true},
+  "inputs": [
+    {"title": "rows", "type": "array", "items": {"type": "string"}},
+    {"title": "agent_run_id", "type": "string"}
+  ],
+  "outputs": [{"title": "answers", "type": "array", "items": {"type": "string"}}],
+  "start_node": {"$component_ref": "start"},
+  "nodes": [{"$component_ref": "start"}, {"$component_ref": "each"}, {"$component_ref": "end"}],
+  "control_flow_connections": [
+    {"component_type": "ControlFlowEdge", "name": "start>each", "from_node": {"$component_ref": "start"}, "to_node": {"$component_ref": "each"}},
+    {"component_type": "ControlFlowEdge", "name": "each>end", "from_node": {"$component_ref": "each"}, "to_node": {"$component_ref": "end"}}
+  ],
+  "data_flow_connections": [
+    {"component_type": "DataFlowEdge", "name": "rows",
+      "source_node": {"$component_ref": "start"}, "source_output": "rows",
+      "destination_node": {"$component_ref": "each"}, "destination_input": "iterated_row_id"},
+    {"component_type": "DataFlowEdge", "name": "run",
+      "source_node": {"$component_ref": "start"}, "source_output": "agent_run_id",
+      "destination_node": {"$component_ref": "each"}, "destination_input": "iterated_agent_run_id"},
+    {"component_type": "DataFlowEdge", "name": "answers",
+      "source_node": {"$component_ref": "each"}, "source_output": "collected_http_response",
+      "destination_node": {"$component_ref": "end"}, "destination_input": "answers"}
+  ],
+  "$referenced_components": {
+    "start": {
+      "component_type": "StartNode", "id": "start", "name": "Start",
+      "metadata": {"cinatra": {"required": ["rows"], "hidden": ["agent_run_id"]}},
+      "inputs": [
+        {"title": "rows", "type": "array", "items": {"type": "string"}},
+        {"title": "agent_run_id", "type": "string"}
+      ]
+    },
+    "each": {
+      "component_type": "MapNode", "id": "each", "name": "Each",
+      "reducers": {"http_response": "append"},
+      "subflow": {
+        "component_type": "Flow", "id": "vellith-row", "name": "Vellith row",
+        "inputs": [{"title": "row_id", "type": "string"}, {"title": "agent_run_id", "type": "string"}],
+        "outputs": [{"title": "http_response", "type": "string"}],
+        "start_node": {"$component_ref": "row-start"},
+        "nodes": [{"$component_ref": "row-start"}, {"$component_ref": "vellith-call"}, {"$component_ref": "row-end"}],
+        "control_flow_connections": [
+          {"component_type": "ControlFlowEdge", "name": "row-start>call", "from_node": {"$component_ref": "row-start"}, "to_node": {"$component_ref": "vellith-call"}},
+          {"component_type": "ControlFlowEdge", "name": "call>row-end", "from_node": {"$component_ref": "vellith-call"}, "to_node": {"$component_ref": "row-end"}}
+        ],
+        "data_flow_connections": [
+          {"component_type": "DataFlowEdge", "name": "row-id",
+            "source_node": {"$component_ref": "row-start"}, "source_output": "row_id",
+            "destination_node": {"$component_ref": "vellith-call"}, "destination_input": "row_id"},
+          {"component_type": "DataFlowEdge", "name": "row-run",
+            "source_node": {"$component_ref": "row-start"}, "source_output": "agent_run_id",
+            "destination_node": {"$component_ref": "vellith-call"}, "destination_input": "agent_run_id"},
+          {"component_type": "DataFlowEdge", "name": "row-answer",
+            "source_node": {"$component_ref": "vellith-call"}, "source_output": "http_response",
+            "destination_node": {"$component_ref": "row-end"}, "destination_input": "http_response"}
+        ],
+        "$referenced_components": {
+          "row-start": {
+            "component_type": "StartNode", "id": "row-start", "name": "Row start",
+            "inputs": [{"title": "row_id", "type": "string"}, {"title": "agent_run_id", "type": "string"}]
+          },
+          "vellith-call": {
+            "component_type": "ApiNode", "id": "vellith-call", "name": "Call",
+            "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough", "http_method": "POST",
+            "inputs": [{"title": "row_id", "type": "string"}, {"title": "agent_run_id", "type": "string"}],
+            "outputs": [{"title": "http_response", "type": "string"}],
+            "data": {
+              "tool": "extension_data", "agent_run_id": "{{ agent_run_id }}",
+              "input": {
+                "operation": "updateWhere", "table": "work", "where": {"id": "{{ row_id }}"},
+                "expect": {"state": "open", "deadline": {"beforeOrAtNow": true}},
+                "set": {"holder": "{{ agent_run_id }}", "deadline": {"boundNow": {"plusMs": 1000}}}
+              }
+            }
+          },
+          "row-end": {
+            "component_type": "EndNode", "id": "row-end", "name": "Row end",
+            "outputs": [{"title": "http_response", "type": "string"}]
+          }
+        }
+      }
+    },
+    "end": {
+      "component_type": "EndNode", "id": "end", "name": "End",
+      "outputs": [{"title": "answers", "type": "array", "items": {"type": "string"}}]
+    }
+  }
+}
