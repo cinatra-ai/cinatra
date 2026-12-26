@@ -498,7 +498,6 @@ describe("a ceiling connector's own save road registers the connection identity 
 
   // cinatra#5317: a key no installed connector declares has no owner, so the save is
   // refused BEFORE the gateway writes the pointer (it was written, without an identity row).
-  // red-first-expect: instead of rejecting
   it("a connector key with no known connector package is refused before the pointer is written", async () => {
     const ctx = createExtensionHostContext(CONNECTOR_PACKAGE, ["capabilities"]);
     const surface = ctx.capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0]
