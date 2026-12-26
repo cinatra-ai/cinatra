@@ -525,6 +525,65 @@ describe("installExtensionWithDependencies — #1039 Option B committed dedupe-u
 // route the ROOT through the durable UPDATE pipeline as a COMMITTED member while
 // the new version's newly required deps auto-install FRESH dependencies-first.
 describe("installExtensionWithDependencies — #1039 Option B update-time (rootAction:'update')", () => {
+  it("checks a gatekept update root before installing its dependency and dispatches an update", async () => {
+    const dep = "@cinatra-ai/dep-a";
+    const h = makeHarness({ gatekept: true, preInstalled: [ROOT], plan: [] });
+    const { planDependencyInstall } = await import("@/lib/extension-dependency-plan");
+    h.deps.plan = (input) => planDependencyInstall(input, {
+      fetchSummary: async () => ({ resolvedVersion: "1.0.0", kind: "connector", manifest: {} }),
+      parseEdges: (_, pkg) => pkg === ROOT ? [{
+        packageName: dep, edgeType: "runtime", requirement: "required",
+        versionConstraint: { kind: "exact", version: "1.0.0" },
+      }] : [],
+      isAutoInstallableEdge: () => true,
+      readInstalledRows: async () => [],
+    });
+    h.deps.preflightMember = async (ref, _actor, op) => {
+      h.events.push(`check:${op}:${ref.packageName}`);
+      return null;
+    };
+    const result = await installExtensionWithDependencies({ packageName: ROOT, rootAction: "update", actor }, h.deps);
+    const order = h.events.filter((e) => /^(check:|ledger:begin|install:|update:)/.test(e));
+    expect(order).toEqual([
+      `check:install:${dep}`, `check:update:${ROOT}`, "ledger:begin", `install:${dep}`, `update:${ROOT}`,
+    ]);
+    expect(result.updated).toEqual([{ packageName: ROOT, version: "1.0.0" }]);
+  });
+
+  it.each([
+    ["@cinatra-ai/dep-b", "install"],
+    ["@cinatra-ai/dep-b", "update"],
+    [ROOT, "install"],
+    [ROOT, "update"],
+  ] as const)("refuses a required pin for %s before the first change (%s)", async (pkg, action) => {
+    const rootAction = pkg === ROOT ? action : "install";
+    const h = makeHarness({
+      plan: [
+        member("@cinatra-ai/dep-a"),
+        member("@cinatra-ai/dep-b", { action: pkg === ROOT ? "install" : action }),
+        member(ROOT, { action: rootAction }),
+      ],
+      preInstalled: action === "update" ? [pkg] : [],
+    });
+    const { preflightHostInstall } = await import("@cinatra-ai/extensions");
+    h.deps.preflightMember = preflightHostInstall;
+    const pins = await import("@cinatra-ai/extensions/required-in-prod");
+    const pin = vi.spyOn(pins, "checkRequiredExtensionVersionPin").mockImplementation((input) =>
+      input.packageName === pkg && input.op === action
+        ? { ok: false, requiredRange: "^2", reason: "pin refused" }
+        : { ok: true },
+    );
+    try {
+      const result = await installExtensionWithDependencies({ packageName: ROOT, rootAction, actor }, h.deps)
+        .catch((error) => error);
+      const changes = h.events.filter((e) => /^(ledger:begin|install:|update:)/.test(e));
+      expect(result).toMatchObject({ message: "pin refused" });
+      expect(changes).toEqual([]);
+    } finally {
+      pin.mockRestore();
+    }
+  });
+
   it("root-only fast path: a committed root update routes through the UPDATE pipeline and surfaces in result.updated", async () => {
     const h = makeHarness({
       preInstalled: [ROOT], // the root is already installed (an in-place update)
@@ -1185,6 +1244,36 @@ describe("installExtensionWithDependencies — #1042 slice-1 expected-version CA
     });
   });
 
+  it("keeps a root version mismatch on the cause when a fresh dependency fails to roll back", async () => {
+    const dep = "@cinatra-ai/new-dep";
+    const h = makeHarness({
+      preInstalled: [ROOT],
+      plan: [member(dep), member(ROOT, { action: "update" })],
+    });
+    const mismatch = Object.assign(new Error("Concurrent update won"), {
+      code: "EXPECTED_VERSION_MISMATCH",
+    });
+    vi.mocked(h.deps.updateMemberPackage).mockRejectedValueOnce(mismatch);
+    vi.mocked(h.deps.uninstallMemberRowScoped).mockRejectedValueOnce(new Error("uninstall refused"));
+
+    const error = await installExtensionWithDependencies(
+      { packageName: ROOT, rootAction: "update", expectedRootInstalledVersion: "0.9.0", actor },
+      h.deps,
+    ).then(() => expect.unreachable("expected the batch to fail"), (err: unknown) => err);
+    const { code, cause, rollbackIncomplete, message } = error as BatchMemberInstallError & {
+      code?: string;
+      rollbackIncomplete?: string[];
+    };
+    const causeCode = (cause as typeof mismatch)?.code;
+
+    expect(error).toBeInstanceOf(BatchMemberInstallError);
+    expect(code).toBeUndefined();
+    expect(cause).toBe(mismatch);
+    expect(causeCode).toBe("EXPECTED_VERSION_MISMATCH");
+    expect(rollbackIncomplete).toEqual([dep]);
+    expect(message).toContain(dep);
+  });
+
   it("the depless root update (fast path) forwards the CAS precondition", async () => {
     const h = makeHarness({ plan: [member(ROOT, { action: "update" })], preInstalled: [ROOT] });
     await installExtensionWithDependencies(
@@ -1606,6 +1695,27 @@ describe("installExtensionWithDependencies — concurrency contract", () => {
       installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps),
     ).rejects.toThrow(/overlaps this install on/);
     expect(h.events).not.toContain(`install:${ROOT}`);
+  });
+
+  it("checks every update target before starting the ledger or calling a member", async () => {
+    const dep = "@cinatra-ai/shared";
+    const h = makeHarness({
+      plan: [member(dep, { action: "update" }), member(ROOT, { action: "update" })],
+      preInstalled: [dep, ROOT],
+    });
+    const checks: [string, string | undefined][] = [];
+    h.deps.preflightMember = async ({ packageName }, _actor, _op, options) => {
+      checks.push([packageName, options?.expectedInstalledVersion]);
+      h.events.push(`check:${packageName}`);
+      return null;
+    };
+    await installExtensionWithDependencies(
+      { packageName: ROOT, rootAction: "update", expectedRootInstalledVersion: "0.9.0", actor },
+      h.deps,
+    );
+    expect(checks).toEqual([[dep, undefined], [ROOT, "0.9.0"]]);
+    const order = h.events.filter((e) => /^(check:|ledger:begin|update:)/.test(e));
+    expect(order).toEqual([`check:${dep}`, `check:${ROOT}`, "ledger:begin", `update:${dep}`, `update:${ROOT}`]);
   });
 
   it("planning + ledger-begin happen under the GLOBAL lifecycle lock", async () => {

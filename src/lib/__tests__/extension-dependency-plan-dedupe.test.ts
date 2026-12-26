@@ -572,7 +572,7 @@ describe("planDependencyInstall — #1039 update-time root (rootAction)", () => 
     expect(plan.ordered.indexOf(dMember)).toBeLessThan(plan.ordered.indexOf(rootMember));
   });
 
-  it("gatekept path (closure provided): rootAction:'update' does NOT emit an update root (deferred slice)", async () => {
+  it("gatekept path (closure provided): rootAction:'update' emits an update root", async () => {
     const deps = makeDeps({ [ROOT]: { version: "1.0.0" } }, [row(ROOT, "0.9.0")]);
     const plan = await planDependencyInstall(
       {
@@ -583,9 +583,8 @@ describe("planDependencyInstall — #1039 update-time root (rootAction)", () => 
       },
       deps,
     );
-    // The gatekept update path keeps the direct in-place update; the planner
-    // never realizes the root as an update member there (durable-restore #1296).
-    expect(plan.ordered.find((m) => m.packageName === ROOT)!.action).toBe("install");
+    const root = plan.ordered.find((m) => m.packageName === ROOT);
+    expect(root?.action).toBe("update");
   });
 
   it("default rootAction is 'install' — a fresh install is unchanged (regression)", async () => {
