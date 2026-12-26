@@ -1819,7 +1819,7 @@ const reads = new Set([
 
 type ToolClassifications = Readonly<Record<string, { readonly action: string }>>;
 
-function role(node: Component, classifications: ToolClassifications): "model" | "read" | "file" | "tool" | "blocked" {
+function role(node: Component, classifications: ToolClassifications): "model" | "read" | "file" | "refuse" | "blocked" {
   const kind = node.component_type;
   if (kind === "AgentNode" || kind === "LlmNode") return "model";
   if (kind !== "ApiNode") return typeof kind === "string" && reads.has(kind) ? "read" : "blocked";
@@ -1828,9 +1828,9 @@ function role(node: Component, classifications: ToolClassifications): "model" | 
   try {
     const tool = object(typeof node.data === "string" ? JSON.parse(node.data) : node.data).tool;
     if (isArtifactFilingTool(tool)) return "file";
-    if (typeof tool === "string" && tool.trim()) {
-      return Object.hasOwn(classifications, tool) && classifications[tool].action === "read" ? "read" : "tool";
-    }
+    if (tool === "run_refuse") return node.ignore_bad_http_requests ? "blocked" : "refuse";
+    if (typeof tool === "string" && tool.trim() && Object.hasOwn(classifications, tool) &&
+        classifications[tool].action === "read") return "read";
   } catch {
     // An unreadable payload cannot establish a read.
   }
@@ -1854,11 +1854,10 @@ interface Vertex {
   root: string;
   role: ReturnType<typeof role>;
   next: Vertex[];
-  previous: Vertex[];
-  children: Vertex[];
   start?: Vertex;
   parent?: Vertex;
   end: boolean;
+  message: boolean;
   branch: boolean;
   sources: Set<Vertex>;
 }
@@ -1877,70 +1876,68 @@ function container(node: Vertex, parent?: Vertex): Vertex | undefined {
   return current;
 }
 
-// Remove sources until only nodes in or downstream of a cycle remain.
-function cyclic(nodes: Set<Vertex>): boolean {
-  const degrees = new Map([...nodes].map(v => [v, v.previous.filter(p => nodes.has(p)).length]));
-  const ready = [...nodes].filter(v => !degrees.get(v));
-  for (const v of ready) {
-    for (const next of v.next) {
-      if (!nodes.has(next)) continue;
-      const degree = degrees.get(next)! - 1;
-      degrees.set(next, degree);
-      if (!degree) ready.push(next);
-    }
-  }
-  return ready.length !== nodes.size;
+/** Another arm makes no call: exactly a refusal, its message or both, then the end. A message without a refusal closes
+ * only a level that holds the filing; from any other level the flow would go on past that end. */
+function closingArm(step: Vertex, holdsFiling: boolean): boolean {
+  const only = (v: Vertex) => v.next.length === 1 ? v.next[0] : undefined;
+  let at: Vertex | undefined = step;
+  if (at.role === "refuse") at = only(at);
+  else if (!holdsFiling) return false;
+  if (at?.message && at.role === "read") at = only(at);
+  return at !== undefined && at !== step && at.end && at.role === "read" && !at.next.length;
 }
 
-/** An entry exists only when the way from ONE model call to ONE filing is a
- * straight line, at every nesting level, and every step a rerun runs is of a
- * read kind. A branch counts as straight when exactly ONE arm goes on to the
- * filing and every other arm ends without filing, model call, outward call or
- * question. Before the model, read arms may rejoin or end the step. */
-function straight(model: Vertex, file: Vertex, parent?: Vertex, before = false, refusal = false): boolean {
+/**
+ * An entry exists only for graphs inside this list; this one function reads it at every level.
+ * 1. The filing is reached only through the one producing model step.
+ *    Accepted: start → model → file. Refused: start → branch → (model → file | file).
+ * 2. What a rerun runs is one way of read steps, and an embedded step is run in full.
+ *    Accepted: model₁ → model₂ → file. Refused: the same graph inside one embedded step.
+ * 3. Another arm of a branch is a refusal, a closing message or both, then the end, and nothing else.
+ *    Accepted: model → branch → (file | message → end). Refused: model → branch → (file | message → objects_save → end).
+ * 4. Nothing leads back to the producing step.
+ *    Accepted: model → file → end. Refused: model → file → branch → (model | end).
+ */
+function straight(model: Vertex, file: Vertex, start: Vertex, parent?: Vertex): boolean {
   const producer = container(model, parent);
   const target = container(file, parent);
-  const start = parent ? parent.start : producer;
-  if (!start) return false;
-  // A nested step runs in full. At the root the rerun stops at the filing step.
-  const nodes = parent ? new Set(parent.children) : reachable(start, v => v === target ? [] : v.next);
-  if (cyclic(nodes)) return false;
-  if (parent && producer) {
-    const prefix = reachable(start, v => v === producer ? [] : v.next);
-    if (!prefix.has(producer) || (target && target !== producer && prefix.has(target))) return false;
-  }
-  const after = producer ? reachable(producer, v => v.next) : before ? new Set<Vertex>() : nodes;
-  const onward = new Set<Vertex>();
-  if (!refusal && !before) {
-    if (target) onward.add(target);
-    else for (const v of nodes) if (v.end) onward.add(v);
-    for (const v of onward) for (const p of v.previous) if (nodes.has(p)) onward.add(p);
-    if (!onward.has(producer ?? start)) return false;
-  }
-  // Only an arm leaving the line before filing can run a refusing tool.
-  const exits = new Set<Vertex>();
-  for (const v of onward) {
-    if (v.branch && after.has(v) && v !== target) {
-      for (const n of v.next) if (!onward.has(n)) exits.add(n);
+  if (producer) {
+    if (producer.next.some(v => reachable(v, n => n.next).has(producer))) return false;
+    const prefix = reachable(start, v => v === producer || closingArm(v, !!target) ? [] : v.next);
+    if (!prefix.has(producer)) return false;
+    for (const v of prefix) {
+      if (v !== producer && (target ? v === target : v.end)) return false;
     }
   }
-  const filed = parent && target ? reachable(target, v => v.next) : new Set<Vertex>();
-  for (const v of exits) for (const n of v.next) if (!filed.has(n)) exits.add(n);
-  for (const v of nodes) {
-    const early = !after.has(v);
-    const exit = refusal || (exits.has(v) && !filed.has(v));
-    if (v.role === "blocked" || (v.role === "tool" && !exit)) return false;
-    if (v.role === "model" && v !== model || v.role === "file" && v !== file) return false;
-    if (v !== target && v.next.length > 1 && !v.branch) return false;
-    if (!early && onward.has(v) && v !== target && v.next.filter(n => onward.has(n)).length > 1) return false;
-    if (v.children.length && !straight(model, file, v, early, exit)) return false;
+
+  const seen = new Set<Vertex>();
+  let step: Vertex | undefined = parent ? start : producer;
+  while (step && !seen.has(step)) {
+    seen.add(step);
+    if (step.role !== "read" && !(step === model && step.role === "model") &&
+        !(step === file && step.role === "file")) return false;
+    if (step.start && !straight(model, file, step.start, step)) return false;
+    if (step === target && producer && !seen.has(producer)) return false;
+    if (!parent && step === target) return true;
+    if (!step.next.length) {
+      return !!parent && step.end && (!producer || seen.has(producer)) && (!target || seen.has(target));
+    }
+    if (step.next.length > 1 && !step.branch) return false;
+    let onward: Vertex[] = step.next.length > 1 ? step.next.filter(v => !closingArm(v, !!target)) : step.next;
+    if (!onward.length) onward = step.next.filter(v => v.role !== "refuse");
+    if (onward.length !== 1) return false;
+    for (const arm of step.next) {
+      if (arm !== onward[0] && !closingArm(arm, !!target)) return false;
+    }
+    step = onward[0];
   }
-  return true;
+  return false;
 }
 
 export function deriveArtifactProducers(document: Component, classifications: ToolClassifications): ArtifactProducers {
   const filings = new Map<string, Vertex | null>();
   const active = new Set<Component>();
+  let rootStart: Vertex | undefined;
 
   function visit(flow: Component, parent: Component[], owner?: Vertex, boundary?: Boundary): void {
     if (active.has(flow) || active.size > 16 || !Array.isArray(flow.nodes)) {
@@ -1968,10 +1965,9 @@ export function deriveArtifactProducers(document: Component, classifications: To
       const kind = node.component_type;
       const vertex: Vertex = {
         id: key, root, parent: owner, role: role(node, classifications), sources: new Set(),
-        next: [], previous: [], children: [], end: kind === "EndNode", branch: kind === "BranchingNode",
+        next: [], end: kind === "EndNode", message: kind === "OutputMessageNode", branch: kind === "BranchingNode",
       };
       nodes.set(node, vertex);
-      owner?.children.push(vertex);
       byId.set(componentRefId(value) ?? key, vertex);
       if (vertex.role === "file") filings.set(key, filings.has(key) ? null : vertex);
       if (interacts(node, kind === "AgentNode" ? resolve(node.agent) : {})) vertex.role = "blocked";
@@ -1982,10 +1978,11 @@ export function deriveArtifactProducers(document: Component, classifications: To
       ports.set(vertex, call);
       visit(resolve(node.subflow), scopes, vertex, call);
     }
+    const start = lookup(flow.start_node ?? flow.nodes[0]);
     if (owner) {
-      owner.start = lookup(flow.start_node ?? flow.nodes[0]);
-      if (!owner.start) owner.role = "blocked";
-    }
+      owner.start = start;
+      if (!start) owner.role = "blocked";
+    } else rootStart = start;
     function endpoint(value: unknown, side: keyof Boundary, edge: Component) {
       const node = lookup(value);
       if (!node) return;
@@ -2010,8 +2007,7 @@ export function deriveArtifactProducers(document: Component, classifications: To
         if (from) from.role = "blocked";
         continue;
       }
-      from.next.push(to);
-      to.previous.push(from);
+      if (!from.next.includes(to)) from.next.push(to);
     }
     active.delete(flow);
   }
@@ -2032,7 +2028,7 @@ export function deriveArtifactProducers(document: Component, classifications: To
     }
     if (latest.size !== 1) continue;
     const [producer] = latest;
-    if (straight(producer, file)) {
+    if (rootStart && straight(producer, file, rootStart)) {
       entries.set(id, { modelNode: producer.id, step: producer.root, artifactNode: file.root });
     }
   }

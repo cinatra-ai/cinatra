@@ -1,6 +1,9 @@
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { parseLifecycleConfigText, readManifestLifecycle, refreshArtifactProducers, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
 import { PASSTHROUGH_TOOL_CLASSIFICATIONS } from "@/lib/authz/inventory-augment";
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 import { deriveArtifactProducers as derive } from "../artifact-binding";
 import { snapshotNodesFromLifecycleConfig, snapshotNodesMetadata } from "../step-snapshots";
 
@@ -29,6 +32,23 @@ function flow(nodes: Record<string, object>, edges: string[], control?: string[]
   };
 }
 const expected = { save: { modelNode: "write", step: "write", artifactNode: "save" } };
+const REPO_ROOT = join(fileURLToPath(import.meta.url), "../../../../..");
+
+/** Puts `call` behind the step `id` in whichever flow of the document holds that step; returns how often it did. */
+function addCallAfter(value: unknown, id: string, call: { id: string }): number {
+  if (!value || typeof value !== "object") return 0;
+  let done = Object.values(value).reduce<number>((sum, inner) => sum + addCallAfter(inner, id, call), 0);
+  const held = value as { nodes?: unknown[]; control_flow_connections?: Record<string, unknown>[]; $referenced_components?: object };
+  const edge = held.control_flow_connections?.find(e => (e.from_node as { $component_ref?: string })?.$component_ref === id);
+  if (edge) {
+    held.nodes!.push(ref(call.id));
+    held.$referenced_components = { ...held.$referenced_components, [call.id]: call };
+    held.control_flow_connections!.push({ from_node: ref(call.id), to_node: edge.to_node });
+    edge.to_node = ref(call.id);
+    done += 1;
+  }
+  return done;
+}
 it("finds a single bridge producer and serializes the compiled map without a manifest", () => {
   const artifactProducers = deriveArtifactProducers(flow({ start, write: model, save: file(), end }, ["write save"]));
   expect(artifactProducers).toEqual(expected);
@@ -125,6 +145,8 @@ for (const [kind, sample, top, nested, mapped] of cases) {
 
 it.each([
   { action: "refuses", exit: refuse, allowed: true },
+  { action: "creates a record with objects_save", exit: file("objects_save"), allowed: false },
+  { action: "reads", exit: read, allowed: false },
   { action: "asks", exit: question, allowed: false },
   { action: "publishes", exit: publish, allowed: false },
   { action: "files", exit: file(), allowed: false },
@@ -132,6 +154,83 @@ it.each([
 ])("checks the arm that $action", ({ exit, allowed }) => {
   expect(deriveArtifactProducers(checked(exit))).toEqual(allowed ? expected : {});
   expect(deriveArtifactProducers(flow({ box: wrap(checked(exit)) }, []))).toEqual(allowed ? boxed : {});
+});
+it.each([
+  { name: "another refusal", tail: refuse, allowed: false },
+  { name: "a read", tail: read, allowed: false },
+  { name: "its closing message", tail: message, allowed: true },
+  { name: "a publishing message", tail: publish, allowed: false },
+  { name: "a write", tail: file("objects_save"), allowed: false },
+])("checks a refusal followed by $name", ({ tail, allowed }) => {
+  const sample = flow({ start, write: model, check: branch, save: file(), refuse, tail, end }, ["write save"],
+    ["start write", "write check", "check save pass", "check refuse fail", "refuse tail", "tail end", "save end"]);
+  expect(deriveArtifactProducers(sample)).toEqual(allowed ? expected : {});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(allowed ? boxed : {});
+});
+it("rejects a branch arm going directly to the end with nothing on it", () => {
+  const sample = flow({ write: model, check: branch, save: file(), end }, ["write save"],
+    ["write check", "check save yes", "check end no", "save end"]);
+  expect(deriveArtifactProducers(sample)).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("rejects a way back to the producing step after the filing", () => {
+  const sample = flow({ write: model, save: file(), check: branch, end }, ["write save"],
+    ["write save", "save check", "check write again", "check end done"]);
+  expect(deriveArtifactProducers(sample)).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("rejects a refusal step that goes on after a bad answer", () => {
+  const sample = checked({ ...refuse, ignore_bad_http_requests: true });
+  expect(deriveArtifactProducers(sample)).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("does not end a way at a refusal that more than a message follows", () => {
+  const sample = flow({ start, check: branch, write: model, refuse, save: file(), end }, ["write save"],
+    ["start check", "check write go", "check refuse stop", "refuse save", "write save", "save end"]);
+  expect(deriveArtifactProducers(sample)).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+it("allows a message ending before the model, also when the step is embedded", () => {
+  const sample = flow({ start, check: branch, write: model, save: file(), missing: message, end }, ["write save"],
+    ["start check", "check write go", "check missing none", "write save", "save end", "missing end"]);
+  expect(deriveArtifactProducers(sample)).toEqual(expected);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(boxed);
+});
+it("rejects a message arm that goes on to a write", () => {
+  const sample = flow({ start, write: model, check: branch, save: file(), note: message, extra: file("objects_save"), end },
+    ["write save"], ["start write", "write check", "check save pass", "check note fail", "note extra", "extra end", "save end"]);
+  expect(deriveArtifactProducers(sample)).toEqual({});
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+});
+// The drafting step of the pinned outreach flow ends with a message on two arms before its model step.
+it("names the drafting step of the pinned outreach flow, and none once a message arm holds a call", () => {
+  const name = "@cinatra-ai/email-outreach-agent";
+  let pinned: Record<string, unknown> | undefined;
+  const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (agent: string, document: Record<string, unknown>) => {
+    if (agent === name) pinned = document;
+  }) as { notRead: string[] };
+  if (!pinned) {
+    // The required-only tree does not hold this pack.
+    expect(notRead).toContain(name);
+    return;
+  }
+  expect(deriveArtifactProducers(pinned)).toEqual({
+    "drafts-file_drafts": { modelNode: "drafts-draft", step: "drafts_flow", artifactNode: "drafts_flow" },
+  });
+  const changed = structuredClone(pinned);
+  expect(addCallAfter(changed, "drafts-inputs_missing", { id: "extra-call", ...file("objects_save") })).toBe(1);
+  expect(deriveArtifactProducers(changed)).toEqual({});
+});
+it("counts two branch labels to the same filing once", () => {
+  const sample = flow({ write: model, check: branch, save: file(), end }, ["write save"],
+    ["write check", "check save yes", "check save no", "save end"]);
+  expect(deriveArtifactProducers(sample)).toEqual(expected);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(boxed);
+});
+it("requires a complete path to the end only when the filing is wrapped", () => {
+  const sample = flow({ write: model, save: file() }, ["write save"]);
+  expect(deriveArtifactProducers(sample)).toEqual(expected);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
 });
 it("does not read the name of a map output", () => {
   const sample = flow({ batch: map(flow({ start, write: model, end }, ["write end"])), save: file() }, ["batch save"]);
@@ -155,25 +254,45 @@ it("rejects a loop inside a FlowNode even off the filing path", () => {
   sample.control_flow_connections.at(-1)!.to_node = ref("exit");
   expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
 });
-it("allows an optional read that rejoins before the model", () => {
+it("allows a rejoining read before the model only at top level because wrapping requires a single path", () => {
   const sample = flow({ start, check: branch, read, write: model, save: file(), end }, ["write save"],
     ["start check", "check read yes", "check write no", "read write", "write save", "save end"]);
-  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(boxed);
+  expect(deriveArtifactProducers(sample)).toEqual(expected);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
 });
-it("allows a read arm to end before the model", () => {
+it("allows a read exit before the model only at top level because a rerun exit must refuse", () => {
   const sample = flow({ start, check: branch, read, write: model, save: file(), end }, ["write save"],
     ["start check", "check read stop", "check write go", "read end", "write save", "save end"]);
-  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual(boxed);
+  expect(deriveArtifactProducers(sample)).toEqual(expected);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
 });
 it("rejects an arm bypassing the model on the way to filing", () => {
   const sample = flow({ start, check: branch, write: model, save: file(), end }, ["write save"],
     ["start check", "check save skip", "check write go", "write save", "save end"]);
+  expect(deriveArtifactProducers(sample)).toEqual({});
   expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
+  expect(deriveArtifactProducers({ ...sample, start_node: undefined })).toEqual({});
+  expect(deriveArtifactProducers({ ...sample, start_node: ref("write") })).toEqual(expected);
+});
+it.each([
+  { name: "refuses", exit: refuse, allowed: true },
+  { name: "returns without producing", exit: read, allowed: false },
+  { name: "only says so and returns to the flow around it", exit: message, allowed: false },
+])("checks a producer wrapper whose other arm $name", ({ exit, allowed }) => {
+  const child = flow({ start, check: branch, write: model, exit, end }, ["write end"],
+    ["start check", "check write go", "check exit stop", "write end", "exit end"]);
+  const sample = flow({ box: wrap(child), save: file() }, ["box save"]);
+  expect(deriveArtifactProducers(sample)).toEqual(allowed
+    ? { save: { modelNode: "write", step: "box", artifactNode: "save" } }
+    : {});
 });
 it("names a native model call, and counts it between the bridge and filing", () => {
   // The last model call is the native one: only it and what follows would be rerun.
   expect(deriveArtifactProducers(flow({ draft: model, write: native, save: file() },
     ["draft write", "write save"]))).toEqual(expected);
+  const sample = flow({ draft: model, write: native, save: file(), end }, ["draft write", "write save"]);
+  expect(deriveArtifactProducers(sample)).toEqual(expected);
+  expect(deriveArtifactProducers(flow({ box: wrap(sample) }, []))).toEqual({});
   expect(deriveArtifactProducers(line(native))).toEqual({});
   expect(deriveArtifactProducers(flow({ box: wrap(line(native)) }, []))).toEqual({});
 });
