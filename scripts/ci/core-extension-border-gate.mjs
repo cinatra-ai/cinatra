@@ -317,7 +317,7 @@ import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-cl
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
-import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
+import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -5425,6 +5425,10 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
 export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
+export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
+
+// A part that holds a dot is quoted, so two dotted keys never read alike.
+const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
 function positionMatches(name, combined) {
   const parts = nameWordParts(name);
@@ -5448,10 +5452,8 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = [];
   const seen = new Set();
-  // A part that holds a dot is quoted, so an owner and its member never read as another pair.
-  const part = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
   const add = (node, rule, kind, name) => {
-    const label = kind + part(name);
+    const label = kind + keyPart(name);
     if (seen.has(label)) return;
     seen.add(label);
     const names = positionMatches(name, combined);
@@ -5483,7 +5485,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
         if (!n.isExportEquals) readValue(n.expression, prefix + "default");
         break;
       case ts.SyntaxKind.ModuleDeclaration: {
-        const scope = prefix + part(n.name.text) + ".";
+        const scope = prefix + keyPart(n.name.text) + ".";
         if (n.body && ts.isModuleBlock(n.body)) {
           for (const statement of n.body.statements) readDeclaration(statement, scope);
         } else if (n.body) readDeclaration(n.body, scope);
@@ -5554,6 +5556,65 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
     }, names, baselineKeys));
   }
   return out;
+}
+
+// cinatra#7328: keep the entry and its line fixed below the second level.
+function vendorStackPositions(file, text, combined, baselineKeys) {
+  const rule = VENDOR_STACK_RULE;
+  const message = "core's stack file names an outside system of an extension; the extension brings its own service declaration";
+  const found = new Map();
+  const add = (label, line, names) => {
+    if (!names.length) return;
+    const f = positionFinding({ rule, file, line, label, message }, names, baselineKeys);
+    if (!found.has(f.detail)) found.set(f.detail, f);
+  };
+  if (file === "Dockerfile" || file === "Makefile") {
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (/^\s*#/.test(line)) return;
+      for (const name of positionMatches(line, combined)) add("text", i + 1, [name]);
+    });
+    return [...found.values()];
+  }
+
+  const matrix = file.endsWith(".json");
+  const lineCounter = new LineCounter();
+  const lineOf = (node) => node?.range ? lineCounter.linePos(node.range[0]).line : 1;
+  const visit = (node, entry = "", line = 1, depth = 0, key = false) => {
+    if (!node || isAlias(node)) return;
+    if (isScalar(node)) {
+      const value = node.value;
+      if (typeof value === "string" && (key || !matrix || !/\s/.test(value))) {
+        add(`entry ${entry}`, line, positionMatches(value, combined));
+      }
+    } else if (isMap(node)) {
+      for (const pair of node.items) {
+        const name = isScalar(pair.key) ? keyPart(String(pair.key.value)) : "?";
+        const place = depth === 0 ? name : depth === 1 ? `${entry}.${name}` : entry;
+        const at = depth < 2 ? lineOf(pair.key) : line;
+        visit(pair.key, place, at, depth + 1, true);
+        visit(pair.value, place, at, depth + 1);
+      }
+    } else if (isSeq(node)) {
+      node.items.forEach((item, i) => {
+        const id = matrix && depth < 2 && isMap(item) ? item.get("id") : null;
+        const place = depth < 2 ? `${entry}[${typeof id === "string" ? id : i}]` : entry;
+        visit(item, place, depth < 2 ? lineOf(item) : line, depth + 1);
+      });
+    }
+  };
+  if (matrix) {
+    const { doc, unread } = parseProductJson(file, text);
+    if (unread !== null) return [finding(rule, file, 1, `form not read yet (the file does not parse as JSON: ${unread})`, message)];
+    // Use the same node walk for the parsed JSON, with no source ranges.
+    visit(new Document(doc).contents);
+  } else {
+    for (const doc of parseAllDocuments(text, { lineCounter })) {
+      const error = doc.errors[0];
+      if (error) return [finding(rule, file, 1, `form not read yet (the file does not parse as YAML: ${compact(error.message)})`, message)];
+      visit(doc.contents);
+    }
+  }
+  return [...found.values()];
 }
 
 export const KNOWN_RULES = new Set([
@@ -5633,6 +5694,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
+  // cinatra#7328, stage 1.
+  "vendor-name-in-stack-file",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -6038,14 +6101,18 @@ export function scanRepository({
   }
   // cinatra#4531, stage 6: core's own JSON files under config/, minus the exact excluded paths.
   for (const file of configJsonFiles(repoRoot)) {
+    const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(
       ...scanPackLeafJson({
         file,
-        text: readFileSync(join(repoRoot, file), "utf8"),
+        text,
         packs,
         rule: PACK_LEAF_CONFIG_JSON_RULE,
       }),
     );
+    if (vendors && combined.size && file === "config/upgrade/upgrade-matrix.json") {
+      positions.push(...vendorStackPositions(file, text, combined, baseline.keys));
+    }
   }
   // cinatra#5354, stage 1: core's own tool registrations by `server.registerTool("<name>", ...)`.
   const readText = (file) => {
@@ -6069,13 +6136,21 @@ export function scanRepository({
   }
   // cinatra#5360, stage 3: core's own YAML files at the root and under docker/.
   for (const file of yamlFiles(repoRoot)) {
-    findings.push(...scanYamlFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    findings.push(...scanYamlFile({ file, text, packs }));
+    if (vendors && combined.size && file.startsWith("docker-compose")) {
+      positions.push(...vendorStackPositions(file, text, combined, baseline.keys));
+    }
   }
   // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile, for the
   // names the rule reads from the two locks itself (buildTextLockNames).
   const buildTextNames = buildTextLockNames(repoRoot);
   for (const file of buildTextFiles(repoRoot)) {
-    findings.push(...scanBuildTextFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), lockNames: buildTextNames }));
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    findings.push(...scanBuildTextFile({ file, text, lockNames: buildTextNames }));
+    if (vendors && combined.size && (file === "Dockerfile" || file === "Makefile")) {
+      positions.push(...vendorStackPositions(file, text, combined, baseline.keys));
+    }
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen

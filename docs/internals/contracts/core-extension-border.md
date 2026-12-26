@@ -1697,6 +1697,35 @@ package from core code outside `src/app`. The import reading shares one resolver
 app rules above, prefers a recorded name over every other one on the imported path, and
 counts a `require()` only where the type checker resolves the name to the module loader.
 
+### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
+
+An extension brings its own service declaration. This rule uses the same combined names
+and whole word comparison as the three positions above. It reads the following files
+when present.
+
+- In every root `docker-compose*.yml` and `docker-compose*.yaml`, it reads all string
+  keys and values in each YAML document. It reads anchored content where it is written
+  and leaves aliases unexpanded.
+- In `config/upgrade/upgrade-matrix.json`, it reads every key and each string value
+  without whitespace. It treats values containing whitespace as prose.
+
+Each string selects one matching name using the ledger preference and tie rules above.
+The key is `<file>::entry <entry> carries <vendor>`. The second level identifies the
+entry, for example `services.<name>` or `volumes.<name>`. A top-level key with a plain
+value is its own entry. A matrix list item uses its string `id`, as in `services[<id>]`,
+or its zero-based index. A name that holds a dot is quoted. Repeated matches for the same entry and name count once.
+The finding points to the entry line in YAML and line 1 in JSON. A parse error in
+either format produces a finding.
+
+In the root `Dockerfile` and `Makefile`, the rule reads each line except those whose
+first nonblank character is `#`. This includes host names in download addresses.
+Each name gets one key, `<file>::text carries <vendor>`, at its first matching line.
+
+The next stage covers files under `docker/`, other JSON files under `config/` and
+systems whose names no connector declares as a host, provider or connection key.
+A separate gate is planned for packages in `serverExternalPackages` in `next.config.ts`
+that act as clients of named outside systems.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id

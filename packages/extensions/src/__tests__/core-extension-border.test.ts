@@ -8625,6 +8625,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       "core-app-file-imports-vendor-named-module",
       "vendor-name-in-sdk-member", "vendor-name-in-host-service-id",
       "vendor-name-in-package-folder",
+      "vendor-name-in-stack-file",
     ]);
     const places = new Set<string>();
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
@@ -8635,7 +8636,8 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
       const detail = key.replace(/ \[[^\]]+\]$/, "");
       const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
       const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
-      const place = `${reading}::${subject}${occurrence}`;
+      // Separate strings in one stack entry can name different systems.
+      const place = reading === "vendor-name-in-stack-file" ? `${reading}::${detail}` : `${reading}::${subject}${occurrence}`;
       expect(places.has(place), place).toBe(false);
       places.add(place);
     }
@@ -8668,24 +8670,27 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 });
 
+function inspectVendorPositions(files: Record<string, string>, entries: { rule: string; key: string }[] = []) {
+  const packages = ["@example-org/nib-connector"];
+  const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
+  return withDeclaredTree(packages, files, (root) => {
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+    const input = {
+      repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
+      declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
+      vendorShortNames: names("quill"), providerShortNames: names("quillLogin", "sable"), connectionKeyShortNames: names("brisk"),
+    };
+    return gate.scanRepository(input);
+  });
+}
+
 describe("core/extension border — three more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
   const rules = [MEMBER, HOST, FOLDER];
-  const packages = ["@example-org/nib-connector"];
-  const names = (...keys: string[]) => new Map(keys.map((key) => [key, { packages, host: "fixture" }]));
-  const inspect = (files: Record<string, string>, entries: { rule: string; key: string }[] = []) =>
-    withDeclaredTree(packages, files, (root) => {
-      const baselinePath = path.join(root, "ledger.json");
-      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-      const input = {
-        repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [],
-        declaredTypeIds: new Map(), singleFamilyKinds: new Map(),
-        vendorShortNames: names("quill"), providerShortNames: names("quillLogin", "sable"), connectionKeyShortNames: names("brisk"),
-      };
-      return gate.scanRepository(input);
-    });
+  const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
 
@@ -8871,4 +8876,62 @@ describe("core/extension border — three more vendor name positions", () => {
     expect(growth([...gate.KNOWN_RULES].filter((r) => r !== rule)).ok).toBe(true);
     expect(growth([...gate.KNOWN_RULES]).growth).toEqual([`new entry: ${rule}::${row.key}`]);
   });
+});
+
+describe("vendor names in stack files", () => {
+  const rule = "vendor-name-in-stack-file";
+  const compose = "docker-compose.dev.yaml";
+  const matrix = "config/upgrade/upgrade-matrix.json";
+  const scan = (file: string, text: string) =>
+    inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === rule).map((f) => [f.detail, f.line]);
+
+  it("groups service names, environment keys and values by entry and reads an anchor once", () => {
+    expect(scan(compose, [
+      "services:", "  quill-db: {}", "  worker: &worker", "    environment:",
+      "      SABLE_KEY: run brisk now", "      SABLE_URL: local", "  other: *worker",
+      "volumes:", "  quill-login: {}", "name: brisk",
+    ].join("\n"))).toEqual([
+      ["entry services.quill-db carries quill", 2],
+      ["entry services.worker carries sable", 3],
+      ["entry services.worker carries brisk", 3],
+      ["entry volumes.quill-login carries quillLogin", 9],
+      ["entry name carries brisk", 10],
+    ]);
+    expect(scan(compose, "services: { quills: {} } # sable")).toEqual([]);
+    expect(scan(compose, 'services: { "a.b": quill }\n"services.a": { b: quill }')).toEqual([
+      ['entry services."a.b" carries quill', 1], ['entry "services.a".b carries quill', 2],
+    ]);
+  });
+
+  it("names matrix items by string id or index and reads keys even with whitespace", () => {
+    expect(scan(matrix, JSON.stringify({ services: [{ id: "local", image: "quill-db" }, { "use sable": true }] })))
+      .toEqual([["entry services[local] carries quill", 1], ["entry services[1] carries sable", 1]]);
+    expect(scan(matrix, JSON.stringify({ services: [{ notes: "Move quill to local storage" }] }))).toEqual([]);
+  });
+
+  it.each(["Dockerfile", "Makefile"])("reads download hosts once at the first line in %s", (file) => {
+    expect(scan(file, "  # quill\nRUN fetch https://quill.example/pkg\nRUN quill")).toEqual([["text carries quill", 2]]);
+    expect(scan(file, "  # quill\nrun-local:")).toEqual([]);
+  });
+
+  it.each([["docker-compose.yml", "services: ["], [matrix, "{"]])("fails closed on broken %s", (file, text) => {
+    expect(scan(file, text)).toEqual([[expect.stringMatching(/^form not read yet/), 1]]);
+  });
+
+  it("accepts a recorded place, refuses a new one and reports a removed one as stale", () => {
+    const key = `${compose}::entry services.quill-db carries quill`;
+    const inspect = (text: string) => inspectVendorPositions({ [compose]: text }, [{ rule, key }]);
+    expect(inspect("services: { quill-db: {} }")).toMatchObject({ violations: [], stale: [] });
+    expect(inspect("services: { quill-db: {}, sable: {} }").violations)
+      .toMatchObject([{ rule, detail: "entry services.sable carries sable" }]);
+    expect(inspect("services: {}").stale).toEqual([`${rule}::${key}`]);
+  });
+
+  it("matches the recorded places to the repository findings", () => {
+    const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(rule);
+    expect(doc.entries.filter((e) => e.rule === rule).map((e) => e.key).sort())
+      .toEqual(findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort());
+  }, 60_000);
 });
