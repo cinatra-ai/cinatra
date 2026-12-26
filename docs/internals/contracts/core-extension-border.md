@@ -1364,10 +1364,7 @@ Stated limits:
 - A package under `extensions/` is not a workspace package of `packages/`, so an import of it is not
   read here.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
-- A CommonJS `require()` call is not read (route entry files are ES modules; count of `require(`
-  calls in the 253 route entry files today: 0). A call of a function named `require` is a call of
-  an identifier that a local binding can shadow, not module syntax, and this check does no scope
-  resolution.
+- The page rules leave plain `require()` calls to `vendor-named-module-import` below.
 - `import()` type nodes in TypeScript syntax are read; a type named only inside a JSDoc comment of a
   JavaScript file (`@type`, `@param`, `@typedef` and the other tags) is not read. TypeScript's
   public API reaches the type expressions of some tags (`getJSDocCommentsAndTags`: `@type`,
@@ -1417,11 +1414,8 @@ server action files and 2 in two other components. Two of them are vendor-named 
 vendor-named sibling; they are recorded like the others. Each finding stands in the ledger with the
 issue that removes the imported module.
 
-Not judged (next stage):
-
-- files outside `src/app`;
-- transitive imports: what an imported module imports in turn;
-- a plain `require()` call.
+`vendor-named-module-import` below covers product code outside `src/app` and plain
+`require()` calls in both places.
 
 Stated limits (two of the page rules' limits, which hold here the same way):
 
@@ -1739,10 +1733,28 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
 
-The next stage covers raw SQL table names and an import of a vendor-named file, folder or
-package from core code outside `src/app`. The import reading shares one resolver with the
-app rules above, prefers a recorded name over every other one on the imported path, and
-counts a `require()` only where the type checker resolves the name to the module loader.
+### `vendor-named-module-import` (cinatra#7326)
+
+This rule reads product code in `src/` and `packages/<name>/src/`, including `src/app`.
+It shares the app rules’ import syntax and resolver for relative paths, tsconfig aliases
+and workspace exports. If the package has no exports map or the resolver cannot read the
+entry, this rule checks the package folder. A file and imported path already reported by
+an app rule stay with that rule.
+
+It also reads `require()` with a literal string or a template without substitutions.
+The checker must find no local declaration or a `const` bound to a call of `createRequire`
+from `node:module` or `module`. Named imports, aliases and members of namespace or default
+imports count.
+
+Each file records an imported path once. The rule checks the file, its folders and the
+core package folder for the same whole word parts as above. It skips names on the
+importer’s own path. A recorded match anywhere on the path wins, then the part nearest
+the file, then the longest name, then plain string order.
+
+The next stage covers raw SQL table names, `declare module`, `require.resolve`,
+`module.require`, direct calls of `createRequire(...)(...)`, `import.meta.resolve`,
+`new URL`, computed paths, triple-slash references, JSDoc imports and imports past
+the first step.
 
 ### `vendor-name-in-stack-file` (cinatra#7328, stage 1)
 

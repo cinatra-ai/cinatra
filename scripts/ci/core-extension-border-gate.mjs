@@ -262,9 +262,8 @@
 // connection keys in the provider positions, including tags. Omit keys starting with a whole core
 // package name or carrying a host or provider name. Keep existing findings for shared places.
 //
-// THREE MORE POSITIONS (cinatra#7326, stage 1): SDK members, host service ids and package
-// folders each keep their own rule and one matching name. Each file records a member once
-// per owner and an id once.
+// cinatra#7326 checks SDK members, host service ids, package folders and imports.
+// The app rules keep the imports they already report.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
 // Syntax readings visit the parsed nodes directly.
@@ -4968,16 +4967,40 @@ export function routeEntryFiles(repoRoot) {
   return out.sort();
 }
 
+// Resolve both bindings locally. The checker has no library or other source files.
+function isModuleLoader(id, checker) {
+  const declarations = checker.getSymbolAtLocation(id)?.declarations;
+  if (!declarations?.length) return true;
+  const [decl] = declarations;
+  if (declarations.length !== 1 || !ts.isVariableDeclaration(decl) || !(decl.parent.flags & ts.NodeFlags.Const)) return false;
+  const init = unwrap(decl.initializer);
+  if (!init || !ts.isCallExpression(init)) return false;
+  const callee = unwrap(init.expression);
+  const member = ts.isPropertyAccessExpression(callee);
+  if (member && callee.name.text !== "createRequire") return false;
+  const binding = member ? unwrap(callee.expression) : callee;
+  if (!ts.isIdentifier(binding)) return false;
+  return checker.getSymbolAtLocation(binding)?.declarations?.some((d) => {
+    let clause;
+    if (member && ts.isNamespaceImport(d)) clause = d.parent;
+    else if (member && ts.isImportClause(d)) clause = d;
+    else if (!member && ts.isImportSpecifier(d) && !d.isTypeOnly && (d.propertyName ?? d.name).text === "createRequire") {
+      clause = d.parent.parent;
+    }
+    return clause && !clause.isTypeOnly && ["node:module", "module"].includes(clause.parent.moduleSpecifier.text);
+  });
+}
+
 /** The module specifiers a file names in module syntax, as { specifier, line }: static
  *  `import … from` (type-only and side-effect imports included), `export … from` (type-only
  *  included), the import-equals declaration `import x = require("…")`, a dynamic `import(…)` (a
  *  keyword) whose first argument is a string literal or a template without a substitution, and an
- *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
- *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
- *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
- *  closed. */
-export function moduleSpecifiersOf({ file, text }) {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+ *  `import("…")` type node. Only the new import rule also reads literal calls to the module loader.
+ *  JSDoc is skipped. A file the parser cannot read fails closed. */
+export function moduleSpecifiersOf({ file, text, includeRequire = false }) {
+  const { sf, checker } = includeRequire && /\brequire\b/.test(text)
+    ? singleFileChecker(file, text)
+    : { sf: parseSource(file, text) };
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(
@@ -4986,9 +5009,9 @@ export function moduleSpecifiersOf({ file, text }) {
     );
   }
   const out = [];
-  const add = (lit) => {
+  const add = (lit, loader = false) => {
     if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
-      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+      out.push({ ...(loader ? { loader } : {}), specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
     }
   };
   const visit = (n) => {
@@ -4996,6 +5019,8 @@ export function moduleSpecifiersOf({ file, text }) {
     else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) add(n.moduleReference.expression);
     else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) add(n.arguments[0]);
     else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
+    else if (checker && ts.isCallExpression(n) && ts.isIdentifier(n.expression) &&
+      n.expression.text === "require" && isModuleLoader(n.expression, checker)) add(n.arguments[0], true);
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -5030,6 +5055,35 @@ export function exportEntryTargets(exportsValue, subpath) {
   return targets && targets.every((t) => t.startsWith("./")) ? targets : null;
 }
 
+function vendorImportResolver(repoRoot, aliases, workspaceDirs) {
+  const modules = new Modules(repoRoot);
+  const manifests = new Map();
+  const exportsOf = (dir) => {
+    if (!manifests.has(dir)) {
+      let value;
+      try {
+        value = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8")).exports;
+      } catch {
+        /* loadPackUniverse read this manifest already; an unreadable one shields no name there either */
+      }
+      manifests.set(dir, value);
+    }
+    return manifests.get(dir);
+  };
+  return (specifier, file) => {
+    const path = specifierPath(specifier, file, aliases);
+    if (path !== null) return { kind: "direct", paths: [modules.tryFile(path) ?? path] };
+    const segs = specifier.split("/");
+    const nameParts = specifier.startsWith("@") ? 2 : 1;
+    const dir = workspaceDirs.get(segs.slice(0, nameParts).join("/"));
+    if (dir === undefined) return null;
+    const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
+    const targets = exportEntryTargets(exportsOf(dir), subpath);
+    if (!targets) return { kind: "package", paths: [dir] };
+    return { kind: "exports", paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
+  };
+}
+
 /** The findings of `core-page-imports-vendor-named-module` and of
  *  `core-page-imports-vendor-named-package-export`: a route entry file (routeEntryFiles) names, in an
  *  import form of moduleSpecifiersOf, a module whose file, or a folder on that file's path, is a name
@@ -5048,47 +5102,24 @@ export function pageVendorImportFindings({
   knownPaths,
   aliases = [],
   workspaceDirs = new Map(),
+  specifiers = new Map(),
+  resolveImport = vendorImportResolver(repoRoot, aliases, workspaceDirs),
   files = routeEntryFiles(repoRoot),
   rules = { direct: PAGE_IMPORT_RULE, exports: PAGE_EXPORTS_IMPORT_RULE },
   message = "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
 }) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
-  const modules = new Modules(repoRoot);
-  const manifests = new Map();
-  const exportsOf = (dir) => {
-    if (!manifests.has(dir)) {
-      let value;
-      try {
-        value = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8")).exports;
-      } catch {
-        /* loadPackUniverse read this manifest already; an unreadable one shields no name there either */
-      }
-      manifests.set(dir, value);
-    }
-    return manifests.get(dir);
-  };
-  // The module paths a specifier reaches, with the rule its findings belong to.
-  const reached = (specifier, file) => {
-    const path = specifierPath(specifier, file, aliases);
-    if (path !== null) return { rule: rules.direct, paths: [modules.tryFile(path) ?? path] };
-    const segs = specifier.split("/");
-    const nameParts = specifier.startsWith("@") ? 2 : 1;
-    const dir = workspaceDirs.get(segs.slice(0, nameParts).join("/"));
-    const exportsValue = dir === undefined ? undefined : exportsOf(dir);
-    if (exportsValue === undefined) return null;
-    const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
-    const targets = exportEntryTargets(exportsValue, subpath);
-    if (!targets) return null;
-    return { rule: rules.exports, paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
-  };
   const out = [];
   for (const file of files) {
     const own = posix.dirname(file);
     const counts = new Map();
-    for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
+    const imports = specifiers.get(file) ?? moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") });
+    for (const { specifier, line, loader } of imports) {
+      if (loader) continue;
       // A path no file completes is compared as written. Any other bare specifier is not read.
-      const r = reached(specifier, file);
-      if (!r) continue;
+      const r = resolveImport(specifier, file);
+      if (!r || r.kind === "package") continue;
+      const rule = rules[r.kind];
       for (const imported of r.paths) {
         const match = (paths) => {
           if (paths.has(imported)) return imported;
@@ -5100,15 +5131,8 @@ export function pageVendorImportFindings({
         if (knownPaths && match(knownPaths)) continue;
         const named = match(reported);
         if (!named) continue;
-        out.push(
-          finding(
-            r.rule,
-            file,
-            line,
-            occurrenceDetail(counts, r.rule, `imports ${imported} (${reported.get(named)})`),
-            message,
-          ),
-        );
+        const detail = occurrenceDetail(counts, rule, `imports ${imported} (${reported.get(named)})`);
+        out.push({ ...finding(rule, file, line, detail, message), imported });
       }
     }
   }
@@ -5138,14 +5162,10 @@ export function appNonEntryFiles(repoRoot) {
  *  moduleSpecifiersOf; a relative or tsconfig-aliased specifier, and a bare specifier through a
  *  workspace package's `exports` entry in the two forms exportEntryTargets reads; one hop), and every
  *  finding of both roads belongs to this one rule. */
-export function appFileVendorImportFindings({ repoRoot, vendorFindings, knownPaths, aliases = [], workspaceDirs = new Map() }) {
+export function appFileVendorImportFindings(options) {
   return pageVendorImportFindings({
-    repoRoot,
-    vendorFindings,
-    knownPaths,
-    aliases,
-    workspaceDirs,
-    files: appNonEntryFiles(repoRoot),
+    ...options,
+    files: appNonEntryFiles(options.repoRoot),
     rules: { direct: APP_FILE_IMPORT_RULE, exports: APP_FILE_IMPORT_RULE },
     message: "a core file under src/app imports a module core names after an outside vendor's extension; core never names an installed extension",
   });
@@ -5498,6 +5518,7 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors, known = []
 export const VENDOR_SDK_MEMBER_RULE = "vendor-name-in-sdk-member";
 export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
+export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5519,9 +5540,9 @@ function namesInText(text, combined) {
   return names;
 }
 
-function positionFinding({ rule, file, line, label, message }, names, baselineKeys) {
+function positionFinding({ rule, file, line, label, message, suffix = "" }, names, baselineKeys) {
   const candidates = names.map((name) => {
-    const f = finding(rule, file, line, `${label} carries ${name}`, message);
+    const f = finding(rule, file, line, `${label} carries ${name}${suffix}`, message);
     return { f, name, recorded: baselineKeys.has(keyOf(f)), length: nameWordParts(name).join("").length };
   });
   candidates.sort((a, b) => Number(b.recorded) - Number(a.recorded) || b.length - a.length ||
@@ -5638,6 +5659,44 @@ function vendorPackageFolders(repoRoot, combined, baselineKeys) {
       rule: VENDOR_PACKAGE_FOLDER_RULE, file: `packages/${e.name}`, line: 1, label: `package folder ${e.name}`,
       message: "core names a package folder after an outside vendor",
     }, names, baselineKeys));
+  }
+  return out;
+}
+
+function vendorModuleImports({ specifiers, resolveImport, definedNames, packageFolders, combined, baselineKeys, appPairs }) {
+  const paths = new Map(definedNames.map((part) => [part.file, part]));
+  for (const { file } of packageFolders) paths.set(file, { kind: "package folder", name: posix.basename(file) });
+  const matches = new Map();
+  const out = [];
+  for (const [file, imports] of specifiers) {
+    const own = nameWordParts(file);
+    const seen = new Set();
+    for (const { specifier, line } of imports) {
+      for (const imported of resolveImport(specifier, file)?.paths ?? []) {
+        if (seen.has(imported) || appPairs.has(`${file}::${imported}`)) continue;
+        seen.add(imported);
+        // Keep the nearest match unless a recorded key occurs farther up the path.
+        let best;
+        for (let d = imported; d && d !== "." && d !== "/"; d = posix.dirname(d)) {
+          const part = paths.get(d);
+          if (!part) continue;
+          if (!matches.has(d)) matches.set(d, positionMatches(part.name, combined));
+          const names = matches.get(d).filter((name) => !carriesShortName(own, name));
+          if (!names.length) continue;
+          const candidate = positionFinding({
+            rule: VENDOR_MODULE_IMPORT_RULE, file, line,
+            label: `imports ${imported} (${part.kind} ${part.name}`, suffix: ")",
+            message: "core imports a module named after an outside vendor",
+          }, names, baselineKeys);
+          if (baselineKeys.has(keyOf(candidate))) {
+            best = candidate;
+            break;
+          }
+          best ??= candidate;
+        }
+        if (best) out.push(best);
+      }
+    }
   }
   return out;
 }
@@ -5796,6 +5855,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-sdk-member",
   "vendor-name-in-host-service-id",
   "vendor-name-in-package-folder",
+  "vendor-named-module-import",
   // cinatra#7328, stage 1.
   "vendor-name-in-stack-file",
 ]);
@@ -6124,6 +6184,9 @@ export function scanRepository({
   const combined = new Map([...knownNames, ...keys]);
   const positions = [];
   const knownPaths = new Set();
+  const specifiers = new Map();
+  const resolveImport = vendorImportResolver(repoRoot, aliases, workspaceDirs);
+  const appPairs = new Set();
   if (keys.size) nameSets.push({ names: keys, known: [...knownNames.keys()], filed: (found) => found.map(asConnectionKeyFinding) });
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
@@ -6150,6 +6213,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) {
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
+          specifiers.set(file, moduleSpecifiersOf({ file, text, includeRequire: true }));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
@@ -6293,15 +6357,13 @@ export function scanRepository({
     if (!known) {
       for (const f of vendorFindings) knownPaths.add(f.file);
     }
-    const imports = { repoRoot, vendorFindings, aliases, workspaceDirs, knownPaths: known ? knownPaths : undefined };
+    const imports = { repoRoot, vendorFindings, specifiers, resolveImport, knownPaths: known ? knownPaths : undefined };
+    const appImports = [...pageVendorImportFindings(imports), ...appFileVendorImportFindings(imports)];
+    for (const { file, imported } of appImports) appPairs.add(`${file}::${imported}`);
     findings.push(
       ...filed([
         ...vendorFindings,
-        // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-        // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
-        ...pageVendorImportFindings(imports),
-        // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
-        ...appFileVendorImportFindings(imports),
+        ...appImports,
         // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
         ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors: set, known }),
         ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors: set, known }),
@@ -6311,7 +6373,10 @@ export function scanRepository({
     );
   }
   if (vendors && combined.size) {
-    findings.push(...positions, ...vendorPackageFolders(repoRoot, combined, baseline.keys));
+    const packageFolders = vendorPackageFolders(repoRoot, combined, baseline.keys);
+    findings.push(...positions, ...packageFolders, ...vendorModuleImports({
+      specifiers, resolveImport, definedNames, packageFolders, combined, baselineKeys: baseline.keys, appPairs,
+    }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
