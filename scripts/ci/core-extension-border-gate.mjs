@@ -129,13 +129,13 @@
 // (rule `vendor-short-name-in-core-export`) reads the names core's code files export.
 //
 // PAGE IMPORTS (cinatra#5361, rules `core-page-imports-vendor-named-module` and
-// `core-page-imports-vendor-named-package-export`): a route entry file that imports a module the
-// vendor-name rule reports. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
+// `core-page-imports-vendor-named-package-export`): a route entry file that imports a module with a
+// matching path. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
 // bare specifier of a workspace package with an `exports` map, in the two export forms the workspace
 // packages use today (an exact key with a string target or a one-level conditions object of
 // strings); an import through any other form is not judged.
 // Stage 2 is a rule of its own because a rule on main only shrinks: a later stage of the same property is seeded once
-// with what it finds. Each specifier takes one road, so an import is reported once. Stage 3 (rule
+// with what it finds. Each specifier takes one road, with one finding per matching target. Stage 3 (rule
 // `core-app-file-imports-vendor-named-module`) reads, the same way, the product code files under
 // src/app that are no route entry file. See the contract doc's sections of the same names.
 //
@@ -251,15 +251,13 @@
 // short-name reading (decisions, lookups, `.includes` arguments, object keys, types, file, table, job
 // and export names) also reads the provider names a pinned manifest declares as
 // `cinatra.llmProvider.provider` (deriveProviderShortNames), and reads them at a tag operand too
-// (`providerKind === "<provider>"`), which the host-derived readings leave out. Stated limits: a model
-// or product name no manifest declares as a provider is not read, nor is a provider of a connector no
-// lock pins.
+// (`providerKind === "<provider>"`). Only pinned manifests contribute provider names.
 //
 // CONNECTION KEYS (cinatra#7325, rule `vendor-connection-key-name-in-core`): every vendor short-name
 // reading also reads the names pinned manifests declare in `cinatra.connectionKeys`, including at tag
-// operands. A self-hosted connector need not name a fixed host. We leave out names already read as
-// vendors or providers by exact spelling for literals and by whole words for core names. Keys
-// beginning with a whole core workspace package name are outside this rule.
+// operands. Keys beginning with a whole core workspace package name are outside this rule.
+// Literal readings compare exact spellings. Word readings consider all matching names together
+// and keep one finding per place, giving recorded keys priority.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -539,10 +537,13 @@ export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
  *  of the same rule and detail carries its ordinal into the detail, so it gets
  *  its own key and cannot ride the entry that covers the first. */
 function occurrenceDetail(counts, rule, detail) {
-  const k = `${rule}::${detail}`;
+  return detail + occurrenceSuffix(counts, `${rule}::${detail}`);
+}
+
+function occurrenceSuffix(counts, k) {
   const n = (counts.get(k) ?? 0) + 1;
   counts.set(k, n);
-  return n === 1 ? detail : `${detail} (occurrence ${n})`;
+  return n === 1 ? "" : ` (occurrence ${n})`;
 }
 
 /** The three text-level crossing classes: a pack's physical table name, a
@@ -4824,31 +4825,61 @@ export function coreDefinedNames(repoRoot) {
   return out;
 }
 
-/** The findings of `vendor-short-name-in-core-name`: one per name core defines that carries a
- *  vendor short name as whole word parts. `vendors` is deriveVendorShortNames' map. */
-export function vendorShortNameFindings({ names, vendors }) {
-  const out = [];
-  const shorts = [...vendors.keys()].sort();
-  for (const n of names) {
-    const carried = shorts.filter((s) => carriesShortName(nameWordParts(n.name), s));
-    if (!carried.length) continue;
-    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
-    out.push(
-      finding(
-        VENDOR_NAME_RULE,
-        n.file,
-        1,
-        `${n.kind} ${n.name} carries ${carried.join(", ")}`,
-        `core defines a name after an outside vendor's extension (${by}); core never names an installed extension`,
-      ),
-    );
+// Exact spellings belong to the first group. Word matches can overlap across all three.
+function wordNameGroups(vendors, providers = [], keys = []) {
+  const seen = new Set();
+  return [vendors, providers, keys].map((names, rank) => {
+    const group = new Map();
+    for (const [name, info] of names) {
+      if (!seen.has(name)) group.set(name, info);
+      seen.add(name);
+    }
+    return { rank, names: group, shorts: [...group.keys()].sort() };
+  });
+}
+
+const wordLength = (name) => nameWordParts(name).join("").length;
+
+// Keep the original reading and path detail until imports have quoted it.
+function wordFinding(f, subject, shortName, rank) {
+  const place = [f.rule, f.file, ...subject];
+  return withWordMetadata(f, { place, shortName, rank });
+}
+
+function withWordMetadata(f, { place, shortName, rank }) {
+  return Object.defineProperties(f, {
+    place: { value: place },
+    shortName: { value: shortName },
+    rank: { value: rank },
+  });
+}
+
+function oneFindingPerPlace(candidates, baselineKeys) {
+  const rules = [null, VENDOR_PROVIDER_RULE, VENDOR_CONNECTION_KEY_RULE];
+  const winners = new Map();
+  const better = (a, b) => {
+    if (a.recorded !== b.recorded) return a.recorded;
+    if (a.length !== b.length) return a.length > b.length;
+    if (a.rank !== b.rank) return a.rank < b.rank;
+    return a.shortName < b.shortName;
+  };
+  for (const f of candidates) {
+    const { rank, shortName } = f;
+    const place = JSON.stringify(f.place);
+    const filed = rank ? withWordMetadata(asDeclaredFinding(rules[rank], f), f) : f;
+    const candidate = { filed, rank, shortName, recorded: baselineKeys.has(keyOf(filed)), length: wordLength(shortName) };
+    if (!winners.has(place) || better(candidate, winners.get(place))) winners.set(place, candidate);
   }
-  return out;
+  return [...winners.values()].map(({ filed }) => filed);
+}
+
+export function vendorShortNameFindings({ names, vendors, groups }) {
+  return vendorDeclaredNameFindings({ rule: VENDOR_NAME_RULE, declared: names, vendors, groups });
 }
 
 // ---------------------------------------------------------------------------------------------
 // `core-page-imports-vendor-named-module` (cinatra#5361, stage 1): a route entry file of the app
-// router imports a core module whose path `vendor-short-name-in-core-name` reports. See the section
+// router imports a module with a matching path. See the section
 // of the same name in docs/internals/contracts/core-extension-border.md.
 // ---------------------------------------------------------------------------------------------
 export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
@@ -4960,8 +4991,8 @@ export function exportEntryTargets(exportsValue, subpath) {
  *  maps and whose package name is a workspace package (`workspaceDirs`) with an `exports` map is read
  *  through that map, in the two forms exportEntryTargets reads, each target a finding of the second
  *  rule when it is vendor-named. An import through any other form is not judged. Each specifier
- *  takes exactly one of the two roads, so one import is reported once. A folder the page itself
- *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
+ *  takes exactly one road. Candidates compete per target and occurrence. A folder the page itself
+ *  stands in belongs to the path reading alone. One hop: what
  *  the imported module imports in turn is not read. */
 export function pageVendorImportFindings({
   repoRoot,
@@ -4972,7 +5003,7 @@ export function pageVendorImportFindings({
   rules = { direct: PAGE_IMPORT_RULE, exports: PAGE_EXPORTS_IMPORT_RULE },
   message = "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
 }) {
-  const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
+  const reported = Map.groupBy(vendorFindings, (f) => f.file);
   const modules = new Modules(repoRoot);
   const manifests = new Map();
   const exportsOf = (dir) => {
@@ -5010,20 +5041,20 @@ export function pageVendorImportFindings({
       const r = reached(specifier, file);
       if (!r) continue;
       for (const imported of r.paths) {
-        let named = reported.has(imported) ? imported : null;
-        for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
-          if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+        const paths = [...(reported.get(imported) ?? [])];
+        for (let d = posix.dirname(imported); d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+          if (own === d || own.startsWith(`${d}/`)) break;
+          paths.push(...(reported.get(d) ?? []));
         }
-        if (!named) continue;
-        out.push(
-          finding(
-            r.rule,
-            file,
-            line,
-            occurrenceDetail(counts, r.rule, `imports ${imported} (${reported.get(named)})`),
-            message,
-          ),
-        );
+        if (!paths.length) continue;
+        const suffix = occurrenceSuffix(counts, JSON.stringify([r.rule, imported]));
+        // Preserve the host reading's file-first, nearest-folder detail.
+        const host = paths.find((p) => !p.rank);
+        for (const p of paths) {
+          if (!p.rank && p !== host) continue;
+          const detail = `imports ${imported} (${p.detail})${suffix}`;
+          out.push(wordFinding(finding(r.rule, file, line, detail, message), [imported, suffix], p.shortName, p.rank));
+        }
       }
     }
   }
@@ -5368,14 +5399,10 @@ export function exportedNamesOf({ file, text }) {
   return [...out.values()];
 }
 
-/** The findings of `vendor-short-name-in-core-export`: one per name a core code file under
- *  `src/` or `packages/<name>/src` exports (exportedNamesOf) that carries a vendor short name as
- *  whole word parts, keyed `<path>::export <name> carries <short names>`. A file whose text, lower
- *  cased and without `_`, holds no vendor short name (its word parts joined) cannot export such a
- *  name and is not parsed. */
-export function vendorExportFindings({ repoRoot, vendors }) {
-  const shorts = [...vendors.keys()].sort();
-  const wants = shorts.map((s) => nameWordParts(s).join("")).filter(Boolean);
+/** Export candidates use the same word comparison as the other definitions. The joined
+ *  spellings prefilter files before parsing. */
+export function vendorExportFindings({ repoRoot, vendors, groups = wordNameGroups(vendors) }) {
+  const wants = groups.flatMap(({ shorts }) => shorts.map((s) => nameWordParts(s).join(""))).filter(Boolean);
   const declared = [];
   if (!wants.length) return [];
   for (const dir of vendorReadCodeRoots(repoRoot)) {
@@ -5387,23 +5414,30 @@ export function vendorExportFindings({ repoRoot, vendors }) {
       for (const x of exportedNamesOf({ file, text })) declared.push({ kind: "export", file, ...x });
     }
   }
-  return vendorDeclaredNameFindings({ rule: VENDOR_EXPORT_RULE, declared, vendors });
+  return vendorDeclaredNameFindings({ rule: VENDOR_EXPORT_RULE, declared, groups });
 }
 
-/** The findings of a declared-name reading of stage 2 (`rule`): one per declared table or job that
- *  carries a vendor short name as whole word parts, keyed `<kind> <name> carries <short names>`. */
-export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
+// Count the definition once, before expanding it into candidates. Host findings retain
+// their full sorted list of names. Each declared spelling has its own stable detail.
+export function vendorDeclaredNameFindings({ rule, declared, vendors, groups = wordNameGroups(vendors) }) {
   const out = [];
   const counts = new Map();
-  const shorts = [...vendors.keys()].sort();
   for (const d of declared) {
-    const carried = shorts.filter((s) => carriesShortName(nameWordParts(d.name), s));
-    if (!carried.length) continue;
-    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
-    const detail = occurrenceDetail(counts, `${rule}::${d.file}`, `${d.kind} ${d.name} carries ${carried.join(", ")}`);
-    out.push(
-      finding(rule, d.file, d.line, detail, `core declares the ${d.kind} ${d.name} after an outside vendor's extension (${by}); core never names an installed extension`),
-    );
+    const parts = nameWordParts(d.name);
+    const suffix = occurrenceSuffix(counts, JSON.stringify([d.file, d.kind, d.name]));
+    for (const { rank, names, shorts } of groups) {
+      const carried = shorts.filter((s) => carriesShortName(parts, s));
+      if (!carried.length) continue;
+      for (const matches of rank ? carried.map((s) => [s]) : [carried]) {
+        const longest = matches.reduce((a, b) => wordLength(b) > wordLength(a) ? b : a);
+        const by = matches.map((s) => `${names.get(s).packages.join(", ")} names ${names.get(s).host}`).join("; ");
+        const subject = `${d.kind} ${d.name}`;
+        const detail = `${subject} carries ${matches.join(", ")}${suffix}`;
+        const action = rule === VENDOR_NAME_RULE ? "defines a name" : `declares the ${subject}`;
+        const message = `core ${action} after an outside vendor's extension (${by}); core never names an installed extension`;
+        out.push(wordFinding(finding(rule, d.file, d.line ?? 1, detail, message), [d.kind, d.name, suffix], longest, rank));
+      }
+    }
   }
   return out;
 }
@@ -5478,7 +5512,7 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-type-in-core",
   // cinatra#4517: a vendor mark imported from a brand icon package.
   "brand-icon-import-in-core",
-  // cinatra#4517: the short-name readings, for the provider names only a manifest declares.
+  // cinatra#4517: the short-name readings for declared providers.
   "vendor-provider-name-in-core",
   // cinatra#7325: the same readings for connection keys.
   "vendor-connection-key-name-in-core",
@@ -5793,29 +5827,22 @@ export function scanRepository({
   // Literal readings need every exact spelling together to recognize mixed identity unions.
   const allNames = new Map(vendors);
   const declaredRules = new Map();
-  const nameSets = !vendors ? [] : [{ names: vendors, filed: (found) => found }];
+  let groups = [];
   if (vendors) {
-    // Word readings keep the earliest name, shortest joined spelling first within each rule.
-    const kept = [...vendors.keys()];
-    const wordLength = (name) => nameWordParts(name).join("").length;
-    const addDeclared = (rule, names) => {
-      const fresh = new Map();
-      const ordered = [...names.keys()].sort().sort((a, b) => wordLength(a) - wordLength(b));
-      for (const name of ordered) {
-        if (rule === VENDOR_CONNECTION_KEY_RULE && allNames.has(name)) continue;
-        allNames.set(name, names.get(name));
-        declaredRules.set(name, rule);
-        const parts = nameWordParts(name);
-        if (kept.some((earlier) => carriesShortName(parts, earlier))) continue;
-        kept.push(name);
-        fresh.set(name, names.get(name));
-      }
-      if (fresh.size) nameSets.push({ names: fresh, filed: (found) => found.map((f) => asDeclaredFinding(rule, f)) });
-    };
-    addDeclared(VENDOR_PROVIDER_RULE, providerShortNames ??
-      (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map())));
-    addDeclared(VENDOR_CONNECTION_KEY_RULE, connectionKeyShortNames ??
-      (vendorShortNames ? new Map() : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, allNames, workspacePackages)));
+    const providers = providerShortNames ??
+      (vendorShortNames ? new Map() : deriveProviderShortNames(repoRoot, pinnedPacks, new Map()));
+    for (const [name, info] of providers) {
+      allNames.set(name, info);
+      declaredRules.set(name, VENDOR_PROVIDER_RULE);
+    }
+    const keys = connectionKeyShortNames ??
+      (vendorShortNames ? new Map() : deriveConnectionKeyShortNames(repoRoot, pinnedPacks, allNames, workspacePackages));
+    for (const [name, info] of keys) {
+      if (allNames.has(name)) continue;
+      allNames.set(name, info);
+      declaredRules.set(name, VENDOR_CONNECTION_KEY_RULE);
+    }
+    groups = wordNameGroups(vendors, providers, keys);
   }
   // cinatra#5481, stage 3: the short names `pack-short-name-set-in-core` reads, so a lookup on a set
   // that rule reports stays with it.
@@ -5961,24 +5988,17 @@ export function scanRepository({
   // roots this rule requires: unless it passes `vendorShortNames` too, the rule does not run there.
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
-  const definedNames = vendors ? coreDefinedNames(repoRoot) : [];
-  for (const { names: set, filed } of nameSets) {
-    const vendorFindings = vendorShortNameFindings({ names: definedNames, vendors: set });
-    findings.push(
-      ...filed([
-        ...vendorFindings,
-        // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-        // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
-        ...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
-        // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
-        ...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
-        // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
-        ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors: set }),
-        ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors: set }),
-        // cinatra#5357, stage 3: the names core exports.
-        ...vendorExportFindings({ repoRoot, vendors: set }),
-      ]),
-    );
+  if (vendors) {
+    const vendorFindings = vendorShortNameFindings({ names: coreDefinedNames(repoRoot), groups });
+    const candidates = [
+      ...vendorFindings,
+      ...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
+      ...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }),
+      ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), groups }),
+      ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), groups }),
+      ...vendorExportFindings({ repoRoot, groups }),
+    ];
+    findings.push(...oneFindingPerPlace(candidates, baseline.keys));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

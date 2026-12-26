@@ -8334,7 +8334,8 @@ const withDeclaredTree = <T,>(packages: string[], files: Record<string, string>,
     put("cinatra-required-extensions.lock.json", lock);
     put("cinatra-dev-extensions.lock.json", lock);
     put("src/app/page.tsx", "export default function P() { return null; }\n");
-    put("packages/agents/src/synthetic-kind-table.ts", 'const RENDERER_KIND_TABLE = { "list-picker": { renderer: "x" } };\n');
+    put("packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n');
     for (const [f, text] of Object.entries(files)) put(f, text);
     return read(root);
   } finally {
@@ -8477,7 +8478,7 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   const keysGate = gate as unknown as {
     VENDOR_CONNECTION_KEY_RULE: string;
     deriveConnectionKeyShortNames: (root: string, pinned: string[], known: Names, workspace: Set<string>) => Names;
-    scanRepository: (input: Record<string, unknown>) => { violations: Finding[] };
+    scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[]; stale: string[] };
   };
   const names = (...keys: string[]): Names => new Map(keys.map((key) => [key, { packages: [PACKAGES[0]], host: "fixture" }]));
 
@@ -8503,10 +8504,11 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     });
   });
 
-  const scan = (files: Record<string, string>, providers = names(), vendors = names(), keys = names("quill")) =>
+  const inspect = (files: Record<string, string>, providers: Names, vendors: Names, keys: Names,
+    entries: { rule: string; key: string }[] = []) =>
     withDeclaredTree(PACKAGES, files, (root) => {
       const baselinePath = path.join(root, "ledger.json");
-      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
       return keysGate.scanRepository({
         repoRoot: root,
         baselinePath,
@@ -8517,8 +8519,12 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
         vendorShortNames: vendors,
         providerShortNames: providers,
         connectionKeyShortNames: keys,
-      }).violations.filter((f) => f.rule === RULE || f.rule === PROVIDER || f.rule.startsWith("vendor-short-name-"));
+      });
     });
+
+  const scan = (files: Record<string, string>, providers = names(), vendors = names(), keys = names("quill")) =>
+    inspect(files, providers, vendors, keys).violations.filter((f) =>
+      f.rule === RULE || f.rule === PROVIDER || f.rule.startsWith("vendor-short-name-") || f.rule.includes("-imports-vendor-"));
 
   const code = (text: string) => ({ "src/lib/mark.ts": text });
   const moduleFiles = (key: string) => ({ [`src/lib/${key}-sync.ts`]: "export const value = 1;" });
@@ -8586,22 +8592,104 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     expect(hits.find((f) => f.rule === RULE)?.detail).toMatch(/^quillCloud vs connectorKey /);
   });
 
-  it("keeps the vendor export finding when a key contains the vendor as a whole word", () => {
-    const files = code("export const QuillLoginClient = 1;");
-    const hits = scan(files, names(), names("quill"), names("quillLogin"));
-    expect(hits.map((f) => f.rule)).toEqual(["vendor-short-name-in-core-export"]);
+  const EXPORT = "vendor-short-name-in-core-export";
+  const mixed = code("export const syncPlumeLoginQuill = 1;");
+  const vendorEntry = { rule: EXPORT, key: "src/lib/mark.ts::export syncPlumeLoginQuill carries quill" };
+
+  it("reads a joined file name even when only the key matches", () => {
+    expect(scan(moduleFiles("quilllogin"), names(), names("quill"), names("quillLogin"))).toMatchObject([
+      { rule: RULE, detail: "file quilllogin-sync carries quillLogin [vendor-short-name-in-core-name]" },
+    ]);
   });
 
-  it.each([["quill-login", "quillLogin"], ["quill", "quillLogin"]])(
-    "keeps the %s export finding unchanged when adding %s in either order",
-    (first, second) => {
-      const read = (...keys: string[]) => scan(code("export const QuillLoginClient = 1;"), names(), names(), names(...keys));
-      const original = read(first);
-      expect(original.map((f) => f.rule)).toEqual([RULE]);
-      expect(read(first, second)).toEqual(original);
-      expect(read(second, first)).toEqual(original);
-    },
-  );
+  it("chooses the longer key for an unrecorded QuillLoginClient export", () => {
+    expect(scan(code("export const QuillLoginClient = 1;"), names(), names("quill"), names("quillLogin"))).toMatchObject([
+      { rule: RULE, detail: `export QuillLoginClient carries quillLogin [${EXPORT}]` },
+    ]);
+  });
+
+  it("reports the longer name once per export and file", () => {
+    for (const files of [mixed, moduleFiles("plume-login-quill")]) {
+      expect(scan(files, names(), names("quill"), names("plumeLogin"))).toMatchObject([
+        { rule: RULE, detail: expect.stringContaining(" carries plumeLogin [") },
+      ]);
+    }
+  });
+
+  it("prefers the vendor for equal lengths and retains its full list", () => {
+    expect(scan(mixed, names(), names("quill", "login"), names("plume"))).toMatchObject([
+      { rule: EXPORT, detail: "export syncPlumeLoginQuill carries login, quill" },
+    ]);
+  });
+
+  it("breaks equal lengths by declared group and then plain spelling", () => {
+    expect(scan(mixed, names("quill"), names(), names("plume"))).toMatchObject([
+      { rule: PROVIDER, detail: `export syncPlumeLoginQuill carries quill [${EXPORT}]` },
+    ]);
+    expect(scan(mixed, names(), names(), names("quill", "plume"))).toMatchObject([
+      { rule: RULE, detail: `export syncPlumeLoginQuill carries plume [${EXPORT}]` },
+    ]);
+  });
+
+  it("keeps a recorded vendor export even when a longer key matches", () => {
+    const result = inspect(mixed, names(), names("quill"), names("plumeLogin"), [vendorEntry]);
+    expect(result.violations).toEqual([]);
+    expect(result.stale).toEqual([]);
+    expect(result.findings).toMatchObject([{ rule: EXPORT }]);
+  });
+
+  it("marks the shorter recorded choice stale when both are recorded", () => {
+    const key = `src/lib/mark.ts::export syncPlumeLoginQuill carries plumeLogin [${EXPORT}]`;
+    const result = inspect(mixed, names(), names("quill"), names("plumeLogin"), [vendorEntry, { rule: RULE, key }]);
+    expect(result.stale).toEqual([`${EXPORT}::${vendorEntry.key}`]);
+    expect(result.violations).toEqual([]);
+  });
+
+  it.each(["quill", "quill-login"])("keeps recorded quillLogin when adding %s in either order", (extra) => {
+    const files = code("export const QuillLoginClient = 1;");
+    const key = `src/lib/mark.ts::export QuillLoginClient carries quillLogin [${EXPORT}]`;
+    for (const keys of [names(extra, "quillLogin"), names("quillLogin", extra)]) {
+      const result = inspect(files, names(), names(), keys, [{ rule: RULE, key }]);
+      expect(result.violations).toEqual([]);
+      expect(result.stale).toEqual([]);
+      expect(result.findings).toMatchObject([{ rule: RULE }]);
+    }
+  });
+
+  it("quotes one path candidate and counts each import once", () => {
+    const files = {
+      ...moduleFiles("plume-login-quill"),
+      "src/app/page.tsx": 'import "../lib/plume-login-quill-sync"; import "../lib/plume-login-quill-sync";',
+    };
+    const hits = scan(files, names(), names("quill"), names("plume", "plumeLogin"));
+    const detail = "imports src/lib/plume-login-quill-sync.ts (file plume-login-quill-sync carries plumeLogin)";
+    expect(hits.filter((f) => f.file === "src/app/page.tsx")).toMatchObject([
+      { rule: RULE, detail: `${detail} [core-page-imports-vendor-named-module]` },
+      { rule: RULE, detail: `${detail} (occurrence 2) [core-page-imports-vendor-named-module]` },
+    ]);
+  });
+
+  it("records each word place once across all three groups in the real ledger", () => {
+    const readings = new Set([
+      "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
+      "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
+      "core-app-file-imports-vendor-named-module",
+    ]);
+    const places = new Set<string>();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const { rule, key } of doc.entries as { rule: string; key: string }[]) {
+      const declared = rule === RULE || rule === PROVIDER;
+      const reading = declared ? key.match(/ \[([^\]]+)\]$/)?.[1] : rule;
+      if (!reading || !readings.has(reading)) continue;
+      const detail = key.replace(/ \[[^\]]+\]$/, "");
+      const occurrence = detail.match(/ \(occurrence \d+\)$/)?.[0] ?? "";
+      const subject = reading.includes("-imports-") ? detail.split(/ \((?:file|folder|route) /)[0] : detail.split(" carries ")[0];
+      const place = `${reading}::${subject}${occurrence}`;
+      expect(places.has(place), place).toBe(false);
+      places.add(place);
+    }
+    expect(places.size).toBeGreaterThan(0);
+  });
 
   it("keeps overlapping findings under the provider or vendor rule exactly once", () => {
     const files = code('const a = h.includes("quill");');

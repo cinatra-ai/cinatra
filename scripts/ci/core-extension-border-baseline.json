@@ -1964,11 +1964,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "packages/google-oauth-connection/src/index.ts::export clearGoogleOAuthNangoSyncMarker carries googleOAuth [vendor-short-name-in-core-export]",
-      "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "packages/google-oauth-connection/src/index.ts::export deleteStoredGoogleOAuthSettings carries googleOAuth [vendor-short-name-in-core-export]",
       "reason": "The connection logic of the Google OAuth connector, held in a core package. It stood in core when this rule landed (cinatra#7325). cinatra#4526 removes it."
     },

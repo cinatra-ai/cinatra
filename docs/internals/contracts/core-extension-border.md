@@ -1161,8 +1161,9 @@ In detail:
 - The matching. One splitter serves all three kinds of names and the short name itself. It splits on
   `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
   between letters and digits, so a short name written with `.` or `_` (`acme_cloud`) matches as one
-  written with `-`. A run of parts may join, so `GitHub` carries `github`. Each name gives one finding, keyed
-  `<path>::<kind> <name> carries <short name>`.
+  written with `-`. A run of parts may join, so `GitHub` carries `github`. The host-derived candidate
+  uses `<path>::<kind> <name> carries <short names>`. The connection key section describes how the
+  gate chooses one finding across the three groups.
 
 A missing anchor fails the check; it never reads nothing in silence:
 
@@ -1220,9 +1221,9 @@ Next stage:
 ### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1) and `core-page-imports-vendor-named-package-export` (stage 2)
 
 A core page reaches a vendor also when it imports a core module that is named after one. This rule
-finds a route entry file of the app router that imports such a module. It derives no vendor and
-lists no name: it follows the findings of `vendor-short-name-in-core-name` in the same scan, recorded
-or not, and that rule alone decides whether a module is named after a vendor.
+finds a route entry file of the app router that imports such a module. It uses the file and folder
+candidates from the same scan. The gate chooses the import finding independently of the finding
+for the path itself.
 
 What the check reads:
 
@@ -1282,15 +1283,12 @@ What the check reads:
   or the package's entry changed to a form that is not judged), is stale and must be removed from
   the list, exactly like every other rule of this check.
 - Any other specifier is not read: a bare package name or a package subpath of an npm dependency.
-- A finding: the module file, or a folder on its path, is a name `vendor-short-name-in-core-name`
-  reports. Each specifier takes exactly one road: a relative or aliased one gives findings of
-  `core-page-imports-vendor-named-module`, a bare workspace one read through an `exports` map
-  findings of `core-page-imports-vendor-named-package-export`, so one
-  import is reported once. Stage 2 is a rule of its own because a rule on main only shrinks: a later
-  stage of the same property is seeded once with what it finds. A folder that the page itself stands
-  in is the page's own name and is left to that rule. Each import gives one finding, keyed
-  `<page>::imports <module file> (<the vendor-name rule's detail>)`; a second import of the same
-  module in the same page carries `(occurrence 2)`.
+- A module qualifies through its file or a folder on its path outside the page's own ancestors.
+  Relative and aliased specifiers use `core-page-imports-vendor-named-module`. Bare workspace
+  specifiers resolved through an `exports` map use `core-page-imports-vendor-named-package-export`.
+  Each matching target gives one finding per occurrence under its reading. The host-derived key
+  is `<page>::imports <module file> (<path detail>)`. A second import of the same target under
+  that reading adds `(occurrence 2)`.
 
 The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Stage 2 had one
 when it was seeded: `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`,
@@ -1376,8 +1374,7 @@ Not judged (next stage):
 Stated limits (two of the page rules' limits, which hold here the same way):
 
 - one hop only: a file that imports a neutral module which re-exports a vendor-named one is not read;
-- a folder the file itself stands in is the file's own name and is left to
-  `vendor-short-name-in-core-name`.
+- folders containing the importing file are judged by the path reading alone.
 
 ### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
 
@@ -1592,55 +1589,67 @@ rule runs the same readings with the provider names the manifests declare.
 
 What it reads:
 
-- The names: `cinatra.llmProvider.provider` of every pinned package that is no artifact. A manifest
-  that cannot be read fails the gate closed. What a `vendor-short-name-*` rule already reports stays
-  with that rule.
-- A tag position is read too: those rules leave out a value whose name is `type` or `kind`, or ends in
-  `Type` or `Kind`; for a declared provider name `providerKind === "<provider>"` is a finding here.
-- The positions and files: every one the `vendor-short-name-*` rules read (comparisons, `.includes`,
-  `.has`, `.indexOf` and `.some` lookups, object keys, type positions, file, folder, route, table, job
-  and export names, and the imports of a module so named).
+- The gate reads `cinatra.llmProvider.provider` from each pinned non-artifact package. An unreadable
+  manifest fails the gate.
+- The literal readings cover comparisons, lookups, `.includes` arguments, object keys and type
+  positions. They include tag operands such as `providerKind === "<provider>"`. A literal finding
+  already reported by a host-derived rule keeps that rule.
+- The word readings cover file, folder, route, table, job and export names and imports. They share
+  the choice of one finding per place described in the connection key section.
 
 A finding's key ends with the reading that found it, in brackets. The rule landed with six places, among
 them the chat view's third handle test (`h.includes("gemini")`), each recorded with its removing issue.
 
-Stated limits: a model or product name that no manifest declares as a provider is not read (the same
-chat tests also name `claude`, `gpt` and `google`), and neither is the provider of a connector that no
-lock file pins.
+Stated limits: this rule does not read a model or product name that no manifest declares as a provider,
+nor the provider of a connector that no lock file pins.
 
 ### `vendor-connection-key-name-in-core` (cinatra#7325)
 
-A self-hosted connector may have no fixed host. This rule reads the strings in
-`cinatra.connectionKeys` from each pinned package's manifest. It skips artifacts.
-An unreadable manifest fails the gate.
+A self-hosted connector may have no fixed host. The gate reads nonempty strings from the
+`cinatra.connectionKeys` array of each pinned non-artifact package. An unreadable manifest
+fails the gate. The same files and positions apply as for declared providers.
 
-The rule leaves out a key whose first word parts match the entire unscoped name of a core
-workspace package.
-Digits form separate parts. For example, `a2a` splits into `a`, `2`, `a`.
-A package named `@x/relay` excludes `relayServer` but leaves `relayed` in scope.
-A longer package name such as `@x/quill-login-connection` still leaves `quillLogin` in scope.
+A key belongs to core for this reading if its initial word parts match all the word parts of
+an unscoped workspace package name. The gate excludes those keys. Digits form separate parts,
+so `a2a` splits into `a`, `2`, `a`.
 
-Literal readings use exact spelling. The gate first reads host-derived names without tag
-operands. It then reads host names, declared providers and connection keys together, including
-tag operands. An identity union can combine all three sources. Every member other than
-`null` and `undefined` must be a known name. Findings from the first reading keep their keys.
-The second reading files new findings for declared providers under the provider rule, even
-when the host also gives that name. It files distinct connection keys under this rule.
-Host-only names contribute to union recognition but receive no second finding. The
-`pack-short-name-set-in-core` reading keeps precedence.
+**Literal readings** compare exact spellings. Each literal is a separate place. The gate first
+reads host-derived names, then reads all three groups together with tag operands enabled.
+An identity union may mix groups if every member other than `null` and `undefined` is a known
+name. The closed sets reported by `pack-short-name-set-in-core` retain precedence.
 
-File, folder, route, import, table, job and export readings compare whole words. The gate
-keeps all host names, then considers providers, then connection keys. Within each declared
-group it considers shorter joined word forms first, breaking ties by name. It keeps a name
-only if its word parts carry no previously kept name. This preserves the earlier finding
-and its text. Each declared finding's ledger key ends with the original reading in brackets.
+The first pass keeps its findings. The second adds findings for declared providers, including
+providers whose spelling also occurs in the host group, and for keys distinct from both groups.
+It adds no duplicate of a first-pass finding and no finding for a host-only name.
 
-The same file and position limits apply as for declared providers. A connector key that begins
-with a whole core package name is outside this rule even when it names an outside system.
-The rule reads no unpinned connector. Twenty is not read yet because its connector declares
-no connection key. Plane is not read either. Its connector declares none, and the word also
-means core's own execution plane. The next stage is a field in the connector's manifest
-that declares the outside system's name.
+**Word readings** compare a run of whole word parts with the joined parts of each short name,
+ignoring case. They consider every name from host-derived vendors, declared providers and
+connection keys. An identical spelling belongs to the first of those groups that supplies it.
+
+A definition's place consists of the reading, file, kind, defined name and occurrence. An import's
+place consists of the import reading, importing file, target module and occurrence. Repetitions
+are counted before matching names compete, so adding a match leaves the numbering unchanged.
+
+The gate collects candidates across all three groups and chooses one per place in this order.
+
+1. Prefer candidates whose full keys are already in the ledger.
+2. Prefer the longest short name measured after joining its word parts.
+3. Prefer host-derived vendors, then providers, then connection keys.
+4. Prefer the first name in plain string order.
+
+When several candidates are recorded, steps 2 through 4 choose among them. The other recorded
+keys become stale.
+
+A host-derived candidate retains its sorted list of matching names and competes with the longest
+one. Each declared candidate names one spelling. An import quotes the path detail in the same
+form. The host reading uses the file first, then the nearest eligible matching folder. Declared
+path matches compete individually. Declared findings end with the original reading in brackets.
+
+Stated limits: the rule reads no connector that no lock file pins. A key that begins with a whole core
+package name is left out even when it names an outside system. Twenty is not read, because its
+connector declares no connection key. Plane is not read either: its connector declares none, and the
+word also means core's own execution plane. The next stage is a manifest field that names the outside
+system.
 
 ### Retired word rules (cinatra#5060)
 
