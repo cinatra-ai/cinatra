@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgSchema, text, integer, bigint, boolean, timestamp, index, uniqueIndex, primaryKey, jsonb, check } from "drizzle-orm/pg-core";
+import { pgSchema, text, integer, doublePrecision, bigint, boolean, timestamp, index, uniqueIndex, primaryKey, jsonb, check } from "drizzle-orm/pg-core";
 
 // ---------------------------------------------------------------------------
 // Extension registry origin coordinates.
@@ -337,13 +337,24 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   timeoutSeconds: integer("timeout_seconds"),
   // cinatra#1937 (archive S1): per-dispatch execution bookkeeping, written
   // ATOMICALLY with every queued→running status CAS (store.ts). The deadline
-  // is DB-clock (`now() + COALESCE(timeout_seconds, 24h-max)`); the attempt id
+  // is DB-clock (`now() + COALESCE(timeout_seconds, 24h-max)`), and a person's
+  // answer sets it anew (execution_seconds_left below); the attempt id
   // is minted fresh per dispatch — re-dispatches of the same run get a new
   // one. The archive program's lease math (S4) binds to these; until then
   // they are persisted bookkeeping (the 24h A2A transport abort structurally
   // bounds every dispatch at the default horizon).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS pair).
   executionDeadlineAt: timestamp("execution_deadline_at", { withTimezone: true }),
+  // cinatra#7240: the time a run waits for a person is not working time. The
+  // status CAS saves here how many seconds the attempt has left when it begins
+  // to wait (running→pending_approval, never below 0); the answer
+  // (pending_approval→running) sets execution_deadline_at from them and clears
+  // them. NULL on every other row; an answer that finds none sets no deadline,
+  // which every reader refuses. While a run waits, its execution_deadline_at
+  // still bounds what the attempt may write, but says nothing about the run's
+  // end: no recovery may end a waiting run by it.
+  // Migration: agentRunExecutionSecondsLeftSchemaQueries (additive, bootstrap).
+  executionSecondsLeft: doublePrecision("execution_seconds_left"),
   executionAttemptId:  text("execution_attempt_id"),
   // cinatra#1938 (archive S2): the DURABLE "paused inside a live attempt"
   // marker for the ONE ambiguous wait state, pending_approval (entered both

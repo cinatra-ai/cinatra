@@ -3,7 +3,8 @@
  *
  * Both consumers evaluate exactly this function, so they can never diverge:
  *   - archive-lease snapshot eligibility ("which in-flight runs get a bounded
- *     window when the org archives");
+ *     window when the org archives"); the snapshot also leaves out a run that
+ *     waits for a person (leases.ts);
  *   - run-authority minting (`verifyRunAuthority` refuses a VerifiedRunRef for
  *     anything that fails it).
  *

@@ -322,6 +322,19 @@ export async function updateAgentRunStatusConditional(
       ...(nextStatus === "pending_approval"
         ? { humanWaitAttemptId: expectedStatus === "running" ? sql`${agentRuns.executionAttemptId}` : null }
         : {}),
+      // cinatra#7240: the time a run waits for a person is not working time. The
+      // edge into the wait saves the seconds the attempt has left; the claimed
+      // answer sets the deadline from them and clears them, in this one UPDATE,
+      // so a second answer (it loses the CAS) adds nothing. No saved seconds, or
+      // a wait of another attempt: no deadline, which every reader refuses.
+      // clock_timestamp(): this transaction may have waited for a lock.
+      executionSecondsLeft: expectedStatus === "running" && nextStatus === "pending_approval"
+        ? sql`GREATEST(EXTRACT(EPOCH FROM (${agentRuns.executionDeadlineAt} - clock_timestamp())), 0)::double precision`
+        : null,
+      ...(expectedStatus === "pending_approval" && nextStatus === "running"
+        ? { executionDeadlineAt: sql`CASE WHEN ${agentRuns.humanWaitAttemptId} = ${agentRuns.executionAttemptId}
+              THEN clock_timestamp() + make_interval(secs => ${agentRuns.executionSecondsLeft}) END` }
+        : {}),
       ...pauseClaimSet(nextStatus, pause),
       // cinatra#4150: a retry's reset starts a new attempt: the generation it read, plus 1.
       ...(resetGeneration !== undefined ? { resetGeneration: resetGeneration + 1 } : {}),

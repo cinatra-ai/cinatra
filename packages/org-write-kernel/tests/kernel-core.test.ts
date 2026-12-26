@@ -19,6 +19,7 @@ import {
   ORG_ARCHIVE_EPOCH_LOCK_NAMESPACE,
   isLiveAttempt,
   liveAttemptSqlCondition,
+  snapshotLeasesQuery,
   assertPermitUsable,
   guardOrgMutation,
   guardOrgLifecycleMutation,
@@ -157,6 +158,12 @@ describe("live-attempt predicate (#1938, shared by leases AND authority)", () =>
 
   it("an expired execution deadline kills liveness", () => {
     expect(isLiveAttempt(liveRow({ executionDeadlineAt: PAST }), NOW)).toBe(false);
+  });
+
+  // red-first-expect: AND r.status <>
+  it("leaves human waits out of the archive snapshot", () => {
+    const { text } = snapshotLeasesQuery({ schema: "app", orgId: "org", archiveEpoch: 1 });
+    expect(text).toContain(`${liveAttemptSqlCondition("r")} AND r.status <> 'pending_approval'`);
   });
 
   it("pending_approval is live ONLY under a matching mid-attempt marker (the one ambiguous state)", () => {

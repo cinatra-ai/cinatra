@@ -253,12 +253,12 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
   // held against, not just one sample. `isLiveAttempt`
   // (packages/org-write-kernel/src/live-attempt.ts) is the single source of
   // "which in-flight statuses ever get a lease": `running` and
-  // `waiting_trigger` unconditionally, `pending_approval` while its
-  // human-wait marker matches. `queued`, `pending_input`, `armed`,
+  // `waiting_trigger`. A run in `pending_approval` waits for a person and gets
+  // none (snapshotLeasesQuery). `queued`, `pending_input`, `armed`,
   // `pending_trigger` never hold a lease by that predicate's own design (each
   // still carries a real P1 `->failed` edge — just not lease-relevant, so
   // deliberately out of this table's scope).
-  it.each(["running", "pending_approval", "waiting_trigger"] as const)(
+  it.each(["running", "waiting_trigger"] as const)(
     "works from the leased status %s -> failed: CAS -> meta -> lease DELETE, in that order",
     async (from) => {
       shared.runRow = { status: from };

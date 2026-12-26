@@ -247,6 +247,20 @@ describe("rule 3: the fence", () => {
     expect(setValue(set, "pauseClaimExpiresAt")).toBe(`now() + make_interval(secs => ${PAUSE_SEND_LEASE_SECONDS})`);
   });
 
+  // red-first-expect: executionSecondsLeft
+  it("sets the deadline from the seconds saved at the wait of this attempt, and clears them (#7240)", async () => {
+    const { tx, rec } = casTx();
+    await updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, tx, {
+      pauseFence: { token: "tok-1", generation: 4 },
+    });
+    const set = rec.set[0]!;
+    expect(set).toHaveProperty("executionSecondsLeft", null);
+    expect(String(setValue(set, "executionDeadlineAt")).replace(/\s+/g, " ")).toBe(
+      `CASE WHEN ${RUNS}."human_wait_attempt_id" = ${RUNS}."execution_attempt_id" ` +
+        `THEN clock_timestamp() + make_interval(secs => ${RUNS}."execution_seconds_left") END`,
+    );
+  });
+
   it("without a fence the edge is refused before any write", async () => {
     const { tx, rec } = casTx();
     await expect(updateAgentRunStatusConditional(RUN, "pending_approval", "running", undefined, ORG, tx)).rejects.toThrow(
