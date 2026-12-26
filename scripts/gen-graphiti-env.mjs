@@ -1,132 +1,7 @@
-// Give the Graphiti (knowledge-graph indexer) container the provider key the
-// app has actually stored — WITHOUT ever writing that key to a file
-// (cinatra#2582, hardened here).
-//
-// WHY THIS EXISTS
-// ---------------
-// The `graphiti` docker service used to receive its OpenAI key as
-// `environment: OPENAI_API_KEY: ${OPENAI_API_KEY:-}`. That interpolation reads
-// the *shell* env — and the app's OpenAI key does not live there. It lives in
-// the app database, configured in-app at /configuration/llm. So on a normal
-// install the indexer started with an EMPTY key and logged
-//   "No LLM client configured - entity extraction will be limited".
-// Because Graphiti runs LLM extraction BEFORE the Neo4j write, every episode was
-// then accepted and dropped: the knowledge graph was silently empty on every
-// default install, and nothing in the app said so.
-//
-// THE ROAD THIS SCRIPT TAKES, AND WHY IT CHANGED
-// ----------------------------------------------
-// The first fix resolved the key the way the app resolves it and wrote it, in
-// clear, into `docker/graphiti/.graphiti.env` (0600, gitignored), which the
-// compose service read with `env_file:`. That closed the empty-key defect and
-// opened a worse one: a DECRYPTED credential at rest, in the checkout, with a
-// lifetime nobody managed. The file survived `docker compose down`, `make
-// clean`, a branch switch and a lane teardown; nothing deleted it; and because
-// it was gitignored, no gate could see it. Rotating the key in the app did not
-// remove the old value from disk.
-//
-// So the key no longer touches the filesystem at all. THE ROAD:
-//
-//   the script resolves the key IN MEMORY and EXECS the compose command itself,
-//   with the provider variables set in that child process's environment.
-//
-//     node scripts/gen-graphiti-env.mjs -- docker compose … up -d graphiti
-//
-// Compose passes a variable to a container when the service declares it, so
-// `docker-compose.yml` lists the provider variables under `environment:` with
-// NO value ("take it from my environment"). A value-less entry is omitted from
-// the container when the variable is unset — it is NOT set to the empty string
-// — so `docker/graphiti/config.yaml`'s keyless-safe defaults still apply to a
-// bare `docker compose up` that never ran this script. (Measured, not assumed:
-// `docker compose config` renders such an entry as `null` when unset, as the
-// value when set, and as `""` only when it is set-but-empty.)
-//
-// The `secrets:` road was considered and not taken: compose secrets are
-// delivered as FILES under /run/secrets, and this image reads its configuration
-// from environment variables (pydantic-settings) — using secrets would mean
-// re-introducing a file and adding an entrypoint to read it back out.
-//
-// WHAT THIS BUYS, PLAINLY. The credential exists in this process's memory, in
-// the environment of the `docker compose` child it starts, and — because that is
-// what "give the container this variable" means — in the CONTAINER's own
-// environment. Nothing writes it into the checkout. There is no file to forget,
-// no file to leak into a backup or a tarball, no file that outlives the
-// container, and rotating the key in the app is enough: the next bring-up hands
-// over the new one and the old one goes with the old container.
-//
-// AND THE RESIDUAL, STATED HONESTLY, because a security claim that overstates
-// itself is worse than none. Two places still hold the value while the indexer
-// runs:
-//   - this process and the compose child, readable by the same user (the same
-//     exposure the CI proof tier already accepts deliberately —
-//     scripts/ci/works-after/graphiti.sh hands the key by NAME for exactly this
-//     reason);
-//   - the created container's own configuration, where the docker daemon keeps
-//     it for the container's life: `docker inspect` shows it, and so does
-//     /proc/<pid>/environ inside. That is inherent to configuring this image
-//     (pydantic-settings reads environment variables and nothing else), and it
-//     is the exposure the `secrets:` road would have traded for a file.
-// So the guarantee this script makes is exact: NO CREDENTIAL AT REST IN THE
-// TREE, and none that outlives the container it was handed to. `docker compose
-// down` is the end of it; a running container is not.
-//
-// NOTHING UNDER docker/ MAY CARRY A KEY, and this script refuses to be the one
-// that puts it there: every write it can make is checked against the shared key
-// shapes (scripts/lib/key-shaped-values.mjs), any path under `docker/` is
-// refused outright, and every run SWEEPS the old `.graphiti.env` away —
-// announcing it when the removed file carried a credential, because that is a
-// key an operator now has to consider exposed. `scripts/ci/no-keys-in-docker-tree.mjs`
-// is the gate that keeps this true for the whole subtree.
-//
-// HONEST KEYLESS STATE
-// --------------------
-// No key is a legitimate state, not an error: the app degrades gracefully
-// (objects still save and list; `next.config.ts` deliberately omits the key from
-// REQUIRED_ENV). So a keyless run hands the container the keyless configuration
-// and SAYS SO — the same sentence the app logs at boot — instead of silently
-// handing over "".
-//
-// COLD-START / CLOBBER GUARD — AND WHERE IT MOVED TO
-// --------------------------------------------------
-// The guard used to protect a FILE: a run that could not read the stored
-// configuration left an already-materialized key alone rather than rewriting it
-// away. With no file, the thing to protect is the RUNNING CONTAINER, so the
-// guard moved onto the exec: when the stored configuration could not be READ
-// (`storedReadFailed` — a database that is not up yet, a key that will not
-// decrypt, a resolver that would not import), this script does NOT recreate the
-// service. It leaves whatever is running exactly as it is and says why.
-//
-// The guard is deliberately NOT "no key resolved". A configuration that reads
-// fine and holds no key means the operator DISCONNECTED or rotated the key
-// away, and that MUST reach the container — otherwise a revoked credential keeps
-// running in it indefinitely. Only "we could not ask, and we have nothing to
-// offer" holds back; "the answer is no" recreates.
-//
-// THE LEGACY ENVIRONMENT FALLBACK IS THE ONE EXCEPTION, and it is announced
-// rather than silent. "Could not read the stored configuration, but
-// `OPENAI_API_KEY` is set" is the FIRST-BRING-UP signature the fallback exists
-// to serve: there is no database yet, and holding back there would leave every
-// fresh install with a legacy env key running a keyless indexer with nothing
-// saying why. So the fallback IS applied — and the run says out loud that it
-// used a fallback while the stored configuration was unreadable, so an operator
-// whose container was running on a stored key can see that it has just been
-// moved onto the environment one and re-run once the database is up.
-//
-// That is a deliberate change of verdict from the file era, where the same case
-// PRESERVED. It is safe here for a reason that only holds without a file: the
-// fallback is not written down anywhere and is not re-read. The old worry was a
-// stale key on disk, read again at every recreate from then on until somebody
-// deleted the file; now it reaches ONE container, the very next successful run
-// replaces it, and nothing carries it into the run after that. What it does NOT
-// mean — and the earlier wording of this paragraph got this wrong — is that the
-// swap ends with the command: the container keeps running on the fallback until
-// the next bring-up, which is why the run says out loud that it used one.
-//
-// This also fixes a case the file never covered: a FIRST cold bring-up wrote a
-// keyless file (no database yet) and the operator had to re-run the bring-up to
-// get a key in. The entry points now bring the stack up FIRST and exec this
-// script afterwards, so the database is reachable by the time the key is
-// resolved and the very first bring-up gets it right.
+// npm run kg:up and kg:up:prod read the application's sealed indexer row.
+// Only the compose child receives the opened key. A failed read leaves the
+// container alone. A missing row or disconnected key starts it keyless.
+// Start the application once before running npm run kg:refresh on a new install.
 //
 // SECRETS: the resolved key is passed to ONE child process's environment and
 // NOWHERE else. It is never written to a file, never logged, never echoed, never
@@ -169,6 +44,9 @@ import { containsKeyShapedValue, findKeyShapedLines } from "./lib/key-shaped-val
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
+function extractionProviders() {
+  return JSON.parse(readFileSync(path.join(repoRoot, "docker/graphiti/extraction-providers.json"), "utf8"));
+}
 
 // The keys that carry the resolved provider KEY. It uses pydantic-settings
 // (`__` nested delimiter) for its own config AND graphiti_core reads the bare
@@ -292,28 +170,13 @@ export function parseDotenv(contents) {
   return env;
 }
 
-// Build the narrow env map from ONE resolved key. Pure (no IO), so the shape is
-// unit-testable without a database. A null/blank key yields an EMPTY map — not
-// three empty-string entries, which is exactly the silent behaviour this file
-// exists to end.
-//
-// Surrounding whitespace is trimmed first (a trailing newline from a paste is
-// not a corrupt key). A control character that survives the trim — anywhere
-// INSIDE the value — is then REFUSED, not written: dotenv is line-oriented, so
-// an embedded newline would either truncate the credential or inject an extra
-// variable into the container's environment. Refusing degrades to the honest
-// keyless state, which is strictly safer than a half-written credential.
+// Keyless runs use local endpoints and a non-secret boot sentinel.
 export function buildGraphitiEnv(apiKey, provider = "openai") {
   const key = typeof apiKey === "string" ? apiKey.trim() : "";
   const rejected = key && /[\u0000-\u001F\u007F]/.test(key) ? "control-character" : null;
   const usable = rejected ? "" : key;
 
   if (!usable) {
-    // KEYLESS. No longer an EMPTY map: the replacement server needs the LLM
-    // sentinel to boot at all (see GRAPHITI_NO_LLM_SENTINEL above), and the
-    // embedder is pointed at the local floor so the install still ranks its own
-    // rows through their deterministic anchors. What is still absent is the one
-    // thing that was ever absent: a real extraction key. No secret is written.
     return {
       env: {
         LLM__PROVIDER: "openai",
@@ -331,17 +194,9 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
     };
   }
 
-  // KEYED, ANTHROPIC (cinatra#2591 deliverable 2). Extraction rides the
-  // Anthropic key; embeddings CANNOT — Anthropic publishes no embeddings API,
-  // which is the whole reason the local floor exists. So this arm is the one
-  // the embedder floor was built for: extraction hosted, ranking local, exactly
-  // ONE vendor in the install.
-  //
-  // The three GRAPHITI_KEY_NAMES variables are still written, and NOT with the
-  // Anthropic key: they carry the local embedder's placeholder, because
-  // graphiti_core reads the bare OPENAI_API_KEY during init and the embedder's
-  // OpenAI-shaped client reads the other two. Pointing them at the local floor
-  // keeps the Anthropic credential on exactly one variable.
+  if (!extractionProviders().includes(provider)) throw new Error("Unsupported extraction provider.");
+
+  // Extraction uses its own key. Embeddings stay local.
   if (provider === "anthropic") {
     return {
       env: {
@@ -363,21 +218,18 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
     };
   }
 
-  // KEYED, OPENAI. Extraction and embeddings both ride the configured key, and
-  // BOTH base URLs are restated. config.yaml defaults each of them to the
-  // no-egress local address so a bare `docker compose up` (no generated file)
-  // cannot talk to a vendor; a configured install must put the real endpoint
-  // back explicitly, on both halves. Restating only the LLM half would leave the
-  // embedder pointed at the local 384-wide service under a 1536 declaration.
-  const env = {};
-  for (const name of GRAPHITI_KEY_NAMES) env[name] = usable;
-  env.LLM__PROVIDER = "openai";
-  env.LLM__PROVIDERS__OPENAI__API_URL = HOSTED_LLM_API_URL;
-  env.EMBEDDER__PROVIDER = "openai";
-  env.EMBEDDER__MODEL = HOSTED_EMBEDDER_MODEL;
-  env.EMBEDDER__DIMENSIONS = HOSTED_EMBEDDER_DIMENSIONS;
-  env.EMBEDDER__PROVIDERS__OPENAI__API_URL = HOSTED_EMBEDDER_API_URL;
-  return { env, hasKey: true, embedder: "openai", rejected: null };
+  if (provider === "openai") {
+    const env = {};
+    for (const name of GRAPHITI_KEY_NAMES) env[name] = usable;
+    env.LLM__PROVIDER = "openai";
+    env.LLM__PROVIDERS__OPENAI__API_URL = HOSTED_LLM_API_URL;
+    env.EMBEDDER__PROVIDER = "openai";
+    env.EMBEDDER__MODEL = HOSTED_EMBEDDER_MODEL;
+    env.EMBEDDER__DIMENSIONS = HOSTED_EMBEDDER_DIMENSIONS;
+    env.EMBEDDER__PROVIDERS__OPENAI__API_URL = HOSTED_EMBEDDER_API_URL;
+    return { env, hasKey: true, embedder: "openai", rejected: null };
+  }
+  throw new Error("Missing extraction provider configuration.");
 }
 
 /** Every variable name ANY arm can emit — the union across keyless, keyed-OpenAI
@@ -673,7 +525,7 @@ async function resolveKey() {
     const cls = err instanceof Error ? err.constructor.name : "unknown error";
     return {
       key: null,
-      source: null,
+      provider: null,
       reason: `the app's provider-key resolver was not reachable (${cls})`,
       // Could not ask — so the guard must leave the running container alone.
       storedReadFailed: true,
@@ -797,7 +649,10 @@ export async function generateGraphitiEnv({
   warn = console.warn,
 } = {}) {
   const resolved = await resolve();
-  const { env, hasKey, embedder, rejected } = buildGraphitiEnv(resolved.key, resolved.provider);
+  const { env, hasKey, embedder, rejected } = buildGraphitiEnv(
+    resolved.storedReadFailed ? null : resolved.key,
+    resolved.provider,
+  );
 
   if (rejected === "control-character") {
     warn(
@@ -856,53 +711,27 @@ export async function generateGraphitiEnv({
     );
   }
 
-  // THE GUARD, on the exec rather than on a file.
-  //
-  //   could not ask + NOTHING to offer  → leave the running container alone.
-  //   could not ask + a FALLBACK key    → apply it, and say that it is one.
-  //   the answer is no                  → reaches the container.
-  //
-  // A refused key (a control character) is "nothing to offer" whatever else
-  // resolved: the value it degraded to is the keyless shape, and pushing that
-  // over a container that may be running a good key is exactly the clobber this
-  // guard exists to prevent.
-  const couldNotAsk = resolved.storedReadFailed === true || rejected !== null;
-  const holdBack = couldNotAsk && (!hasKey || rejected !== null);
+  const holdBack = resolved.storedReadFailed === true || rejected !== null;
 
   let ran = false;
   let status = 0;
-  if (command && command.length > 0) {
-    if (holdBack) {
-      warn(
-        "[gen-graphiti-env] NOT recreating the knowledge-graph indexer this run — " +
-          `the stored provider configuration could not be read (${resolved.reason}), and ` +
-          "there is no key to put in its place. Whatever the container is already running " +
-          "with is left untouched: recreating it now would start it keyless and silently " +
-          "turn extraction off on a working install. Re-run `npm run kg:refresh` once the " +
-          "database is up.",
-      );
-    } else {
-      if (couldNotAsk) {
-        warn(
-          "[gen-graphiti-env] using the ENVIRONMENT fallback: the stored provider " +
-            `configuration could not be read this run (${resolved.reason}). That is the ` +
-            "first-bring-up case the fallback exists for, so the indexer is being " +
-            "recreated with it. If this install was already running on a stored key, it " +
-            "has just been moved onto the environment one — re-run `npm run kg:refresh` " +
-            "once the database is up.",
-        );
-      }
-      assertRunnableCommand(command);
-      const [bin, ...args] = command;
-      status = run(bin, args, composeChildEnv(env, baseEnv));
-      ran = true;
-    }
+  if (holdBack) {
+    warn(
+      "[gen-graphiti-env] NOT recreating the knowledge-graph indexer — " +
+        `${resolved.reason}. There is no key to put in its place. ` +
+        "Retry npm run kg:refresh when the handoff is readable.",
+    );
+  } else if (command && command.length > 0) {
+    assertRunnableCommand(command);
+    const [bin, ...args] = command;
+    status = run(bin, args, composeChildEnv(env, baseEnv));
+    ran = true;
   }
 
   if (hasKey) {
     log(
       `[gen-graphiti-env] knowledge-graph provider key CONFIGURED — ${resolved.reason} ` +
-        `(provider: ${resolved.provider ?? "openai"}; ${Object.keys(env).length} vars; ` +
+        `(provider: ${resolved.provider ?? "unknown"}; ${Object.keys(env).length} vars; ` +
         `embedder: ${embedder}). ` +
         (ran
           ? "It was handed to the compose command in its process environment; no file holds it."
@@ -919,15 +748,14 @@ export async function generateGraphitiEnv({
       sweptKeyBearing,
     };
   }
-  warn(
-    `[gen-graphiti-env] knowledge-graph EXTRACTION is OFF — ${resolved.reason}. ` +
-      "Episodes are accepted by the indexer and then dropped (extraction runs before the " +
-      "graph write), so no entities or facts are extracted. Rows ARE still seeded as " +
-      "deterministic anchor nodes and ranked on the LOCAL embedder, so recall over your own " +
-      "rows keeps working — what you lose is extracted entities and relationships. " +
-      "Configure an OpenAI provider key in the app, then re-run this bring-up " +
-      "(`npm run kg:refresh`).",
-  );
+  if (!holdBack) {
+    warn(
+      `[gen-graphiti-env] knowledge-graph EXTRACTION is OFF — ${resolved.reason}. ` +
+        "Without a key, episodes are dropped before the graph write. Rows still use deterministic anchor nodes " +
+        "and the LOCAL embedder for ranking. Connect a supported provider in the app, " +
+        "then run npm run kg:refresh (npm run kg:up:prod in production).",
+    );
+  }
   return {
     state: "absent",
     embedder,

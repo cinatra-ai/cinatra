@@ -21,6 +21,7 @@
  *                                  unaudited write path.
  */
 
+import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
@@ -124,6 +125,7 @@ export async function selectSetupProviderAction(formData: FormData) {
     redirect("/setup/model?stay=1&error=setup-provider-locked");
   }
   writeConnectorConfigToDatabase(SETUP_PROVIDER_SELECTION_CONFIG_KEY, parsed.data);
+  requestKnowledgeGraphKeyRefresh();
   redirect("/setup/model?stay=1");
 }
 

@@ -566,28 +566,9 @@ fi
 
 # ── Knowledge-graph provider key (cinatra#2582) ───────────────────────────────
 
-# The Graphiti container needs the provider key as an env var at container
-# startup, and the app keeps that key in the DATABASE, not the shell env. Compose
-# used to interpolate `${OPENAI_API_KEY:-}`, which resolved EMPTY on a normal
-# install: Graphiti then dropped every episode (extraction runs before the graph
-# write) and the graph stayed silently empty.
-#
-# `npm run kg:up` is ONE step that resolves the key in memory and recreates the
-# graphiti service with it set in the environment of that `docker compose up`.
-# NO FILE IS WRITTEN — docker/graphiti/.graphiti.env is never present, and a
-# leftover from the old road is deleted here and announced.
-#
-# Run it HERE, after the database exists, so an install that already has a
-# stored key (a re-run, a restored backup) gets it into the container on this
-# pass. On a FRESH install there is no key yet and this reports "indexing OFF" —
-# the honest state, not an error; the hint printed at the end says how to turn
-# it on.
-# stdout is quiet (a bring-up's compose chatter is not setup's story), but
-# STDERR IS NOT REDIRECTED: that is where the generator says it deleted a
-# `.graphiti.env` that carried a real credential in clear, and that sentence is
-# the operator's cue to rotate the key. Swallowing it would hide the one thing
-# this step exists to tell them.
-info "Giving the knowledge-graph indexer its provider key..."
+# Reuse an existing handoff. A fresh install needs the first app boot.
+# Keep stderr visible for warnings about credentials in leftover files.
+info "Checking the knowledge-graph indexer key..."
 npm run --silent kg:up >/dev/null \
   || warn "Could not give the knowledge-graph indexer its provider key; run \`npm run kg:refresh\` once the stack is up."
 
@@ -621,7 +602,7 @@ else
   echo "      cinatra instance wayflow start"
 fi
 echo ""
-echo "  Knowledge graph: after you connect OpenAI in the app (/configuration/llm),"
-echo "  run 'npm run kg:refresh' to hand that key to the indexer container."
-echo "  Until then it runs without a key and indexes nothing (objects still work)."
+echo "  Knowledge graph: start the app once and connect a supported provider in it."
+echo "  Run 'npm run kg:refresh' to apply the key ('npm run kg:up:prod' in production)."
+echo "  Until then extraction is off. Local ranking still works."
 echo ""

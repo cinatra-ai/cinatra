@@ -10,6 +10,7 @@
 // impls resolved from the openai `llm-provider-surface` capability at
 // invocation time so existing callers keep working.
 
+import { requestKnowledgeGraphKeyRefresh } from "@/lib/knowledge-graph-key-refresh";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 // Every LLM-connector reader/writer/action below resolves through the
@@ -98,7 +99,11 @@ export async function saveOpenAIConnectionAction(formData: FormData) {
   // freshly on every read (S3 cinatra#2388 removed the completion cache).
   const save = requireLlmProviderSurface("openai").actions?.saveConnection;
   if (!save) throw new Error("The OpenAI connector exposes no save-connection action.");
-  await save(formData);
+  try {
+    await save(formData);
+  } finally {
+    requestKnowledgeGraphKeyRefresh();
+  }
 }
 
 export async function clearOpenAIConnectionAction() {

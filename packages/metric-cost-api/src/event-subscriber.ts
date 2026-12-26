@@ -103,12 +103,7 @@ export function startUsageEventSubscriber(): void {
           idempotencyKey: event.idempotencyKey,
         });
       } else if (event.source === "graphiti") {
-        // cinatra#2582. One episode handed to the knowledge-graph indexer, whose
-        // per-episode OpenAI fan-out is billed on the injected key and is NOT
-        // reported back by the wrapper. Persisted with `cost_usd` NULL — the
-        // dashboard's own "unknown cost" counter is the honest surface for it.
-        // Zeroing the token columns is a schema NOT-NULL requirement, not a
-        // claim: the dollars live in the NULL cost, never in a made-up estimate.
+        // The indexer reports no token counts. Store the episode with unknown cost.
         await insertUsageEvent({
           id: randomUUID(),
           occurredAt: new Date(event.occurredAt),

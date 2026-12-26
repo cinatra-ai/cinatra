@@ -61,9 +61,9 @@ import {
   compareAndSwapMetadataValueFromDatabase,
   readDefaultLlmProviderFromDatabase,
   readRawMetadataStringFromDatabase,
-  writeDefaultLlmProviderToDatabase,
   writeMetadataValueIfAbsentToDatabase,
 } from "@/lib/database";
+import { writeDefaultLlmProvider } from "@/lib/default-llm-provider-write";
 import {
   areProviderReadinessInputsSatisfied,
   readSetupReadinessState,
@@ -404,7 +404,7 @@ export async function commitSetupProviderClaim(input: {
   const now = input.now ?? new Date();
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProviderToDatabase;
+  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProvider;
 
   // --- Nonce guard -----------------------------------------------------
   const raw = readRawMetadataStringFromDatabase(SETUP_PROVIDER_COMMIT_METADATA_KEY);
@@ -526,7 +526,7 @@ export function compensateOwnedSetupCommitment(input: {
 }): boolean {
   const readStoredDefault =
     input.readStoredDefault ?? readDefaultLlmProviderFromDatabase;
-  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProviderToDatabase;
+  const restoreDefault = input.restoreDefault ?? writeDefaultLlmProvider;
   const tombstoned = compareAndSwapMetadataValueFromDatabase(
     SETUP_PROVIDER_COMMIT_METADATA_KEY,
     null,

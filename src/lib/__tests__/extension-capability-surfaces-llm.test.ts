@@ -6,6 +6,9 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const requestRefresh = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: requestRefresh }));
+
 vi.mock("server-only", () => ({}));
 
 // cinatra#2700 (epic #2699): the campaign wrappers exercised in the last
@@ -162,6 +165,7 @@ describe("campaign-action degraded modes (R6)", () => {
     });
     const actions = await import("@/app/campaigns/actions");
     await expect(actions.saveOpenAIConnectionAction(new FormData())).rejects.toBe(redirectErr);
+    expect(requestRefresh).toHaveBeenCalledOnce();
   });
 
   it("anthropic clear wrapper degrades with the descriptive error; save validates against the surface allow-list", async () => {

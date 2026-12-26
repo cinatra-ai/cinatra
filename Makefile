@@ -30,17 +30,9 @@ check:
 	node scripts/check-services.mjs
 
 # Start infrastructure and the app.
-# The knowledge-graph provider key reaches the indexer AFTER the stack is up,
-# and never through a file (cinatra#2582): `npm run kg:up` resolves the key from
-# the app's stored configuration in memory and re-runs `docker compose up` for
-# the graphiti service alone with the key set in that command's environment.
-# `docker/graphiti/.graphiti.env` is not written and is never present; any
-# leftover from the old road is deleted on sight and announced.
-# It runs AFTER the whole-stack `up` on purpose: the app database is part of
-# this stack, so resolving the key before it starts asked a database that was
-# not up yet and a first cold bring-up always came out keyless. Non-fatal (`-`):
-# a keyless install, or one whose configuration cannot be read, reports the
-# state and the bring-up continues.
+# Once the database is up, kg:up applies the app's last sealed handoff.
+# On a fresh install, start the app and connect a provider first, then
+# run npm run kg:refresh. No key file is written.
 # The `wayflow` profile brings up the agent runtime with the stack (cinatra#2654):
 # agent runs hit it on :3010 and fail with ECONNREFUSED when it is absent, so it
 # belongs to the default bring-up, not to an undocumented extra command.

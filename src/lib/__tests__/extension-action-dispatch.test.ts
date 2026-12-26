@@ -185,3 +185,42 @@ describe("dispatchExtensionUiAction — non-default version-keyed serve (S9)", (
     expect(versioned).not.toHaveBeenCalled(); // default install never consults version-keyed
   });
 });
+
+const requestRefresh = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/knowledge-graph-key-refresh", () => ({ requestKnowledgeGraphKeyRefresh: requestRefresh }));
+vi.mock("@/lib/extension-capabilities-registry", () => ({
+  resolveCapabilityProviders: (id: string) => id === "llm-provider-surface" ? [LIVE] : [],
+}));
+
+describe("provider refresh after handler settlement", () => {
+  const input = { installId: "i", actionId: "do-thing", input: {}, actor: ACTOR };
+  it.each([true, false])("refreshes on success or error (success %s)", async (success) => {
+    requestRefresh.mockClear();
+    const handler = async () => {
+      if (!success) throw new Error();
+      return true;
+    };
+    await dispatchExtensionUiAction(input, deps({ resolveAction: () => makeAction(handler) }));
+    expect(requestRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the handler after dispatch times out", async () => {
+    requestRefresh.mockClear();
+    const gate = Promise.withResolvers<void>();
+    const result = await dispatchExtensionUiAction(input, deps({
+      resolveAction: () => makeAction(() => gate.promise), timeoutMs: 1,
+    }));
+    expect(result.status).toBe(504);
+    expect(requestRefresh).not.toHaveBeenCalled();
+    gate.resolve();
+    await vi.waitFor(() => expect(requestRefresh).toHaveBeenCalledOnce());
+  });
+
+  it("skips other packages", async () => {
+    requestRefresh.mockClear();
+    await dispatchExtensionUiAction(input, deps({
+      resolveInstall: async () => ({ ...LIVE, packageName: "other" }),
+    }));
+    expect(requestRefresh).not.toHaveBeenCalled();
+  });
+});

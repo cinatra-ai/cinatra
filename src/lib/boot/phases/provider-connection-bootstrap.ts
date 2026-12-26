@@ -41,12 +41,7 @@
 //    the sealed row holds THIS environment's value and no commitment exists, the
 //    next boot finishes the half-done job. A row holding any OTHER value is an
 //    operator's, and their unfinished wizard stays theirs.
-//  - `OPENAI_API_KEY` STAYS IN THE ENVIRONMENT (decision, recorded here because
-//    this is the phase that now also reads it): the knowledge-graph indexer
-//    resolves that same variable directly for its legacy path, and that read is
-//    unrelated to the sealed connection row. Consuming a variable is not owning
-//    it — clearing it here would break the indexer and buy nothing, since the
-//    value is in the process environment either way.
+//  - The indexer handoff reads the connector after this phase finishes.
 //
 // POLICY `retryable`: a bootstrap that cannot run is never a reason to fail a
 // deploy. Every refusal path leaves the instance exactly as the wizard would

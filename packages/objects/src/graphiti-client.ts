@@ -202,33 +202,10 @@ export function identityHashToUuid(identityHash: string, groupId: string): strin
 }
 
 // ---------------------------------------------------------------------------
-// Knowledge-graph provider-key state (cinatra#2582).
-//
-// Whether the indexer can index at all depends on a fact this package cannot
-// read: does the app's stored provider configuration hold an OpenAI key (the key
-// the bring-up materializes into the container)? Extraction runs BEFORE the
-// Neo4j write, so with no key an episode is accepted and then never stored —
-// the silent-empty-graph behaviour the issue reports.
-//
-// The host binds a probe at boot (`src/lib/register-objects-provider.ts`). Three
-// answers, and what each does here:
-//
-//   absent      → say so ONCE per process on the projection path (a keyless
-//                 install should be able to see why its graph is empty) and emit
-//                 NO usage row: there is no provider fan-out to bill.
-//   configured  → emit.
-//   unknown     → emit. "Unknown" means the question could not be answered (no
-//                 probe bound, an unreadable configuration), and the defect this
-//                 metering exists to fix is spend that is INVISIBLE — an
-//                 unattributed row beats a dropped one.
-//
-// NOTE the vocabulary: `configured` is what the APP holds, not proof of what
-// the running container was started with (the pinned wrapper reports no
-// readiness). A key saved after the container started is configured and not yet
-// in use, which is why nothing here claims "indexing is on".
-// ---------------------------------------------------------------------------
-
+// The host sees the handoff row. The container picks it up on its next start.
+// Count episodes unless the probe confirms there is no extraction key.
 export type KnowledgeGraphProviderKeyState = {
+  provider: string | null;
   providerKey: "configured" | "absent" | "unknown";
   /** Operator-facing explanation. NEVER carries a key or any part of one. */
   reason: string;
@@ -236,6 +213,7 @@ export type KnowledgeGraphProviderKeyState = {
 
 const UNKNOWN_PROVIDER_KEY_STATE: KnowledgeGraphProviderKeyState = {
   providerKey: "unknown",
+  provider: null,
   reason: "no knowledge-graph indexing probe is bound in this process",
 };
 
@@ -258,11 +236,8 @@ export function readKnowledgeGraphProviderKeyState(): KnowledgeGraphProviderKeyS
   if (!indexingProbe) return UNKNOWN_PROVIDER_KEY_STATE;
   try {
     return indexingProbe();
-  } catch (err) {
-    return {
-      providerKey: "unknown",
-      reason: `provider-key probe failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+  } catch {
+    return { providerKey: "unknown", provider: null, reason: "provider-key probe failed" };
   }
 }
 
@@ -304,18 +279,15 @@ function recordEpisodeUsage(): void {
       if (!warnedIndexingOff) {
         warnedIndexingOff = true;
         console.warn(
-          "[graphiti] knowledge-graph indexing is OFF — no provider key in the app's stored " +
-            `configuration (${state.reason}). Episodes are accepted by the indexer and then ` +
-            "dropped: extraction runs before the graph write, so the graph stays empty. " +
-            "Configure an OpenAI provider key, then re-run the bring-up so the indexer " +
-            "container picks it up.",
+          `[graphiti] knowledge-graph extraction is OFF — no provider key (${state.reason}). ` +
+            "Configure a supported provider in the app, then run npm run kg:refresh.",
         );
       }
       return;
     }
     emitUsageEvent({
       source: "graphiti",
-      provider: "openai",
+      provider: state.provider ?? "unknown",
       operation: "episode",
       model: null,
       idempotencyKey: `graphiti:episode:${randomUUID()}`,

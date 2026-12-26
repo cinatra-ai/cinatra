@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { writeDefaultLlmProviderToDatabase } from "@/lib/database";
+import { writeDefaultLlmProvider } from "@/lib/default-llm-provider-write";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
@@ -79,7 +79,7 @@ export async function updateDefaultLlmProvider(args: {
     throw new DefaultLlmProviderAuditError();
   }
 
-  writeDefaultLlmProviderToDatabase(provider);
+  writeDefaultLlmProvider(provider);
 }
 
 /**
@@ -129,5 +129,5 @@ export async function updateDefaultLlmProviderAtBoot(args: {
     throw new DefaultLlmProviderAuditError();
   }
 
-  writeDefaultLlmProviderToDatabase(provider);
+  writeDefaultLlmProvider(provider);
 }

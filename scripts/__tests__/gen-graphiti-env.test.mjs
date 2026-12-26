@@ -446,7 +446,7 @@ describe("the materialization seam", () => {
       command: ["docker", "compose", "up", "-d", "graphiti"],
       resolveKey: async () => ({
         key: null,
-        reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
+        reason: "no extraction key is configured",
       }),
     });
 
@@ -485,33 +485,13 @@ describe("the materialization seam", () => {
     expect(warns.join("\n")).toContain("NOT recreating");
   });
 
-  it("applies the environment FALLBACK during an outage, and SAYS it is one", async () => {
-    // The database is unreachable but OPENAI_API_KEY is set. That is the
-    // first-bring-up signature the legacy fallback exists to serve — there is no
-    // database yet — and holding back would leave every fresh install with an
-    // env key running a keyless indexer.
-    //
-    // In the file era this case PRESERVED, to avoid writing a possibly stale key
-    // over a known-good stored one. Nothing persists now: the swap is bounded by
-    // the one command the operator asked for, and the next successful run
-    // replaces it. So the verdict changes and the run SAYS what it did, which is
-    // what makes it safe to change.
+  it("never applies a key after a read failure", async () => {
     const result = await generate({
       command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: "sk-fake-stale-env-2582",
-        source: "environment",
-        reason: "resolved from OPENAI_API_KEY in the environment (legacy path)",
-        storedReadFailed: true,
-      }),
+      resolveKey: async () => ({ key: FAKE_KEY, reason: "read failed", storedReadFailed: true }),
     });
-
-    expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe("sk-fake-stale-env-2582");
-    const warning = warns.join("\n");
-    expect(warning).toContain("ENVIRONMENT fallback");
-    expect(warning).toContain("could not be read");
-    expect(warning).not.toContain("sk-fake-stale-env-2582");
+    expect(result.ran).toBe(false);
+    expect(runs).toEqual([]);
   });
 
   it("holds back when it could not ask AND has nothing to offer", async () => {
@@ -530,19 +510,29 @@ describe("the materialization seam", () => {
     expect(warns.join("\n")).toContain("no key to put in its place");
   });
 
-  it("DOES use the fallback when the configuration read fine and held no key", async () => {
-    const result = await generate({
+  it("starts keyless before the first handoff even with an inherited key", async () => {
+    await generate({
       command: ["docker", "compose", "up", "-d", "graphiti"],
-      resolveKey: async () => ({
-        key: "sk-fake-env-2582",
-        source: "environment",
-        reason: "resolved from OPENAI_API_KEY in the environment (legacy path)",
-        storedReadFailed: false,
-      }),
+      baseEnv: { OPENAI_API_KEY: FAKE_KEY },
+      resolveKey: async () => ({ key: null, reason: "start the app once", storedReadFailed: false }),
     });
+    expect(runs).toHaveLength(1);
+    expect(lastEnv().OPENAI_API_KEY).toBeUndefined();
+    expect(warns.join(" ")).toContain("Connect a supported provider");
+  });
 
-    expect(result.ran).toBe(true);
-    expect(lastEnv().OPENAI_API_KEY).toBe("sk-fake-env-2582");
+  it("gives each image provider its own extraction arm and config block", () => {
+    const dir = path.join(CHECKOUT_ROOT, "docker/graphiti");
+    const providers = JSON.parse(readFileSync(path.join(dir, "extraction-providers.json"), "utf8"));
+    const llm = readFileSync(path.join(dir, "config.yaml"), "utf8").split(/^embedder:/m)[0];
+    const blocks = llm.split(/^ {2}providers:$/m)[1].match(/^ {4}[\w-]+(?=:$)/gm).map((name) => name.trim());
+    expect([...providers].sort()).toEqual(blocks.sort());
+    for (const id of providers) {
+      const { env } = buildGraphitiEnv(FAKE_KEY, id);
+      expect(env.LLM__PROVIDER).toBe(id);
+      expect(env[`LLM__PROVIDERS__${id.toUpperCase()}__API_KEY`]).toBe(FAKE_KEY);
+    }
+    expect(() => buildGraphitiEnv(FAKE_KEY, "other")).toThrow();
   });
 
   it("DOES clear the key from the container when the operator removed it", async () => {
@@ -553,7 +543,7 @@ describe("the materialization seam", () => {
       command: ["docker", "compose", "up", "-d", "graphiti"],
       resolveKey: async () => ({
         key: null,
-        reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
+        reason: "no extraction key is configured",
         storedReadFailed: false,
       }),
     });

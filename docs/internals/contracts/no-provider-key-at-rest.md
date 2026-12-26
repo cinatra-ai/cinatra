@@ -35,15 +35,28 @@ That file had a lifetime nobody managed:
 - and being gitignored, no gate could see it — a tracked-tree scan (which is
   what `product-tree-hygiene` is, deliberately) reported a clean tree.
 
-## The road that replaced it
+## The sealed handoff
 
-`scripts/gen-graphiti-env.mjs` resolves the key **in memory** and **runs the
-compose command itself**, with the provider variables set in that child
-process's environment:
+At boot and after provider changes the application asks the selected connector
+for its key. The committed default takes precedence over the wizard selection.
+Only an unbound install tries the image providers in order. The list lives in
+`docker/graphiti/extraction-providers.json`.
+
+The application writes one metadata row, `knowledge_graph_indexer_key`. Only
+`configured` carries a key, sealed with the row name and provider ID as
+authenticated data. An unreadable connector preserves its own previous row.
+Disconnecting or switching to an unsupported provider removes the sealed key.
+The boot log and usage probe read the state without opening the seal.
+
+`scripts/gen-graphiti-env.mjs` opens only this row and passes the key in memory
+to the compose child. The application never restarts the container. On a new
+installation start the app once, connect a supported provider and run
+`npm run kg:refresh` or `npm run kg:up:prod` in production.
 
 ```bash
-npm run kg:up        # resolve, then `docker compose up -d graphiti` with the key set
-npm run kg:refresh   # the same, with this checkout's compose scoping resolved first
+npm run kg:up        # apply the handoff to the development stack
+npm run kg:up:prod   # use the same generator with the production compose file
+npm run kg:refresh   # apply the development handoff with this checkout's compose settings
 npm run services     # brings the whole stack up, then ends with `kg:up`
 ```
 
@@ -56,23 +69,11 @@ empty string and override those defaults.
 
 Consequences worth knowing before you are surprised by them:
 
-- **A bare `docker compose up` brings the indexer up KEYLESS.** That is the
-  designed behaviour: extraction is off, nothing reaches a vendor, and the app
-  reports the state. Use `npm run kg:up` to bring it up with a key. There is no
-  file to inspect instead — the state is in the generator's output and in the
-  app.
-- **A run that cannot READ the stored configuration and has NOTHING to offer
-  recreates nothing.** If the database is not up, or the key will not decrypt,
-  and no fallback is available, the generator leaves the running container
-  exactly as it is and says why: recreating there would start it keyless and
-  silently turn extraction off on a working install.
-- **The legacy `OPENAI_API_KEY` fallback is the one exception, and it is
-  announced.** "Could not read the stored configuration, but `OPENAI_API_KEY` is
-  set" is the first-bring-up signature that fallback exists for, so it IS
-  applied and the run says out loud that it used one. The consequence to know:
-  an install that was already running on a stored key has just been moved onto
-  the environment one, and it stays there until the next successful run — so
-  re-run `npm run kg:refresh` once the database is up.
+- A bare `docker compose up` can inherit provider variables from the shell.
+  Use the generator to apply only the application's selection.
+- If the database, row or seal is unreadable, the generator leaves the running
+  container alone. A missing row, `absent` or `unsupported` starts it without
+  a credential so a disconnected key does not stay in use.
 - **A whole-stack `up` starts the indexer keyless on purpose.** A value-less
   variable is taken from the environment of the compose process, so every
   provider name is stripped before that `up` and handed over afterwards by

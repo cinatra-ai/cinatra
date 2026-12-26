@@ -62,7 +62,7 @@ beforeEach(() => {
 describe("one episode = one usage row", () => {
   it("publishes a counted, UNPRICED graphiti row per episode sent", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
+    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", provider: "demo", reason: "key configured" }));
 
     await addEpisode(EPISODE);
 
@@ -70,7 +70,7 @@ describe("one episode = one usage row", () => {
     const event = emitUsageEvent.mock.calls[0]![0] as Record<string, unknown>;
     expect(event).toMatchObject({
       source: "graphiti",
-      provider: "openai",
+      provider: "demo",
       operation: "episode",
       // Unknown, and said so — NOT a zero standing in for a number nobody has.
       model: null,
@@ -86,7 +86,7 @@ describe("one episode = one usage row", () => {
 
   it("mints a fresh idempotency key per episode so two sends are two rows", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
+    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", provider: "demo", reason: "key configured" }));
 
     await addEpisode(EPISODE);
     await addEpisode(EPISODE);
@@ -102,7 +102,7 @@ describe("one episode = one usage row", () => {
 
   it("books nothing when the hand-over itself fails", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
+    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", provider: "demo", reason: "key configured" }));
     mockCallTool.mockRejectedValue(new Error("connection refused"));
 
     await expect(addEpisode(EPISODE)).rejects.toThrow("connection refused");
@@ -114,7 +114,7 @@ describe("one episode = one usage row", () => {
     // cannot parse is a shape surprise, not a refund — dropping the row there
     // would put the spend back where it was: invisible.
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
+    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", provider: "demo", reason: "key configured" }));
     mockCallTool.mockResolvedValue(mcpText({ unexpected: ["shape"] }));
 
     await addEpisode(EPISODE).catch(() => {
@@ -125,7 +125,7 @@ describe("one episode = one usage row", () => {
 
   it("never lets a metering failure break the projection path", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
-    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", reason: "key configured" }));
+    setKnowledgeGraphIndexingProbe(() => ({ providerKey: "configured", provider: "demo", reason: "key configured" }));
     emitUsageEvent.mockImplementation(() => {
       throw new Error("bus exploded");
     });
@@ -141,8 +141,8 @@ describe("a keyless install books no spend and says why — once", () => {
   it("emits nothing and warns when the provider key is ABSENT", async () => {
     const { addEpisode, setKnowledgeGraphIndexingProbe } = await loadClient();
     setKnowledgeGraphIndexingProbe(() => ({
-      providerKey: "absent",
-      reason: "no OpenAI provider key is configured in the app and OPENAI_API_KEY is unset",
+      providerKey: "absent", provider: null,
+      reason: "no provider key configured",
     }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -154,7 +154,7 @@ describe("a keyless install books no spend and says why — once", () => {
     // Said once per process, not once per episode — the outbox drains in bursts.
     expect(warn).toHaveBeenCalledTimes(1);
     const line = String(warn.mock.calls[0]![0]);
-    expect(line).toContain("knowledge-graph indexing is OFF");
+    expect(line).toContain("knowledge-graph extraction is OFF");
     expect(line).toContain("no provider key");
     warn.mockRestore();
   });
@@ -166,6 +166,7 @@ describe("a keyless install books no spend and says why — once", () => {
     const { addEpisode } = await loadClient();
     await addEpisode(EPISODE);
     expect(emitUsageEvent).toHaveBeenCalledTimes(1);
+    expect(emitUsageEvent).toHaveBeenCalledWith(expect.objectContaining({ provider: "unknown" }));
   });
 
   it("treats a throwing probe as unknown rather than absent", async () => {
