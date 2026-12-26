@@ -17,7 +17,12 @@
  * The two arms are deliberately opposite: without the marker the page MUST
  * forward (that is what keeps a satisfied step out of the operator's way), and
  * with it the page MUST render.
+ *
+ * cinatra#5500: "connected" is what the connection-service setup provider
+ * describes.
  */
+// Before the fix the page reads the old host reader, which no test wires:
+// red-first-expect: The nango-system capability surface is not registered
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
@@ -28,8 +33,12 @@ vi.mock("next/navigation", () => ({
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
 }));
-vi.mock("@/app/campaigns/actions", () => ({
-  saveNangoConnectionAction: vi.fn(),
+vi.mock("@/lib/auth-session", () => ({
+  requireActorContext: vi.fn().mockResolvedValue({ platformRole: "platform_admin" }),
+}));
+vi.mock("@/lib/connector-policy", () => ({ isOrgAdmin: () => true }));
+vi.mock("../actions", () => ({
+  saveConnectionServiceSetupAction: vi.fn(),
 }));
 vi.mock("@/lib/setup-wizard", () => ({
   getSetupWizardSteps: vi.fn().mockResolvedValue([
@@ -42,10 +51,24 @@ vi.mock("@/lib/setup-wizard", () => ({
 }));
 // CONNECTED — the state in which the step forwards on, and therefore the only
 // state in which the marker does any work.
-vi.mock("@/lib/nango-system", () => ({
-  getNangoStatus: () => ({ status: "connected", detail: "" }),
-  getNangoSettings: () => ({ secretKey: "already-on-file" }),
-  getNangoSettingsEnvManaged: () => ({ secretKey: false, serverUrl: false }),
+vi.mock("@/lib/connection-service-setup", () => ({
+  getConnectionServiceSetupProvider: () => ({
+    describe: async () => ({
+      connected: true,
+      description: "Point this instance at the connection service it should use.",
+      fields: [
+        {
+          name: "secretKey",
+          label: "Secret key",
+          kind: "secret",
+          required: false,
+          help: "Leave blank to keep the current saved key.",
+        },
+        { name: "serverUrl", label: "Server URL", kind: "url", required: false },
+      ],
+    }),
+    save: async () => {},
+  }),
 }));
 vi.mock("@/components/ui/input", () => ({
   Input: (props: Record<string, unknown>) =>

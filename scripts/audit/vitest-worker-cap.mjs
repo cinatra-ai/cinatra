@@ -55,6 +55,7 @@ import {
   hasTerminalFlag,
   packageScriptInvocation,
   runnerArgv,
+  runKeyIsStep,
   runsOnExpressionDefaultLabels,
   segmentTargetDir,
   shellTokens,
@@ -524,7 +525,13 @@ export function deriveInventory(repoRoot = REPO_ROOT, workflowDir = join(repoRoo
     const scoped = scopedAssignments(yamlText, ENV_NAME);
     const stepLines = new Map();
     for (const block of extractRunBlocks(yamlText)) {
-      if (!block.isStep) continue; // a `run:` key nothing executes
+      // This gate keeps its line reading of a step, as before cinatra#5528
+      // (which changed only the pinned-tests checker's reading): a block counts
+      // here only where runKeyIsStep confirms it (a `- ` item under a `steps:`
+      // line at indent 4), the layout stepIdentity below reads. A step written
+      // otherwise (design-baselines-refresh.yml puts its items at indent 4) is
+      // not inventoried by this gate, as before.
+      if (!runKeyIsStep(lines, block.startLine - 1, block.keyIndent)) continue;
       let normalized = block.body.replace(/\\[ \t]*\n/g, " ");
       if (block.fold === "folded") normalized = normalized.replace(/\n+/g, " ");
       const baseCwd = block.baseCwdUnknown ? null : block.baseCwd;

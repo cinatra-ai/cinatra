@@ -5,6 +5,11 @@
  * Browser execution and the production review-surface proof are separate.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const PALETTES = [
   { name: "light", theme: "cinatra" },
@@ -21,8 +26,7 @@ async function open(page: Page, theme: string): Promise<void> {
   await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
   await expect(page.locator("[data-review-settled-fixture]")).toHaveCount(3);
   await expect.poll(() => page.evaluate(
-    (value) => document.documentElement.classList.contains(value)
-      && document.documentElement.classList.contains(value === "dark" ? "cinatra" : "dark") === false,
+    (value) => document.documentElement.getAttribute("data-mode") === (value === "dark" ? "dark" : "light"),
     theme,
   )).toBe(true);
   await page.evaluate(async () => { await document.fonts.ready; });

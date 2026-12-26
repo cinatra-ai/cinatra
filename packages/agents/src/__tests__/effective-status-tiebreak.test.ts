@@ -55,6 +55,23 @@ describe("pickEffectiveStatusForIdentity status-bleed gate", () => {
     expect(pickEffectiveStatusForIdentity(candidate, rows)).toBe("archived");
   });
 
+  // red-first-expect: to be 'archived'
+  it("falls back to the WORKSPACE row when no exact-scope row exists (cinatra#5567)", () => {
+    const rows = [
+      row({ organization_id: null, owner_level: "workspace", owner_id: SENTINEL, status: "archived" }),
+    ];
+    expect(pickEffectiveStatusForIdentity(candidate, rows)).toBe("archived");
+    expect(pickEffectiveStatusForIdentity({ ...candidate, orgId: null }, rows)).toBe("archived");
+  });
+
+  // red-first-expect: to be 'active'
+  it("a live row for every organization wins over an archived one", () => {
+    const platform = row({ organization_id: null, owner_level: "platform", owner_id: SENTINEL });
+    const workspace = row({ organization_id: null, owner_level: "workspace", owner_id: SENTINEL });
+    expect(pickEffectiveStatusForIdentity(candidate, [{ ...workspace, status: "archived" }, platform])).toBe("active");
+    expect(pickEffectiveStatusForIdentity(candidate, [{ ...platform, status: "archived" }, workspace])).toBe("active");
+  });
+
   it("ignores a same-package row from a DIFFERENT org (scope isolation)", () => {
     const rows = [
       row({ organization_id: "org-2", owner_id: "org-2", status: "archived" }),

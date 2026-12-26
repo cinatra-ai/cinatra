@@ -53,12 +53,21 @@ export const GENERATED_MANIFEST_FILES = Object.freeze([
   // to a key here; a runtime-installed claimant whose key is absent is the
   // "requires rebuild" degrade. Empty until an artifact declares `ui` (S3+/M1).
   "src/lib/generated/artifact-renderers.ts",
+  // The resolution road of that table (cinatra#5318): one tsconfig path alias
+  // per renderer specifier, merged into tsconfig.json by
+  // scripts/config/generate-build-config.mjs, so no root dependency edge and
+  // no hand-written alias names an artifact pack. Import-free data.
+  "src/lib/generated/artifact-renderer-aliases.json",
   // Declared artifact-kind labels (cinatra#2926 / #3023 — the core/extension
   // border): the import-free map from a kind:"artifact" package to the label
   // the PACK declares for its own kind (`cinatra.displayName`). Carried
   // DECLARATION, never a host roster — a package absent here is one that has
   // not spoken, and the host's package-id derivation floors it.
   "src/lib/generated/artifact-kind-labels.ts",
+  // The short names of the catalogued extensions by declared kind
+  // (cinatra#4519): import-free data with no server-only guard, so plain Node
+  // modules may import it.
+  "src/lib/generated/extension-short-names.ts",
   // Field-renderer component dispatch spine (cinatra#1625, epic #1620 S8 — M3):
   // the CLIENT-safe literal-import BUILD table of extension-shipped HITL
   // field-renderer modules, keyed by field-renderer BINDING id (own keyspace,

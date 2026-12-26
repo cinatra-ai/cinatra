@@ -1,11 +1,13 @@
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, symlinkSync, readdirSync, lstatSync } from "node:fs";
 import { describe, expect, it, afterAll } from "vitest";
+import * as tar from "tar";
+
+import { computeTreeSha256FromDir } from "../prod-extension-acquisition.mjs";
 
 import {
-  deriveKindFromName,
   destDirForExtension,
   parseDevExtensionFlags,
   selectEntries,
@@ -15,22 +17,86 @@ import {
   syncCinatraDevExtensions,
   REQUIRED_EXTENSIONS_LOCK_FILENAME,
 } from "../cinatra-dev-extensions.mjs";
+// A namespace read for the cinatra#4484 prune: on a module without it, only
+// its own cases fail, not the whole file.
+import * as devExtensions from "../cinatra-dev-extensions.mjs";
 
-describe("deriveKindFromName", () => {
-  it("derives kind from the package-name suffix (no clone needed)", () => {
-    expect(deriveKindFromName("@cinatra-ai/email-outreach-agent")).toBe("agent");
-    expect(deriveKindFromName("@cinatra-ai/resend-connector")).toBe("connector");
-    expect(deriveKindFromName("@cinatra-ai/default-artifact")).toBe("artifact");
-    expect(deriveKindFromName("@cinatra-ai/chat-assistant-core-skill")).toBe("skill");
-    // The retired plural `-skills` suffix no longer derives a kind
-    // (cinatra#2090 consolidated the last plural pack).
-    expect(deriveKindFromName("@cinatra-ai/assistant-skills")).toBe(null);
-    expect(deriveKindFromName("@cinatra-ai/blog-content-workflow")).toBe("workflow");
-    expect(deriveKindFromName("@example-vendor/blog-connector")).toBe("connector");
+const pruneToDeclaredCheckouts = (args) => devExtensions.pruneToDeclaredCheckouts(args);
+
+// cinatra#5466: the kind is the one the config entry, the lock entry or the
+// checkout's manifest declares, never the ending of the package name.
+describe("the kind of a dev extension comes from its declaration or its manifest", () => {
+  const gitOk = () => "";
+  const manifestDeps = (config, manifests) => ({
+    readFile: (p) => {
+      for (const [dir, manifest] of Object.entries(manifests)) {
+        if (p === path.join(path.resolve("/repo/extensions", dir), "package.json")) return JSON.stringify(manifest);
+      }
+      if (p.endsWith(".lock.json")) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      if (p === path.join("/repo", "package.json")) return JSON.stringify({ cinatra: { devExtensions: config } });
+      throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+    },
+    exists: () => false,
+    readdir: () => [],
+    mkdirp: () => {},
+    git: gitOk,
   });
-  it("honors a declared kind over the suffix; null when unknown", () => {
-    expect(deriveKindFromName("@cinatra-ai/weird", "agent")).toBe("agent");
-    expect(deriveKindFromName("@cinatra-ai/weird")).toBe(null);
+  const sync = (config, manifests, argv = []) =>
+    syncCinatraDevExtensions({ repoRoot: "/repo", targetRoot: "/repo", argv, env: {}, log: () => {}, deps: manifestDeps(config, manifests) });
+
+  it("a package named without any kind ending gets its kind from its manifest", async () => {
+    const r = await sync({ "@example-org/reporter": { url: "/x/reporter.git" } }, { "example-org/reporter": { cinatra: { kind: "agent" } } });
+    expect(r.results.map((x) => `${x.pkgName} ${x.kind}`)).toEqual(["@example-org/reporter agent"]);
+  });
+
+  it("a package whose name ends in -connector but whose manifest says agent is an agent", async () => {
+    const r = await sync(
+      { "@example-org/reporter-connector": { url: "/x/reporter-connector.git" } },
+      { "example-org/reporter-connector": { cinatra: { kind: "agent" } } },
+    );
+    expect(r.results.map((x) => `${x.pkgName} ${x.kind}`)).toEqual(["@example-org/reporter-connector agent"]);
+  });
+
+  it("a manifest without a kind fails with the package and the manifest named", async () => {
+    await expect(
+      sync({ "@example-org/reporter": { url: "/x/reporter.git" } }, { "example-org/reporter": { name: "@example-org/reporter" } }),
+    ).rejects.toThrow(/"@example-org\/reporter": the cinatra\.kind of .*package\.json declares no kind; expected one of agent, connector, artifact, skill, workflow\. The kind is never read from the package name\./);
+  });
+
+  it("a manifest with an unknown kind fails with the kind named", async () => {
+    await expect(
+      sync({ "@example-org/reporter": { url: "/x/reporter.git" } }, { "example-org/reporter": { cinatra: { kind: "agents" } } }),
+    ).rejects.toThrow(/declares the unknown kind "agents"/);
+  });
+
+  it("--kind reads the manifest of an existing checkout, never the name ending", () => {
+    const config = {
+      "@example-org/reporter": { url: "u1" },
+      "@example-org/reporter-connector": { url: "u2" },
+    };
+    const { readFile } = manifestDeps(config, {
+      "example-org/reporter": { cinatra: { kind: "agent" } },
+      "example-org/reporter-connector": { cinatra: { kind: "agent" } },
+    });
+    const sel = selectEntries(config, parseDevExtensionFlags(["--kind", "agent"]), { targetRoot: "/repo", readFile });
+    expect(sel.map((e) => e.pkgName)).toEqual(["@example-org/reporter", "@example-org/reporter-connector"]);
+  });
+
+  it("--kind on an entry that declares no kind and has no checkout fails with the package named", () => {
+    const config = { "@example-org/reporter": { url: "u1" } };
+    const { readFile } = manifestDeps(config, {});
+    expect(() => selectEntries(config, parseDevExtensionFlags(["--kind", "agent"]), { targetRoot: "/repo", readFile })).toThrow(
+      /"@example-org\/reporter": its kind is read from .*package\.json, which has no checkout with a package\.json there yet/,
+    );
+  });
+
+  it("a kind the lock entry declares is used before any checkout exists", () => {
+    const config = { "@example-org/reporter": { url: "u1" } };
+    const pins = new Map([["@example-org/reporter", { source: "cinatra-dev-extensions.lock.json", kind: "artifact" }]]);
+    const sel = selectEntries(config, parseDevExtensionFlags(["--kind", "artifact"]), { targetRoot: "/repo", pins, readFile: () => {
+      throw new Error("no manifest read is needed");
+    } });
+    expect(sel.map((e) => `${e.pkgName} ${e.kind}`)).toEqual(["@example-org/reporter artifact"]);
   });
 });
 
@@ -79,7 +145,9 @@ describe("parseDevExtensionFlags + selectEntries", () => {
   };
   it("--kind filters by derived kind", () => {
     const flags = parseDevExtensionFlags(["--kind", "connector,artifact"]);
-    const sel = selectEntries(config, flags).map((e) => e.pkgName);
+    const kinds = { "resend-connector": "connector", "email-outreach-agent": "agent", "default-artifact": "artifact" };
+    const readFile = (p) => JSON.stringify({ cinatra: { kind: kinds[path.basename(path.dirname(p))] } });
+    const sel = selectEntries(config, flags, { targetRoot: "/repo", readFile }).map((e) => e.pkgName);
     expect(sel.sort()).toEqual(["@cinatra-ai/default-artifact", "@cinatra-ai/resend-connector"]);
   });
   it("--select matches full OR short name", () => {
@@ -117,8 +185,10 @@ describe("dirty-tree remediation points at the extension force flag", () => {
     const dest = path.resolve("/repo/extensions/cinatra-ai/resend-connector");
     const logs = [];
     const deps = {
-      readFile: () =>
-        JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "https://github.com/cinatra-ai/resend-connector.git", branch: "main" } } } }),
+      readFile: (p) =>
+        p === path.join(dest, "package.json")
+          ? JSON.stringify({ cinatra: { kind: "connector" } })
+          : JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "https://github.com/cinatra-ai/resend-connector.git", branch: "main" } } } }),
       exists: (p) => p === dest || p === path.join(dest, ".git"),
       readdir: () => ["x"],
       mkdirp: () => {},
@@ -149,8 +219,10 @@ describe("partial deps injection merges with defaultRepoSyncDeps (regression)", 
     const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "cinatra-merge-"));
     const gitCalls = [];
     const deps = {
-      readFile: () =>
-        JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "/nonexistent/repo.git", branch: "main" } } } }),
+      readFile: (p) =>
+        p.endsWith(path.join("extensions", "cinatra-ai", "resend-connector", "package.json"))
+          ? JSON.stringify({ cinatra: { kind: "connector" } })
+          : JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "/nonexistent/repo.git", branch: "main" } } } }),
       git: (args) => {
         gitCalls.push(args.join(" "));
         return "";
@@ -179,7 +251,7 @@ describe("syncCinatraDevExtensions — real bare-git clone + ff-only pull", () =
     git(["init", "-q", "-b", "main"], upstream);
     git(["config", "user.email", "t@t"], upstream);
     git(["config", "user.name", "t"], upstream);
-    writeFileSync(path.join(upstream, "package.json"), JSON.stringify({ name: "@cinatra-ai/resend-connector" }));
+    writeFileSync(path.join(upstream, "package.json"), JSON.stringify({ name: "@cinatra-ai/resend-connector", cinatra: { kind: "connector" } }));
     git(["add", "-A"], upstream);
     git(["commit", "-q", "-m", "v0.1.0"], upstream);
     const bare = path.join(tmp, "origin.git");
@@ -326,13 +398,13 @@ describe("loadDevExtensionPins — fail-closed lock partition", () => {
 
 describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantics", () => {
   const SHA_B = "b".repeat(40);
-  const DEV_URL = "https://github.com/cinatra-ai/resend-connector.git";
-  const config = { "@cinatra-ai/resend-connector": { url: DEV_URL } };
+  const DEV_URL = "https://github.com/example-vendor/resend-connector.git";
+  const config = { "@example-vendor/resend-connector": { url: DEV_URL } };
   const required = {
     packages: [{ packageName: "@cinatra-ai/anthropic-connector", repo: "cinatra-ai/anthropic-connector", resolvedSha: "a".repeat(40) }],
   };
   const dev = {
-    packages: [{ packageName: "@cinatra-ai/resend-connector", repo: "cinatra-ai/resend-connector", resolvedSha: SHA_B }],
+    packages: [{ packageName: "@example-vendor/resend-connector", repo: "example-vendor/resend-connector", resolvedSha: SHA_B }],
   };
   // Required-lock packages need not be cinatra.devExtensions entries (prod-only
   // packages are simply not cloned back), so `required` above referencing a
@@ -341,6 +413,9 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
     readFile: (p) => {
       if (p.endsWith("cinatra-required-extensions.lock.json")) return JSON.stringify(required);
       if (p.endsWith("cinatra-dev-extensions.lock.json")) return JSON.stringify(dev);
+      if (p.endsWith(path.join("extensions", "example-vendor", "resend-connector", "package.json"))) {
+        return JSON.stringify({ cinatra: { kind: "connector" } });
+      }
       return JSON.stringify({ cinatra: { devExtensions: config } });
     },
     exists: () => false, // absent slot → clone path
@@ -386,6 +461,123 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
     expect(r.results[0].pinnedSha).toBe(SHA_B);
   });
 
+  it("--shallow is parsed as a flag of its own (cinatra#4484)", () => {
+    expect(parseDevExtensionFlags(["--pinned", "--shallow"]).shallow).toBe(true);
+    expect(parseDevExtensionFlags(["--pinned"]).shallow).toBe(false);
+  });
+
+  it("--pinned --shallow fetches the dev-lock sha at depth 1 instead of cloning the branch (cinatra#4484)", async () => {
+    const gitCalls = [];
+    const prunes = [];
+    const r = await syncCinatraDevExtensions({
+      repoRoot: "/repo",
+      targetRoot: "/repo",
+      argv: ["--pinned", "--shallow"],
+      env: { CI: "true" },
+      log: () => {},
+      deps: {
+        ...makeDeps(gitCalls),
+        pruneToDeclaredCheckouts: ({ extRoot, declaredDests }) => prunes.push({ extRoot, declaredDests, gitCallsBefore: gitCalls.length }),
+      },
+    });
+    // The tree is pruned to the declared checkouts once, before any git call.
+    expect(prunes).toEqual([
+      { extRoot: "/repo/extensions", declaredDests: ["/repo/extensions/example-vendor/resend-connector"], gitCallsBefore: 0 },
+    ]);
+    expect(r.results[0]).toMatchObject({ action: "cloned", pinnedSha: SHA_B });
+    expect(gitCalls).toContain(`fetch --quiet --depth 1 --no-tags origin ${SHA_B}`);
+    expect(gitCalls.some((g) => g.startsWith("clone"))).toBe(false);
+    expect(gitCalls).toContain(`checkout --quiet --detach ${SHA_B}`);
+  });
+
+  it("--pinned --shallow refuses --select, --kind and --exclude before any prune or git call: every declared checkout is rebuilt (cinatra#4484)", async () => {
+    for (const filter of [
+      ["--select", "resend-connector"],
+      ["--select", "no-such-extension"],
+      ["--kind", "connector"],
+      ["--exclude", "no-such-extension"],
+    ]) {
+      const gitCalls = [];
+      const prunes = [];
+      await expect(
+        syncCinatraDevExtensions({
+          repoRoot: "/repo",
+          targetRoot: "/repo",
+          argv: ["--pinned", "--shallow", ...filter],
+          env: { CI: "true" },
+          log: () => {},
+          deps: { ...makeDeps(gitCalls), pruneToDeclaredCheckouts: (a) => prunes.push(a) },
+        }),
+        filter.join(" "),
+      ).rejects.toThrow(/--shallow rebuilds every declared checkout: --select, --kind and --exclude are refused/);
+      expect(gitCalls, filter.join(" ")).toEqual([]);
+      expect(prunes, filter.join(" ")).toEqual([]);
+    }
+  });
+
+  it("--pinned --shallow with an empty filter value is no filter: every declared checkout is rebuilt (cinatra#4484)", async () => {
+    for (const filter of [["--select", ""], ["--select", ","], ["--select"]]) {
+      const gitCalls = [];
+      const prunes = [];
+      const r = await syncCinatraDevExtensions({
+        repoRoot: "/repo",
+        targetRoot: "/repo",
+        argv: ["--pinned", "--shallow", ...filter],
+        env: { CI: "true" },
+        log: () => {},
+        deps: { ...makeDeps(gitCalls), pruneToDeclaredCheckouts: (a) => prunes.push(a) },
+      });
+      expect(prunes.length, filter.join(" ")).toBe(1);
+      expect(r.results.map((x) => x.pkgName), filter.join(" ")).toEqual(["@example-vendor/resend-connector"]);
+      expect(gitCalls, filter.join(" ")).toContain(`fetch --quiet --depth 1 --no-tags origin ${SHA_B}`);
+    }
+  });
+
+  it("--pinned without --shallow never prunes the tree (cinatra#4484)", async () => {
+    const prunes = [];
+    await syncCinatraDevExtensions({
+      repoRoot: "/repo",
+      targetRoot: "/repo",
+      argv: ["--pinned"],
+      env: { CI: "true" },
+      log: () => {},
+      deps: { ...makeDeps([]), pruneToDeclaredCheckouts: (a) => prunes.push(a) },
+    });
+    expect(prunes).toEqual([]);
+  });
+
+  it("--pinned --shallow outside CI is refused before any git call: it replaces every checkout (cinatra#4484)", async () => {
+    for (const env of [{}, { CI: "1" }, { CI: "false" }]) {
+      const gitCalls = [];
+      await expect(
+        syncCinatraDevExtensions({
+          repoRoot: "/repo",
+          targetRoot: "/repo",
+          argv: ["--pinned", "--shallow"],
+          env,
+          log: () => {},
+          deps: makeDeps(gitCalls),
+        }),
+      ).rejects.toThrow(/--shallow runs in CI only/);
+      expect(gitCalls).toEqual([]);
+    }
+  });
+
+  it("--shallow without --pinned is refused before any git call (cinatra#4484)", async () => {
+    const gitCalls = [];
+    await expect(
+      syncCinatraDevExtensions({
+        repoRoot: "/repo",
+        targetRoot: "/repo",
+        argv: ["--shallow"],
+        env: {},
+        log: () => {},
+        deps: makeDeps(gitCalls),
+      }),
+    ).rejects.toThrow(/--shallow requires --pinned/);
+    expect(gitCalls).toEqual([]);
+  });
+
   it("--pinned + --force are mutually exclusive", async () => {
     await expect(
       syncCinatraDevExtensions({
@@ -420,5 +612,177 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
     // …but an unreadable lock never fails the sync and never detaches a
     // tip-tracking checkout.
     expect(gitCalls.some((g) => g.startsWith("checkout --detach"))).toBe(false);
+  });
+});
+
+describe("pruneToDeclaredCheckouts — a --shallow sync keeps only the declared checkouts (cinatra#4484)", () => {
+  const work = mkdtempSync(path.join(os.tmpdir(), "prune-declared-"));
+  afterAll(() => rmSync(work, { recursive: true, force: true }));
+  let n = 0;
+  const fresh = () => {
+    n += 1;
+    const root = path.join(work, `case-${n}`);
+    const ext = path.join(root, "extensions");
+    mkdirSync(path.join(ext, "example-vendor", "kept-connector", "src"), { recursive: true });
+    writeFileSync(path.join(ext, "example-vendor", "kept-connector", "src", "a.txt"), "kept\n");
+    mkdirSync(path.join(ext, "example-vendor", "kept-agent"), { recursive: true });
+    const outside = path.join(root, "outside");
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "package.json"), "{}\n");
+    return { root, ext, outside, declared: [path.join(ext, "example-vendor", "kept-connector"), path.join(ext, "example-vendor", "kept-agent")] };
+  };
+  const tree = (ext) =>
+    readdirSync(ext, { recursive: true })
+      .map(String)
+      .sort();
+
+  it("removes undeclared directories, files, symlinks and dot entries, keeps the declared checkouts and never follows a link", () => {
+    const { ext, outside, declared } = fresh();
+    // An undeclared restored repository with a planted fsmonitor: removed without any git call.
+    const planted = path.join(ext, "example-vendor", "planted-connector");
+    mkdirSync(planted);
+    execFileSync("git", ["init", "-q", planted]);
+    const marker = path.join(outside, "ran");
+    execFileSync("git", ["-C", planted, "config", "core.fsmonitor", `touch ${marker}`]);
+    symlinkSync(outside, path.join(ext, "example-vendor", "linked-connector"));
+    writeFileSync(path.join(ext, "example-vendor", "stray.json"), "{}\n");
+    mkdirSync(path.join(ext, "example-vendor", ".kept-connector.restored"));
+    mkdirSync(path.join(ext, "other-vendor", "x-connector"), { recursive: true });
+    writeFileSync(path.join(ext, "README.md"), "x\n");
+    const lines = [];
+    const removed = pruneToDeclaredCheckouts({ extRoot: ext, declaredDests: declared, log: (m) => lines.push(m) });
+    expect(removed.sort()).toEqual(
+      [
+        "README.md",
+        "example-vendor/.kept-connector.restored",
+        "example-vendor/linked-connector",
+        "example-vendor/planted-connector",
+        "example-vendor/stray.json",
+        "other-vendor",
+      ].sort(),
+    );
+    expect(tree(ext)).toEqual(["example-vendor", "example-vendor/kept-agent", "example-vendor/kept-connector", "example-vendor/kept-connector/src", "example-vendor/kept-connector/src/a.txt"]);
+    expect(readFileSync(path.join(ext, "example-vendor", "kept-connector", "src", "a.txt"), "utf8")).toBe("kept\n");
+    // The link was removed, not its target.
+    expect(existsSync(path.join(outside, "package.json"))).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    expect(lines).toHaveLength(6);
+  });
+
+  it("a symlinked declared checkout or scope directory is removed, its target kept", () => {
+    const { root, ext, outside, declared } = fresh();
+    rmSync(path.join(ext, "example-vendor", "kept-agent"), { recursive: true });
+    symlinkSync(outside, path.join(ext, "example-vendor", "kept-agent"));
+    expect(pruneToDeclaredCheckouts({ extRoot: ext, declaredDests: declared })).toEqual(["example-vendor/kept-agent"]);
+    const ext2 = path.join(root, "ext2");
+    mkdirSync(ext2);
+    symlinkSync(path.join(ext, "example-vendor"), path.join(ext2, "example-vendor"));
+    expect(pruneToDeclaredCheckouts({ extRoot: ext2, declaredDests: [path.join(ext2, "example-vendor", "kept-connector")] })).toEqual([
+      "example-vendor",
+    ]);
+    expect(lstatSync(path.join(ext, "example-vendor", "kept-connector")).isDirectory()).toBe(true);
+    expect(existsSync(path.join(outside, "package.json"))).toBe(true);
+  });
+
+  it("an extensions/ that cannot be read is an error, never taken for absent", () => {
+    const { outside } = fresh();
+    // lstat answers ENOTDIR: the parent is a file.
+    const extRoot = path.join(outside, "package.json", "extensions");
+    expect(() => pruneToDeclaredCheckouts({ extRoot, declaredDests: [] })).toThrow(/ENOTDIR/);
+  });
+
+  it("a regular file where a declared checkout belongs is removed, and a hostile entry name is logged escaped", () => {
+    const { ext, declared } = fresh();
+    rmSync(path.join(ext, "example-vendor", "kept-agent"), { recursive: true });
+    writeFileSync(path.join(ext, "example-vendor", "kept-agent"), "not a checkout\n");
+    mkdirSync(path.join(ext, "example-vendor", "evil\n::error::forged"));
+    const lines = [];
+    const removed = pruneToDeclaredCheckouts({ extRoot: ext, declaredDests: declared, log: (m) => lines.push(m) });
+    expect(removed.sort()).toEqual(["example-vendor/evil\n::error::forged", "example-vendor/kept-agent"].sort());
+    expect(lines).toHaveLength(2);
+    // One line per removal: a newline in a restored name never starts a line of its own.
+    for (const l of lines) expect(l).not.toMatch(/\n/);
+    expect(lines.some((l) => l.includes(String.raw`evil\n::error::forged`))).toBe(true);
+  });
+
+  it("an absent extensions/ is left absent; a symlinked extensions/ is removed, its target kept", () => {
+    const { root, outside } = fresh();
+    expect(pruneToDeclaredCheckouts({ extRoot: path.join(root, "nothing-here"), declaredDests: [] })).toEqual([]);
+    const linked = path.join(root, "linked-ext");
+    symlinkSync(outside, linked);
+    expect(pruneToDeclaredCheckouts({ extRoot: linked, declaredDests: [] })).toEqual(["."]);
+    expect(existsSync(linked)).toBe(false);
+    expect(existsSync(path.join(outside, "package.json"))).toBe(true);
+  });
+});
+
+describe("syncCinatraDevExtensions — a devExtensions entry naming a skillFolder (cinatra#5320)", () => {
+  const work = mkdtempSync(path.join(os.tmpdir(), "devext-skill-folder-"));
+  afterAll(() => rmSync(work, { recursive: true, force: true }));
+  const PKG = "@example-org/sample-guide-skill";
+  const SHA = "c".repeat(40);
+  const repoName = `example-skills-${SHA}`;
+
+  // A third-party repository with the skill in one folder, as a codeload archive.
+  function upstreamArchive() {
+    const src = path.join(work, "upstream");
+    const folder = path.join(src, repoName, "skills", "sample-guide");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(src, repoName, "README.md"), "# skills\n");
+    writeFileSync(path.join(folder, "SKILL.md"), "---\nname: sample-guide\n---\nGuide.\n");
+    const file = path.join(work, "upstream.tgz");
+    tar.c({ gzip: true, cwd: src, file, sync: true, portable: true }, [repoName]);
+    return { gz: readFileSync(file), treeSha256: computeTreeSha256FromDir(folder) };
+  }
+
+  function workspace(lockFolder) {
+    const { gz, treeSha256 } = upstreamArchive();
+    const root = mkdtempSync(path.join(work, "root-"));
+    writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        cinatra: {
+          devExtensions: {
+            [PKG]: { url: "https://github.com/example-org/example-skills.git", skillFolder: "skills/sample-guide" },
+          },
+        },
+      }),
+    );
+    const entry = { packageName: PKG, repo: "example-org/example-skills", resolvedSha: SHA, packageVersion: "1.0.0", skillFolder: lockFolder, treeSha256 };
+    writeFileSync(path.join(root, REQUIRED_EXTENSIONS_LOCK_FILENAME), JSON.stringify({ schemaVersion: 1, packages: [entry] }));
+    writeFileSync(path.join(root, "cinatra-dev-extensions.lock.json"), JSON.stringify({ schemaVersion: 1, packages: [] }));
+    const fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: (async function* () {
+        yield gz;
+      })(),
+    });
+    const deps = {
+      fetchImpl,
+      git: () => {
+        throw new Error("git must not run for a skill folder");
+      },
+    };
+    return { root, deps };
+  }
+
+  it("acquires the folder from the required-lock entry, never cloning the repository", async () => {
+    const { root, deps } = workspace("skills/sample-guide");
+    await expect(
+      syncCinatraDevExtensions({ repoRoot: root, targetRoot: root, argv: ["--pinned"], log: () => {}, deps }),
+    ).resolves.toMatchObject({ results: [{ pkgName: PKG, action: "downloaded", kind: "skill" }] });
+    const dest = path.join(root, "extensions", "example-org", "sample-guide-skill");
+    expect(JSON.parse(readFileSync(path.join(dest, "package.json"), "utf8"))).toMatchObject({ name: PKG, cinatra: { kind: "skill" } });
+    expect(existsSync(path.join(dest, "skills", "sample-guide", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(dest, "README.md"))).toBe(false);
+  });
+
+  it("refuses when the required lock pins another folder for the package", async () => {
+    const { root, deps } = workspace("skills/other-guide");
+    await expect(
+      syncCinatraDevExtensions({ repoRoot: root, targetRoot: root, argv: [], log: () => {}, deps }),
+    ).rejects.toThrow(/names skillFolder "skills\/sample-guide" but .* pins skillFolder "skills\/other-guide"/);
   });
 });

@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
   "spec": "specs/app-artifact-review.html",
-  "contentHash": "sha256:6d519e1e4611425263875da940529f526867b664931356be9774a85ee66d198d",
+  "contentHash": "sha256:1052a97a94811ebc116e78f2700a3d37f90870402d0acda2a8eb84636cb35192",
   "surfaces": [
     {
       "id": "run-surface",
@@ -57,6 +57,19 @@
       "states": [
         "empty",
         "kind:agent"
+      ]
+    },
+    {
+      "id": "run-step-failed-skipped",
+      "fields": [],
+      "actions": [
+        {
+          "action": "open-run-step",
+          "outcome": "step-detail"
+        }
+      ],
+      "states": [
+        "error"
       ]
     },
     {
@@ -227,6 +240,22 @@
       ]
     },
     {
+      "id": "run-list-step-loading",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "loading"
+      ]
+    },
+    {
+      "id": "run-list-step-error",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error"
+      ]
+    },
+    {
       "id": "run-outputs-list",
       "fields": [
         {
@@ -293,62 +322,6 @@
         "error",
         "kind:artifact",
         "loading"
-      ]
-    },
-    {
-      "id": "run-linkedin-publish-step",
-      "fields": [
-        {
-          "field": "copy",
-          "source": "representation.pinned-revision"
-        }
-      ],
-      "actions": [
-        {
-          "action": "continue",
-          "outcome": "answer-sent"
-        }
-      ],
-      "states": [
-        "kind:artifact",
-        "loading"
-      ]
-    },
-    {
-      "id": "run-wordpress-publish-step",
-      "fields": [
-        {
-          "field": "title",
-          "source": "representation.first-heading"
-        }
-      ],
-      "actions": [
-        {
-          "action": "continue",
-          "outcome": "answer-sent"
-        }
-      ],
-      "states": [
-        "kind:artifact",
-        "loading"
-      ]
-    },
-    {
-      "id": "run-wordpress-publish-step-no-site",
-      "fields": [
-        {
-          "field": "title",
-          "source": "representation.first-heading"
-        }
-      ],
-      "actions": [
-        {
-          "action": "continue",
-          "outcome": "answer-sent"
-        }
-      ],
-      "states": [
-        "kind:artifact"
       ]
     },
     {
@@ -570,26 +543,6 @@
       ]
     },
     {
-      "id": "email-gate-sender-field",
-      "fields": [
-        {
-          "field": "sender",
-          "source": "context.gmailAliases"
-        }
-      ],
-      "actions": [
-        {
-          "action": "pick-sender",
-          "outcome": "field-value-set"
-        }
-      ],
-      "states": [
-        "empty",
-        "error",
-        "kind:artifact"
-      ]
-    },
-    {
       "id": "email-gate-follow-up-cadence-field",
       "fields": [
         {
@@ -611,64 +564,6 @@
         "error",
         "kind:artifact",
         "loading"
-      ]
-    },
-    {
-      "id": "email-gate-drafts-review-field",
-      "fields": [
-        {
-          "field": "drafts",
-          "source": "gate.draftBundle.draftedEmails"
-        },
-        {
-          "field": "subject",
-          "source": "draft.subject"
-        },
-        {
-          "field": "body",
-          "source": "draft.body"
-        }
-      ],
-      "actions": [
-        {
-          "action": "edit-draft",
-          "outcome": "resume-payload-updated"
-        },
-        {
-          "action": "reset-draft",
-          "outcome": "draft-restored"
-        }
-      ],
-      "states": [
-        "empty",
-        "kind:artifact"
-      ]
-    },
-    {
-      "id": "email-gate-recipients-review-field",
-      "fields": [
-        {
-          "field": "recipients",
-          "source": "gate.confirmedRecipients"
-        }
-      ],
-      "actions": [
-        {
-          "action": "undo-removal",
-          "outcome": "recipient-restored"
-        },
-        {
-          "action": "redo-removal",
-          "outcome": "recipient-removed-again"
-        },
-        {
-          "action": "remove-recipient",
-          "outcome": "recipient-removed"
-        }
-      ],
-      "states": [
-        "empty",
-        "kind:artifact"
       ]
     },
     {
@@ -712,7 +607,12 @@
           "source": "representation.content-form"
         }
       ],
-      "actions": [],
+      "actions": [
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
       "states": [
         "error",
         "kind:artifact",
@@ -737,7 +637,12 @@
     {
       "id": "slide-deck-display",
       "fields": [],
-      "actions": [],
+      "actions": [
+        {
+          "action": "download-artifact",
+          "outcome": "file-downloaded"
+        }
+      ],
       "states": [
         "error",
         "kind:artifact",
@@ -856,10 +761,19 @@
     },
     {
       "id": "drupal-pointer-display",
+      "fields": [],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact"
+      ]
+    },
+    {
+      "id": "drupal-page-display",
       "fields": [
         {
-          "field": "target",
-          "source": "representation.node-id"
+          "field": "excerpts",
+          "source": "representation.changed-excerpts"
         }
       ],
       "actions": [
@@ -875,7 +789,7 @@
       ]
     },
     {
-      "id": "drupal-pointer-continued-reading",
+      "id": "drupal-page-continued-reading",
       "fields": [
         {
           "field": "reading",
@@ -981,6 +895,20 @@
         "error",
         "kind:artifact",
         "loading"
+      ]
+    },
+    {
+      "id": "cms-fields-display",
+      "fields": [
+        {
+          "field": "fields",
+          "source": "representation.cms-fields"
+        }
+      ],
+      "actions": [],
+      "states": [
+        "error",
+        "kind:artifact"
       ]
     }
   ]

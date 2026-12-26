@@ -59,7 +59,7 @@ function isNonFinalizedSuppliedRow(source: unknown): boolean {
  *  A row with no `integrity` field is split by provenance (cinatra#3204): a
  *  SUPPLIED row (local/github WITH a content digest) is pipeline-driven, so its
  *  own finalize marker — `source.activeDigest` — decides; every other
- *  integrity-less source (a pre-#3204 github/local row) stays handler-owned and
+ *  integrity-less source (a pre-#3204 git/local row) stays handler-owned and
  *  is treated as finalized. */
 export function isNonFinalizedLiveRow(row: { status: string; source: unknown }): boolean {
   if (row.status !== "active" && row.status !== "locked") return false;
@@ -67,7 +67,7 @@ export function isNonFinalizedLiveRow(row: { status: string; source: unknown }):
   const integrity = typeof src?.integrity === "string" ? src.integrity : null;
   // No integrity field at all: a SUPPLIED row still runs the real-integrity
   // pipeline (leg 1) — read its own finalize marker. Anything else is a
-  // non-pipeline source (github/local) — leave it.
+  // non-pipeline source (git/local) — leave it.
   if (integrity === null) return isNonFinalizedSuppliedRow(row.source);
   return DISPATCHER_PLACEHOLDER_INTEGRITY.has(integrity);
 }
@@ -108,7 +108,7 @@ export async function isNonFinalizedLiveRowAware(row: {
   // Journal signal (catches the real-integrity-but-unfinalized window). A
   // verdaccio pipeline source (carries an `integrity` field) and a SUPPLIED
   // source (carries a content digest) both have an install-op journal row to
-  // consult; a pre-#3204 github/local source is owned by its handler.
+  // consult; a pre-#3204 git/local source is owned by its handler.
   const src = row.source as { integrity?: unknown } | null;
   if (typeof src?.integrity !== "string" && !isSuppliedDigestSource(row.source)) return false;
   const { readExtensionInstallOpPhase } = await import("./install-op-phase-hook");

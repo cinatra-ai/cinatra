@@ -9,7 +9,7 @@
 //   - resolver-bypass regression test asserts no caller bypasses these helpers
 
 import "server-only";
-import { vendorScopeOfPackage, type VerdaccioConfig } from "@cinatra-ai/registries";
+import { RegistrySettingsUnusableError, vendorScopeOfPackage, type VerdaccioConfig } from "@cinatra-ai/registries";
 import {
   loadDeploymentRegistryConfig,
   DeploymentRegistryConfigNotAvailableError,
@@ -84,8 +84,8 @@ export class PublishDestinationNotConfiguredError extends Error {
 // agent_registry_publish in packages/agents/src/mcp/handlers.ts) each carry a
 // catch-based copy of this fallback; hoisting it INSIDE the canonical
 // resolvePublishDestination() gives the UI import path
-// (packages/agents/src/import-agent-core.ts) and publishToRegistry the same
-// behavior without a fourth copy. The handlers' catch blocks are preserved for
+// (packages/agents/src/import-agent-core.ts) the same behavior
+// without a third copy. The handlers' catch blocks are preserved for
 // the non-dev wired-Verdaccio case and simply never fire in dev now.
 //
 // Gated on CINATRA_RUNTIME_MODE === "development" so production keeps the hard
@@ -98,7 +98,7 @@ async function resolveDevLocalVerdaccioPublishDestination(
   if (process.env.CINATRA_RUNTIME_MODE !== "development") return null;
   try {
     const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-    const fallback = await loadVerdaccioConfigForServer();
+    const fallback = await loadVerdaccioConfigForServer({ write: true });
     if (!fallback.token) return null;
     // Clone so the dev-mode publish-scope override still propagates — exactly
     // the shape the MCP handlers' catch-based fallback builds.
@@ -208,10 +208,19 @@ export async function resolvePublishDestination(
   }
 
   // Per-field AAD binding: destination.<destinationId>.publish-token
-  const token = decryptSecret(
-    { ciphertext: cred.tokenCiphertext, iv: cred.tokenIv },
-    `destination.${deployConfig.privateDestinationId}.publish-token`,
-  );
+  let token: string;
+  try {
+    token = decryptSecret(
+      { ciphertext: cred.tokenCiphertext, iv: cred.tokenIv },
+      `destination.${deployConfig.privateDestinationId}.publish-token`,
+    );
+  } catch (cause) {
+    throw new RegistrySettingsUnusableError(
+      "The publish credential of the private destination cannot be decrypted: " +
+        (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
+    );
+  }
 
   return {
     registryUrl: cred.registryUrl,
@@ -244,16 +253,29 @@ async function readExtensionOriginByPackageName(packageName: string): Promise<Ex
 // the publish-works/install-fails asymmetry.
 //
 // Gated on CINATRA_RUNTIME_MODE === "development" so production keeps the hard
-// PublishDestinationNotConfiguredError. The fallback lives INSIDE the canonical
-// resolveInstallEnvironment() resolver, so no caller bypasses it — the
-// resolver-bypass regression gate is preserved.
+// PublishDestinationNotConfiguredError — with ONE exception (cinatra#6316,
+// maintainer decision: the install pipeline accepts packages from the
+// instance's own local registry): a package under the instance's OWN scope,
+// which the publish fallback above put on that same registry. Without it, a
+// second publish of an agent created from the chat could not install. The
+// fallback lives INSIDE the canonical resolveInstallEnvironment() resolver, so
+// no caller bypasses it — the resolver-bypass regression gate is preserved.
 async function resolveDevLocalVerdaccioInstallEnvironment(
   extensionId: string,
   routingMode: "scope-based" | "shared-acl",
 ): Promise<InstallEnvironment | null> {
-  if (process.env.CINATRA_RUNTIME_MODE !== "development") return null;
+  const development = process.env.CINATRA_RUNTIME_MODE === "development";
+  if (!development) {
+    const identity = readInstanceIdentity() as { vendorName?: string; instanceNamespace?: string } | null;
+    const ownSegment = identity?.vendorName ?? identity?.instanceNamespace;
+    if (!ownSegment || vendorScopeOfPackage(extensionId) !== `@${ownSegment}`) return null;
+  }
   const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
-  const fallback = await loadVerdaccioConfigForServer();
+  // Outside development an instance registry that cannot be read keeps the hard refusal.
+  const fallback = development
+    ? await loadVerdaccioConfigForServer({ write: true })
+    : await loadVerdaccioConfigForServer({ write: true }).catch(() => null);
+  if (!fallback) return null;
   if (!fallback.token) return null;
   const url = fallback.registryUrl;
   const host = new URL(url).host;

@@ -2,9 +2,9 @@
 
 import { usePathname, useRouter } from "next/navigation";
 
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectGroup,
   SelectItem,
   SelectTrigger,
@@ -33,7 +33,7 @@ export function StatusFilter({ current }: { current: string }) {
       <SelectTrigger className="w-[140px]">
         <SelectValue placeholder="Status" />
       </SelectTrigger>
-      <SelectContent>
+      <BoundedSelectContent>
         <SelectGroup>
           {OPTIONS.map((o) => (
             <SelectItem key={o.value} value={o.value}>
@@ -41,7 +41,7 @@ export function StatusFilter({ current }: { current: string }) {
             </SelectItem>
           ))}
         </SelectGroup>
-      </SelectContent>
+      </BoundedSelectContent>
     </Select>
   );
 }

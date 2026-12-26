@@ -44,8 +44,8 @@ export type CostSummaryRow = {
 export type CostByProviderRow = {
   provider: string;
   /**
-   * Which producer the rows came from — "llm", "apollo", "graphiti"
-   * (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
+   * Which producer the rows came from — "llm", "apollo", "graphiti",
+   * "service" (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
    * graphiti row counts episodes handed to the knowledge-graph indexer, each of
    * which fans out to an unknown number of provider requests, and its cost is
    * unknown rather than zero.
@@ -140,8 +140,6 @@ const ALLOWED_DAYS = [7, 30, 90];
 function sanitizeDays(days: number): number {
   return ALLOWED_DAYS.includes(days) ? days : 30;
 }
-
-const ALLOWED_PROVIDERS = ["openai", "anthropic", "gemini", "apollo"];
 
 /**
  * The CURRENT calendar month, stated ONCE (cinatra#2669).
@@ -460,7 +458,9 @@ export async function readCostTimeseriesForChart({
 }
 
 export async function readRecentEvents({ limit, provider }: { limit: number; provider?: string }) {
-  const safeProvider = provider && ALLOWED_PROVIDERS.includes(provider) ? provider : undefined;
+  // Any provider id filters: usage rows come from every installed connector, so
+  // core keeps no list of provider ids. The value is a bound query parameter.
+  const safeProvider = provider ? provider : undefined;
   const rows = await db.execute(
     safeProvider
       ? sql`
@@ -671,6 +671,16 @@ export async function readModelPricingByModel(modelName: string): Promise<ModelP
   };
 }
 
+/**
+ * Insert or update price rows; a row a person entered is never updated. The
+ * counts are of the rows the database reports as written, so a row the guard
+ * refused is in neither.
+ *
+ * With `keepStoredPrices` (cinatra#5066) a row that would set a stored price to
+ * zero updates nothing, and a row without a cached-input price keeps the stored
+ * one. Both rules are part of the upsert statement, which sees the row as it is
+ * at that moment, so a refresh that runs at the same time cannot erase a price.
+ */
 export async function upsertModelPricingRows(rows: Array<{
   id: string;
   provider: string;
@@ -679,12 +689,14 @@ export async function upsertModelPricingRows(rows: Array<{
   outputCostPerMillion: string;
   cacheReadPerMillion: string | null;
   source: string;
-}>): Promise<{ inserted: number; updated: number }> {
+}>, { keepStoredPrices = false }: { keepStoredPrices?: boolean } = {}): Promise<{ inserted: number; updated: number }> {
   if (rows.length === 0) return { inserted: 0, updated: 0 };
+
+  const pairKey = (provider: unknown, modelName: unknown) => JSON.stringify([provider, modelName]);
 
   // Deduplicate by (provider, modelName) — last occurrence wins (LiteLLM can have dupes)
   const deduped = Array.from(
-    new Map(rows.map((r) => [`${r.provider}::${r.modelName}`, r])).values(),
+    new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r])).values(),
   );
 
   // Pass 1: SELECT existing (provider, modelName) pairs to classify inserts vs updates
@@ -692,28 +704,28 @@ export async function upsertModelPricingRows(rows: Array<{
     SELECT provider, model_name FROM ${modelPricing}
   `);
   const existing = new Set(
-    existingRows.rows.map((r) => `${r.provider}::${r.model_name}`),
+    existingRows.rows.map((r) => pairKey(r.provider, r.model_name)),
   );
 
   let inserted = 0;
   let updated = 0;
+
+  // `IS NOT DISTINCT FROM`: an absent cached-input price is not a zero one, and
+  // a NULL in the condition would block every update of such a row.
+  const zeroesStoredPrice = sql`(
+    (excluded.input_cost_per_million = 0 AND ${modelPricing.inputCostPerMillion} > 0)
+    OR (excluded.output_cost_per_million = 0 AND ${modelPricing.outputCostPerMillion} > 0)
+    OR (excluded.cache_read_per_million IS NOT DISTINCT FROM 0 AND coalesce(${modelPricing.cacheReadPerMillion}, 0) > 0)
+  )`;
 
   // Pass 2: Upsert in batches — same onConflictDoUpdate with setWhere guard
   const BATCH_SIZE = 100;
   for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
     const batch = deduped.slice(i, i + BATCH_SIZE);
 
-    // Count before upsert (setWhere may cause some updates to be skipped)
-    for (const row of batch) {
-      const key = `${row.provider}::${row.modelName}`;
-      if (existing.has(key)) {
-        updated++;
-      } else {
-        inserted++;
-      }
-    }
-
-    await db
+    // Postgres returns the rows it inserted or updated, never one that the
+    // conflict guard refused (cinatra#5066).
+    const written = await db
       .insert(modelPricing)
       .values(batch)
       .onConflictDoUpdate({
@@ -721,12 +733,25 @@ export async function upsertModelPricingRows(rows: Array<{
         set: {
           inputCostPerMillion:  sql`excluded.input_cost_per_million`,
           outputCostPerMillion: sql`excluded.output_cost_per_million`,
-          cacheReadPerMillion:  sql`excluded.cache_read_per_million`,
+          cacheReadPerMillion:  keepStoredPrices
+            ? sql`coalesce(excluded.cache_read_per_million, ${modelPricing.cacheReadPerMillion})`
+            : sql`excluded.cache_read_per_million`,
           source:               sql`excluded.source`,
           updatedAt:            sql`now()`,
         },
-        setWhere: eq(modelPricing.source, "litellm"),
-      });
+        setWhere: keepStoredPrices
+          ? sql`${eq(modelPricing.source, "litellm")} AND NOT ${zeroesStoredPrice}`
+          : eq(modelPricing.source, "litellm"),
+      })
+      .returning({ provider: modelPricing.provider, modelName: modelPricing.modelName });
+
+    for (const row of written) {
+      if (existing.has(pairKey(row.provider, row.modelName))) {
+        updated++;
+      } else {
+        inserted++;
+      }
+    }
   }
 
   return { inserted, updated };

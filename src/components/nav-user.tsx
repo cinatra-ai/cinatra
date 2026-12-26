@@ -5,15 +5,8 @@ import { useRouter } from "next/navigation";
 import { BadgeCheck, ChevronsUpDown, Lightbulb, LogOut } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   SidebarMenu,
   SidebarMenuButton,
@@ -21,6 +14,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import type { ExtensionAccent } from "@/lib/extension-accent";
+import { avatarAccentProps } from "@/lib/user-avatar";
 
 export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) {
   const { isMobile } = useSidebar();
@@ -48,7 +42,7 @@ export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) 
             >
               <Avatar className="h-8 w-8 rounded-lg">
                 {image && <AvatarImage src={image} alt={name} />}
-                <AvatarFallback accent={accent} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
+                <AvatarFallback {...avatarAccentProps(accent)} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
               </Avatar>
               <div className="grid flex-1 text-start text-sm leading-tight">
                 <span className="truncate font-semibold" suppressHydrationWarning>{name}</span>
@@ -57,7 +51,7 @@ export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) 
               <ChevronsUpDown className="ms-auto size-4" />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent
+          <BoundedDropdownMenuContent
             className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg z-[80]"
             side="top"
             align="start"
@@ -67,7 +61,7 @@ export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) 
               <div className="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
                 <Avatar className="h-8 w-8 rounded-lg">
                   {image && <AvatarImage src={image} alt={name} />}
-                  <AvatarFallback accent={accent} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
+                  <AvatarFallback {...avatarAccentProps(accent)} className="rounded-lg" suppressHydrationWarning>{initials}</AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-start text-sm leading-tight">
                   <span className="truncate font-semibold" suppressHydrationWarning>{name}</span>
@@ -101,7 +95,7 @@ export function NavUser({ accent = null }: { accent?: ExtensionAccent | null }) 
               <LogOut />
               Sign out
             </DropdownMenuItem>
-          </DropdownMenuContent>
+          </BoundedDropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
     </SidebarMenu>

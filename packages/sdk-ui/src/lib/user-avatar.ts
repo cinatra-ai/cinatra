@@ -12,15 +12,18 @@
  * that passes the same fields.
  *
  * The app-side `src/lib/user-avatar.ts` re-exports this module so that app
- * code can import it. In the app, the owner lists use it
+ * code can import it. In the app, the owner lists
  * (`src/components/resource-ownership-panel.tsx`,
- * `src/components/permissions-form-draft.tsx`); the app's other avatars do not
- * yet. The other users are `packages/sdk-ui/src/permissions-panel.tsx`,
+ * `src/components/permissions-form-draft.tsx`) and the permissions page's
+ * member list (`src/app/configuration/permissions/page.tsx`) use it; the app's
+ * other avatars do not yet. The other users are
+ * `packages/sdk-ui/src/permissions-panel.tsx`,
  * `packages/sdk-ui/src/prompt-field.tsx` and
  * `packages/chat/src/chat-messages-view.tsx`.
  */
 
 import {
+  ACCENT_PALETTE,
   asExtensionAccent,
   deriveExtensionAccent,
   type ExtensionAccent,
@@ -72,4 +75,22 @@ export function userInitials(user: UserAvatarSource, fallback = "?"): string {
   const local = (user.email ?? "").trim().split("@")[0] ?? "";
   const fromEmail = initialsOf(local.split(/[._+-]+/));
   return fromEmail || fallback;
+}
+
+/**
+ * The props that paint an avatar fallback in an accent: the ground and the
+ * text colour of the palette, and the name of the accent. The app's avatar is
+ * the stock shadcn file (cinatra#5902) and has no accent prop, so a call site
+ * spreads these props on `AvatarFallback`. No accent gives no props: the
+ * fallback keeps its muted ground.
+ */
+export function avatarAccentProps(accent: ExtensionAccent | null | undefined): {
+  "data-accent"?: ExtensionAccent;
+  style?: { background: string; color: string };
+} {
+  if (!accent) return {};
+  return {
+    "data-accent": accent,
+    style: { background: ACCENT_PALETTE[accent].bg, color: ACCENT_PALETTE[accent].fg },
+  };
 }

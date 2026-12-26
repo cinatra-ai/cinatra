@@ -1,10 +1,15 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import {
+  ARTIFACT_IMAGE_TOOL,
+  ARTIFACT_MATERIALIZE_TOOL,
   collectArtifactBindingsFromOasDocument,
   parseArtifactBindingDeclaration,
   producesObjectTypeIdForExtension,
+  readArtifactReviewTargetsInput,
+  readFlowControlTopology,
   type CollectedArtifactBinding,
   type PersistedArtifactBindingDeclaration,
   type SemanticArtifactProducesRef,
@@ -22,11 +27,15 @@ import {
 } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { createSemanticArtifact } from "./artifact-creation";
+import { isPublishCallInFlightAbort, PUBLISH_CALL_IN_FLIGHT_CODE } from "@/lib/lifecycle/lifecycle-emit";
 import {
   MAX_AUTHORED_CONTENT_BYTES,
   TEXT_AUTHORING_COMPATIBLE_MIMES,
 } from "./artifact-authoring";
 import { isArtifactExtensionWriteAllowed } from "./artifact-extension-access";
+import { declaredJsonContentRefusal, isDeclaredJsonAuthoringMime } from "./declared-json-authoring";
+import { isJsonDocumentMime } from "./artifact-content-channel";
+import { holdArtifactWriteGuard, type ArtifactWriteGuard } from "./artifact-write-guard";
 import {
   claimMaterialization,
   buildFinalizeMaterializationQuery,
@@ -35,6 +44,7 @@ import {
   findFinalizedFanoutMessageMaterialization,
   findFinalizedMidRunMaterialization,
   recordFanoutReuseMaterialization,
+  restampReusedRevision,
   type MaterializationDetection,
 } from "./materialization-ledger";
 
@@ -334,20 +344,188 @@ const pinnedBindingsCache = new Map<
     errors: string[];
     produces: string[];
     producesRefs: SemanticArtifactProducesRef[];
+    reviewedWriteNodeIds: ReadonlySet<string>;
   }
 >();
 
-async function loadRunPackageBindings(input: {
-  packageName: string;
-  packageVersion: string | null;
-}): Promise<{
+/**
+ * cinatra#3035: the ids of the nodes whose write a marked review gate THAT
+ * EXECUTES reviews. Read with the compiler's own topology and marker reading
+ * (`readFlowControlTopology`, `readArtifactReviewTargetsInput`), so only what
+ * compiles to a marked step counts: a top-level InputMessageNode reachable from
+ * the start node (the compiler propagates no marker out of a nested subflow).
+ * Such a gate reviews a write only when its marker names one of its own declared
+ * inputs (not blank once trimmed) and all of these hold, read the fail-closed
+ * way (when in doubt, unreviewed, so the core default review stays):
+ * - the writer is a top-level artifact-writing passthrough ApiNode
+ *   (`artifact_materialize` or `artifact_image_generate`) reachable from start;
+ * - a DATA path carries THAT writer's output into the targets input: a direct
+ *   edge, or through executed non-writing ApiNodes (collectors) only. The walk
+ *   never passes through another writer (its inputs feed a different artifact),
+ *   a FlowNode or any other node, and each edge it follows runs from a node
+ *   that control-reaches the node it feeds;
+ * - the gate POST-DOMINATES the writer and every collector on that path: every
+ *   control path from it to the end passes the gate (all branches counted).
+ * A write inside a FlowNode's subflow reads unreviewed, and so does a node id
+ * that also stands in a subflow or in an unreviewed place.
+ */
+function readReviewedWriteNodeIds(doc: Record<string, unknown>): ReadonlySet<string> {
+  const refs: Record<string, unknown> = isRecord(doc.$referenced_components)
+    ? doc.$referenced_components
+    : {};
+  const { adjacency, reachable } = readFlowControlTopology(doc);
+  const executed = new Set(reachable);
+  const edges = Array.isArray(doc.data_flow_connections) ? doc.data_flow_connections : [];
+  const reaches = (from: string, to: string): boolean => {
+    const seen = new Set<string>();
+    const queue = [...(adjacency.get(from) ?? [])];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      if (id === to) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      queue.push(...(adjacency.get(id) ?? []));
+    }
+    return false;
+  };
+  // The gate post-dominates `from` when `from` reaches the gate and no node
+  // without a successor (the end, or a dead end) is reachable from `from`
+  // without passing the gate. Every edge counts, whatever its branch.
+  const postDominates = (gateId: string, from: string): boolean => {
+    if (from === gateId || !reaches(from, gateId)) return false;
+    const seen = new Set<string>([from]);
+    const queue = [from];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      const next = adjacency.get(id) ?? [];
+      if (next.length === 0) return false;
+      for (const n of next) {
+        if (n === gateId || seen.has(n)) continue;
+        seen.add(n);
+        queue.push(n);
+      }
+    }
+    return true;
+  };
+  const apiTool = (id: string): string | undefined | null => {
+    const node = refs[id];
+    if (!isRecord(node) || node.component_type !== "ApiNode") return null;
+    const tool = isRecord(node.data) ? node.data.tool : undefined;
+    return typeof tool === "string" ? tool : undefined;
+  };
+  const isWriter = (id: string): boolean => {
+    const tool = apiTool(id);
+    return tool === ARTIFACT_MATERIALIZE_TOOL || tool === ARTIFACT_IMAGE_TOOL;
+  };
+  // Data edges by destination: each node -> the nodes that feed any of its inputs.
+  const feeders = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (!isRecord(edge)) continue;
+    const from = refOf(edge.source_node);
+    const to = refOf(edge.destination_node);
+    if (from === undefined || to === undefined) continue;
+    if (!feeders.has(to)) feeders.set(to, []);
+    feeders.get(to)!.push(from);
+  }
+  const reviewedPlaces = new Set<string>();
+  for (const gateId of reachable) {
+    const gate = refs[gateId];
+    if (!isRecord(gate) || gate.component_type !== "InputMessageNode") continue;
+    const targetsInput = readArtifactReviewTargetsInput(gate);
+    if (targetsInput === undefined || targetsInput.trim().length === 0) continue;
+    const inputs = Array.isArray(gate.inputs) ? gate.inputs : [];
+    if (!inputs.some((port) => isRecord(port) && port.title === targetsInput)) continue;
+    // Backwards from the gate's targets input: writers end the walk, executed
+    // collectors the gate post-dominates pass it on, every other node stops it.
+    const visited = new Set<string>();
+    const pending: string[] = [];
+    for (const edge of edges) {
+      if (!isRecord(edge) || refOf(edge.destination_node) !== gateId) continue;
+      if (edge.destination_input !== targetsInput) continue;
+      const source = refOf(edge.source_node);
+      if (source !== undefined && reaches(source, gateId)) pending.push(source);
+    }
+    while (pending.length > 0) {
+      const id = pending.pop()!;
+      if (visited.has(id) || id === gateId) continue;
+      visited.add(id);
+      if (!executed.has(id) || !postDominates(gateId, id)) continue;
+      if (isWriter(id)) {
+        reviewedPlaces.add(id);
+        continue;
+      }
+      if (apiTool(id) === null) continue;
+      for (const from of feeders.get(id) ?? []) {
+        if (reaches(from, id)) pending.push(from);
+      }
+    }
+  }
+  // Each node id -> the places it stands in. Anything inside a called
+  // FlowNode's subflow stands in NESTED, a place no gate reviews.
+  const NESTED = "\u0000nested";
+  const places = new Map<string, Set<string>>();
+  const place = (id: unknown, at: string): void => {
+    if (typeof id !== "string" || id.length === 0) return;
+    if (!places.has(id)) places.set(id, new Set());
+    places.get(id)!.add(at);
+  };
+  for (const top of reachable) {
+    place(top, top);
+    const component = refs[top];
+    if (!isRecord(component)) continue;
+    place(component.id, top);
+    if (component.component_type !== "FlowNode") continue;
+    const seen = new Set<object>();
+    const pending: unknown[] = [component.subflow];
+    while (pending.length > 0) {
+      const value = pending.pop();
+      if (value === null || typeof value !== "object" || seen.has(value)) continue;
+      seen.add(value);
+      if (Array.isArray(value)) {
+        for (const item of value) pending.push(item);
+        continue;
+      }
+      const record = value as Record<string, unknown>;
+      if (typeof record.component_type === "string") place(record.id, NESTED);
+      const ref = record.$component_ref;
+      if (typeof ref === "string") {
+        place(ref, NESTED);
+        pending.push(refs[ref]);
+      }
+      for (const item of Object.values(record)) pending.push(item);
+    }
+  }
+  const reviewed = new Set<string>();
+  for (const [id, at] of places) {
+    if ([...at].every((p) => reviewedPlaces.has(p))) reviewed.add(id);
+  }
+  return reviewed;
+}
+
+function refOf(value: unknown): string | undefined {
+  const ref = isRecord(value) ? value.$component_ref : undefined;
+  return typeof ref === "string" ? ref : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type RunPackageBindings = {
   bindings: CollectedArtifactBinding[];
   errors: string[];
   produces: string[];
   /** The FULL typed produces entries (cinatra#1454) — carries per-entry
    *  objectTypeId so the materializer resolves the declared target type. */
   producesRefs: SemanticArtifactProducesRef[];
-}> {
+  /** cinatra#3035: the nodes whose write an executed marked gate reviews. */
+  reviewedWriteNodeIds: ReadonlySet<string>;
+};
+
+async function loadRunPackageBindings(input: {
+  packageName: string;
+  packageVersion: string | null;
+}): Promise<RunPackageBindings> {
   const cacheKey =
     input.packageVersion !== null
       ? `${input.packageName}@${input.packageVersion}`
@@ -358,12 +536,10 @@ async function loadRunPackageBindings(input: {
   }
   // Dynamic imports keep the registries surface out of this module's static
   // graph (same posture as resolveProducerAssertionPlan).
-  const [{ getAgentPackage }, producesReader, { loadVerdaccioConfigForReads }] =
-    await Promise.all([
-      import("@cinatra-ai/registries"),
-      import("@cinatra-ai/extensions/agent-produces-reader"),
-      import("@/lib/verdaccio-config"),
-    ]);
+  const [{ getAgentPackage }, { loadVerdaccioConfigForReads }] = await Promise.all([
+    import("@cinatra-ai/registries"),
+    import("@/lib/verdaccio-config"),
+  ]);
   // getAgentPackage's fail-fast DI guard requires an explicit VerdaccioConfig
   // (cinatra#1454). This is a package-manifest READ, so use the READ-side
   // wrapper: it routes the consumer read token on consumer-attached instances
@@ -379,6 +555,15 @@ async function loadRunPackageBindings(input: {
     },
     config,
   );
+  const result = await readPackageBindings(pkg.manifest, pkg.payload);
+  if (cacheKey !== null) pinnedBindingsCache.set(cacheKey, result);
+  return result;
+}
+
+/** What a package's manifest and flow declare: one reading, wherever the two
+ *  came from (the registry, or an uploaded agent's installed copy). */
+async function readPackageBindings(manifest: unknown, payload: unknown): Promise<RunPackageBindings> {
+  const producesReader = await import("@cinatra-ai/extensions/agent-produces-reader");
   // Defensive re-validation of binding↔produces parity at run time (the
   // compile/install gate already enforced it for fresh publishes). The
   // reader's quietly-[] result for an absent/malformed manifest block is
@@ -387,21 +572,160 @@ async function loadRunPackageBindings(input: {
   // a skipped check (codex round 0). The produces set is also the runtime
   // authority for the `artifact_materialize` tool path (cinatra#925), so it
   // is computed (and cached) even when the OAS payload is absent/malformed.
-  const producesRefs = producesReader.readAgentProducesFromPackageManifest(pkg.manifest);
+  const producesRefs = producesReader.readAgentProducesFromPackageManifest(manifest);
   const produces = producesRefs.map((r) => r.extension);
-  const payload = pkg.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    const empty = { bindings: [], errors: [] as string[], produces, producesRefs };
-    if (cacheKey !== null) pinnedBindingsCache.set(cacheKey, empty);
-    return empty;
+    return { bindings: [], errors: [], produces, producesRefs, reviewedWriteNodeIds: new Set<string>() };
   }
   const collected = collectArtifactBindingsFromOasDocument(
     payload as Record<string, unknown>,
     { produces, producesRefs },
   );
-  const result = { ...collected, produces, producesRefs };
-  if (cacheKey !== null) pinnedBindingsCache.set(cacheKey, result);
-  return result;
+  return {
+    ...collected,
+    produces,
+    producesRefs,
+    reviewedWriteNodeIds: readReviewedWriteNodeIds(payload as Record<string, unknown>),
+  };
+}
+
+type InstalledCopy = { manifest: Uint8Array; flow: Uint8Array };
+
+/**
+ * cinatra#5559: the verified readings of ONE tool call. The whole package is read
+ * and hashed to verify it, and one call asks more than once (per list member, and
+ * again for the producer assertion), so those share a reading. A reading is named
+ * by the content hash the install recorded and holds bytes that matched it; it
+ * ends with the call, so the next call meets a missing or changed copy again.
+ */
+const installedCopyReadsOfThisCall = new AsyncLocalStorage<Map<string, Promise<InstalledCopy | null>>>();
+
+/** The two files of an installed copy; `null` when the copy is missing or does
+ *  not match the hash its install recorded. */
+async function readVerifiedInstalledCopy(input: {
+  packageName: string;
+  digest: string;
+  contentHash: string | null | undefined;
+}): Promise<InstalledCopy | null> {
+  const [{ resolveExtensionDataRoot }, { collectFileEntries }, storeCore] = await Promise.all([
+    import("@/lib/extension-data-root"),
+    import("@/lib/extension-package-store"),
+    import("@/lib/extension-package-store-core"),
+  ]);
+  // The files are hashed and then read from the same bytes, so nothing changes
+  // between the check and the read. The collector refuses a symbolic link.
+  const entries = await collectFileEntries(
+    storeCore.storeDigestDirV2(resolveExtensionDataRoot(), "agent", input.packageName, input.digest),
+    [storeCore.STORE_SIDECAR_FILENAME],
+  ).catch(() => null);
+  if (entries === null || storeCore.contentHashOfEntries(entries) !== input.contentHash) return null;
+  const bytesOf = (relPath: string) => entries.find((entry) => entry.relPath === relPath)?.bytes ?? new Uint8Array();
+  return { manifest: bytesOf("package.json"), flow: bytesOf("cinatra/oas.json") };
+}
+
+/** The refusal of a type the installed manifest does not declare for an extension
+ *  whose type it pins; `null` when it declares it, pins none, or none is named. */
+function undeclaredTypeRefusal(
+  packageName: string,
+  producesRefs: readonly SemanticArtifactProducesRef[],
+  write: { extension: string; objectTypeId?: string },
+): string | null {
+  const pinnedTypes = producesRefs
+    .filter((r) => r.extension === write.extension && r.objectTypeId !== undefined)
+    .map((r) => r.objectTypeId);
+  if (write.objectTypeId === undefined || pinnedTypes.length === 0 || pinnedTypes.includes(write.objectTypeId)) {
+    return null;
+  }
+  return (
+    `object type "${write.objectTypeId}" is not declared in ${packageName}'s ` +
+    `cinatra.produces ([${pinnedTypes.join(", ")}])`
+  );
+}
+
+/**
+ * cinatra#5559: the manifest and flow of an agent an administrator UPLOADED,
+ * read from the copy its install put in the package store. That agent is in no
+ * registry; the install row holds its copy's content hash, outside the store.
+ *
+ * Fail-closed. Once a live row that serves the organization says so, this copy
+ * is the only answer: a registry package of the same name is not the one this
+ * instance installed. It is refused when the organization has no single
+ * finalized install of it, when the copy is missing or does not match the
+ * recorded hash, when its manifest names another package or another version than
+ * the run pins, and when its flow is not, byte for byte, the one this run was
+ * dispatched with (it was installed again since, or the run recorded none).
+ *
+ * `null`: no live agent install row that serves this organization is an upload;
+ * the package is read as before.
+ *
+ * Every road that stores an output while the run works asks here: the text tool,
+ * its list form and its revisions, the image tool, and the producer assertion
+ * written with the artifact.
+ */
+export async function readUploadedAgentPackage(input: {
+  packageName: string;
+  packageVersion: string | null;
+  orgId: string;
+  runId?: string;
+}): Promise<
+  | null
+  | { ok: false; error: string }
+  | { ok: true; manifest: Record<string, unknown>; payload: Record<string, unknown> }
+> {
+  const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
+  const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
+    (row) => row.kind === "agent" && (row.status === "active" || row.status === "locked"),
+  );
+  // Only the rows that serve this organization: its own and the instance-wide ones.
+  // Another organization's upload never decides. An agent can run without an install
+  // row, and an upload of that name elsewhere would take its writes away.
+  const serving = live.filter((row) => row.organizationId == null || row.organizationId === input.orgId);
+  const isUpload = ({ source }: (typeof live)[number]): boolean =>
+    (source?.type === "local" || source?.type === "git") && Boolean(source.contentDigest);
+  if (!serving.some(isUpload)) return null;
+
+  const refuse = (why: string) => ({
+    ok: false as const,
+    error: `the installed copy of the uploaded agent ${input.packageName} cannot be used: ${why}`,
+  });
+  const { makeDefaultInstallAnchorResolver } = await import("@/lib/extension-install-anchor");
+  const anchor = await (await makeDefaultInstallAnchorResolver(input.orgId, "org-then-workspace"))(input.packageName);
+  if (!anchor || anchor.operatorSuppliedOrigin !== true || anchor.kind !== "agent" || !anchor.digest) {
+    return refuse("this organization has no single finalized install of it");
+  }
+  const { digest, contentHash } = anchor;
+  const reads = installedCopyReadsOfThisCall.getStore();
+  const key = JSON.stringify([input.packageName, digest, contentHash]);
+  const read = reads?.get(key) ?? readVerifiedInstalledCopy({ packageName: input.packageName, digest, contentHash });
+  reads?.set(key, read);
+  const copy = await read;
+  if (copy === null) return refuse("it is missing or was changed after the install");
+  const { flow } = copy;
+  let manifest: unknown;
+  let payload: unknown;
+  try {
+    manifest = JSON.parse(Buffer.from(copy.manifest).toString("utf8"));
+    payload = JSON.parse(Buffer.from(flow).toString("utf8"));
+  } catch {
+    return refuse("its package.json or cinatra/oas.json cannot be read");
+  }
+  if (!isRecord(manifest) || !isRecord(payload) || manifest.name !== input.packageName) {
+    return refuse("its package.json or cinatra/oas.json is not this agent's");
+  }
+  if (input.packageVersion !== null && manifest.version !== input.packageVersion) {
+    return refuse(`it is not the version this run pins (${input.packageVersion})`);
+  }
+  if (input.runId === undefined) return refuse("the write names no run to check it against");
+  const s = postgresSchema.replaceAll('"', '""');
+  const bound = await pool().query(
+    `SELECT policy->>'sourceSha256' AS flow_sha256 FROM "${s}"."agent_run_outward_action_policies" WHERE run_id = $1 AND org_id = $2 LIMIT 1`,
+    [input.runId, input.orgId],
+  );
+  const dispatched = (bound.rows[0] as { flow_sha256?: string | null } | undefined)?.flow_sha256;
+  if (dispatched !== createHash("sha256").update(flow).digest("hex")) {
+    return refuse("its flow is not the one this run was started with");
+  }
+  return { ok: true, manifest, payload };
 }
 
 /** @visibleForTesting */
@@ -420,6 +744,9 @@ export function __resetRunPackageBindingsCacheForTests(): void {
 export async function loadRunDerivationContext(input: {
   templateId: string;
   packageVersion: string | null;
+  /** cinatra#5629: the run, so its stored dispatch fact can answer for its
+   *  bindings when it pins no package version. Omitted: read as before. */
+  run?: { runId: string; orgId: string };
 }): Promise<{
   producesRefs: SemanticArtifactProducesRef[];
   hasBindings: boolean;
@@ -428,6 +755,15 @@ export async function loadRunDerivationContext(input: {
    *  folder; the caller filters. Additive — every earlier caller reads the two
    *  fields above and is untouched. */
   bindings: CollectedArtifactBinding[];
+  /**
+   * cinatra#5629 — set (true) only for a run that pins no package version and
+   * binds nothing by its stored dispatch fact, when the registry DEFINITIVELY
+   * cannot answer for the package's `produces`: this instance has no registry
+   * identity, or the package is confirmed absent from the registry. The default
+   * road then writes nothing for the run (see `runDefaultRoadPickup`). Absent on
+   * every other answer.
+   */
+  declarationUnknown?: true;
 }> {
   // cinatra#3208, applied here in the cinatra#3030 convergence round: when the
   // template version this run is pinned to persisted the declaration its own
@@ -436,10 +772,8 @@ export async function loadRunDerivationContext(input: {
   // registry instead would let a drifted (or unreachable) copy decide which
   // files this run promised, which is exactly the two-authorities defect #3208
   // removed from the materializer.
-  const { packageName, executedDeclaration } = await resolveTemplatePackageAndBindingsFlag(
-    input.templateId,
-    input.packageVersion,
-  );
+  const { packageName, executedDeclaration, runBindsNothing } =
+    await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion, input.run);
   if (packageName === null) return { producesRefs: [], hasBindings: false, bindings: [] };
   if (executedDeclaration !== null) {
     return {
@@ -447,6 +781,29 @@ export async function loadRunDerivationContext(input: {
       hasBindings: executedDeclaration.bindings.length > 0,
       bindings: executedDeclaration.bindings,
     };
+  }
+  if (runBindsNothing) {
+    // cinatra#5629 — the run's stored dispatch fact: the source it executed
+    // binds no output (and so no file) to an artifact, so the bindings are known
+    // without the registry. The package's `produces` is NOT part of that fact,
+    // and it decides the default road's write target (the agent's one declared
+    // kind before the form's base). It is read from the registry as before, so a
+    // target is never chosen without the registry's answer: an answer is used as
+    // before, a transient failure stops the road as before, and a DEFINITIVE "no
+    // answer" (no registry identity on this instance, or a package the registry
+    // confirms it does not hold) makes the road write nothing for this run.
+    try {
+      const { producesRefs } = await loadRunPackageBindings({ packageName, packageVersion: null });
+      return { producesRefs, hasBindings: false, bindings: [] };
+    } catch (err) {
+      if (
+        (err as { code?: unknown } | null)?.code === "INSTANCE_NAMESPACE_NOT_CONFIGURED" ||
+        (await classifyBindingResolutionFailure(err, packageName)) === "package-not-found"
+      ) {
+        return { producesRefs: [], hasBindings: false, bindings: [], declarationUnknown: true };
+      }
+      throw err;
+    }
   }
   const loaded = await loadRunPackageBindings({
     packageName,
@@ -456,6 +813,66 @@ export async function loadRunDerivationContext(input: {
     producesRefs: loaded.producesRefs,
     hasBindings: loaded.bindings.length > 0,
     bindings: loaded.bindings,
+  };
+}
+
+/**
+ * cinatra#3035: the image road's write facts from ONE reading of the run's
+ * package — the typed produces refs and whether an executed marked gate reviews
+ * the write `nodeId` makes. An unpinned run (a dist-tag that can move) reads the
+ * registry once here and takes both answers from that one result. A pinned run
+ * whose template persisted its executed declaration takes the produces refs from
+ * it (as `loadRunDerivationContext` does) and the review answer from the
+ * registry copy of that SAME immutable version; that read failing leaves the
+ * write with the core default review rather than refusing it.
+ *
+ * cinatra#5559: an uploaded agent's picture is decided as its text write is
+ * (`authorizeToolMaterializeWrite`): both answers come from its installed copy,
+ * and `refused` says why that copy does not allow the write.
+ */
+export async function loadRunImageWriteFacts(input: {
+  runId: string;
+  orgId: string;
+  templateId: string;
+  packageVersion: string | null;
+  nodeId: string;
+  extension: string;
+  objectTypeId?: string;
+}): Promise<{ producesRefs: SemanticArtifactProducesRef[]; reviewed: boolean; refused?: string }> {
+  const { packageName, executedDeclaration } = await resolveTemplatePackageAndBindingsFlag(
+    input.templateId,
+    input.packageVersion,
+  );
+  if (packageName === null) return { producesRefs: [], reviewed: false };
+  const uploaded = await readUploadedAgentPackage({ ...input, packageName });
+  if (uploaded?.ok === false) return { producesRefs: [], reviewed: false, refused: uploaded.error };
+  if (uploaded) {
+    const { producesRefs, reviewedWriteNodeIds } = await readPackageBindings(uploaded.manifest, uploaded.payload);
+    const undeclaredType = undeclaredTypeRefusal(packageName, producesRefs, input);
+    return {
+      producesRefs,
+      reviewed: reviewedWriteNodeIds.has(input.nodeId),
+      ...(undeclaredType !== null ? { refused: undeclaredType } : {}),
+    };
+  }
+  if (executedDeclaration !== null) {
+    let reviewed = false;
+    try {
+      reviewed = (
+        await loadRunPackageBindings({ packageName, packageVersion: input.packageVersion })
+      ).reviewedWriteNodeIds.has(input.nodeId);
+    } catch {
+      reviewed = false;
+    }
+    return { producesRefs: executedDeclaration.producesRefs, reviewed };
+  }
+  const loaded = await loadRunPackageBindings({
+    packageName,
+    packageVersion: input.packageVersion,
+  });
+  return {
+    producesRefs: loaded.producesRefs,
+    reviewed: loaded.reviewedWriteNodeIds.has(input.nodeId),
   };
 }
 
@@ -507,10 +924,20 @@ async function resolveTemplatePackageName(
 async function resolveTemplatePackageAndBindingsFlag(
   templateId: string,
   forPackageVersion: string | null,
+  run?: { runId: string; orgId: string },
 ): Promise<{
   packageName: string | null;
   hasArtifactBindings: boolean | null;
   executedDeclaration: PersistedArtifactBindingDeclaration | null;
+  /**
+   * cinatra#5629 — true ONLY for a run that pins no package version, when the
+   * caller named the run and that run's own dispatch stored that the source it
+   * executed binds no output to an artifact (`readRunBoundArtifactBindings`
+   * answered exactly `false`). Both terminal roads — the binding materializer and
+   * the default road's derivation context — read it, so they answer from the one
+   * stored fact. A pinned run never reads it: the version pin above decides.
+   */
+  runBindsNothing: boolean;
 }> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
@@ -530,6 +957,15 @@ async function resolveTemplatePackageAndBindingsFlag(
     forPackageVersion !== null &&
     typeof row?.package_version === "string" &&
     row.package_version === forPackageVersion;
+  // cinatra#5629 / cinatra#5630 — what the run's OWN dispatch bound, read only
+  // for a run that pins no package version (a pinned run is decided by the pin).
+  const runBound =
+    forPackageVersion === null &&
+    run !== undefined &&
+    typeof row?.package_name === "string" &&
+    row.package_name.length > 0
+      ? await readRunBoundArtifactBindings(run.runId, run.orgId)
+      : null;
   return {
     packageName:
       typeof row?.package_name === "string" && row.package_name.length > 0
@@ -548,9 +984,59 @@ async function resolveTemplatePackageAndBindingsFlag(
     // executed one. `parseArtifactBindingDeclaration` is fail-closed: anything
     // that is not a well-formed declaration of the current grammar also reads
     // as unknown, and the caller keeps the pre-#3208 registry read.
+    //
+    // cinatra#5630 — an unpinned run takes instead the declaration its own
+    // dispatch bound: the compile of the source the runtime mounted for this
+    // run, checked against the manifest mounted with it. It describes the graph
+    // this run executed, so it needs no version pin, and it answers without the
+    // registry (which holds no uploaded, never-published package). None bound
+    // (an older loader, a manifest that does not name the package): null, and
+    // the callers read as before.
     executedDeclaration: versionPinMatches
       ? parseArtifactBindingDeclaration(row?.artifact_bindings ?? null)
-      : null,
+      : (runBound?.declaration ?? null),
+    runBindsNothing: runBound?.presence === false,
+  };
+}
+
+/**
+ * cinatra#5629 — the binding presence the run's OWN dispatch bound. At first
+ * dispatch the installer's compile is applied to the source the loader mounted
+ * for this run, and whether that source binds an end output to an artifact is
+ * stored beside the pause steps, in the run's one binding row (written once; a
+ * retry may only re-bind the same source — packages/agents agent-run-serde.ts
+ * `bindRunStepToolPolicy`, key `pauseSteps`). That record describes the graph
+ * this run executed, whatever happened to the template row since, so it needs no
+ * version pin. `null` (unknown) for no row, a row bound before the presence was
+ * recorded, or anything that is not exactly a boolean.
+ */
+async function readRunBoundArtifactBindings(
+  runId: string,
+  orgId: string,
+): Promise<{
+  presence: boolean | null;
+  /** cinatra#5630: the full declaration bound beside the presence, or null. */
+  declaration: PersistedArtifactBindingDeclaration | null;
+}> {
+  ensurePostgresSchema();
+  const s = postgresSchema.replaceAll('"', '""');
+  const res = await pool().query(
+    `SELECT policy FROM "${s}"."agent_run_outward_action_policies" WHERE run_id = $1 AND org_id = $2 LIMIT 1`,
+    [runId, orgId],
+  );
+  const unknown = { presence: null, declaration: null };
+  const policy = (res.rows[0] as { policy?: unknown } | undefined)?.policy;
+  if (!policy || typeof policy !== "object") return unknown;
+  const record = (policy as Record<string, unknown>).pauseSteps;
+  if (!record || typeof record !== "object") return unknown;
+  const { version, hasArtifactBindings, artifactBindings } = record as Record<string, unknown>;
+  if (version !== 1) return unknown;
+  return {
+    presence: typeof hasArtifactBindings === "boolean" ? hasArtifactBindings : null,
+    declaration:
+      typeof artifactBindings === "string"
+        ? parseArtifactBindingDeclaration(artifactBindings)
+        : null,
   };
 }
 
@@ -613,6 +1099,25 @@ async function* asUtf8Stream(s: string): AsyncIterable<Uint8Array> {
 }
 
 /**
+ * cinatra#4762 — THE ONE RESULT of a write that hands back a finalized revision it did not write (a ledger hit, the
+ * winner of a concurrent drive, a fan-out message's own or bound mid-run body). Every such return goes through here,
+ * so none can skip the restamp: the revision's existing event records the attempt this write runs in
+ * (materialization-ledger restampReusedRevision), and an approval of these bytes counts for it.
+ */
+async function reusedArtifact(
+  run: { runId: string; orgId: string },
+  filed: { artifactId: string; representationRevisionId: string },
+): Promise<{ ok: true; artifactId: string; representationRevisionId: string; deduped: true }> {
+  await restampReusedRevision({
+    runId: run.runId,
+    orgId: run.orgId,
+    artifactId: filed.artifactId,
+    representationRevisionId: filed.representationRevisionId,
+  });
+  return { ok: true, artifactId: filed.artifactId, representationRevisionId: filed.representationRevisionId, deduped: true };
+}
+
+/**
  * Shared write core for both materialization paths (cinatra#923 EndNode
  * bindings, cinatra#925 `artifact_materialize` tool): registry/accepts/
  * write-gate validation on an ALREADY-RESOLVED {extension, title, mime,
@@ -640,6 +1145,9 @@ export async function writeClaimedArtifact(input: {
    *  path only) — journalled on the ledger row this write claims, so the
    *  DECIDING RUNG of every default-road artifact is auditable. */
   detection?: MaterializationDetection | null;
+  /** cinatra#4264: the runtime's signed step of the call (the tool path only);
+   *  recorded on the ledger row only when it equals `nodeId`. */
+  verifiedStepId?: string;
   extension: string;
   title: string;
   mime: string;
@@ -671,6 +1179,10 @@ export async function writeClaimedArtifact(input: {
     artifactId: string;
     representationRevisionId: string;
   }) => Array<{ text: string; values: unknown[] }>;
+  /** cinatra#5983: the write lands only while this guard holds. It is checked, and its lock held, before anything is
+   *  stored (holdArtifactWriteGuard), and checked again in the artifact's own transaction; a failed guard throws and
+   *  leaves nothing stored. */
+  writeGuard?: ArtifactWriteGuard;
 }): Promise<
   | {
       ok: true;
@@ -696,6 +1208,35 @@ export async function writeClaimedArtifact(input: {
     };
   }
 
+  const written = input.writeGuard
+    ? await holdArtifactWriteGuard(input.writeGuard, () => claimAndCreateArtifact(input))
+    : await claimAndCreateArtifact(input);
+  // A refusal or a reused revision wrote nothing new to match.
+  if (!written.ok || written.deduped) return written;
+
+  // cinatra#1891 scope 7: enqueue the MEANING-matcher after agent-emit
+  // materialization. The create above set `skipFallbackClassification: true` so
+  // the matcher did NOT race the producer assertion — that assertion is now
+  // committed (atomic in the create's Tx2), so we enqueue EXPLICITLY here,
+  // post-commit. The matcher layers a meaning DRAFT on top of the producer's
+  // structural type (a suggestion chip below the producer's classic assertion,
+  // or an auto-surface if it out-confidences at/above threshold on a DIFFERENT
+  // meaning extension). Best-effort — never fails the materialized write.
+  const { enqueueArtifactMatchRun } = await import("./matcher-enqueue");
+  await enqueueArtifactMatchRun({
+    orgId: input.orgId,
+    artifactId: written.artifactId,
+    representationRevisionId: written.representationRevisionId,
+    createdByRunId: input.runId,
+  });
+
+  return written;
+}
+
+/** The storing half of `writeClaimedArtifact`: the ledger claim, the artifact and its finalize. */
+async function claimAndCreateArtifact(
+  input: Parameters<typeof writeClaimedArtifact>[0],
+): Promise<Awaited<ReturnType<typeof writeClaimedArtifact>>> {
   // ------------------------------------------------------------------
   // Ledger claim → write-through (finalize atomic with the write).
   // ------------------------------------------------------------------
@@ -709,6 +1250,7 @@ export async function writeClaimedArtifact(input: {
     extension: input.extension,
     contentHash,
     detection: input.detection ?? null,
+    ...(input.verifiedStepId !== undefined ? { verifiedStepId: input.verifiedStepId } : {}),
   });
   // cinatra#1893 Q3: the 4-part unique key (run, output_id, extension,
   // content_hash) excludes `path`. A same-key row whose `path` DIFFERS from this
@@ -729,12 +1271,8 @@ export async function writeClaimedArtifact(input: {
     };
   }
   if (claim.kind === "finalized") {
-    return {
-      ok: true,
-      artifactId: claim.artifactId,
-      representationRevisionId: claim.representationRevisionId,
-      deduped: true,
-    };
+    // cinatra#4762: a retry of identical bytes writes nothing.
+    return reusedArtifact(input, claim);
   }
 
   let created: { artifactId: string; representationRevisionId: string };
@@ -778,6 +1316,8 @@ export async function writeClaimedArtifact(input: {
         // committed atomically with the artifact + finalize (a stale lease aborts
         // the whole Tx). Empty for every other caller.
         ...(input.extraTx2Queries?.(ids) ?? []),
+        // cinatra#5983: the guard once more, in the transaction that commits the artifact.
+        ...(input.writeGuard ? [input.writeGuard] : []),
       ],
     });
   } catch (err) {
@@ -791,32 +1331,12 @@ export async function writeClaimedArtifact(input: {
         ledgerId: claim.ledgerId,
       });
       if (winner) {
-        return {
-          ok: true,
-          artifactId: winner.artifactId,
-          representationRevisionId: winner.representationRevisionId,
-          deduped: true,
-        };
+        // cinatra#4762: the winner's revision is this write's.
+        return reusedArtifact(input, winner);
       }
     }
     throw err;
   }
-
-  // cinatra#1891 scope 7: enqueue the MEANING-matcher after agent-emit
-  // materialization. The create above set `skipFallbackClassification: true` so
-  // the matcher did NOT race the producer assertion — that assertion is now
-  // committed (atomic in the create's Tx2), so we enqueue EXPLICITLY here,
-  // post-commit. The matcher layers a meaning DRAFT on top of the producer's
-  // structural type (a suggestion chip below the producer's classic assertion,
-  // or an auto-surface if it out-confidences at/above threshold on a DIFFERENT
-  // meaning extension). Best-effort — never fails the materialized write.
-  const { enqueueArtifactMatchRun } = await import("./matcher-enqueue");
-  await enqueueArtifactMatchRun({
-    orgId: input.orgId,
-    artifactId: created.artifactId,
-    representationRevisionId: created.representationRevisionId,
-    createdByRunId: input.runId,
-  });
 
   return {
     ok: true,
@@ -870,6 +1390,9 @@ export async function materializeRunArtifacts(input: {
    * `null`: the run surfaced none.
    */
   endNodeOutputs: Record<string, unknown> | null;
+  /** cinatra#5983: the guard of every artifact write of this pass (a sender's reply: a write lands only while the run
+   *  still holds that sender's token, else nothing of it is stored; see writeClaimedArtifact). */
+  writeGuard?: ArtifactWriteGuard;
 }): Promise<RunArtifactMaterializationOutcome[]> {
   let bindings: CollectedArtifactBinding[];
   let producesRefs: SemanticArtifactProducesRef[] = [];
@@ -879,8 +1402,11 @@ export async function materializeRunArtifacts(input: {
   // itself failed) — evidence-free by construction.
   let resolvedPackageName: string | null = null;
   try {
-    const { packageName, hasArtifactBindings, executedDeclaration } =
-      await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion);
+    const { packageName, hasArtifactBindings, executedDeclaration, runBindsNothing } =
+      await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion, {
+        runId: input.runId,
+        orgId: input.orgId,
+      });
     if (packageName === null) return [];
     // cinatra#3208 — THE AUTHORITY. When the template version this run is
     // pinned to persisted the declaration its own compile found, that IS the
@@ -916,6 +1442,13 @@ export async function materializeRunArtifacts(input: {
       // Locally-provable "no bindings" (cinatra#2498) — skip the registry
       // entirely. Kept below the persisted declaration because a declaration
       // that resolved is strictly more specific than its presence flag.
+      return [];
+    } else if (runBindsNothing) {
+      // cinatra#5629 — a run that pins no package version (the Run link) cannot
+      // use the template's flag, but its own dispatch bound whether the source
+      // it executed binds any output to an artifact. It binds none, so the run
+      // owes none: no registry read (which fails for an uploaded, never
+      // published package). `true` and unknown keep the registry read below.
       return [];
     } else {
       // The pre-#3208 fallback, byte for byte: a template row with no
@@ -1148,6 +1681,7 @@ export async function materializeRunArtifacts(input: {
             continue;
           }
           const memberResult = await writeClaimedArtifact({
+            ...(input.writeGuard ? { writeGuard: input.writeGuard } : {}),
             runId: input.runId,
             orgId: input.orgId,
             createdBy: input.createdBy,
@@ -1253,6 +1787,7 @@ export async function materializeRunArtifacts(input: {
       // driving the #925 tool path).
       // ------------------------------------------------------------------
       const result = await writeClaimedArtifact({
+        ...(input.writeGuard ? { writeGuard: input.writeGuard } : {}),
         runId: input.runId,
         orgId: input.orgId,
         createdBy: input.createdBy,
@@ -1301,7 +1836,16 @@ export type ToolArtifactMaterialization =
       /** true when the idempotency ledger already held finalized refs. */
       deduped: boolean;
     }
-  | { ok: false; error: string };
+  /** cinatra#4762: `reason` is set only for a write refused while a publishing call of the run is in flight
+   *  (temporary: the same call is taken once that call has ended); every other refusal carries none. */
+  | { ok: false; error: string; reason?: typeof PUBLISH_CALL_IN_FLIGHT_CODE };
+
+/** cinatra#4762: the answer to a write the in-flight fence refused. */
+const PUBLISH_CALL_IN_FLIGHT_REFUSAL = {
+  ok: false,
+  reason: PUBLISH_CALL_IN_FLIGHT_CODE,
+  error: "a publishing call of this run is in flight; try again once it has ended",
+} as const;
 
 /**
  * Materialize ONE artifact for a mid-flow `artifact_materialize` passthrough
@@ -1334,6 +1878,12 @@ type ResolvedBoundTarget = Extract<
  * object type. The create path ran these inline; the same-artifact revision
  * (item 0.30) reached the store without them, which made "which extension may
  * this run write" a question only the create path asked.
+ *
+ * WHERE THE DECLARATION IS READ (cinatra#5559). A published agent's is read from
+ * the registry, an uploaded agent's from its installed copy
+ * (`readUploadedAgentPackage`). Both go through the one reading of
+ * `readPackageBindings`, so a write of an uploaded agent counts as reviewed by
+ * exactly the rule that decides it for a published agent.
  */
 export async function authorizeToolMaterializeWrite(input: {
   orgId: string;
@@ -1343,7 +1893,14 @@ export async function authorizeToolMaterializeWrite(input: {
   objectTypeId?: string;
   mime: string;
   content: string;
-}): Promise<{ ok: true; target: ResolvedBoundTarget } | { ok: false; error: string }> {
+  /** cinatra#3035: the writing node; absent (the append road) reads unreviewed. */
+  nodeId?: string;
+  /** cinatra#5559: the writing run. Absent, an uploaded agent's write is refused. */
+  runId?: string;
+}): Promise<
+  | { ok: true; target: ResolvedBoundTarget; reviewed: boolean }
+  | { ok: false; error: string }
+> {
   const packageName = await resolveTemplatePackageName(input.templateId);
   if (packageName === null) {
     return {
@@ -1351,10 +1908,16 @@ export async function authorizeToolMaterializeWrite(input: {
       error: `run template ${input.templateId} has no package name — cannot resolve cinatra.produces`,
     };
   }
-  const loaded = await loadRunPackageBindings({
+  const uploaded = await readUploadedAgentPackage({
     packageName,
     packageVersion: input.packageVersion,
+    orgId: input.orgId,
+    runId: input.runId,
   });
+  if (uploaded?.ok === false) return uploaded;
+  const loaded = uploaded
+    ? await readPackageBindings(uploaded.manifest, uploaded.payload)
+    : await loadRunPackageBindings({ packageName, packageVersion: input.packageVersion });
   if (!loaded.produces.includes(input.extension)) {
     return {
       ok: false,
@@ -1364,10 +1927,16 @@ export async function authorizeToolMaterializeWrite(input: {
         "production and materialization must agree",
     };
   }
-  if (!TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.mime)) {
+  // The type itself, too, when the installed manifest pins one for this extension.
+  const undeclaredType = uploaded ? undeclaredTypeRefusal(packageName, loaded.producesRefs, input) : null;
+  if (undeclaredType !== null) return { ok: false, error: undeclaredType };
+  // Beside the closed text set, a JSON document form (`application/<x>+json`)
+  // is admitted here when the resolved type declares it, below (cinatra#6285).
+  const closedTextForm = TEXT_AUTHORING_COMPATIBLE_MIMES.has(input.mime);
+  if (!closedTextForm && !isJsonDocumentMime(input.mime)) {
     return {
       ok: false,
-      error: `declaredMime "${input.mime}" is not text-authorable — artifact_materialize is v1-scoped to ${[...TEXT_AUTHORING_COMPATIBLE_MIMES].join(", ")}`,
+      error: `declaredMime "${input.mime}" is not text-authorable — artifact_materialize is v1-scoped to ${[...TEXT_AUTHORING_COMPATIBLE_MIMES].join(", ")}, and an application/<x>+json type the target declares`,
     };
   }
   const contentBytes = new TextEncoder().encode(input.content).byteLength;
@@ -1387,10 +1956,36 @@ export async function authorizeToolMaterializeWrite(input: {
       producesObjectTypeIdForExtension(loaded.producesRefs, input.extension) ?? undefined,
   });
   if (!resolved.ok) return { ok: false, error: resolved.error };
-  return { ok: true, target: resolved.target };
+  if (!closedTextForm) {
+    if (!isDeclaredJsonAuthoringMime(input.mime, resolved.target.acceptedFileMimeTypes)) {
+      return {
+        ok: false,
+        error:
+          `declaredMime "${input.mime}" is not text-authorable — ${resolved.target.objectTypeId} ` +
+          `does not declare it (accepts ${resolved.target.acceptedFileMimeTypes.join(", ") || "none"})`,
+      };
+    }
+    const notJson = declaredJsonContentRefusal(input.mime, input.content);
+    if (notJson !== null) return { ok: false, error: notJson };
+  }
+  return {
+    ok: true,
+    target: resolved.target,
+    reviewed: input.nodeId !== undefined && loaded.reviewedWriteNodeIds.has(input.nodeId),
+  };
 }
 
-export async function materializeToolArtifact(input: {
+export async function materializeToolArtifact(
+  input: Parameters<typeof fileToolArtifact>[0] & {
+    /** cinatra#5559: the readings the members of one list call share. */
+    installedCopyReads?: Map<string, Promise<InstalledCopy | null>>;
+  },
+): Promise<ToolArtifactMaterialization> {
+  const { installedCopyReads, ...filing } = input;
+  return installedCopyReadsOfThisCall.run(installedCopyReads ?? new Map(), () => fileToolArtifact(filing));
+}
+
+async function fileToolArtifact(input: {
   runId: string;
   orgId: string;
   templateId: string;
@@ -1399,6 +1994,13 @@ export async function materializeToolArtifact(input: {
   createdBy: string | null;
   /** The calling ApiNode's id — the ledger output identity. */
   nodeId: string;
+  /** cinatra#5276: the ledger output identity of one member of a list-form
+   *  call (`${nodeId}[${index}]`); absent, the identity is `nodeId`. */
+  ledgerOutputId?: string;
+  /** cinatra#3035: the runtime's signed step of the call, when it verified. The
+   *  write reads reviewed only when it is the named node: a request's own
+   *  node_id is never the review authority. */
+  verifiedStepId?: string;
   extension: string;
   /** OPTIONAL declared-type discriminator (cinatra#1454) — the exact
    *  `@scope/pkg:local-id` the tool materializes into. */
@@ -1422,6 +2024,11 @@ export async function materializeToolArtifact(input: {
       objectTypeId: input.objectTypeId,
       mime: input.mime,
       content: input.content,
+      runId: input.runId,
+      // cinatra#3035: the review is read only for the verified calling step.
+      ...(input.verifiedStepId !== undefined && input.verifiedStepId === input.nodeId
+        ? { nodeId: input.nodeId }
+        : {}),
     });
     if (!authorized.ok) return { ok: false, error: authorized.error };
     const resolved = authorized;
@@ -1437,9 +2044,11 @@ export async function materializeToolArtifact(input: {
       runId: input.runId,
       orgId: input.orgId,
       createdBy: input.createdBy,
-      outputId: input.nodeId,
+      outputId: input.ledgerOutputId ?? input.nodeId,
       nodeId: input.nodeId,
       path: "materialize_tool",
+      // cinatra#4264: the filing step, recorded only when it is this node.
+      ...(input.verifiedStepId !== undefined ? { verifiedStepId: input.verifiedStepId } : {}),
       extension: input.extension,
       title,
       mime: input.mime,
@@ -1447,8 +2056,12 @@ export async function materializeToolArtifact(input: {
       ownership,
       resolvedTarget: resolved.target,
       mimeDescription: "the call declared MIME",
+      // cinatra#3035: a mid-run write an executed marked gate reviews carries
+      // the intermediate origin; that gate is the review of it.
+      ...(resolved.reviewed ? { originKind: "live_generator" as const } : {}),
     });
   } catch (err) {
+    if (isPublishCallInFlightAbort(err)) return PUBLISH_CALL_IN_FLIGHT_REFUSAL;
     return {
       ok: false,
       error: `materialization failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -1475,7 +2088,11 @@ export async function materializeToolArtifact(input: {
  * resolves one. The row ownership is derived from the run exactly as the
  * materializer derives it — from the run's template anchor, read off the run
  * itself (the fan-out carries no template id). Never throws: a refusal is a
- * returned error the send boundary makes a visible failure of the send.
+ * returned error.
+ *
+ * The campaign send that called it is deleted (cinatra#4860). It stays only as
+ * the subject of the real-database tier `test:email-fanout-history`, and leaves
+ * together with that tier's CI step.
  */
 export async function materializeFanoutMessageRevision(input: {
   runId: string;
@@ -1544,7 +2161,7 @@ export async function materializeFanoutMessageRevision(input: {
       ...messageKey,
       outputId: input.outputId,
     });
-    if (own) return { ok: true, ...own, deduped: true };
+    if (own) return await reusedArtifact(input, own);
     // A mid-run body not yet bound to another message is bound to this one.
     const prefiled = await findFinalizedMidRunMaterialization(messageKey);
     if (prefiled) {
@@ -1553,7 +2170,7 @@ export async function materializeFanoutMessageRevision(input: {
         outputId: input.outputId,
         ...prefiled,
       });
-      return { ok: true, ...prefiled, deduped: true };
+      return await reusedArtifact(input, prefiled);
     }
 
     return await writeClaimedArtifact({
@@ -1574,6 +2191,7 @@ export async function materializeFanoutMessageRevision(input: {
       typedData: input.typedData,
     });
   } catch (err) {
+    if (isPublishCallInFlightAbort(err)) return PUBLISH_CALL_IN_FLIGHT_REFUSAL;
     return {
       ok: false,
       error: `message body materialization failed: ${err instanceof Error ? err.message : String(err)}`,

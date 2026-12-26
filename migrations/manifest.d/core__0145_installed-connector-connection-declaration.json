@@ -1,0 +1,9 @@
+{
+  "seq": "0145",
+  "file": "core/core__0145_installed-connector-connection-declaration.mjs",
+  "summary": "A connector's declared connection fields on its install record (cinatra#5317, step 1). ONE new nullable jsonb column, installed_extension.connector_connection_declaration: what the connector's own manifest declares about its tools and its connection (cinatra.mcpPrimitivePrefixes, cinatra.consumesConnectionFrom, cinatra.connectionConfigurationOnly, cinatra.connectionKeys), values as written, stamped where the access declaration is stamped (install finalize, boot registration of the built-in connectors, dev setup). NULL for other kinds, for a connector that declares none of the fields and for rows written before the column; no backfill. Adding a column only: older code neither reads nor writes it, and no existing row or column changes. Idempotent ADD COLUMN IF NOT EXISTS twin of the fresh-install bootstrap DDL (src/lib/drizzle-store.ts), shipped in the SAME change. down() drops the column. SEQ 0145: 0144 is the highest sequence on main (2026-12-18).",
+  "destructive": false,
+  "tables": [
+    "installed_extension"
+  ]
+}

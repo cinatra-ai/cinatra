@@ -129,6 +129,17 @@ describe("artifact-ui presentation-identity detector (G1)", () => {
     expect(classifyIdentity("content_change_proposal", "src/x.tsx")).toBe(IDENTITY_CLASS.VIEW_TYPE);
     expect(classifyIdentity("application/json", "src/x.tsx")).toBeNull();
   });
+
+  // cinatra#5399: the object type id class is the product's canonical grammar (CLAIMED_OBJECT_TYPE_ID_RE of
+  // packages/objects/src/claims.ts). On the base (the older pattern) the first case fails by assertion.
+  it("classifyIdentity reads an object type id by the canonical grammar", () => {
+    for (const notAnId of ["@acme/widget:card.v2", "@acme/widget:card:v2", "@acme/widget:cards/list", "@acme.io/widget:card"]) {
+      expect(classifyIdentity(notAnId, "src/x.tsx"), notAnId).toBeNull();
+    }
+    for (const id of ["@acme/widget:card", "@acme/widget:other_card"]) {
+      expect(classifyIdentity(id, "src/x.tsx"), id).toBe(IDENTITY_CLASS.OBJECT_TYPE);
+    }
+  });
 });
 
 describe("baseline validation (G1)", () => {

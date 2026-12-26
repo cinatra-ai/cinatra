@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { CONNECTOR_DESCRIPTORS } from "../../../packages/connectors-catalog/src/descriptors.mjs";
 import {
+  readDeclaredExtensionUniverse,
   buildInventory,
   deriveFacadePrimitiveOverrides,
   scanHostImportsInText,
@@ -640,4 +643,57 @@ describe("deriveFacadePrimitiveOverrides — manifest-driven, deterministic", ()
     });
     rmSync(tmp, { recursive: true, force: true });
   });
+});
+
+// A SELF-CONTAINED tree: the test writes its own tiny extension tree and never reads
+// the pinned one, so it behaves the same in the full and the required-only universe.
+// The module keeps only packages the ROOT package.json declares, so the synthetic
+// packages borrow three declared NAMES (names only; their content is made up here).
+describe("buildInventory — an agent naming one connector by tool prefix and one by facade primitive", () => {
+  // red-first-expect: Cannot read properties of undefined (reading 'localeCompare')
+  it("lists both connector candidates, ordered by package id, without throwing", () => {
+    const rootPkg = JSON.parse(readFileSync(join(TEST_REPO_ROOT, "package.json"), "utf8"));
+    const declared = [...readDeclaredExtensionUniverse(rootPkg)].sort();
+    // connector B: found by tool prefix; its descriptor's package id is a declared name
+    const prefixed = CONNECTOR_DESCRIPTORS.find(
+      (d) => declared.includes(d.packageId) && (d.mcpPrimitivePrefixes ?? []).some((p) => /^[a-z][a-z0-9]*_/.test(p)),
+    );
+    expect(prefixed, "a catalog connector whose id the root package declares").toBeTruthy();
+    const prefix = prefixed.mcpPrimitivePrefixes.find((p) => /^[a-z][a-z0-9]*_/.test(p));
+    const others = declared.filter((n) => n !== prefixed.packageId);
+    const [overrideOwner, agentName] = [others[0], others[1]];
+    const tmp = mkdtempSync(join(tmpdir(), "inv-candidates-"));
+    const extRoot = join(tmp, "extensions");
+    const write = (name, cinatra, files = {}) => {
+      const [scope, slug] = name.slice(1).split("/");
+      const dir = join(extRoot, scope, slug);
+      mkdirSync(join(dir, "cinatra"), { recursive: true });
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "0.0.0", cinatra }));
+      for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
+    };
+    try {
+      // connector A: owns a facade primitive (found by override)
+      write(overrideOwner, { kind: "connector", facadePrimitives: ["example_probe"] });
+      write(prefixed.packageId, { kind: "connector" });
+      // the agent names the override token FIRST, then the prefix-matched token
+      write(agentName, { kind: "agent" }, {
+        "cinatra/oas.json": JSON.stringify(["example_probe", `${prefix}probe`]),
+      });
+      const stdout = execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const m = await import(${JSON.stringify(pathToFileURL(join(TEST_REPO_ROOT, "scripts/extensions/inventory.mjs")).href)});` +
+            `const inv = await m.buildInventory(); console.log(JSON.stringify(inv.candidateEdges));`,
+        ],
+        { cwd: TEST_REPO_ROOT, env: { ...process.env, CINATRA_INVENTORY_EXT_ROOT: extRoot }, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+      );
+      const edges = JSON.parse(stdout.trim().split("\n").pop()).filter((c) => c.from === agentName);
+      expect(edges.map((c) => c.to)).toEqual([overrideOwner, prefixed.packageId].sort((a, b) => a.localeCompare(b)));
+      expect(edges.find((c) => c.to === prefixed.packageId).tokens).toEqual([`${prefix}probe`]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 120000);
 });

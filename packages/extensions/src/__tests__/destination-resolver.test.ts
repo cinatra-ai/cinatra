@@ -112,6 +112,7 @@ describe("resolvePublishDestination", () => {
     );
   });
 
+  // red-first-expect: expected Error: unable to authenticate data to match object
   it("decrypts publish token with AAD 'destination.<id>.publish-token' (resolvePublishDestination)", async () => {
     // Behavioral assertion for destination credential decryption.
     // This test calls resolvePublishDestination with a mocked private destination and
@@ -165,6 +166,15 @@ describe("resolvePublishDestination", () => {
     expect(cryptoInput).toMatchObject({ ciphertext: "ciphertext-publish", iv: "iv-publish" });
     // Locked AAD pattern: "destination.<destinationId>.publish-token"
     expect(aad).toBe(`destination.${FIXTURE_DEST_ID}.publish-token`);
+
+    // cinatra#6177 — a credential that does not decrypt has a code of its own.
+    decryptMock.mockImplementationOnce(() => {
+      throw new Error("unable to authenticate data");
+    });
+    await expect(resolvePublishDestination("private")).rejects.toMatchObject({
+      code: "REGISTRY_SETTINGS_UNUSABLE",
+      message: expect.stringContaining("unable to authenticate data"),
+    });
   });
 });
 

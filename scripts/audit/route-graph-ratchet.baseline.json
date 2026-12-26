@@ -1,42 +1,42 @@
 {
   "note": "Route-graph ratchet baseline (no-new-rot ratchet). Each entry is the CURRENT reachable-first-party-module-count ceiling for a LOCKED FIXED_ROUTES route (the primary dev-perf 'first-party graph pressure' metric from scripts/route-graph.mjs). The gate fails when a tracked route's count grows BEYOND its ceiling and when the committed baseline raises any ceiling vs the base branch WITHOUT a matching absorb record. Counts are captured WITH the companion extension repos cloned pinned (exactly as CI does via clone-extensions) so they reproduce in CI. The counts exclude modules under the extension tree (extensions/**): they are walked and reported per route as the excluded count, and each changed pack is read by the pin-advance host-tool check. A core module a route reaches only through a pack's modules is that pack's cost: it is reported per pack ('reached through <pack>') and excluded as well; a core module the route also reaches through core modules counts. Regenerate with `node scripts/audit/route-graph-ratchet.mjs --write-baseline` after cloning the extensions — a ceiling should only ever be LOWERED as barrel imports are narrowed, and is never raised SILENTLY. A sanctioned raise must be ANNOTATED: a sibling `absorbs` record `route -> { from, to, reason, pr }` whose from/to exactly match the raise vs the base branch (from = the base ceiling, to = the new committed ceiling, reason = why the growth is accepted, pr = the PR carrying the absorbed change). The gate and its tests validate the committed records strictly against the base (malformed/stale/orphan records fail closed, naming the route and the field; a carried-forward record may not be deleted while its raised ceiling is kept) and the gate prints a LOUD NOTICE line for every absorbed raise. The tracked route set is route-graph.mjs FIXED_ROUTES; change it there, then regenerate.",
   "routes": {
-    "/sign-in": 165,
-    "/api/mcp": 1309,
-    "/chat": 1409,
-    "/api/a2a": 1317,
-    "/api/llm-bridge": 1327
+    "/sign-in": 167,
+    "/api/mcp": 1346,
+    "/chat": 1457,
+    "/api/a2a": 1354,
+    "/api/llm-bridge": 1364
   },
   "absorbs": {
     "/api/a2a": {
-      "from": 1316,
-      "to": 1317,
-      "reason": "This pull request's one new core module, packages/sdk-ui/src/lib/user-avatar.ts (the shared user avatar helper of cinatra#4292), reached through one or more of the three call sites this pull request changes: packages/sdk-ui/src/permissions-panel.tsx, packages/sdk-ui/src/prompt-field.tsx and packages/chat/src/chat-messages-view.tsx.",
-      "pr": 4335
+      "from": 1346,
+      "to": 1354,
+      "reason": "Issue 5902 (the component files of the host and of the SDK UI are the stock shadcn files). A stock file holds one component, and a composition of the application leaves the stock file, so component modules that this route reached before now import files of their own: packages/sdk-ui/src/ui/input-group.tsx with textarea.tsx (from the stock command) and switch.tsx (from the prompt field); src/components/bounded-overlays.tsx with ui/dropdown-menu.tsx and ui/popover.tsx (from the field renderers of packages/agents and the client manager of packages/mcp-server); src/components/tabs-list-row.tsx (from the agent instance navigation); src/components/ui/spinner.tsx (from the review gate states). The importers were on this route before this change and no module of behaviour is new; no import form keeps a component file off the route while its importer stays on it. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 2e0f102b: +8 over the main ceiling of 1346. At that commit main reaches its ceiling exactly on this route.",
+      "pr": 5921
     },
     "/api/llm-bridge": {
-      "from": 1326,
-      "to": 1327,
-      "reason": "This pull request's one new core module, packages/sdk-ui/src/lib/user-avatar.ts (the shared user avatar helper of cinatra#4292), reached through one or more of the three call sites this pull request changes: packages/sdk-ui/src/permissions-panel.tsx, packages/sdk-ui/src/prompt-field.tsx and packages/chat/src/chat-messages-view.tsx.",
-      "pr": 4335
+      "from": 1356,
+      "to": 1364,
+      "reason": "Issue 5902 (the component files of the host and of the SDK UI are the stock shadcn files). A stock file holds one component, and a composition of the application leaves the stock file, so component modules that this route reached before now import files of their own: packages/sdk-ui/src/ui/input-group.tsx with textarea.tsx (from the stock command) and switch.tsx (from the prompt field); src/components/bounded-overlays.tsx with ui/dropdown-menu.tsx and ui/popover.tsx (from the field renderers of packages/agents and the client manager of packages/mcp-server); src/components/tabs-list-row.tsx (from the agent instance navigation); src/components/ui/spinner.tsx (from the review gate states). The importers were on this route before this change and no module of behaviour is new; no import form keeps a component file off the route while its importer stays on it. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 2e0f102b: +8 over the main ceiling of 1356. At that commit main reaches its ceiling exactly on this route.",
+      "pr": 5921
     },
     "/api/mcp": {
-      "from": 1308,
-      "to": 1309,
-      "reason": "This pull request's one new core module, packages/sdk-ui/src/lib/user-avatar.ts (the shared user avatar helper of cinatra#4292), reached through one or more of the three call sites this pull request changes: packages/sdk-ui/src/permissions-panel.tsx, packages/sdk-ui/src/prompt-field.tsx and packages/chat/src/chat-messages-view.tsx.",
-      "pr": 4335
+      "from": 1338,
+      "to": 1346,
+      "reason": "Issue 5902 (the component files of the host and of the SDK UI are the stock shadcn files). A stock file holds one component, and a composition of the application leaves the stock file, so component modules that this route reached before now import files of their own: packages/sdk-ui/src/ui/input-group.tsx with textarea.tsx (from the stock command) and switch.tsx (from the prompt field); src/components/bounded-overlays.tsx with ui/dropdown-menu.tsx and ui/popover.tsx (from the field renderers of packages/agents and the client manager of packages/mcp-server); src/components/tabs-list-row.tsx (from the agent instance navigation); src/components/ui/spinner.tsx (from the review gate states). The importers were on this route before this change and no module of behaviour is new; no import form keeps a component file off the route while its importer stays on it. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 2e0f102b: +8 over the main ceiling of 1338. At that commit main reaches its ceiling exactly on this route.",
+      "pr": 5921
     },
     "/chat": {
-      "from": 1408,
-      "to": 1409,
-      "reason": "This pull request's one new core module, packages/sdk-ui/src/lib/user-avatar.ts (the shared user avatar helper of cinatra#4292), reached through one or more of the three call sites this pull request changes: packages/sdk-ui/src/permissions-panel.tsx, packages/sdk-ui/src/prompt-field.tsx and packages/chat/src/chat-messages-view.tsx.",
-      "pr": 4335
+      "from": 1456,
+      "to": 1457,
+      "reason": "Issue 5317 (a connection key belongs to the extension that declares it). The decision that every road changing a connection takes (requireConnectionKeyOwner in src/lib/extension-capabilities-registry.ts) needs two install-record readings, installed by ONE new module, src/lib/register-connection-ownership-readers.ts, that src/lib/connection-identity-seam.ts, src/lib/extension-host-context.ts, src/lib/static-bundle-lifecycle.ts and src/lib/register-host-connector-services.ts import. The registry cannot hold the readings itself: it is on every route, the sign-in page included, and the route walk follows dynamic imports, so the install-record stores would join the sign-in graph. No other module joins or leaves the route (the stores were on it already). Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 155afa6d: +1 over the main ceiling of 1456 (main alone reaches 1456, exactly its ceiling).",
+      "pr": 6602
     },
     "/sign-in": {
-      "from": 164,
-      "to": 165,
-      "reason": "a one-export leaf module holds the built-for-production reading; the shared runtime-mode module imports it, so each locked route reaches one more first-party module",
-      "pr": 3881
+      "from": 165,
+      "to": 167,
+      "reason": "Issue 4730 (the operator layer): the root layout (src/app/layout.tsx) reads the per-instance theme from the connector-config store (src/lib/theme/operator-theme-store.ts) and renders the validated token overrides and the branding slot on the server (src/lib/theme/render-operator-theme.ts, src/components/branding-slot.tsx), for every page, the sign-in page included, so an operator's palette and product name are present on first paint without a client round trip. The read is synchronous, cached per process and never throws. The sign-in route therefore reaches the store and the renderer with their own imports: +2 core modules net against the main ceiling of 165, measured by the ratchet in the pull request's CI run (build-image run 46968125795, job 'Perpetual core invariants'); no module leaves the route. The growth cannot sit behind a lazy import: the theme must be in the server HTML before hydration, or the page would flash the default pack.",
+      "pr": 5189
     }
   }
 }

@@ -42,7 +42,7 @@ import type { ExtensionSource, InstalledExtension } from "./canonical-types";
 
 /** Concrete-version guard. The MCP / action update surfaces always dispatch a
  *  registry-RESOLVED concrete version, but defend the canonical write here so a
- *  moving dist-tag (`latest`) or an add-from-chat placeholder can NEVER be flipped
+ *  moving dist-tag (`latest`) or a proposal placeholder can NEVER be flipped
  *  onto the source-of-truth row (it would fail `validateExtensionSource` anyway,
  *  but refuse early with a clear reason). */
 const NON_CONCRETE_VERSIONS = new Set(["", "latest", "HEAD", "pending-resolution", "0.0.0"]);
@@ -62,7 +62,7 @@ export type SwapReconcileOutcome =
  * decision is unit-testable without a DB. Returns the NEW source block to write
  * (or a no-op reason). Only a `verdaccio`-sourced row whose recorded version
  * actually DIFFERS from the concrete new version is flipped:
- *   - a non-verdaccio source (github skill) → no-op (the handler resolved + owns
+ *   - a non-verdaccio source (git skill) → no-op (the handler resolved + owns
  *     its own source identity; there is no registry version to flip);
  *   - a non-concrete new version → no-op (refuse to taint the row with a moving
  *     tag / placeholder);

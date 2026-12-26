@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillsCatalogSnapshot, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1131,9 +1131,9 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean;
+  extensionRegistered?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
-  const existingCatalog = await readSkillsCatalog();
+  const synced = await readSkillsCatalog(); const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], synced]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
 
   const isPersonal = input.type === "personal";
@@ -1200,7 +1200,7 @@ export async function upsertSkill(input: {
     name: packageName,
     slug: packageSlug,
     description: isPersonal
-      ? "Custom skills generated from saved campaign guidance."
+      ? "Personal skills saved by users."
       : input.type === "system"
         ? `System skills managed by the ${packageName} package.`
         : isInfraLevel
@@ -1360,7 +1360,7 @@ export async function upsertSkill(input: {
   // re-registration would re-record byte-identical authority (see the helper).
   const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, input.bundleFiles);
   const redundant = isRedundantSkillBundleWrite(skillId, revision.bundleFiles, input.bundleFiles != null);
-  replaceSkillCatalogInDatabase({
+  replaceSkillCatalogInDatabase({ rowGuard: input.guardWrite && [...unmoved, ...(await input.guardWrite())],
     skillPackages: nextCatalog.skillPackages,
     skills: nextCatalog.skills,
     lifecycleWrites: redundant ? [] : [revision],
@@ -1411,7 +1411,7 @@ export async function upsertCustomSkill(input: {
    */
   ownerType?: "user" | "team" | "project" | "organization" | "workspace";
   ownerId?: string;
-  createdBy?: string | null;
+  createdBy?: string | null; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>;
 }): Promise<PersistedSkill> {
   // Drift guard: when the assignment is user-owned and the legacy
   // catalog `ownerUserId` is also set, both must agree. Catches accidental
@@ -1443,7 +1443,7 @@ export async function upsertCustomSkill(input: {
     assertPersonalSkillOwnership(existing, input.ownerUserId, input.skillId);
   }
 
-  const skillRecord = await upsertSkill({
+  const skillRecord = await retryWhileSkillCatalogMoves(() => upsertSkill({
     type: input.scope ?? "personal",
     packageName: DEFAULT_CUSTOM_SKILL_PACKAGE_NAME,
     skillId: input.skillId,
@@ -1453,8 +1453,8 @@ export async function upsertCustomSkill(input: {
     description: input.description,
     content: input.content,
     basedOnSkillId: input.basedOnSkillId,
-    basedOnSkillIds: input.basedOnSkillIds,
-  });
+    basedOnSkillIds: input.basedOnSkillIds, guardWrite: input.guardWrite,
+  }));
 
   // Write the ownership-scoped assignment row.
   if (input.ownerType && input.ownerId) {
@@ -2074,11 +2074,12 @@ export async function upsertRepositoryBackedSkillPackage(input: {
  * on-disk directory under `data/skills/~agent/<slugifiedNpmName>/`
  * best-effort if it lives within the skills data root.
  *
- * Returns `{ deletedIds: string[] }`. Idempotent — calling with slugs
- * that produce no matching rows is a no-op.
+ * Returns `{ deletedIds: string[] }`. Idempotent: no matching rows is a no-op.
+ * A row whose id is in `keepIds` stays, with its files (cinatra#5567).
  */
 export async function deleteAgentSkillsForSlugs(
   slugs: string[],
+  keepIds: readonly string[] = [],
 ): Promise<{ deletedIds: string[] }> {
   if (!Array.isArray(slugs) || slugs.length === 0) {
     return { deletedIds: [] };
@@ -2100,7 +2101,6 @@ export async function deleteAgentSkillsForSlugs(
     return { deletedIds: [] };
   }
 
-  // Uses the shared `slugify` imported from ./agent-skill-paths (same impl).
   const slugifiedSet = new Set(safeSlugs.map((s) => slugify(s)));
   const idPrefixes = Array.from(slugifiedSet).map((s) => `custom:${s}:`);
 
@@ -2108,7 +2108,7 @@ export async function deleteAgentSkillsForSlugs(
   const deletedIds: string[] = [];
 
   const remainingSkills = catalog.skills.filter((skill) => {
-    if (skill.level !== "agent") return true;
+    if (skill.level !== "agent" || keepIds.includes(skill.id)) return true;
     const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
     const matchesPackageSlug =
       typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
@@ -2131,7 +2131,7 @@ export async function deleteAgentSkillsForSlugs(
   // path stays within the skills data root before rm.
   const skillsRoot = path.resolve(getSkillsDataRootPath());
   for (const skill of catalog.skills) {
-    if (skill.level !== "agent") continue;
+    if (skill.level !== "agent" || keepIds.includes(skill.id)) continue;
     const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
     const matchesPackageSlug =
       typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);

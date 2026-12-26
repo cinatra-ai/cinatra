@@ -17,6 +17,9 @@
 // WordPress in-admin call now goes through the two generic, already-governed
 // primitives, `wordpress_site_tool_call` / `wordpress_site_tools_list`, which
 // forward to whatever ability the connected site's own MCP catalog exposes.
+// The connector later split the forwarding primitive (cinatra#3745):
+// `wordpress_site_tool_call` forwards reads only, and the outward-declared
+// `wordpress_site_tool_write` forwards every other ability.
 // Drupal's two in-admin editing primitives went through one stage
 // (`drupal_node_*` via `drupal/mcp_tools` — connector #64) and were never
 // renamed or deleted. In both cases the dispatched content-editor agent gets
@@ -35,96 +38,62 @@
 // one is rejected by the hosted-MCP relay — a structured denial, not a silent
 // pass-through.
 //
-// FAIL-CLOSED BY CONSTRUCTION: the allowlist is a fixed, explicit set. Any new
-// or unknown cinatra-mcp tool (including any not-yet-rerouted CMS primitive) is
-// excluded by default — it must be added here deliberately (a security
-// decision) once it is proven MCP-backed.
+// WHERE THE LIST COMES FROM (cinatra#4530): the pinned tool list is the union of
+// the declared `cinatra.consumes` of the content-editor agents that are active on
+// this instance (a "required" and an "optional" entry both count): the
+// build-time ones and the ones installed and approved at run time. The HOST
+// reads each through its existing reader of declared consumes
+// (src/lib/extension-declared-consumes.ts: the generated map for a build-time
+// agent, the store record of its install for a runtime one) and passes the
+// union in; this module keeps no tool list of its own. On the build-time agents
+// that union is exactly the list this module carried before (proven by
+// src/lib/__tests__/in-admin-cms-declared-tools.test.ts).
+//
+// FAIL-CLOSED BY CONSTRUCTION: the allowlist is the explicit declared set. Any
+// tool no active content-editor agent declares is excluded. An agent whose
+// declaration the host cannot read adds nothing; no readable declaration at all
+// gives NO tools, never all tools: the host passes an empty list, and an
+// omitted list is an empty list here.
 //
 // Dependency-free on purpose: imported by both packages/mcp-server and
 // app-layer code/tests (the bridge), so it must not pull in DB or Next deps.
 //
-// TRUE-IoC (core→extension instance-coupling ban): this policy names NO
-// specific extension package. WHICH dispatched agent runs are in-admin CMS
-// content editors is resolved by the HOST from the generated
+// TRUE-IoC (core→extension instance-coupling ban): this policy's code names
+// NO extension package and NO extension tool. WHICH dispatched agent runs
+// are in-admin CMS content editors is resolved by the HOST from the generated
 // `relayAgentPackage` bindings — the same manifest-driven source
 // (`cinatra.widgetStream.relayAgentPackage`) the widget-stream relay already
 // uses (see src/lib/widget-stream-agents.server.ts,
-// `isInAdminCmsContentEditorPackage`). The host passes the resolved boolean
-// into {@link resolveAgentRunCinatraMcpAllowedTools}; this module only owns the
-// TOOL allowlist (tool names, not extension instances) and its enforcement
-// predicate.
+// `isInAdminCmsContentEditorPackage`), and the tool list from those agents'
+// declarations (`inAdminCmsContentEditorDeclaredTools`, same file). The host
+// passes both into {@link resolveAgentRunCinatraMcpAllowedTools}.
 // ---------------------------------------------------------------------------
-
-/**
- * The MCP-backed cinatra-mcp primitives the in-admin CMS content-editor agents
- * are allowed to reach. Enumerated from each agent's own configuration (the
- * operations it actually performs), restricted to the primitives proven to
- * egress ONLY via the CMS's own MCP integration:
- *
- * WordPress (wordpress-agent — its full tool set, since cinatra-ai/cinatra#2022
- * S7 deleted the old named per-operation tools; every WordPress in-admin call
- * now goes through the governed connector-instance invoker):
- *   - `wordpress_site_tool_call`  → forwards to the connected site's own MCP
- *     catalog ability (e.g. `ewpa/get-post` / `ewpa/get-page` / `ewpa/update-post`)
- *   - `wordpress_site_tools_list` → discovers that catalog; declared optional
- *     by the agent's manifest, unused by its current flow
- *
- * Drupal (drupal-agent — its full tool set; all already route through
- * `drupal/mcp_tools`, connector #64):
- *   - `drupal_node_get`                  → mcp_jsonapi_list_entities (MCP-primary read)
- *   - `drupal_node_create_draft_revision`→ drupal/mcp_tools
- *   - `drupal_node_update`               → mcp_update_content
- *   - `drupal_node_publish`              → mcp_publish_content
- *
- * There is no "deliberately excluded, still direct-REST" WordPress residual
- * anymore — the 10 old direct-REST-backed named tools (`wordpress_status`,
- * `wordpress_instances_list`, `wordpress_post_create_draft`,
- * `wordpress_post_status`, `wordpress_post_delete`, `wordpress_media_upload`,
- * `wordpress_posts_list`, `wordpress_pages_list`, `wordpress_post_get_latest`,
- * `wordpress_post_update_meta`) don't exist in any form anymore, direct-REST
- * or otherwise (cinatra-ai/cinatra#2022 S7). `wordpress_site_tool_call` is a
- * generic forwarding primitive with no fixed CMS-editing operation set of its
- * own — the boundary this policy enforces for WordPress is now "may the
- * content-editor agent reach the site's catalog at all," not "which specific
- * operation." The generic invoker's own per-instance tool-policy store is
- * the finer-grained control over which abilities that catalog actually
- * permits per connected site.
- */
-export const IN_ADMIN_CMS_MCP_ALLOWED_TOOLS: readonly string[] = [
-  // WordPress — the generic, governed connector-instance invoker primitives.
-  "wordpress_site_tool_call",
-  "wordpress_site_tools_list",
-  // Drupal — all already route through drupal/mcp_tools.
-  "drupal_node_get",
-  "drupal_node_create_draft_revision",
-  "drupal_node_update",
-  "drupal_node_publish",
-] as const;
-
-const ALLOWED_TOOL_SET: ReadonlySet<string> = new Set(
-  IN_ADMIN_CMS_MCP_ALLOWED_TOOLS,
-);
-
-/**
- * True when an in-admin CMS content-editor agent may reach the named
- * cinatra-mcp tool. STRICT explicit allowlist — deny-by-default. Any tool not
- * on {@link IN_ADMIN_CMS_MCP_ALLOWED_TOOLS} (a not-yet-rerouted CMS primitive,
- * or any new tool) is refused.
- */
-export function isInAdminCmsMcpToolAllowed(name: string): boolean {
-  return ALLOWED_TOOL_SET.has(name);
-}
 
 /**
  * Resolve the cinatra self-MCP `allowedTools` value for a dispatched agent run.
  * `isInAdminCmsContentEditor` is decided by the HOST from the generated
  * `relayAgentPackage` bindings (no extension package is named here — see the
- * module header). Returns the explicit in-admin CMS allowlist (a fresh mutable
- * copy for the `LlmMcpServerTool.allowedTools` field) for an in-admin CMS
- * content-editor run, or `null` (unrestricted — unchanged behavior) otherwise.
+ * module header). For an in-admin CMS content-editor run the result is
+ * `contentEditorTools` (a fresh mutable copy for the
+ * `LlmMcpServerTool.allowedTools` field): the tools the content-editor agents
+ * declare, as the host read them. Any other run gets `null` (unrestricted —
+ * unchanged behavior).
+ *
+ * `contentEditorTools` defaults to no tool: a content-editor run for which the
+ * host passes no list gets no tool, never all tools.
+ *
+ * cinatra#4150: `servedToolNames` is the tool list the server serves this run,
+ * passed for a step that declares its tools (a step's offer filter keeps a
+ * server only with a known list). With it, the result is that list, narrowed
+ * to the in-admin allowlist for a content-editor run: never wider than either.
  */
 export function resolveAgentRunCinatraMcpAllowedTools(
   isInAdminCmsContentEditor: boolean,
+  servedToolNames: readonly string[] | null = null,
+  contentEditorTools: readonly string[] = [],
 ): string[] | null {
-  return isInAdminCmsContentEditor ? [...IN_ADMIN_CMS_MCP_ALLOWED_TOOLS] : null;
+  const pinned = isInAdminCmsContentEditor ? [...new Set(contentEditorTools)] : null;
+  if (servedToolNames === null) return pinned;
+  const served = [...new Set(servedToolNames)];
+  return pinned === null ? served : pinned.filter((name) => served.includes(name));
 }

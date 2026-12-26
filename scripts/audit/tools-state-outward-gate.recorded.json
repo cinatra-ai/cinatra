@@ -1,0 +1,16 @@
+{
+  "note": "cinatra#6423: the tool registrations that state nothing about acting outward at the pins when the check landed. `unstated`: each pinned extension tool whose registration carries no `outward` field, as `<package>: <tool>`, with the issue that removes it; the tool leaves the list when its registration states `outward: {}` (it acts outward) or `outward: \"none\"` (it does not). `core`: how many of core's own tool registrations state nothing. The list may only shrink: a new item or a higher count fails, an item that states it now is removed here, and on a pull request the list is compared with the base's copy. Read by scripts/audit/tools-state-outward-gate.mjs through its test of record src/lib/__tests__/extension-tools-state-outward.test.ts.",
+  "unstated": [
+    { "item": "@cinatra-ai/crm-connector: crm_account_create", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/crm-connector: crm_account_update", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/crm-connector: crm_contact_create", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/crm-connector: crm_contact_update", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/crm-connector: crm_list_create", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/crm-connector: crm_list_member_add", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/crm-connector: crm_list_member_remove", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/drupal-mcp-connector: drupal_node_create_draft_revision", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/drupal-mcp-connector: drupal_node_read_for_edit", "issue": "cinatra#6423" },
+    { "item": "@cinatra-ai/drupal-mcp-connector: drupal_node_update", "issue": "cinatra#6423" }
+  ],
+  "core": { "unstated": 183, "issue": "cinatra#6423" }
+}

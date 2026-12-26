@@ -58,7 +58,7 @@ export const MARKETPLACE_README_BODY_CLASS = [
   "[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6",
   "[&_li]:my-1",
   // Inline code chips.
-  "[&_code]:rounded-sm [&_code]:bg-surface-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em]",
+  "[&_code]:rounded-sm [&_code]:bg-surface-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-code-inline",
   // Fenced code blocks (and reset the inline-chip styles inside them).
   "[&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-surface-muted [&_pre]:p-4",
   "[&_pre_code]:bg-transparent [&_pre_code]:p-0",
@@ -158,7 +158,7 @@ export const MARKETPLACE_MODAL_README_BODY_CLASS = [
   "[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-4.5",
   "[&_li]:my-1.25",
   // Inline code chips (unchanged shared treatment).
-  "[&_code]:rounded-sm [&_code]:bg-surface-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em]",
+  "[&_code]:rounded-sm [&_code]:bg-surface-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-code-inline",
   // Fenced code blocks per the drawing: surface-muted, radius 7, 11px/13px
   // padding, soft-wrapped (never a horizontal scroll inside the modal).
   "[&_pre]:my-3 [&_pre]:rounded-[7px] [&_pre]:bg-surface-muted [&_pre]:px-3.25 [&_pre]:py-2.75 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere",

@@ -183,8 +183,15 @@ describe("read paths", () => {
     const rows = await listTurnSkillDelivery("t1", { query });
     expect(calls[0].values).toEqual(["t1"]);
     expect(calls[0].text).toContain("ORDER BY (outcome <> 'delivered'), skill_id ASC");
+    // The stored row carries the legacy vendor-named mode; it is read back
+    // under its transport name (cinatra#5111).
     expect(rows).toEqual([
-      { ...DELIVERED, turnId: "t1", createdAt: "2026-07-30T10:00:00.000Z" },
+      {
+        ...DELIVERED,
+        deliveryMode: "provider_container",
+        turnId: "t1",
+        createdAt: "2026-07-30T10:00:00.000Z",
+      },
     ]);
   });
 

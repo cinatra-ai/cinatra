@@ -30,12 +30,9 @@ import {
 import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
-import { makeGmailSenderCondition } from "./gmail-sender-condition";
 import { ListPickerRenderer } from "./list-picker-renderer";
 import { ContextSelectorRenderer } from "./context-selector-renderer";
 import { CampaignRecipientsReviewRenderer } from "./campaign-recipients-review-renderer";
-import { EmailDraftsReviewRenderer } from "./email-drafts-review-renderer";
-import { BlogIdeaSelectionRenderer } from "./blog-idea-selection-renderer";
 import { CtaRenderer } from "./cta-renderer";
 import {
   PersonalSkillRenderer,
@@ -81,8 +78,10 @@ export type FieldRendererBindingInput = {
 // A repo test pins set-equality between these keys and
 // KNOWN_FIELD_RENDERER_KINDS (scripts/extensions/agent-binding-kinds.mjs) so
 // the validator vocabulary and this table cannot drift.
+// Readonly (cinatra#4852): no entry is added after this declaration (tsc
+// refuses one), so the border gate judges every kind from this literal.
 // ---------------------------------------------------------------------------
-const RENDERER_KIND_TABLE: Record<
+const RENDERER_KIND_TABLE: Readonly<Record<
   string,
   {
     renderer: ComponentType<FieldRendererProps>;
@@ -102,24 +101,24 @@ const RENDERER_KIND_TABLE: Record<
      * setup surface then draws the product's Continue beside the field.
      */
     drawsOwnSubmit?: true;
-    /**
-     * Optional custom condition factory for kinds whose match logic goes
-     * beyond strict ID equality (e.g. gmail-sender's context gating +
-     * field-name whitelist heuristic). Receives the full match-ID set
-     * (binding ID + bare aliases); the factory owns everything else.
-     */
-    makeCondition?: (matchIds: readonly string[]) => FieldRendererCondition;
+    /** A component of this kind commits a pick, so its gate's Continue waits for one; see `FieldRendererEntry.holdsContinueUntilPicked` (cinatra#3035). The schema floor commits none, so a binding the floor draws never holds. */
+    holdsContinueUntilPicked?: true;
   }
-> = {
-  // cinatra#1796: the DEDICATED idea-selection chooser for blog-pipeline's
-  // `idea_selection_gate`, activated by the binding id
-  // `@cinatra-ai/blog-pipeline-agent:idea-selection` (strict-id condition). The
-  // host ships this component (unlike the migrated *-review kinds below): the
-  // gate relocated OFF the shared reviewer-output binding onto this one
-  // (blog-pipeline-agent#40). Both the former inline chooser and the
-  // reviewer-output dispatcher it lived in are now gone (#1796 teardown); this
-  // dedicated binding is the only path to the chooser.
-  "blog-idea-selection": { renderer: BlogIdeaSelectionRenderer, credentialSafe: true },
+>> = {
+  // MIGRATED (cinatra#3380): blog-pipeline's `idea_selection_gate` chooser is
+  // shipped by @cinatra-ai/blog-pipeline-agent itself, activated by the binding
+  // id `@cinatra-ai/blog-pipeline-agent:idea-selection`. The host's former
+  // chooser component is gone. The KIND stays in the table (the binding still
+  // declares it: kind-vocabulary set-equality), but a bundled binding resolves
+  // map-first to the extension wrapper (hasFieldRendererComponent ->
+  // makeExtensionFieldRenderer), and a not-in-build binding of this kind
+  // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same
+  // shape as final-list-review / scrape-schema-review below.
+  // The kind still declares the pick hold (cinatra#3035): the extension branch
+  // of registerFieldRendererBindings reads it from this table, so the pack's
+  // chooser keeps the step's Continue held until a pick is made. The floor
+  // below commits no pick, so a binding it draws does not hold.
+  "blog-idea-selection": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true, holdsContinueUntilPicked: true },
   "campaign-recipients-review": {
     renderer: CampaignRecipientsReviewRenderer,
     bareAliases: ["campaign-recipients-review"],
@@ -133,10 +132,6 @@ const RENDERER_KIND_TABLE: Record<
   // control, so this kind declares none (`drawsOwnSubmit` absent) and the setup
   // surfaces draw the product's own Continue beside the field.
   cta: { renderer: CtaRenderer, bareAliases: ["cta"] },
-  "email-drafts-review": {
-    renderer: EmailDraftsReviewRenderer,
-    bareAliases: ["email-drafts-review"],
-  },
   // scrape-schema-review + final-list-review: the COMPONENTS migrated into
   // @cinatra-ai/list-curator-agent (cinatra#1625 S8/M3). The KIND stays in the
   // table — the binding still declares it (kind-vocabulary set-equality) and
@@ -146,96 +141,23 @@ const RENDERER_KIND_TABLE: Record<
   // binding of this kind (runtime-installed absent from the map) degrades to the
   // SchemaFieldRenderer floor here (AC4 never-blank), which is exactly this entry.
   "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  // MIGRATED (cinatra#1625): the follow-up-cadence component moved into
-  // @cinatra-ai/email-artifacts (the pack now declares BOTH cadence bindings —
-  // email-drafting-agent + email-follow-up-agent — with declaredBy=email-artifacts).
-  // The KIND stays (the manifest still declares it — kind-vocabulary set-equality),
-  // but the host ships no component: a bundled binding resolves map-first to the
-  // extension wrapper (hasFieldRendererComponent -> makeExtensionFieldRenderer),
-  // and a not-in-build binding of this kind degrades to the SchemaFieldRenderer
-  // floor here (AC4 never-blank). KEEP bareAliases: unlike final-list-review,
-  // "follow-up-cadence" is a historical UNSCOPED compat string stored interrupts
-  // may carry (it is in the frozen parity contract). BOTH cadence bindings load
-  // the SAME pack component, so the first-registration arbitration of the bare
-  // alias between them is harmless and preserves stored-interrupt compat
-  // (cinatra#1625, convergence-converged 2026-07-21).
-  "follow-up-cadence": {
-    renderer: SchemaOnlyFloorRenderer,
-    credentialSafe: true,
-    drawsOwnSubmit: true,
-    bareAliases: ["follow-up-cadence"],
-  },
-  // MIGRATED (cinatra#1625): the gmail-sender COMPONENT moved into
-  // @cinatra-ai/email-artifacts (src/renderers/gmail-sender.tsx). The host still
-  // OWNS the activation — the bareAlias + the makeGmailSenderCondition factory
-  // (now in ./gmail-sender-condition) — so the migrated binding registers as the
-  // extension wrapper yet keeps its context gating + field-name whitelist
-  // heuristic. A not-in-build binding of this kind degrades to the floor here.
-  "gmail-sender": {
-    renderer: SchemaOnlyFloorRenderer,
-    credentialSafe: true,
-    drawsOwnSubmit: true,
-    bareAliases: ["gmail-sender"],
-    makeCondition: makeGmailSenderCondition,
-  },
-  // MIGRATED (cinatra#1625 S8/M3): the blog-linkedin draft-review component
-  // moved into @cinatra-ai/blog-linkedin-publish-agent. The KIND stays (the
-  // manifest still declares it — kind-vocabulary set-equality; conditionFor()
-  // reads its bare aliases), but the host ships no component: a bundled binding
-  // resolves map-first to the extension wrapper, and a not-in-build binding of
-  // this kind degrades to the SchemaFieldRenderer floor here (AC4 never-blank).
-  // Same shape as final-list-review / scrape-schema-review above.
-  "linkedin-draft-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },
   // See the final-list-review note above — the component migrated; the kind + its
   // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
   "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  // MIGRATED (cinatra#1961, S8 successor of #1625): the send-confirmation SHELL
-  // COMPONENT moved into @cinatra-ai/email-artifacts (src/renderers/send-confirmation.tsx),
-  // which cross-declares BOTH email-delivery-agent bindings (:output +
-  // :send-confirmation, declaredBy=email-artifacts) per the #1923 cross-declarer
-  // pattern. The relocated shell is ACTION-DECOUPLED: it renders the recipient/
-  // draft summary from the gate-supplied snapshot (value.summary) instead of the
-  // retired fetchCampaignRecipients / fetchInitialDrafts host actions. The KIND
-  // stays (the manifest still declares it — kind-vocabulary set-equality), but the
-  // host ships no component: a bundled binding resolves map-first to the extension
-  // wrapper (hasFieldRendererComponent -> makeExtensionFieldRenderer), and a
-  // not-in-build binding of this kind degrades to the SchemaFieldRenderer floor
-  // here (AC2 never-blank). KEEP bareAliases: "send-confirmation" is a historical
-  // UNSCOPED compat string stored interrupts may carry (frozen parity contract),
-  // same rationale as follow-up-cadence. send-confirmation is single-family
-  // (email-delivery-agent only, no reviewer coupling), so the repoint is full —
-  // the host renderer is deleted, unlike the reviewer-coupled email-drafts-review.
-  "send-confirmation": {
-    renderer: SchemaOnlyFloorRenderer,
-    credentialSafe: true,
-    drawsOwnSubmit: true,
-    bareAliases: ["send-confirmation"],
-  },
-  // MIGRATED (cinatra#1958, S8 successor of #1625): the pure snapshot->onChange
-  // test-delivery input form COMPONENT moved into @cinatra-ai/email-artifacts
-  // (src/renderers/test-delivery-input.tsx), declared there with declaredBy=
-  // email-artifacts. The KIND stays (the manifest still declares it —
-  // kind-vocabulary set-equality), but the host ships no component: a bundled
-  // binding resolves map-first to the extension wrapper (hasFieldRendererComponent
-  // -> makeExtensionFieldRenderer), and a not-in-build binding of this kind
-  // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same shape
-  // as final-list-review above.
-  "test-delivery-input": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
-  // MIGRATED (cinatra#1625 S8/M3): the blog-wordpress draft-confirm component
-  // moved into @cinatra-ai/blog-wordpress-publish-agent. The KIND stays (the
-  // manifest still declares it — kind-vocabulary set-equality; conditionFor()
-  // reads its bare aliases), but the host ships no component: a bundled binding
-  // resolves map-first to the extension wrapper, and a not-in-build binding of
-  // this kind degrades to the SchemaFieldRenderer floor here (AC4 never-blank).
-  // Same shape as final-list-review / scrape-schema-review / linkedin-draft-review above.
-  "wordpress-draft-confirm": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
 };
 
 /** Pinned by the kind-vocabulary set-equality test. */
 export function knownFieldRendererKinds(): readonly string[] {
   return Object.keys(RENDERER_KIND_TABLE).sort();
+}
+
+// A kind's table entry, by OWN key only (cinatra#5849): an installed package's
+// kind is any string, and one named like an inherited property ("constructor",
+// "__proto__", "toString") must read as unknown, not as Object's member.
+function kindEntryOf(kind: string): (typeof RENDERER_KIND_TABLE)[string] | undefined {
+  return Object.prototype.hasOwnProperty.call(RENDERER_KIND_TABLE, kind) ? RENDERER_KIND_TABLE[kind] : undefined;
 }
 
 function xRendererOf(schema: Record<string, unknown>): string {
@@ -245,12 +167,10 @@ function xRendererOf(schema: Record<string, unknown>): string {
 
 // Strict-equality condition: the binding's full ID, plus the kind's bare
 // compat aliases. No prefix/substring/regex matching — the namespace-collision
-// posture of the retired hand map is preserved. Kinds with a custom factory
-// (gmail-sender) own their extra logic; the ID set is still injected.
+// posture of the retired hand map is preserved.
 function conditionFor(id: string, kind: string): FieldRendererCondition {
-  const kindEntry = RENDERER_KIND_TABLE[kind];
+  const kindEntry = kindEntryOf(kind);
   const matchIds = [id, ...(kindEntry?.bareAliases ?? [])];
-  if (kindEntry?.makeCondition) return kindEntry.makeCondition(matchIds);
   return (_fieldName, schema) => matchIds.includes(xRendererOf(schema));
 }
 
@@ -268,17 +188,35 @@ function withBindingParams(
   return Wrapped;
 }
 
+// The declared binding as one string, keys sorted at every level (cinatra#5849).
+// Two declarations that give the same string are the same binding: the same
+// kind, flags and params draw the same component, so registering it again
+// keeps the mounted entry (and what a person typed into it).
+function bindingSource(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(bindingSource).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .filter((k) => record[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${bindingSource(record[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 /**
  * Register normalized manifest bindings into the client registry.
- * Idempotent (registry replace-by-id). Unknown kinds are SKIPPED with a
- * warning — runtime data can never break the host; build-time data cannot
- * contain unknown kinds (generation is fail-closed against the shared
- * validator vocabulary).
+ * Idempotent (registry replace-by-id). An unknown kind is drawn by the plain
+ * schema form with a warning — runtime data can never break the host;
+ * build-time data cannot contain unknown kinds (generation is fail-closed
+ * against the shared validator vocabulary).
  */
 export function registerFieldRendererBindings(
   bindings: ReadonlyArray<FieldRendererBindingInput>,
 ): void {
   for (const b of bindings) {
+    const source = bindingSource(b);
     // S8 spine (cinatra#1625): a binding whose component has migrated into its
     // claiming extension (declared cinatra.fieldRenderers[].component and is in
     // THIS build) resolves to the extension-shipped component via the generated
@@ -292,7 +230,7 @@ export function registerFieldRendererBindings(
     // (behavior-preserving).
     //
     // SHARED BARE-ALIAS CAVEAT (a per-claimant-migration concern, inert here):
-    // a kind's bare compat alias (e.g. "email-drafts-review") can be claimed by
+    // a kind's bare compat alias can be claimed by
     // SEVERAL bindings of that kind; among equal priority the registry resolves
     // the first-registered. Today that is invisible (all same-kind bindings share
     // ONE host component). When a claimant slice migrates only SOME bindings of a
@@ -309,26 +247,42 @@ export function registerFieldRendererBindings(
         // cinatra#3532, convergence finding 4 — AN UNREAD COMPONENT KEEPS ITS
         // OWN SEND. This branch mounts a component shipped by an extension
         // package, and "this repository has not read it" is not a licence to
-        // assume it draws nothing: two bindings in today's build draw their own
-        // controls (`@cinatra-ai/email-test-delivery-agent:input` draws a Send
-        // test email AND a Continue, and does not read `hideSubmit`), so the
-        // blanket "declares none" would have put a second Continue beside a
-        // working one and left that renderer's own button staging into a value
-        // nothing submits. The declaration therefore keeps the pre-#3532 answer
-        // here, and a control-less extension-shipped setup renderer is the next
-        // slice's work, not a guess made on this one.
+        // assume it draws nothing: such a component may draw its own controls
+        // and not read `hideSubmit`, so the blanket "declares none" would put a
+        // second Continue beside a working one and leave that component's own
+        // button staging into a value nothing submits. The declaration
+        // therefore keeps the pre-#3532 answer here, and a control-less
+        // extension-shipped setup renderer is the next slice's work, not a
+        // guess made on this one.
         drawsOwnSubmit: true,
+        // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
+        // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
+        holdsContinueUntilPicked: kindEntryOf(b.kind)?.holdsContinueUntilPicked === true,
         midRunHitl: b.midRunHitl === true,
+        // The binding's declared A2UI output translator (cinatra#5444).
+        ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
+        source,
       });
       continue;
     }
-    const kindEntry = RENDERER_KIND_TABLE[b.kind];
-    if (!kindEntry) {
+    // A kind core does not know (an installed package's binding, cinatra#5849)
+    // is drawn like a step with no renderer of its own: the plain schema form,
+    // which draws its own Continue, so the step stays answerable. An id with no
+    // binding at all is not registered here.
+    // WHERE THIS HOLDS: a runtime binding reaches this function only through
+    // the run panels' useRuntimeFieldRendererBindings, whose server action
+    // returns [] without a session cookie. So in a widget session without a
+    // session cookie no runtime binding is loaded, of any kind, and such a step
+    // is as before. `credentialSafe` below says only what the plain form needs
+    // to draw (no session of its own); it does not load the binding there.
+    const knownEntry = kindEntryOf(b.kind);
+    if (!knownEntry) {
       console.warn(
-        `[field-renderers] unknown renderer kind "${b.kind}" for ${b.id} — skipped (host has no component for it)`,
+        `[field-renderers] unknown renderer kind ${JSON.stringify(b.kind)} for ${b.id} — drawn by the plain schema form`,
       );
-      continue;
     }
+    const kindEntry: (typeof RENDERER_KIND_TABLE)[string] =
+      knownEntry ?? { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true };
     fieldRendererRegistry.register({
       id: b.id,
       priority: b.priority,
@@ -345,7 +299,13 @@ export function registerFieldRendererBindings(
       // kind inherits its kind's declaration. The extension branch above
       // declares its own (true) — see the note there.
       drawsOwnSubmit: kindEntry.drawsOwnSubmit === true,
+      // The KIND's answer once more (cinatra#3035): a kind whose component commits a pick holds its gate's Continue until one is made.
+      // The schema floor commits no pick, so a kind drawn by the floor never holds.
+      holdsContinueUntilPicked: kindEntry.holdsContinueUntilPicked === true && kindEntry.renderer !== SchemaOnlyFloorRenderer,
       midRunHitl: b.midRunHitl === true,
+      // The binding's declared A2UI output translator (cinatra#5444).
+      ...(b.a2uiTranslator !== undefined ? { a2uiTranslator: b.a2uiTranslator } : {}),
+      source,
     });
   }
 }
@@ -356,6 +316,10 @@ export function registerFieldRendererBindings(
  * it would survive hot-reloads and permanently suppress re-registration after
  * the registry's entries are cleared.
  */
+// The host's own entries below are written in this file and never change in a
+// running page, so a second call keeps the mounted ones (cinatra#5849).
+const HOST_ENTRY_SOURCE = "host-internal";
+
 export function ensureDefaultFieldRenderersRegistered(): void {
   // -------------------------------------------------------------------------
   // Host-internal entries — agent-builder surfaces owned by the host itself.
@@ -371,6 +335,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     renderer: GroupedSetupFormRenderer,
     // The form owns ONE submit for the whole form (cinatra#3532).
     drawsOwnSubmit: true,
+    source: HOST_ENTRY_SOURCE,
   });
 
   // NOTE (cinatra#1796): the artifact-review REDIRECT card is NOT registered as a
@@ -385,6 +350,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     priority: 90,
     condition: isPersonalSkillField,
     renderer: PersonalSkillRenderer,
+    source: HOST_ENTRY_SOURCE,
   });
 
   fieldRendererRegistry.register({
@@ -392,6 +358,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     priority: 95,
     condition: isSkillSelectorField,
     renderer: SkillSelectorRenderer,
+    source: HOST_ENTRY_SOURCE,
   });
 
   // Fallback renderer for plain JSON Schema fields emitted as
@@ -416,6 +383,7 @@ export function ensureDefaultFieldRenderersRegistered(): void {
     // here so the setup surfaces leave the send to it rather than drawing a
     // second one beside it.
     drawsOwnSubmit: true,
+    source: HOST_ENTRY_SOURCE,
   });
 
   // -------------------------------------------------------------------------

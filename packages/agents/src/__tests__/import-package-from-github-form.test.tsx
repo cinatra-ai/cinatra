@@ -208,6 +208,138 @@ describe("the resolved panel installs what the person typed, not the name it res
     // The resolved package name is never sent as the thing to install from.
     expect(JSON.stringify(sent)).not.toContain("@cinatra-ai/web-research-skill");
   });
+
+  // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
+  it("asks before it replaces the installed version, and sends the answer with the same link (cinatra#5567)", async () => {
+    actions.previewSuppliedRepositoryAction.mockResolvedValue({
+      ok: true,
+      preview: {
+        kind: "skill",
+        packageName: "@acme/thing-skill",
+        version: "0.2.0",
+        contentDigest: "a".repeat(64),
+        resolvedSha: SHA,
+        repo: "acme/thing-skill",
+        ref: "main",
+        archiveUrl: "https://codeload.github.com/acme/thing-skill/zip/main",
+      },
+    });
+    actions.installSuppliedRepositoryAction
+      .mockResolvedValueOnce({
+        ok: false,
+        stage: "replace",
+        error: "asked",
+        question: { installedVersion: "0.1.0", uploadedVersion: "0.2.0", contentDigest: "a".repeat(64) },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        kind: "skill",
+        packageName: "@acme/thing-skill",
+        version: "0.2.0",
+        replacedVersion: "0.1.0",
+        observable: { label: "See it in the skills catalog", href: "/skills" },
+      });
+
+    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: "https://github.com/acme/thing-skill" },
+    });
+    fireEvent.click(screen.getByTestId("github-upload-submit"));
+    await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")?.textContent ?? "").toContain(
+        "Replace version 0.1.0 with 0.2.0?",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+
+    await waitFor(() => expect(routerState.push).toHaveBeenCalledWith("/skills"));
+    const [first, second] = actions.installSuppliedRepositoryAction.mock.calls.map(([input]) => input);
+    expect(second).toEqual({
+      ...first,
+      replace: { installedVersion: "0.1.0", contentDigest: "a".repeat(64) },
+    });
+  });
+});
+
+describe("the question names what the kind has (cinatra#5567)", () => {
+  const question = async (kind: string) => {
+    actions.previewSuppliedRepositoryAction.mockResolvedValue({
+      ok: true,
+      preview: {
+        kind,
+        packageName: `@acme/thing-${kind}`,
+        version: "0.2.0",
+        contentDigest: "a".repeat(64),
+        resolvedSha: SHA,
+        repo: `acme/thing-${kind}`,
+        ref: "main",
+        archiveUrl: `https://codeload.github.com/acme/thing-${kind}/zip/main`,
+      },
+    });
+    actions.installSuppliedRepositoryAction.mockResolvedValueOnce({
+      ok: false,
+      stage: "replace",
+      error: "asked",
+      question: { installedVersion: "0.1.0", uploadedVersion: "0.2.0", contentDigest: "a".repeat(64) },
+    });
+    render(<ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />);
+    fireEvent.change(screen.getByLabelText("Repository URL"), {
+      target: { value: `https://github.com/acme/thing-${kind}` },
+    });
+    fireEvent.click(screen.getByTestId("github-upload-submit"));
+    await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")?.textContent ?? "").toContain(
+        "Replace version 0.1.0 with 0.2.0?",
+      ),
+    );
+    return screen.getByRole("alertdialog").textContent ?? "";
+  };
+
+  // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
+  it("says that the runs of an agent stay", async () => {
+    expect(await question("agent")).toContain(
+      "0.1.0 is installed. Who can use it, its settings and its runs stay as they are. If 0.2.0 cannot be installed, 0.1.0 stays installed.",
+    );
+  });
+
+  for (const kind of ["skill", "connector", "artifact"]) {
+    // red-first-expect: to contain 'Replace version 0.1.0 with 0.2.0?'
+    it(`speaks of no runs where the kind has none: ${kind}`, async () => {
+      const text = await question(kind);
+      expect(text).toContain(
+        "0.1.0 is installed. Who can use it and its settings stay as they are. If 0.2.0 cannot be installed, 0.1.0 stays installed.",
+      );
+      expect(text).not.toContain("runs");
+    });
+  }
+});
+
+describe("the resolved package is read whole in a narrow window (cinatra#5567)", () => {
+  // red-first-expect: to include 'wrap-anywhere'
+  it("wraps the name and the pinned commit instead of cutting them", async () => {
+    const preview = {
+      kind: "agent" as const,
+      packageName: "@acme/thing-agent",
+      version: "1.0.0",
+      contentDigest: "a".repeat(64),
+      resolvedSha: SHA,
+      repo: "acme/thing-agent",
+      ref: "main",
+      archiveUrl: "https://codeload.github.com/acme/thing-agent/zip/main",
+    };
+    render(
+      <ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} harness={{ initialPreview: preview }} />,
+    );
+    const name = Array.from(screen.getByTestId("upload-resolved-name").classList);
+    const pinned = Array.from(screen.getByTestId("upload-pinned-sha").classList);
+    expect(pinned).toContain("wrap-anywhere");
+    expect(name).toContain("wrap-anywhere");
+    expect(name).not.toContain("truncate");
+  });
 });
 
 /**

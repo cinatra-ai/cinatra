@@ -46,6 +46,8 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   readAgentTemplateById: vi.fn(),
+  // cinatra#3089: a pause reads the steps its dispatch compiled from the mounted source; none until the test binds them.
+  readRunPauseSteps: vi.fn(async (): Promise<unknown> => { throw new Error("no pause steps were compiled from the source bound to the run"); }),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),
   readAgentTemplateVersionById: vi.fn(async () => null),
@@ -62,6 +64,14 @@ const storeMock = vi.hoisted(() => ({
   updateAgentRunA2AContextId: vi.fn(async () => undefined),
 }));
 vi.mock("../store", () => storeMock);
+// cinatra#3089: the steps the dispatch compiled from the mounted source and bound with it: here the template's policy as
+// it was when the test bound it (a copy), never a later template read; with no policy, none compiled (the reader refuses).
+function bindTemplate(t: unknown): void {
+  storeMock.readAgentTemplateById.mockResolvedValue(t as never);
+  const read = t as { approvalPolicy?: unknown } | null | undefined;
+  if (read?.approvalPolicy === undefined || read.approvalPolicy === null) storeMock.readRunPauseSteps.mockRejectedValue(new Error("no pause steps were compiled from the source bound to the run"));
+  else storeMock.readRunPauseSteps.mockResolvedValue({ approvalPolicy: structuredClone(read.approvalPolicy) });
+}
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
@@ -189,7 +199,7 @@ describe("execution.ts — the recorded pause step", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate());
+    bindTemplate(makeTemplate());
     storeMock.updateAgentRunA2ATaskId.mockResolvedValue(undefined);
     storeMock.updateAgentRunA2AContextId.mockResolvedValue(undefined);
     gateStore.rememberLatestWayflowGateTask.mockResolvedValue(undefined);
@@ -259,6 +269,33 @@ describe("execution.ts — the recorded pause step", () => {
       expect(
         warnSpy.mock.calls.some((call) => String(call[0]).includes("[wayflow-gate-node]")),
       ).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  // (x5) The resume delivery answers a parked run from `pending_approval` with no
+  // claim. A failed write of the answer's task id must not stop the handler there:
+  // the latest gate task has to name the answer's gate, or the re-claimed intent
+  // passes the delivery's latest-task guard and sends the earlier gate's decision
+  // again into this gate's context.
+  it("on the resume delivery, a failed task-id write still records the answer's gate as the latest gate task", async () => {
+    storeMock.updateAgentRunA2ATaskId.mockRejectedValue(new Error("could not write a2a_task_id"));
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const run = { ...makeRun(), status: "pending_approval" as const, a2aTaskId: "task-gate-0" };
+      await handleWayflowTaskState({
+        authority: TEST_AUTHORITY,
+        runId: run.id,
+        run,
+        fromStatus: "pending_approval",
+        task: pausedTask([agentMessage()]),
+      });
+      expect(storeMock.updateAgentRunA2ATaskId).toHaveBeenCalledWith(run.id, "task-gate-1");
+      expect(gateStore.rememberLatestWayflowGateTask).toHaveBeenCalledWith(run.id, "task-gate-1");
+      expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+      // A re-emit on a parked run writes no edge.
+      expect(storeMock.transitionRunStatus).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
     }

@@ -6,9 +6,23 @@
  * pinned HERE rather than by reading the module: a credential that is added to
  * the product and forgotten in that set is a secret persisted in plain text.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { redactMcpLogValue } from "@/lib/mcp-logging";
+const written = vi.hoisted(() => [] as string[]);
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const stub = {
+    mkdir: vi.fn(async () => undefined),
+    writeFile: vi.fn(async (_file: string, text: string) => void written.push(text)),
+  };
+  return { ...real, ...stub, default: { ...real, ...stub } };
+});
+vi.mock("@/lib/database", () => ({
+  readConnectorConfigFromDatabase: () => ({ serverLoggingEnabled: true }),
+  writeConnectorConfigToDatabase: vi.fn(),
+}));
+
+import { redactMcpLogValue, writeMcpServerLogFile } from "@/lib/mcp-logging";
 import { DEV_LOCAL_TOKEN_HEADER } from "@cinatra-ai/mcp-server/dev-admin-bypass";
 
 const SECRET = "a".repeat(64);
@@ -51,5 +65,33 @@ describe("redactMcpLogValue", () => {
         "content-type": "application/json",
       },
     });
+  });
+
+  it("keeps an idempotency key out of it, however the name is spelled, and keeps its neighbours", () => {
+    const logged = redactMcpLogValue({
+      idempotencyKey: "task-1", idempotency_key: "task-1", "Idempotency-Key": "task-1", key: "kept", templateId: "tpl-1",
+    });
+    expect(logged).toEqual({
+      idempotencyKey: "[REDACTED]", idempotency_key: "[REDACTED]", "Idempotency-Key": "[REDACTED]", key: "kept", templateId: "tpl-1",
+    });
+  });
+
+  it("the server log of an agent_run call holds no raw key", async () => {
+    const key = "project-7/task-3";
+    await writeMcpServerLogFile({
+      label: "transport",
+      kind: "request",
+      body: {
+        method: "POST",
+        headers: {},
+        parsedBody: [{
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "agent_run", arguments: { templateId: "tpl-1", idempotencyKey: key } },
+        }],
+      },
+    });
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain('"templateId": "tpl-1"');
+    expect(written[0]).not.toContain(key);
   });
 });

@@ -30,7 +30,11 @@ vi.mock("@cinatra-ai/skills", () => ({
 
 import { getAgentCreationFlowPackages } from "../creation-flow-packages";
 import { REVIEWER_LANE_PACKAGES } from "../agent-creation-review";
-import { AUTHOR_AGENT_PACKAGE_NAME } from "../run-author-agent";
+import { requireAgentRole } from "../agent-roles";
+
+// The author lane: the package bound to the `agent-author` role (cinatra#6322: the
+// helper module that held this constant is gone; the set reads the role itself).
+const AUTHOR_AGENT_PACKAGE_NAME = requireAgentRole("agent-author");
 
 const EXPECTED = [
   "@cinatra-ai/author-agent",
@@ -38,6 +42,28 @@ const EXPECTED = [
   "@cinatra-ai/planner-agent",
   "@cinatra-ai/security-reviewer-agent",
 ];
+
+describe("getAgentCreationFlowPackages reads the author role at call time (cinatra#6322)", () => {
+  it("holds the package the role is bound to when it is asked", async () => {
+    let author = "@example-org/first-author-agent";
+    vi.resetModules();
+    vi.doMock("../agent-roles", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../agent-roles")>()),
+      requireAgentRole: () => author,
+    }));
+    try {
+      const fresh = await import("../creation-flow-packages");
+      expect(fresh.getAgentCreationFlowPackages().has("@example-org/first-author-agent")).toBe(true);
+      author = "@example-org/second-author-agent";
+      const set = fresh.getAgentCreationFlowPackages();
+      expect(set.has("@example-org/second-author-agent")).toBe(true);
+      expect(set.has("@example-org/first-author-agent")).toBe(false);
+    } finally {
+      vi.doUnmock("../agent-roles");
+      vi.resetModules();
+    }
+  });
+});
 
 describe("getAgentCreationFlowPackages (derived creation-flow set)", () => {
   it("is EXACTLY the canonical 4-package creation-flow set", () => {

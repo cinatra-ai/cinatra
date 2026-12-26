@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
+import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
-  SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -55,13 +55,13 @@ export default function OverlayHeaderBandFixturePage() {
           <SelectTrigger data-testid="fixture-select-trigger" className="w-full">
             <SelectValue placeholder="Choose a calendar" />
           </SelectTrigger>
-          <SelectContent data-testid="fixture-select-panel">
+          <BoundedSelectContent data-testid="fixture-select-panel">
             {CALENDARS.map((calendar) => (
               <SelectItem key={calendar.value} value={calendar.value}>
                 {calendar.label}
               </SelectItem>
             ))}
-          </SelectContent>
+          </BoundedSelectContent>
         </Select>
       </div>
     </main>

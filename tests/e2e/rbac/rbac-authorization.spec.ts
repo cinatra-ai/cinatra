@@ -166,9 +166,9 @@ test.describe("RBAC — nav visibility + access clarity + role gate", () => {
 /**
  * cinatra#2700 (epic #2699) — THE GATE SWEEP, live.
  *
- * `/configuration` is the platform-admin area throughout. The twelve routes
+ * `/configuration` is the platform-admin area throughout. The routes
  * enumerated below were reachable by any signed-in user before the sweep (the
- * extensions list, the LLM + Development + Telemetry pages, the five `apps/*`
+ * extensions list, the LLM + Development + Telemetry pages, the `apps/*`
  * redirect shims, and the two former carve-outs — the agent-approval detail and
  * the per-object artifact-restore page). Each must now land the member on
  * `/not-authorized`, which is the epic's own acceptance wording.
@@ -176,7 +176,7 @@ test.describe("RBAC — nav visibility + access clarity + role gate", () => {
  * A redirect SHIM is included deliberately: it must refuse at its own address
  * rather than forward a member to the destination's refusal.
  *
- * The source-level route table (all 34 pages + the 6 handler methods) lives in
+ * The source-level route table (all page routes + the 6 handler methods) lives in
  * src/app/configuration/__tests__/configuration-admin-gate.test.ts; this is the
  * live half.
  */
@@ -187,7 +187,6 @@ const SWEPT_ROUTES: Array<[route: string, what: string]> = [
   ["/configuration/development", "Development"],
   ["/configuration/telemetry", "Telemetry"],
   ["/configuration/apps", "the apps → llm redirect shim"],
-  ["/configuration/apps/apollo", "the apollo redirect shim"],
   ["/configuration/apps/gmail", "the gmail redirect shim"],
   ["/configuration/apps/openai", "the openai redirect shim"],
   ["/configuration/apps/openai-skills", "the openai-skills redirect shim"],

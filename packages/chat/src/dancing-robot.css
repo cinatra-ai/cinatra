@@ -1,8 +1,10 @@
-/* --fedora tracks the brand mustard so the hat matches the logo + wordmark. */
-.dancing-robot { --ink: #0a0a0a; --paper: #ffffff; --fedora: var(--brand-mustard, #c79545); }
-/* In dark mode, defer to the project's semantic tokens so the robot
-   adapts automatically if those tokens ever change. */
-.dark .dancing-robot { --ink: var(--foreground); --paper: var(--background); }
+/* The robot draws in the ink and on the paper of the active pack and mode.
+   Every pack block declares the three tokens (cinatra#5613 item 3).
+   Retro: --fedora reads the brand mustard, so the hat keeps its retro colour.
+   Default pack: the logo is ink only, so the hat reads the stock --foreground
+   and has no brand colour. */
+.dancing-robot { --ink: var(--foreground); --paper: var(--background); --fedora: var(--brand-mustard); }
+:root:not([data-theme="retro"]) .dancing-robot { --fedora: var(--foreground); }
 .dancing-robot * { transform-box: fill-box; }
 .dancing-robot .g-needle, .dancing-robot .g-needle line { transform-box: view-box; transform-origin: 0 0; }
 /* The dance moves sweep limbs (spins, high kicks, raised arms, the float drift)

@@ -1,17 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Deterministic producer-assertion resolution. Security-critical: a
 // missing or CROSS-ORG createdByRunId
 // must yield `validatedRunId: null` (so the creation path never
 // persists a cross-tenant provenance pointer) AND empty produces.
 
-const { runPostgresQueriesSyncMock, getAgentPackageMock, readProducesMock, writeAllowedMock } =
+const { runPostgresQueriesSyncMock, getAgentPackageMock, readProducesMock, writeAllowedMock, readUploadedMock } =
   vi.hoisted(() => ({
     runPostgresQueriesSyncMock: vi.fn(),
     getAgentPackageMock: vi.fn(),
     readProducesMock: vi.fn(),
     writeAllowedMock: vi.fn<(ext: string) => Promise<boolean>>(async () => true),
+    // cinatra#5559: null = the package was not uploaded, so the registry is read.
+    readUploadedMock: vi.fn(async (): Promise<unknown> => null),
   }));
+
+// The reader of an uploaded agent's installed copy; its own checks run in
+// materialize-tool-artifact.test.ts, and the two together against the real store
+// in lifecycle-c-w8-image-tool.integration.test.ts.
+vi.mock("../run-artifact-materializer", () => ({ readUploadedAgentPackage: readUploadedMock }));
 
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: runPostgresQueriesSyncMock,
@@ -215,6 +222,46 @@ describe("resolveProducerAssertionPlan", () => {
     expect(plan).toEqual({ validatedRunId: "run-x", produces: [] });
   });
 
+  it("uploaded agent: produces from its installed copy, asked for this run, never from the registry (cinatra#5559)", async () => {
+    stageRunRow({ org_id: "org-a", package_version: null, template_id: "tpl-1" });
+    stageTemplateRow({ package_name: "@vendor/uploaded-agent" });
+    const manifest = { name: "@vendor/uploaded-agent" };
+    readUploadedMock.mockResolvedValueOnce({ ok: true, manifest, payload: {} });
+    readProducesMock.mockReturnValue([{ extension: "@vendor/x-artifact" }]);
+    expect(await resolveProducerAssertionPlan({ createdByRunId: "run-x", orgId: "org-a" })).toEqual({
+      validatedRunId: "run-x",
+      produces: ["@vendor/x-artifact"],
+    });
+    expect(readUploadedMock).toHaveBeenLastCalledWith({
+      packageName: "@vendor/uploaded-agent",
+      packageVersion: null,
+      orgId: "org-a",
+      runId: "run-x",
+    });
+    expect(readProducesMock).toHaveBeenCalledWith(manifest);
+    expect(getAgentPackageMock).not.toHaveBeenCalled();
+  });
+
+  it("uploaded agent whose copy is refused, or cannot be read: no produces, and the registry is not asked (cinatra#5559)", async () => {
+    getAgentPackageMock.mockResolvedValue({ manifest: {} });
+    readProducesMock.mockReturnValue([{ extension: "@vendor/x-artifact" }]);
+    for (const answer of [
+      async () => ({ ok: false, error: "changed" }),
+      async () => {
+        throw new Error("db down");
+      },
+    ]) {
+      stageRunRow({ org_id: "org-a", package_version: null, template_id: "tpl-1" });
+      stageTemplateRow({ package_name: "@vendor/uploaded-agent" });
+      readUploadedMock.mockImplementationOnce(answer);
+      expect(await resolveProducerAssertionPlan({ createdByRunId: "run-x", orgId: "org-a" })).toEqual({
+        validatedRunId: "run-x",
+        produces: [],
+      });
+    }
+    expect(getAgentPackageMock).not.toHaveBeenCalled();
+  });
+
   it("agent_runs lookup throws → fully empty (degrade, never throw)", async () => {
     runPostgresQueriesSyncMock.mockImplementationOnce(() => {
       throw new Error("db down");
@@ -224,5 +271,60 @@ describe("resolveProducerAssertionPlan", () => {
       orgId: "org-a",
     });
     expect(plan).toEqual({ validatedRunId: null, produces: [] });
+  });
+});
+
+// cinatra#4223: the page capture tool (and every other caller of the writer) reaches these reads. A thrown value's
+// message can carry a host, a url or a credential, so a failed read logs a fixed line and the caller's ids, never
+// text taken from the thrown value.
+describe("resolveProducerAssertionPlan: a failed read logs no text of its error", () => {
+  const SECRET = "producer-secret-host";
+  let warned: ReturnType<typeof vi.spyOn>;
+  let errored: ReturnType<typeof vi.spyOn>;
+  const logLines = () => JSON.stringify([...warned.mock.calls, ...errored.mock.calls]);
+
+  beforeEach(() => {
+    runPostgresQueriesSyncMock.mockReset();
+    getAgentPackageMock.mockReset();
+    readProducesMock.mockReset();
+    writeAllowedMock.mockReset().mockResolvedValue(true);
+    warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    errored = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warned.mockRestore();
+    errored.mockRestore();
+  });
+
+  it("the agent_runs lookup throws: an empty plan, and a log line without the error's text", async () => {
+    runPostgresQueriesSyncMock.mockImplementationOnce(() => {
+      throw new Error(`connect ECONNREFUSED ${SECRET}:5432`);
+    });
+    const plan = await resolveProducerAssertionPlan({ createdByRunId: "run-x", orgId: "org-a" });
+    expect(plan).toEqual({ validatedRunId: null, produces: [] });
+    expect(warned).toHaveBeenCalledTimes(1);
+    expect(logLines()).not.toContain(SECRET);
+  });
+
+  it("the agent_templates lookup throws: the run kept, no produces, and a log line without the error's text", async () => {
+    stageRunRow({ org_id: "org-a", package_version: "1.0.0", template_id: "tpl-1" });
+    runPostgresQueriesSyncMock.mockImplementationOnce(() => {
+      throw new Error(`connect ECONNREFUSED ${SECRET}:5432`);
+    });
+    const plan = await resolveProducerAssertionPlan({ createdByRunId: "run-x", orgId: "org-a" });
+    expect(plan).toEqual({ validatedRunId: "run-x", produces: [] });
+    expect(warned).toHaveBeenCalledTimes(1);
+    expect(logLines()).not.toContain(SECRET);
+  });
+
+  it("the package manifest read throws: the run kept, no produces, and a log line without the error's text", async () => {
+    stageRunRow({ org_id: "org-a", package_version: "1.0.0", template_id: "tpl-1" });
+    stageTemplateRow({ package_name: "@vendor/the-agent" });
+    getAgentPackageMock.mockRejectedValue(new Error(`GET https://${SECRET}/@vendor%2fthe-agent failed`));
+    const plan = await resolveProducerAssertionPlan({ createdByRunId: "run-x", orgId: "org-a" });
+    expect(plan).toEqual({ validatedRunId: "run-x", produces: [] });
+    expect(warned).toHaveBeenCalledTimes(1);
+    expect(logLines()).toContain("@vendor/the-agent");
+    expect(logLines()).not.toContain(SECRET);
   });
 });

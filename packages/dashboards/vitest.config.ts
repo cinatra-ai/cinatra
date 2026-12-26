@@ -43,6 +43,12 @@ export default defineConfig({
         find: "@cinatra-ai/dashboards/twin-writer-seam",
         replacement: path.join(__dirname, "src/twin-writer-seam.ts"),
       },
+      // cinatra#3092: the agent passthrough's run write (a ROOT-side file the
+      // run-write test drives) imports the create-only dashboards MCP entry.
+      {
+        find: /^@cinatra-ai\/dashboards\/mcp$/,
+        replacement: path.join(__dirname, "src/mcp/index.ts"),
+      },
       { find: /^@\/(.+)$/, replacement: path.join(root, "src") + "/$1" },
       // Vitest can't resolve workspace package subpath imports without explicit
       // aliases, so mirror the tsconfig paths used by the host app for the
@@ -110,7 +116,10 @@ export default defineConfig({
     // Suite-wide explicit test-twin registration (cinatra#1894 B1b, delta D4):
     // the fail-closed twin seam requires every writer-driving test to register a
     // twin. This registers the NOOP twin per-test without weakening the seam.
-    setupFiles: [path.join(__dirname, "tests/setup-twin-writer.ts")],
+    setupFiles: [
+      path.join(__dirname, "tests/setup-twin-writer.ts"),
+      path.join(__dirname, "tests/setup-focus-scope-timer.ts"),
+    ],
     // `.tsx` covers the React component tests (per-file `@vitest-environment
     // jsdom` pragmas opt those into the DOM environment).
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],

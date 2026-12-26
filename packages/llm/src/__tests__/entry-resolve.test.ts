@@ -5,6 +5,7 @@ import {
 } from "../attachments/entry-resolve";
 import type { AttachmentResolverPorts } from "../attachments/resolve-attachments";
 import type { LlmAttachmentRef } from "../types";
+import { statedAttachmentInput } from "./helpers/provider-attachment-statements";
 
 // Shared orchestration-entry attachment resolution step. Load-bearing: no
 // attachments leaves the system prompt unchanged and omits resolvedAttachments.
@@ -87,6 +88,7 @@ describe("resolveEntryAttachments", () => {
       provider: "openai",
       model: "gpt-5.5",
       system: SYS,
+      declaredAttachmentInput: statedAttachmentInput("openai"),
     });
     expect(out.system).toBe(SYS); // no manifest — fully readable
     expect(out.resolvedAttachments).toEqual([
@@ -116,6 +118,7 @@ describe("resolveEntryAttachments", () => {
       provider: "anthropic",
       model: "claude-x",
       system: SYS,
+      declaredAttachmentInput: statedAttachmentInput("anthropic"),
     });
     expect(out.resolvedAttachments).toEqual([
       {
@@ -134,6 +137,7 @@ describe("resolveEntryAttachments", () => {
       provider: "openai",
       model: "gpt-5.5",
       system: SYS,
+      declaredAttachmentInput: statedAttachmentInput("openai"),
     });
     expect(out.resolvedAttachments).toBeUndefined();
     expect(out.system).not.toBe(SYS);
@@ -152,6 +156,7 @@ describe("resolveEntryAttachments", () => {
       provider: "openai",
       model: "gpt-5.5",
       system: SYS,
+      declaredAttachmentInput: statedAttachmentInput("openai"),
     });
     expect(out.resolvedAttachments).toHaveLength(1);
     expect(out.resolvedAttachments?.[0]?.nativeKind).toBe("openai_input_file");
@@ -202,6 +207,7 @@ describe("resolveStreamMessageAttachments", () => {
       provider: "openai",
       model: "gpt-5.5",
       system: SYS,
+      declaredAttachmentInput: statedAttachmentInput("openai"),
     });
     // Both user turns have resolved native parts; assistant unchanged.
     expect(out.messages[0]?.resolvedAttachments).toEqual([
@@ -258,6 +264,7 @@ describe("resolveStreamMessageAttachments", () => {
       provider: "openai",
       model: "gpt-5.5",
       system: SYS,
+      declaredAttachmentInput: statedAttachmentInput("openai"),
     });
     // Native part for the pdf.
     expect(out.messages[0]?.resolvedAttachments).toEqual([

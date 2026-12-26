@@ -189,7 +189,11 @@ async function waitForHealth(url, boundMs, { isChildAlive }) {
     try {
       const response = await fetch(url, {
         method: "GET",
-        signal: AbortSignal.timeout(Math.min(remainingMs, 30_000)),
+        // The same transport bound as the route probes, and for the same reason
+        // (cinatra#3553, cinatra#5458): a health request cut off while the
+        // runtime is still compiling the route leaves it answering 404 for the
+        // rest of the process.
+        signal: AbortSignal.timeout(requestTimeoutMs(remainingMs)),
       });
       if (response.status === 200) {
         // The body is drained rather than read: leaving it undrained keeps the

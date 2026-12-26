@@ -41,7 +41,7 @@ import type {
   KnownCapabilityId,
   ResolvedCapabilityProvider,
 } from "./capability-contract-map";
-import type { DelegatedChatToolClass, ExtensionToolOutwardDeclaration } from "./mcp-connector-contract";
+import type { DelegatedChatToolClass, ExtensionToolAnnotations, ExtensionToolOutwardDeclaration } from "./mcp-connector-contract";
 
 /**
  * Opaque scoped DB handle. Least-privilege; most extensions never need it.
@@ -350,6 +350,15 @@ export type HostMcpToolRegistration = {
    * never remove it.
    */
   outward?: ExtensionToolOutwardDeclaration;
+  /**
+   * The five tool markings of the MCP standard (revision 2026-07-28):
+   * `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+   * `openWorldHint` (ABI 2.14.0, cinatra#6423): the same type and meaning as
+   * `ExtensionMcpToolConfig.annotations`. The host passes them to `tools/list`
+   * unchanged. Declare all five on every tool; core's border check fails a new
+   * tool without them.
+   */
+  annotations?: ExtensionToolAnnotations;
 };
 
 /** MCP tool registration + self-client + external-server registry. */
@@ -526,7 +535,26 @@ export type HostCapabilitiesPort = {
     capability: Id,
   ): ResolvedCapabilityProvider<Id>[];
   resolveProviders(capability: string): { packageName: string; impl: unknown }[];
+  /**
+   * The provider the host chooses for a capability: the provider configured
+   * for it on this instance when that provider is registered, else the only
+   * registered provider. The answer names the provider by the package name it
+   * registered under (the `packageName` of a `resolveProviders` entry); it
+   * carries nothing else about the instance. Several registered providers and
+   * no valid configured choice is `ambiguous`; none registered is `none`. It
+   * does not throw for these cases. Capability ids are opaque to the host.
+   *
+   * ADDITIVE, OPTIONAL port method (ABI 2.6.0): a host without it is an older
+   * host; a caller feature-detects it.
+   */
+  resolveChosenProvider?(capability: string): HostChosenCapabilityProvider;
 };
+
+/** The answer of `capabilities.resolveChosenProvider`. */
+export type HostChosenCapabilityProvider =
+  | { kind: "chosen"; providerId: string }
+  | { kind: "none" }
+  | { kind: "ambiguous" };
 
 /**
  * A usage/cost telemetry event a connector emits through `ctx.telemetry`. This
@@ -568,7 +596,61 @@ export type HostApolloUsageEvent = {
   occurredAt: string;
 };
 
-export type HostUsageEvent = HostLlmUsageEvent | HostApolloUsageEvent;
+/**
+ * A billed call to an outside service, reported together with its cost
+ * (ABI 2.17.0, cinatra#5066). The host stores the cost as given; it does not
+ * compute one.
+ *
+ * The event has no provider field: the host records it under the package name
+ * of the extension that emits it.
+ *
+ * The host checks the event when `emitUsage` is called, and reads the fields
+ * below only. An event that breaks a rule is dropped and counted in the host's
+ * log; `emitUsage` does not throw for it. A text is not empty, has no leading
+ * or trailing space, no control character and no half of a surrogate pair; its
+ * characters are counted as Unicode code points.
+ *
+ * An older host ignores this event without a message, so an extension that
+ * emits it declares an `sdkAbiRange` from 2.17.0 on.
+ */
+export type HostServiceUsageEvent = {
+  source: "service";
+  /** What was called, for example `people_search`. At most 200 characters. */
+  operation: string;
+  /** What the service bills for, for example `credit`. At most 64 characters. */
+  unit: string;
+  /**
+   * How many of that unit the call used: a number from 0 to
+   * 9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`); it need not be whole.
+   */
+  quantity: number;
+  /**
+   * The cost of the call in US dollars: not negative and below 10,000, stored
+   * rounded to eight decimals. `null` means that the cost is not known; the host then
+   * shows it as unknown. Never send 0 for an unknown cost.
+   */
+  costUsd: number | null;
+  /** The agent the call was made for, if any. At most 200 characters. */
+  agentLabel?: string | null;
+  /**
+   * Names this call; a second event with the same key is not stored again. It
+   * counts per extension. At most 200 characters.
+   */
+  idempotencyKey: string;
+  /**
+   * Date and time in the extended form of ISO-8601 with a zone, for example
+   * `2026-01-15T10:00:00Z` or `2026-01-15T10:00:00.250+02:00`: `T` between the
+   * two, seconds and their fraction optional, the zone `Z` or an offset with a
+   * colon. Other forms, `+0200` among them, are dropped. The day exists, and the
+   * time is from the year 2000 to at most one day ahead of the host's clock.
+   */
+  occurredAt: string;
+};
+
+export type HostUsageEvent =
+  | HostLlmUsageEvent
+  | HostApolloUsageEvent
+  | HostServiceUsageEvent;
 
 /**
  * Usage / cost telemetry emission — the inverted `@cinatra-ai/metric-usage-api`

@@ -70,6 +70,7 @@ export function ModelPricingTable({ rows }: ModelPricingTableProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search models, providers…"
+            aria-label="Search models, providers…"
           />
         </ToolbarSearchGroup>
         <ToolbarGroup className="ml-auto">
@@ -165,7 +166,7 @@ export function ModelPricingTable({ rows }: ModelPricingTableProps) {
                     </div>
                     <Button
                       type="submit"
-                      className="rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:opacity-90"
+                      className="rounded-control bg-foreground px-4 py-1.5 text-sm font-medium text-background transition hover:bg-foreground hover:opacity-90"
                     >
                       Save
                     </Button>

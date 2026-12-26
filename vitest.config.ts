@@ -43,17 +43,6 @@ export default defineConfig({
         find: "@cinatra-ai/a2a",
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-a2a.ts"),
       },
-      // src/__tests__/a2a-dev-auto-connect.test.ts imports from
-      // @cinatra-ai/nango-connector. The real package pulls in @/lib/nango +
-      // auth + DB access that the dev-auto-connect tests mock via vi.mock(),
-      // so we redirect to a minimal stub.
-      {
-        find: "@cinatra-ai/nango-connector",
-        replacement: path.join(
-          __dirname,
-          "tests/__stubs__/connector-nango.ts",
-        ),
-      },
       // src/app/settings/agents/actions.ts imports @/lib/agents-store and
       // @cinatra-ai/skills via the refresh/match flows. Those entry points
       // pull @cinatra-ai/llm and other modules that aren't
@@ -75,11 +64,10 @@ export default defineConfig({
         find: /^@cinatra-ai\/skills$/,
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-skills.ts"),
       },
-      // @cinatra-ai/mcp-client and @cinatra-ai/trigger-email-send are light
-      // barrel leaves (no heavy transitive deps) imported by several
-      // root-vitest-covered modules (e.g. src/app/api/chat, src/app/api/agents,
-      // src/lib/trigger-email-send-use-cases). Map them straight to source so
-      // the barrels resolve without the tsconfig/vitest path gap.
+      // @cinatra-ai/mcp-client is a light barrel leaf (no heavy transitive
+      // deps) imported by several root-vitest-covered modules (e.g.
+      // src/app/api/chat, src/app/api/agents). Map it straight to source so
+      // the barrel resolves without the tsconfig/vitest path gap.
       {
         find: "@cinatra-ai/mcp-client",
         replacement: path.join(
@@ -116,6 +104,13 @@ export default defineConfig({
       // `handlers` from `@cinatra-ai/projects` to call the `project_access_*`
       // MCP handlers in-process through the server-action wrapper. tsconfig
       // has the path alias; vitest needs the mirrored entry.
+      // The `module` subpath first: the prefix entry below would map it onto
+      // the barrel file. Mirrors the tsconfig path; only `src/lib/mcp-server.ts`
+      // imports it.
+      {
+        find: /^@cinatra-ai\/projects\/module$/,
+        replacement: path.join(__dirname, "packages/projects/src/integration/module.ts"),
+      },
       {
         find: "@cinatra-ai/projects",
         replacement: path.join(__dirname, "packages/projects/src/index.ts"),
@@ -143,13 +138,6 @@ export default defineConfig({
         find: "@cinatra-ai/objects/classifier-signals",
         replacement: path.join(__dirname, "packages/objects/src/classifier-signals.ts"),
       },
-      {
-        find: "@cinatra-ai/trigger-email-send",
-        replacement: path.join(
-          __dirname,
-          "packages/trigger-email-send/src/index.ts",
-        ),
-      },
       // src/lib/__tests__/background-jobs-actor-context.test.ts imports
       // getActorContext from @cinatra-ai/llm. The actor-context
       // module is a leaf with no transitive heavy deps, so map the sub-path
@@ -165,17 +153,17 @@ export default defineConfig({
           "packages/llm/src/actor-context.ts",
         ),
       },
-      // Dependency-free attachment capability leaf (the ingestible-mime set +
-      // its canonical file extensions — no imports at all). Imported directly by
-      // the matcher runtime + the attachment resolver ports (and their tests)
-      // for the mime→extension helpers; like /actor-context it must be aliased
-      // BEFORE the bare entry so the prefix matcher does not rewrite it into the
-      // actor-context leaf.
+      // The attachment decision module (pure; its only value import is the
+      // SDK's attachment check; it holds no provider rule since cinatra#5113).
+      // Imported directly by the matcher runtime + the attachment resolver ports
+      // (and their tests) for the mime→extension helpers; like /actor-context it
+      // must be aliased BEFORE the bare entry so the prefix matcher does not
+      // rewrite it into the actor-context leaf.
       {
         find: "@cinatra-ai/llm/attachment-capability",
         replacement: path.join(
           __dirname,
-          "packages/llm/src/attachments/capability-registry.ts",
+          "packages/llm/src/attachments/resolve-attachments.ts",
         ),
       },
       {
@@ -190,16 +178,6 @@ export default defineConfig({
         replacement: path.join(
           __dirname,
           "packages/llm/src/anthropic-logging-state.ts",
-        ),
-      },
-      // Dependency-free capability leaf (hosted-shell support per OpenAI
-      // model). Imported by src/app/api/chat/shell-skill-gate.ts and its
-      // test; like /actor-context it must be aliased BEFORE the bare entry.
-      {
-        find: "@cinatra-ai/llm/openai-model-capabilities",
-        replacement: path.join(
-          __dirname,
-          "packages/llm/src/providers/openai-model-capabilities.ts",
         ),
       },
       // Dependency-light deterministic UAT provider leaf (node:crypto + a type
@@ -289,6 +267,13 @@ export default defineConfig({
       // route references so all bridge tests can load route.ts. The
       // media-input-routing.test.ts file additionally `vi.mock`s this entry
       // to spy on emitUsageEvent payloads.
+      // The `mcp-module` subpath first: the stub entry below would map it onto
+      // the stub file. Mirrors the tsconfig path; only `src/lib/mcp-server.ts`
+      // imports it.
+      {
+        find: /^@cinatra-ai\/metric-usage-api\/mcp-module$/,
+        replacement: path.join(__dirname, "packages/metric-usage-api/src/mcp/module.ts"),
+      },
       {
         find: "@cinatra-ai/metric-usage-api",
         replacement: path.join(
@@ -445,9 +430,12 @@ export default defineConfig({
       // (source-text + module-load smoke; vitest env is node — no DOM render).
       "packages/sdk-ui/src/**/__tests__/**/*.test.{ts,tsx}",
       // Connectors grid design-system contract (#604/#605/#606): source-text
-      // assertions on the toggle-group spec, plug-status icon, and mustard mark
+      // assertions on the toggle-group spec, plug-status icon, and the ink mark
       // (vitest env is node — no DOM render).
       "packages/connectors/src/**/__tests__/**/*.test.{ts,tsx}",
+      // Notifications service (cinatra#6437): the module read directly, its host
+      // adapters a test double (no DB).
+      "packages/notifications/src/**/__tests__/**/*.test.ts",
       // Extension inventory + dependency-graph generator (pure; reads repo).
       "scripts/extensions/__tests__/**/*.test.{ts,mjs}",
       // CI clone-back pinning helpers (pure cores; dependency-injected IO).

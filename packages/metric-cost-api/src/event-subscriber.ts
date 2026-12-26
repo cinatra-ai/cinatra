@@ -7,8 +7,24 @@ import {
   computeLlmCostUsd,
   computeApolloCostUsd,
   computeImageCostUsd,
-  batchRateMultiplier,
 } from "./pricing";
+
+/** `cost_usd` is numeric(12,8): four digits before the decimal point. */
+const COST_USD_LIMIT = 10_000;
+
+/**
+ * The cost as the column stores it, or `null` (unknown cost) when it has no
+ * price or does not fit. Postgres refuses the whole row for a cost that does not
+ * fit, and a lost event is worse than an unpriced one.
+ */
+function storableCostUsd(costUsd: number | null, model: string | null): string | null {
+  if (costUsd === null) return null;
+  const text = costUsd.toFixed(8);
+  // Compared after rounding: 9999.999999999 rounds up to the limit. NaN fails too.
+  if (Math.abs(Number(text)) < COST_USD_LIMIT) return text;
+  console.warn(`[metric-cost-api] the cost of a "${model}" call does not fit the ledger; stored as unknown`);
+  return null;
+}
 
 let started = false;
 
@@ -55,6 +71,7 @@ export function startUsageEventSubscriber(): void {
                   : undefined,
               })
             : await computeLlmCostUsd({
+                provider: event.provider,
                 model: event.model,
                 inputTokens: event.inputTokens,
                 outputTokens: event.outputTokens,
@@ -64,10 +81,7 @@ export function startUsageEventSubscriber(): void {
                 // cinatra#2578: asynchronous batch work is billed at half the
                 // synchronous rate this module's card carries. Pricing a batch
                 // row off the plain card would overstate that spend ~2x.
-                rateMultiplier:
-                  event.operation === "batch"
-                    ? batchRateMultiplier(event.provider)
-                    : 1,
+                batch: event.operation === "batch",
               });
         await insertUsageEvent({
           id: randomUUID(),
@@ -85,7 +99,7 @@ export function startUsageEventSubscriber(): void {
           cachedInputTokens: event.cachedInputTokens,
           reasoningOutputTokens: event.reasoningOutputTokens,
           creditsConsumed: 0,
-          costUsd: costUsd?.toFixed(8) ?? null,
+          costUsd: storableCostUsd(costUsd, event.model),
           idempotencyKey: event.idempotencyKey,
         });
       } else if (event.source === "graphiti") {
@@ -129,7 +143,28 @@ export function startUsageEventSubscriber(): void {
           cachedInputTokens: 0,
           reasoningOutputTokens: 0,
           creditsConsumed: event.creditsConsumed,
-          costUsd: costUsd.toFixed(8),
+          costUsd: storableCostUsd(costUsd, event.operation),
+          idempotencyKey: event.idempotencyKey,
+        });
+      } else if (event.source === "extension-service") {
+        // cinatra#5066. The extension states the cost of its own call, so it is
+        // stored as given and no price table is read. `unit` and `quantity`
+        // have no column yet; `credits_consumed` is not used for them, because
+        // the unit can be anything.
+        await insertUsageEvent({
+          id: randomUUID(),
+          occurredAt: new Date(event.occurredAt),
+          source: "service",
+          provider: event.provider,
+          model: null,
+          operation: event.operation,
+          agentLabel: event.agentLabel,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          reasoningOutputTokens: 0,
+          creditsConsumed: 0,
+          costUsd: storableCostUsd(event.costUsd, `${event.provider} ${event.operation}`),
           idempotencyKey: event.idempotencyKey,
         });
       }

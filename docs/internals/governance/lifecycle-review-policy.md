@@ -90,7 +90,7 @@ silently skipped.
 
 ## 3. Precedence
 
-Four layers, outer beating inner (`evaluatePolicy`,
+Five layers, outer beating inner (`evaluatePolicy`,
 `src/lib/lifecycle/lifecycle-policy.ts`):
 
 1. **Org bounds.** Absolute. `required` fires the gate and nothing below can
@@ -101,13 +101,17 @@ Four layers, outer beating inner (`evaluatePolicy`,
    effect only where the org is silent, the default would otherwise fire, **and**
    the destination class is not an external-effect class. A manifest can never
    fire a forbidden gate nor skip a required one.
-4. **Per-run elevation.** The evaluator's fourth layer accepts a per-run
+4. **A person's review waiver.** A person may waive the `review` checkpoint for
+   the scope a run belongs to, by agent, by artifact type, or both. It takes
+   effect only where the org is silent and the destination class is not an
+   external-effect class (see "A person's review waiver" below).
+5. **Per-run elevation.** The evaluator's last layer accepts a per-run
    `forceOn` set, which turns a checkpoint on that the defaults or a manifest
    left off. There is deliberately no field that forces one off — a run choice
    can only strengthen, and it cannot resolve a fail-closed block.
 
 Every verdict records which layer decided it (`org-bound`, `core-default`,
-`manifest`, `elevation`, `fail-closed`) plus a stable reason, so a fired or
+`manifest`, `waiver`, `elevation`, `fail-closed`) plus a stable reason, so a fired or
 skipped checkpoint is always explainable.
 
 ### Core defaults
@@ -130,6 +134,30 @@ Two rules protect the external-effect classes:
   `policy_unresolved`.** The protected effect is *blocked* until an explicit
   later policy decision, and a per-run elevation cannot resolve it. On a
   non-external class the same unevaluable default proceeds ungated.
+
+### A person's review waiver
+
+A review always runs by default. A waiver (`artifact_review_waivers`,
+`packages/agents/src/review-waiver-store.ts`) skips it for one exact scope: a
+personal waiver binds that person, a team's binds everyone in the team. The
+review is still asked when:
+
+- the agent's flow (its instructions and its steps, not its version number) is
+  another one than the waiver was given for, until a person approves a review
+  asked for that reason; a waiver for a type alone names no agent and is not
+  bound to one;
+- the artifact type's automatic check finds a problem or cannot run;
+- the run already has that artifact under review;
+- the scope, the agent or the store cannot be read;
+- a declared review step is reached on a resumed leg of the run: only the first
+  dispatch can pass a waived step.
+
+A person in the scope who may decide the review a waiver is given from may give
+it; anyone in the scope may list and take back its waivers. Every artifact that
+was not reviewed under a waiver is recorded for its run
+(`readReviewsNotAskedForRun`), with who gave the waiver and when.
+
+No screen gives a waiver yet.
 
 ## 4. Who may decide a review
 
@@ -158,20 +186,17 @@ is false.
 
 ## 5. Gate lifetime
 
-Automatically created review gates carry a seven-day expiry
-(`AUTO_REVIEW_GATE_TTL_MS`). Gates authored by a flow carry no expiry and are
-never touched by the expiry pass.
+A review gate has no expiry: an automatically created gate, like a gate a flow
+declares, waits for a person without end (maintainer decision of 2026-12-19).
+Nothing counts as approved on its own: an optional review stays pending and its
+effect stays held until a person decides, exactly like a required one. Expiry
+schedules may be defined later; none exists now. A gate an earlier version
+resolved when its seven-day expiry passed keeps its synthetic `expiry:<gateId>`
+fingerprint, which tells it apart from a person's decision.
 
-On expiry:
-
-| Gate | Behaviour |
-|---|---|
-| Optional | Lapses into a release: the gate auto-resolves and its held effect flows — a forgotten optional gate cannot pin an effect forever. The resolution carries a synthetic `expiry:<gateId>` fingerprint, so an auto-lapse is always distinguishable from a human decision (whose fingerprint is a content hash). |
-| Required | Stays pending and its effect stays blocked. A required review that expired unactioned is an operational condition, never an automatic release: every such gate the pass picks up is logged by name, and because it is never resolved it is picked up again on subsequent passes. |
-
-A checkpointed run parked behind a gate is released when that gate resolves —
-by a human decision or by the optional-expiry auto-resolve. A park whose policy
-was unevaluable always resumes at its own deadline, leaving the protected effect
+A checkpointed run parked behind a gate is released when that gate resolves by
+a human decision, after any length of time: a park that waits for a person's
+review decision has no deadline either. A park whose policy was unevaluable always resumes at its own deadline, leaving the protected effect
 in a terminal blocked state rather than an abandoned strand; a park that is still
 live may never be torn down without a resolution.
 
@@ -248,5 +273,3 @@ never who may decide it — see §4.
 
 - [Authoring guide — lifecycle producers](../workflows/authoring-lifecycle-producers.md)
   — what an agent may declare, and how those declarations meet these bounds.
-- [The CMS review adapter contract](../contracts/cms-review-adapter-contract.md)
-  — how a remote CMS write becomes a reviewable target under this policy.

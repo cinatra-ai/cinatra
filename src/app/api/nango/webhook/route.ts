@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getNangoSystem } from "@/lib/nango-system";
+import "@/lib/register-connection-ownership-readers";
 
 export const dynamic = "force-dynamic";
 

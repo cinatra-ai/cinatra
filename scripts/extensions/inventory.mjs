@@ -90,7 +90,8 @@ async function loadConnectorCatalog() {
   const prefixToPackage = [];
   for (const d of descMod.CONNECTOR_DESCRIPTORS ?? []) {
     for (const prefix of d.mcpPrimitivePrefixes ?? []) {
-      if (prefix) prefixToPackage.push({ prefix, packageName: d.packageName });
+      // A connector descriptor carries `packageId` (never `packageName`).
+      if (prefix) prefixToPackage.push({ prefix, packageName: d.packageId });
     }
   }
   // longest prefix first so `google_calendar_` wins over a hypothetical `google_`

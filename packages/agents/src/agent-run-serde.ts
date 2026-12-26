@@ -3,7 +3,8 @@
 //
 // Co-located slice extracted VERBATIM from store.ts (no behavior change) to keep
 // store.ts under the file-size ratchet ceiling (a thin-facade vertical slice).
-// Holds three helpers store.ts re-imports:
+// It also holds the run's step-tool source binding of cinatra#3745 (below the
+// three helpers), which store.ts re-exports. The three helpers store.ts re-imports:
 //   - parseAuthPolicySafe: defensive AgentAuthPolicy JSON parser (shared by the
 //     run + template deserializers).
 //   - deserializeRun: agent_runs row -> AgentRunRecord mapper.
@@ -25,7 +26,8 @@ import {
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { readOwnerContainmentResolver } from "./owner-containment-port";
 import { db } from "./db";
-import { agentTemplates, agentRuns } from "./schema";
+import { readAgentRunRowForOrgWriteAuthority } from "./org-write-run-row";
+import { agentTemplates, agentRuns, agentRunOutwardActionPolicies } from "./schema";
 import { AgentAuthPolicySchema } from "./auth-policy";
 // cinatra#2485 C — the pure install-scope evaluator lives with the rest of
 // the agent auth policy; the async guard below resolves its inputs.
@@ -70,6 +72,62 @@ export function runStartedByFromFrame(frame: McpRequestContext | undefined): str
   return signed ?? seam ?? null;
 }
 
+/** Stable code carried by OboCeilingCompositionError: branch on the CODE, not
+ *  `instanceof`, as project dispatch and the A2A executor do. */
+const OBO_CEILING_DISJOINT_CODE = "AGENT_OBO_CEILING_DISJOINT";
+
+/**
+ * The answer for a start that failed because the starter's chain is provably
+ * disjoint from the child's ceiling, else null (the caller then uses its own
+ * failure mapping).
+ */
+export function oboCeilingStartFailure(err: unknown): { error: string; code: string } | null {
+  return (err as { code?: string } | null)?.code === OBO_CEILING_DISJOINT_CODE
+    ? { error: "The starting run's scope does not cover this agent. Nothing was started.", code: OBO_CEILING_DISJOINT_CODE }
+    : null;
+}
+
+/**
+ * The scope ceiling a child run composes onto when another run starts it.
+ *
+ * A run started by another run is never wider than that run. The verified
+ * starter (the signed agent-run delegation or the verified run seam) is read
+ * SERVER-SIDE and its PERSISTED chain is the compose operand, exactly as
+ * project dispatch reads its parent run; createAgentRun derives the child's
+ * own anchor and folds this chain in, and a provably-disjoint chain fails
+ * closed before any insert.
+ *
+ * The stored column is read RAW, because the record reader turns a malformed
+ * chain into null and so cannot tell it from no chain at all:
+ *   - no starter row in this organization: refused, nothing is started;
+ *   - no ceiling recorded (SQL NULL): the meaning project dispatch gave a null
+ *     parent ceiling, nothing to compose; the child keeps its own agent's
+ *     ceiling, narrowed by the frame's own ceiling when the frame has one;
+ *   - a stored value that is not a valid chain (unparseable, empty, wrong
+ *     shape): refused, nothing is started.
+ * Without a starter only the frame's own ceiling is passed (set for agent-run
+ * OBO frames only), so a call outside a run frame carries none and is
+ * unchanged.
+ */
+export async function starterRunCeiling(
+  starterRunId: string | null,
+  organizationId: string,
+  frameCeiling: OboCeilingChain | null | undefined,
+): Promise<OboCeilingChain | null> {
+  if (!starterRunId) return frameCeiling ?? null;
+  const starter = await readAgentRunRowForOrgWriteAuthority(starterRunId);
+  if (!starter || starter.orgId !== organizationId) {
+    throw new Error("The verified starter run could not be read in this organization; no child was started.");
+  }
+  const raw = starter.oboCeiling;
+  if (raw === null || raw === undefined) return frameCeiling ?? null;
+  const chain = typeof raw === "string" ? parseOboCeilingChain(raw) : null;
+  if (!chain) {
+    throw new Error("The verified starter run's stored scope ceiling is not a valid chain; no child was started.");
+  }
+  return chain;
+}
+
 // ---------------------------------------------------------------------------
 // Defensive AgentAuthPolicy JSON parser.
 //
@@ -91,7 +149,6 @@ export function parseAuthPolicySafe(raw: string | null): AgentAuthPolicy | null 
     const parsed: unknown = JSON.parse(raw);
     const result = AgentAuthPolicySchema.safeParse(parsed);
     if (!result.success) {
-      // eslint-disable-next-line no-console
       console.warn(
         "[agent-builder/store] AgentAuthPolicy row failed zod validation; treating as null override",
         { issues: result.error.issues },
@@ -100,13 +157,24 @@ export function parseAuthPolicySafe(raw: string | null): AgentAuthPolicy | null 
     }
     return result.data;
   } catch (err) {
-    // eslint-disable-next-line no-console
     console.warn(
       "[agent-builder/store] AgentAuthPolicy row failed JSON.parse; treating as null override",
       { error: err instanceof Error ? err.message : String(err) },
     );
     return null;
   }
+}
+
+// The pause generation, parsed strictly (cinatra#4245): a safe integer >= 0, or
+// its canonical decimal text (the driver's form for a bigint read outside
+// Drizzle). Anything else is undefined, so a reader of the pause refuses rather
+// than guess a generation; it is never coerced to 0. A -0 reads as 0 (`+ 0`), so
+// Object.is and a JSON round trip agree with the stored value.
+export function parsePauseGeneration(raw: unknown): number | undefined {
+  const n = typeof raw === "number" ? raw
+    : typeof raw === "string" && /^(?:0|[1-9][0-9]{0,15})$/.test(raw) ? Number(raw)
+    : Number.NaN;
+  return Number.isSafeInteger(n) && n >= 0 ? n + 0 : undefined;
 }
 
 export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunRecord {
@@ -154,10 +222,13 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // carries it onto the ActorContext for edge-bound serving (cinatra#1392 Gap 2).
     dependentInstallId: row.dependentInstallId ?? null,
     // current attempt id for the OBO token's `att` claim (cinatra#1939 S3).
-    executionAttemptId: row.executionAttemptId ?? null,
+    executionAttemptId: row.executionAttemptId ?? null, humanWaitAttemptId: row.humanWaitAttemptId ?? null, executionLeg: row.executionLeg ?? null, // cinatra#3062: read by recommendationRunHasStartedForRow; cinatra#5961: executionLeg, the leg a resume replay hands to its end record
     // run-start presence discriminator (cinatra#2067). Drizzle returns the typed
     // boolean column directly; null on pre-backfill / headless rows.
     humanPresent: row.humanPresent ?? null,
+    // cinatra#4220 — the dispatch-derived connector-instance binding, parsed
+    // fail-closed (null when absent or malformed).
+    connectorInstanceBinding: parseConnectorInstanceBinding(row.connectorInstanceBinding ?? null),
     // The lifecycle MOMENT TRIPLE (cinatra#2928). Surfaced as written: a run at
     // no moment reads all three as null, which is what every row created before
     // the columns existed reads too. Nothing here interprets the values — the
@@ -166,6 +237,10 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     lifecycleMoment: row.lifecycleMoment ?? null,
     lifecycleCardKind: row.lifecycleCardKind ?? null,
     lifecycleCardRef: row.lifecycleCardRef ?? null,
+    // The pause generation (cinatra#4245), parsed strictly; see above.
+    pauseGeneration: parsePauseGeneration(row.pauseGeneration),
+    // The reset generation (cinatra#4150), parsed as strictly as the pause generation.
+    resetGeneration: parsePauseGeneration(row.resetGeneration),
     // The LAUNCH ANCHOR (cinatra#2809), surfaced AS STORED. It is decoded by
     // src/lib/launch-scope-anchor.ts at the surface that addresses the
     // instance, where a malformed or unknown payload reads UNANCHORED — the row
@@ -189,6 +264,28 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // authority on which scopes a run may read assignments from.
     assignmentScopeSnapshot: row.assignmentScopeSnapshot ?? null,
   };
+}
+
+/** cinatra#4220 — fail-closed parse of agent_runs.connector_instance_binding.
+ * Returns the binding only for a JSON object with exactly the two keys
+ * connectorKey and instanceId, both non-empty strings; null otherwise. */
+export function parseConnectorInstanceBinding(
+  raw: string | null,
+): { connectorKey: string; instanceId: string } | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value).sort();
+  if (keys.length !== 2 || keys[0] !== "connectorKey" || keys[1] !== "instanceId") return null;
+  const { connectorKey, instanceId } = value as Record<string, unknown>;
+  if (typeof connectorKey !== "string" || connectorKey.length === 0) return null;
+  if (typeof instanceId !== "string" || instanceId.length === 0) return null;
+  return { connectorKey, instanceId };
 }
 
 // ---------------------------------------------------------------------------
@@ -631,4 +728,403 @@ export async function assertAgentRunDispatchAuthorized(input: {
     actor: input.actor ?? null,
     actingUserId: input.actingUserId ?? null,
   });
+}
+
+// #3745 immutable run/step execution policy, colocated to preserve route ceilings.
+import { createHash } from "node:crypto";
+// Fixed host module, never a request-selected package/import. This ABI is the
+// independently reviewed #3880 prerequisite; its absence is a refusal.
+import * as invariantReaders from "./validate-oas-runtime-invariants";
+
+export class RunStepToolPolicyRefusal extends Error {
+  constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
+}
+export type StepToolReading =
+  | { readonly kind: "undeclared" }
+  | { readonly kind: "declared"; readonly tools: readonly string[] };
+export type RunStepToolPolicy = {
+  readonly version: 1;
+  readonly contextId: string;
+  readonly sourceSha256: string;
+  readonly executedSourceSha256: string;
+  readonly declarationSourceSha256: string;
+  /** Immutable, pre-substitution loader graph, not the mutable template row. */
+  readonly source: string;
+};
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const text = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const hash = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+function parseDocument(source: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(source);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* a stated refusal below */ }
+  throw new RunStepToolPolicyRefusal("step_tool_source_invalid");
+}
+type ReaderAbi = { readStepToolDeclaration?: unknown; findStepToolDeclaration?: unknown };
+
+/** ABI validation does not clone the prerequisite's parser or graph traversal. */
+export function readTrustedStepToolDeclaration(
+  source: string, stepId: string, trustedReaders: ReaderAbi = invariantReaders as ReaderAbi,
+): StepToolReading {
+  if (!text(stepId) || typeof trustedReaders.readStepToolDeclaration !== "function" ||
+      typeof trustedReaders.findStepToolDeclaration !== "function") {
+    throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
+  }
+  return trustedStepToolReading(trustedReaders.findStepToolDeclaration(parseDocument(source), stepId));
+}
+
+function trustedStepToolReading(value: unknown): StepToolReading {
+  if (!value || typeof value !== "object") throw new RunStepToolPolicyRefusal("step_tool_reader_incompatible");
+  const r = value as { kind?: unknown; tools?: unknown };
+  if (r.kind === "undeclared") return Object.freeze({ kind: "undeclared" });
+  if (r.kind !== "declared" || !Array.isArray(r.tools) ||
+      r.tools.some((v) => !text(v) || v !== v.toLowerCase() || /\s/.test(v)) ||
+      new Set(r.tools).size !== r.tools.length) {
+    throw new RunStepToolPolicyRefusal("step_tool_declaration_invalid");
+  }
+  return Object.freeze({ kind: "declared", tools: Object.freeze([...r.tools]) });
+}
+
+/**
+ * cinatra#6459: the tool list a run still enforces for its step. Only a model
+ * step inside an optional step (`metadata.cinatra.optional`) keeps one: the
+ * optional-step check admitted it as read-only on exactly that list, so the
+ * model bridge offers and the call preparation admits only the listed tools
+ * (an empty list: none). Every other step reads `undeclared`. Any failure to
+ * read is a refusal, never `undeclared`.
+ */
+export function readTrustedOptionalStepToolLimit(
+  source: string, stepId: string,
+  trustedReaders: { findOptionalStepToolLimit?: unknown } = invariantReaders as { findOptionalStepToolLimit?: unknown },
+): StepToolReading {
+  if (!text(stepId) || typeof trustedReaders.findOptionalStepToolLimit !== "function") {
+    throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
+  }
+  return trustedStepToolReading(trustedReaders.findOptionalStepToolLimit(parseDocument(source), stepId));
+}
+
+/** Bind the selected graph before dispatch, not from callback body/header data. */
+export function createRunStepToolPolicy(input: {
+  contextId: string; rawSource: string; executedSource?: string;
+  selectedRawSourceSha256?: string; selectedExecutedSourceSha256?: string;
+}, trustedReaders: ReaderAbi = invariantReaders as ReaderAbi): RunStepToolPolicy {
+  if (typeof trustedReaders.readStepToolDeclaration !== "function" ||
+      typeof trustedReaders.findStepToolDeclaration !== "function") {
+    throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
+  }
+  if (!text(input.contextId) || !text(input.rawSource)) throw new RunStepToolPolicyRefusal("step_tool_binding_invalid");
+  if ((input.selectedRawSourceSha256 !== undefined && !hash(input.selectedRawSourceSha256)) ||
+      (input.selectedExecutedSourceSha256 !== undefined && !hash(input.selectedExecutedSourceSha256))) {
+    throw new RunStepToolPolicyRefusal("step_tool_selected_source_invalid");
+  }
+  const source = input.executedSource ?? input.rawSource;
+  parseDocument(source); parseDocument(input.rawSource);
+  return Object.freeze({ version: 1, contextId: input.contextId,
+    sourceSha256: input.selectedRawSourceSha256 ?? sha256(input.rawSource),
+    executedSourceSha256: input.selectedExecutedSourceSha256 ?? sha256(source),
+    declarationSourceSha256: sha256(source), source });
+}
+
+export function parseRunStepToolPolicy(value: unknown): RunStepToolPolicy {
+  if (!value || typeof value !== "object") throw new RunStepToolPolicyRefusal("step_tool_binding_missing");
+  const v = value as Partial<RunStepToolPolicy>;
+  if (v.version !== 1 || !text(v.contextId) || !hash(v.sourceSha256) ||
+      !hash(v.executedSourceSha256) || !hash(v.declarationSourceSha256) || !text(v.source) || sha256(v.source) !== v.declarationSourceSha256) {
+    throw new RunStepToolPolicyRefusal("step_tool_binding_invalid");
+  }
+  parseDocument(v.source);
+  return Object.freeze({ version: 1, contextId: v.contextId, sourceSha256: v.sourceSha256,
+    executedSourceSha256: v.executedSourceSha256, declarationSourceSha256: v.declarationSourceSha256, source: v.source });
+}
+
+export function assertRunStepToolAllowed(input: {
+  policy: unknown; contextId: string; executedSourceSha256: string; stepId: string; toolName: string;
+}, trustedReaders: ReaderAbi = invariantReaders as ReaderAbi): StepToolReading {
+  const policy = parseRunStepToolPolicy(input.policy);
+  if (policy.contextId !== input.contextId || policy.executedSourceSha256 !== input.executedSourceSha256) {
+    throw new RunStepToolPolicyRefusal("step_tool_executed_source_mismatch");
+  }
+  const reading = readTrustedStepToolDeclaration(policy.source, input.stepId, trustedReaders);
+  if (reading.kind === "declared" && !reading.tools.includes(input.toolName)) {
+    throw new RunStepToolPolicyRefusal("step_tool_not_declared");
+  }
+  return reading;
+}
+
+/** Trusted loader selection BEFORE dispatch. Credentials never leave the configured origin. */
+export async function selectWayflowRunStepToolPolicy(input: {
+  agentUrl: string; contextId: string;
+}, fetchImpl: typeof fetch = fetch): Promise<RunStepToolPolicy & { readonly mountedSource?: string; readonly mountedManifest?: string }> {
+  const base = process.env.WAYFLOW_BASE_URL;
+  const bridgeToken = process.env.CINATRA_BRIDGE_TOKEN;
+  if (!base || !bridgeToken) throw new RunStepToolPolicyRefusal("step_tool_loader_unavailable");
+  let target: URL; let configured: URL;
+  try { target = new URL(input.agentUrl); configured = new URL(base); }
+  catch { throw new RunStepToolPolicyRefusal("step_tool_loader_target_invalid"); }
+  // A base may carry a path prefix: the agent URL is `${base}/agents/<vendor>/<slug>/` and the loader's internal routes sit under the same base.
+  const prefix = configured.pathname.replace(/\/+$/, "");
+  const rest = target.pathname.startsWith(`${prefix}/`) ? target.pathname.slice(prefix.length) : "";
+  const route = /^\/agents\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\/?$/.exec(rest);
+  if (target.origin !== configured.origin || !route || target.username || target.password || target.search || target.hash) {
+    throw new RunStepToolPolicyRefusal("step_tool_loader_target_invalid");
+  }
+  const endpoint = new URL(`${prefix}/.internal/composed-oas/${route[1]}/${route[2]}`, configured.origin);
+  const response = await fetchImpl(endpoint, { headers: { "X-Cinatra-Bridge-Token": bridgeToken },
+    redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new RunStepToolPolicyRefusal("step_tool_loader_selection_refused");
+  const body = await readLoaderAnswer(response);
+  const selected = (body as { selectedSourceBinding?: unknown } | null)?.selectedSourceBinding;
+  if (!selected || typeof selected !== "object") throw new RunStepToolPolicyRefusal("step_tool_loader_binding_missing");
+  const b = selected as Record<string, unknown>;
+  if (!hash(b.sourceSha256) || !hash(b.executedSourceSha256) || !hash(b.declarationSourceSha256) ||
+      !text(b.declarationSource) || sha256(b.declarationSource) !== b.declarationSourceSha256) {
+    throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
+  }
+  // cinatra#4762: a publishing step of the source this run will execute calls only the host routes that check the call.
+  // Read on the executed source at every first dispatch, so a template compiled before that check is refused here too;
+  // the error is the compiler's fixed text, which names node ids only.
+  const { checkExecutedPublishingCallRoutes } = await import("./oas-compiler");
+  const routes = checkExecutedPublishingCallRoutes(b.declarationSource as string);
+  if (!routes.ok) throw new RunStepToolPolicyRefusal(routes.error);
+  // cinatra#3089: the mounted file's own text (its digest is sourceSha256), from which the dispatch compiles the steps
+  // that classify the run's pauses. A loader that sends none (an older one) leaves them uncompiled.
+  // The loader sends it once: as `mountedSource`, or, when it is the declaration source byte for byte, as that marker.
+  const mountedSource = b.mountedSourceIsDeclarationSource === true ? b.declarationSource : b.mountedSource;
+  if ((b.mountedSourceIsDeclarationSource !== undefined && (b.mountedSourceIsDeclarationSource !== true || b.mountedSource !== undefined)) ||
+      (mountedSource !== undefined && (!text(mountedSource) || sha256(mountedSource) !== b.sourceSha256))) {
+    throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
+  }
+  // cinatra#5630: the package manifest the loader mounted beside that file. It goes with the mounted source only, and
+  // the dispatch reads from it only the `produces` its compile checks the source's artifact bindings against.
+  const mountedManifest = b.mountedManifest;
+  if (mountedManifest !== undefined && (!text(mountedManifest) || !text(mountedSource))) {
+    throw new RunStepToolPolicyRefusal("step_tool_loader_binding_invalid");
+  }
+  const policy = createRunStepToolPolicy({ contextId: input.contextId, rawSource: b.declarationSource,
+    selectedRawSourceSha256: b.sourceSha256, selectedExecutedSourceSha256: b.executedSourceSha256 });
+  return text(mountedSource)
+    ? Object.freeze({ ...policy, mountedSource, ...(text(mountedManifest) ? { mountedManifest } : {}) })
+    : policy;
+}
+
+/** The loader's answer holds the agent's graph up to three times (its composed document, the bound source and, when the
+ * loader transformed it, the mounted file's own text, cinatra#3089); a larger answer is refused before it is read in full,
+ * parsed, hashed or stored (cinatra#3745). 8 MiB held the first two; the third copy is at most one more 8 MiB. */
+export const LOADER_SELECTION_MAX_BYTES = 16 * 1024 * 1024;
+async function readLoaderAnswer(response: Response): Promise<unknown> {
+  const declared = response.headers.get("content-length");
+  if (declared !== null && !(Number(declared) <= LOADER_SELECTION_MAX_BYTES)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new RunStepToolPolicyRefusal("step_tool_loader_answer_oversized");
+  }
+  if (!response.body) throw new RunStepToolPolicyRefusal("step_tool_loader_answer_invalid");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > LOADER_SELECTION_MAX_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new RunStepToolPolicyRefusal("step_tool_loader_answer_oversized");
+    }
+    chunks.push(value);
+  }
+  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))); }
+  catch { throw new RunStepToolPolicyRefusal("step_tool_loader_answer_invalid"); }
+}
+
+/** cinatra#3745 dispatch fence. The first message of a bound dispatch names the bound policy's three digests under
+ * this key; the loader's mount that receives it runs the task only when they are its own mount binding, so a reload
+ * between the select and the send fails the task instead of running another graph (docker/wayflow/agent_loader.py,
+ * `_take_expected_source`; the same key there). */
+export const CINATRA_EXPECTED_SOURCE_MESSAGE_KEY = "__cinatra_expected_source__";
+
+import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import { parseVerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
+import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
+import { guardedRunWrite } from "./org-write-run-seam";
+
+export type RunActionPolicyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/** The org-write guard owns transaction/lock order; never accepts a caller DB handle.
+ * `capability`: what the authority must hold. The dispatch that binds a run's source holds `run.execute`. A live run's
+ * own authority never does: it holds `content.write`, so a run's use of its released decision asks for that. An archived
+ * organization refuses both. */
+export function withRunActionPolicyTransaction<T>(input: {
+  orgId: string; runId: string; authority: OrgWriteAuthority; capability: "run.execute" | "content.write";
+}, body: (tx: RunActionPolicyTx) => Promise<T>): Promise<T> {
+  return guardedRunWrite(input.authority, { orgId: input.orgId, runId: input.runId,
+    capability: input.capability }, (tx) => body(tx as unknown as RunActionPolicyTx));
+}
+/** cinatra#3089: the steps that classify the pauses of a run, compiled at dispatch from the source the loader mounted
+ *  and bound with that source, in the same row and write. Never derived from the template row. */
+export const RUN_PAUSE_STEPS_KEY = "pauseSteps";
+export type RunPauseSteps = { approvalPolicy: unknown };
+/** cinatra#5629: whether the mounted source binds an end output to an artifact, from the same compile as the steps and
+ *  stored beside them. The run-completion materializer reads it for a run that pins no package version.
+ *  cinatra#5630: `artifactBindings` is that compile's full declaration (serialized as the install writes it), present
+ *  when the loader sent the manifest mounted with the source; the same materializer resolves the run's outputs by it. */
+export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean; artifactBindings?: string };
+/** The steps bound with the run's source. Null when the binding carries none (no binding, or one written before they
+ *  were bound: the caller then reads as before). Throws when the record is there but holds no steps (the mounted source
+ *  sent no text or did not compile) or cannot be read: the caller stops the pause. */
+export async function readRunPauseSteps(runId: string, orgId: string): Promise<RunPauseSteps | null> {
+  const [bound] = await db.select({ policy: agentRunOutwardActionPolicies.policy })
+    .from(agentRunOutwardActionPolicies).where(and(eq(agentRunOutwardActionPolicies.runId, runId),
+      eq(agentRunOutwardActionPolicies.orgId, orgId)));
+  if (!bound?.policy || typeof bound.policy !== "object" || !Object.prototype.hasOwnProperty.call(bound.policy, RUN_PAUSE_STEPS_KEY)) return null;
+  const record = Object.getOwnPropertyDescriptor(bound.policy, RUN_PAUSE_STEPS_KEY)?.value as Record<string, unknown> | null;
+  const approvalPolicy = record && typeof record === "object" ? Object.getOwnPropertyDescriptor(record, "approvalPolicy")?.value : undefined;
+  if (record?.version !== 1 || approvalPolicy === null || typeof approvalPolicy !== "object") {
+    throw new Error(`no pause steps were compiled from the source bound to run ${runId}`);
+  }
+  return { approvalPolicy };
+}
+/** First bind, or the SAME graph moved to the run's current attempt. A run that dispatches again under a fresh
+ * attempt (the failed-run retry: reset, then run) re-selects; the binding moves to that attempt only when the fresh
+ * selection is the bound policy byte for byte. A restart or retry can never replace the selected graph. */
+export async function bindRunStepToolPolicy(input: {
+  orgId: string; runId: string; executionAttemptId: string;
+  policy: RunStepToolPolicy; authority: OrgWriteAuthority;
+  /** cinatra#3089: the steps compiled from the mounted source of `policy`; null when they could not be. */
+  pauseSteps?: BoundRunPauseSteps | null;
+}): Promise<void> {
+  const policy = parseRunStepToolPolicy(input.policy);
+  await withRunActionPolicyTransaction({ orgId: input.orgId, runId: input.runId, authority: input.authority,
+    capability: "run.execute" }, async (tx) => {
+    const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, input.runId),
+      eq(agentRuns.orgId, input.orgId))).for("update");
+    if (!run || run.status !== "running" || !input.executionAttemptId ||
+        run.executionAttemptId !== input.executionAttemptId || run.a2aContextId !== policy.contextId) {
+      throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
+    }
+    const presence = input.pauseSteps?.hasArtifactBindings;
+    const declaration = input.pauseSteps?.artifactBindings;
+    const pauseSteps = input.pauseSteps === undefined ? undefined
+      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null,
+        ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}),
+        ...(typeof declaration === "string" && declaration.length > 0 ? { artifactBindings: declaration } : {}) };
+    // The first bind's row stays (a retry may only re-bind the same source), and with it the steps bound beside it.
+    await tx.insert(agentRunOutwardActionPolicies).values({ runId: input.runId, orgId: input.orgId,
+      executionAttemptId: input.executionAttemptId,
+      policy: pauseSteps === undefined ? policy : { ...policy, [RUN_PAUSE_STEPS_KEY]: pauseSteps } }).onConflictDoNothing();
+    const [bound] = await tx.select().from(agentRunOutwardActionPolicies)
+      .where(eq(agentRunOutwardActionPolicies.runId, input.runId)).for("update");
+    if (!bound || bound.orgId !== input.orgId ||
+        JSON.stringify(parseRunStepToolPolicy(bound.policy)) !== JSON.stringify(policy)) {
+      throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
+    }
+    if (bound.executionAttemptId === input.executionAttemptId) return;
+    // The run row is locked and runs under input.executionAttemptId, so the move is for the run's current attempt.
+    const moved = await tx.update(agentRunOutwardActionPolicies).set({ executionAttemptId: input.executionAttemptId })
+      .where(and(eq(agentRunOutwardActionPolicies.runId, input.runId), eq(agentRunOutwardActionPolicies.orgId, input.orgId),
+        eq(agentRunOutwardActionPolicies.executionAttemptId, bound.executionAttemptId)))
+      .returning({ runId: agentRunOutwardActionPolicies.runId });
+    if (moved.length !== 1) throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
+  });
+}
+/** A resumed run dispatches under a FRESH attempt (a stopped run's queued->running
+ * claim mints one). This carries the run's ONE bound graph forward to that attempt
+ * INSIDE the dispatch transaction (cinatra#3745): transitionRunStatus calls it
+ * on its guarded tx, before the CAS, when `dispatch.carryBoundStepToolPolicy` is set.
+ * The prior attempt is read from the run row locked here, never from a caller, and a
+ * lost CAS rolls the move back with it. It never selects or replaces a graph. It
+ * refuses a binding that another attempt holds than the one the locked run carries,
+ * so a stale or foreign attempt cannot move it. An unbound run stays unbound (the
+ * routes' source checks refuse its source-bound callbacks). Lock order: run, then binding (as bind). */
+export async function carryRunStepToolPolicyInTx(txLike: unknown, input: {
+  orgId: string; runId: string; executionAttemptId: string;
+}): Promise<void> {
+  const tx = txLike as RunActionPolicyTx;
+  const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, input.runId),
+    eq(agentRuns.orgId, input.orgId))).for("update");
+  // Not queued any more: the CAS that follows goes stale and rolls this tx back.
+  if (!run || run.status !== "queued") return;
+  if (!input.executionAttemptId) throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
+  const prior = run.executionAttemptId ?? null;
+  const [bound] = await tx.select().from(agentRunOutwardActionPolicies)
+    .where(eq(agentRunOutwardActionPolicies.runId, input.runId)).for("update");
+  if (!bound) return;
+  const policy = parseRunStepToolPolicy(bound.policy);
+  if (bound.orgId !== input.orgId || !prior || prior === input.executionAttemptId ||
+      bound.executionAttemptId !== prior || run.a2aContextId !== policy.contextId) {
+    throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
+  }
+  const moved = await tx.update(agentRunOutwardActionPolicies).set({ executionAttemptId: input.executionAttemptId })
+    .where(and(eq(agentRunOutwardActionPolicies.runId, input.runId), eq(agentRunOutwardActionPolicies.orgId, input.orgId),
+      eq(agentRunOutwardActionPolicies.executionAttemptId, prior)))
+    .returning({ runId: agentRunOutwardActionPolicies.runId });
+  if (moved.length !== 1) throw new RunStepToolPolicyRefusal("step_tool_dispatch_rebind_refused");
+}
+export async function readRunStepToolPolicy(runId: string, orgId: string): Promise<RunStepToolPolicy> {
+  const [bound] = await db.select({ policy: agentRunOutwardActionPolicies.policy })
+    .from(agentRunOutwardActionPolicies).where(and(eq(agentRunOutwardActionPolicies.runId, runId),
+      eq(agentRunOutwardActionPolicies.orgId, orgId)));
+  return parseRunStepToolPolicy(bound?.policy);
+}
+
+/** The attempt is the authoritative run row's: the signed attempt (the one the calling
+ * task's message named, cinatra#3745) must BE the run's running attempt and the one its
+ * binding sits on, so a task of an earlier attempt is refused even when the binding was
+ * carried forward unchanged. */
+export async function verifyRunExecutedSource(runId: string, orgId: string,
+  attestation: VerifiedExecutedRunSource,
+): Promise<VerifiedExecutedRunSource> {
+  return (await readBoundRunSource(runId, orgId, attestation)).proof;
+}
+/** cinatra#3745: the run's bound policy, read in the SAME statement that proves the run still runs
+ * under the proof's attempt and source. There is no second read between the proof and the policy. */
+export async function readCurrentRunStepToolPolicy(runId: string, orgId: string,
+  proof: VerifiedExecutedRunSource): Promise<RunStepToolPolicy> {
+  const parsed = parseVerifiedExecutedRunSource(proof);
+  if (!parsed) throw new RunStepToolPolicyRefusal("step_tool_source_proof_invalid");
+  const current = await readBoundRunSource(runId, orgId, parsed);
+  if (current.proof.executionAttemptId !== parsed.executionAttemptId) {
+    throw new RunStepToolPolicyRefusal("step_tool_run_source_inactive");
+  }
+  return current.policy;
+}
+async function readBoundRunSource(runId: string, orgId: string,
+  attestation: VerifiedExecutedRunSource,
+): Promise<{ proof: VerifiedExecutedRunSource; policy: RunStepToolPolicy }> {
+  // Each claimed value is read once, here, into a frozen plain copy before any comparison: a getter or a proxy
+  // cannot answer the checks below one value and the proof another.
+  attestation = Object.freeze({ ...attestation });
+  const [row] = await db.select({ run: agentRuns, binding: agentRunOutwardActionPolicies })
+    .from(agentRuns).innerJoin(agentRunOutwardActionPolicies,
+      eq(agentRuns.id, agentRunOutwardActionPolicies.runId))
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)));
+  if (!row || row.run.status !== "running" || !row.run.executionAttemptId ||
+      row.binding.orgId !== orgId || row.binding.executionAttemptId !== row.run.executionAttemptId ||
+      attestation.executionAttemptId !== row.run.executionAttemptId ||
+      row.run.a2aContextId !== attestation.contextId) {
+    throw new RunStepToolPolicyRefusal("step_tool_run_source_inactive");
+  }
+  const policy = parseRunStepToolPolicy(row.binding.policy);
+  if (policy.contextId !== attestation.contextId || policy.sourceSha256 !== attestation.sourceSha256 ||
+      policy.executedSourceSha256 !== attestation.executedSourceSha256 ||
+      policy.declarationSourceSha256 !== attestation.declarationSourceSha256) {
+    throw new RunStepToolPolicyRefusal("step_tool_executed_source_mismatch");
+  }
+  // Proves the selected compiled step exists: an ApiNode of the bound graph carries that id (cinatra#3745).
+  // The step's tool list (`metadata.cinatra.tools`) is not read here (cinatra#6459).
+  const readers = invariantReaders as { hasApiNodeStep?: unknown };
+  if (typeof readers.hasApiNodeStep !== "function") throw new RunStepToolPolicyRefusal("step_tool_reader_unavailable");
+  if (!text(attestation.stepId) || readers.hasApiNodeStep(parseDocument(policy.source), attestation.stepId) !== true) {
+    throw new RunStepToolPolicyRefusal("step_tool_step_unknown");
+  }
+  const proof = parseVerifiedExecutedRunSource({ ...attestation, executionAttemptId: row.run.executionAttemptId });
+  if (!proof) throw new RunStepToolPolicyRefusal("step_tool_source_proof_invalid");
+  return { proof, policy };
+}
+export async function isRunExecutedSourceCurrent(runId: string, orgId: string,
+  proof: VerifiedExecutedRunSource): Promise<boolean> {
+  const parsed = parseVerifiedExecutedRunSource(proof);
+  if (!parsed) return false;
+  try {
+    const current = await verifyRunExecutedSource(runId, orgId, parsed);
+    return current.executionAttemptId === parsed.executionAttemptId;
+  } catch { return false; }
 }

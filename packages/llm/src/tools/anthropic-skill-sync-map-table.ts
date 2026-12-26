@@ -27,6 +27,8 @@ export interface AnthropicSyncMapStatePort {
     anthropicSkillId: string;
     anthropicVersion: string;
     stale: boolean;
+    /** The stored revision the uploaded bytes derive from, when recorded. */
+    revisionId?: string | null;
   } | null>;
 }
 
@@ -115,6 +117,7 @@ export class TableBackedAnthropicSkillSyncMap implements AnthropicSkillSyncMap {
       skillId: row.anthropicSkillId,
       version: row.anthropicVersion,
       catalogSkillId,
+      ...(row.revisionId ? { revisionId: row.revisionId } : {}),
     };
   }
 }

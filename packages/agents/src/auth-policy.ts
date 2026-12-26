@@ -796,6 +796,19 @@ export type RunForAccessCheck =
        *   - a chain → containment check against the accessing agent's ceiling.
        */
       oboCeiling?: OboCeilingChain | null;
+      /**
+       * Set ONLY by a template-execute probe (the `agent_run` start check).
+       * Such a probe stands for a run that does not exist yet: its `runBy` is
+       * the caller (the future run owner) and its `coOwnerUserIds` are empty,
+       * so neither says anything about who may START the agent. When this is
+       * set, `enforceRunAccess` skips the run owner / co-owner short-circuits
+       * (they apply to real runs only) and admits directly only the agent's
+       * own trusted parties listed here (its owner, installer, creator and
+       * co-owners). Every other caller goes through the kernel and the
+       * agent's execute policy (`runExecuteVisibility`). Absent on every real
+       * run and on the connector probe.
+       */
+      templateExecuteProbe?: { trustedUserIds: readonly string[] };
     }
   | null
   | undefined;
@@ -1145,7 +1158,18 @@ export async function enforceRunAccess(
   // callers). Functionally identical to the user-owner branch inside
   // enforceResourceAccess; duplicated here so token-scope + policy
   // tightening below are not reached for owners.
-  if (
+  //
+  // A template-execute probe (`run.templateExecuteProbe`) is NOT a real run:
+  // its runBy is the caller, so this short-circuit and the co-owner one below
+  // are skipped for it. Only the agent's own trusted parties are admitted
+  // directly; every other caller reaches the kernel and the agent's execute
+  // policy below.
+  const templateProbe = run.templateExecuteProbe;
+  if (templateProbe) {
+    if (actor.userId && templateProbe.trustedUserIds.includes(actor.userId)) {
+      return;
+    }
+  } else if (
     actor.userId &&
     run.runBy &&
     run.runBy === actor.userId
@@ -1189,6 +1213,7 @@ export async function enforceRunAccess(
   // approveHitl for legitimate A2A co-owners — the co-owner branch matches
   // the owner short-circuit above.
   if (
+    !templateProbe &&
     actor.userId &&
     run.coOwnerUserIds &&
     run.coOwnerUserIds.length > 0 &&

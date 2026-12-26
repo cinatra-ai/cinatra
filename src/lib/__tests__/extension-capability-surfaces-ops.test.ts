@@ -1,6 +1,6 @@
 // Lazy/guarded host-access cutover — the Ops cluster's
-// capability resolution surfaces (object-type registrars, CRM sync bootstrap,
-// CRM pointer writer, dev-tunnel status). The host names no connector
+// capability resolution surfaces (object-type registrars, CRM pointer
+// writer, dev-tunnel status). The host names no connector
 // package; every consumer resolves through the capability registry at call
 // time and DEGRADES when no provider is registered (extension absent or not
 // yet activated).
@@ -9,16 +9,50 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+// cinatra#6463 proof below: only the database and the graph client are stood
+// in; the registries, the objects-provider binding, the host context and the
+// pinned connector are real. No other case in this file reaches them.
+vi.mock("@/lib/postgres-sync", () => ({
+  runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]),
+}));
+
+vi.mock("@/lib/database", () => ({
+  getPostgresConnectionString: () => "postgres://test",
+  postgresSchema: "cinatra",
+}));
+
+vi.mock("@cinatra-ai/objects/graphiti-client", () => ({
+  addTriplet: vi.fn(async (input: { source_node_name: string; source_node_uuid?: string }) => ({
+    message: "ok",
+    nodes: [{ uuid: input.source_node_uuid, name: input.source_node_name }],
+    edges: [],
+  })),
+  addEpisode: vi.fn(async () => ({ uuid: "ep-generic", name: "x", content: "{}", group_id: "g" })),
+  deleteEpisode: vi.fn(),
+  identityHashToUuid: (h: string) => h,
+  setKnowledgeGraphIndexingProbe: vi.fn(),
+}));
+
+vi.mock("@/lib/knowledge-graph-indexing", () => ({
+  readKnowledgeGraphProviderKeyState: () => ({ configured: false }),
+}));
+
+
 import {
   registerCapabilityProvider,
+  resolveCapabilityProviders,
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import { runExtensionObjectTypeRegistrars } from "@/lib/extension-object-type-registrars";
-import {
-  ensureCrmSyncRegistrations,
-  resolveCrmPointerWriter,
-} from "@/lib/crm-integration-providers";
+import { resolveCrmPointerWriter } from "@/lib/crm-integration-providers";
 import { getDevTunnelStatus } from "@/lib/dev-tunnel-status";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { addEpisode } from "@cinatra-ai/objects/graphiti-client";
+import { objectSyncAdapterRegistry } from "@cinatra-ai/objects/sync-adapters/registry";
+import { getObjectsProviderOrNull } from "@cinatra-ai/sdk-extensions";
+
+// The one string in this file that names the pinned CRM connector package.
+const CRM_PACKAGE = "@cinatra-ai/crm-connector";
 
 beforeEach(() => {
   __resetCapabilityRegistry();
@@ -72,32 +106,6 @@ describe("runExtensionObjectTypeRegistrars (object-type-registrar)", () => {
   });
 });
 
-describe("ensureCrmSyncRegistrations (crm-sync-bootstrap)", () => {
-  it("degrades to a no-op with an empty registry (connector absent)", () => {
-    expect(() => ensureCrmSyncRegistrations()).not.toThrow();
-  });
-
-  it("invokes registered bootstraps and isolates failures", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const ok = vi.fn();
-    registerCapabilityProvider("crm-sync-bootstrap", {
-      packageName: "@v/bad-connector",
-      impl: {
-        ensureSyncRegistrations: () => {
-          throw new Error("boom");
-        },
-      },
-    });
-    registerCapabilityProvider("crm-sync-bootstrap", {
-      packageName: "@v/crm-connector",
-      impl: { ensureSyncRegistrations: ok },
-    });
-    expect(() => ensureCrmSyncRegistrations()).not.toThrow();
-    expect(ok).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
   it("returns null with an empty registry (degraded: the repair job warns + completes)", () => {
     expect(resolveCrmPointerWriter()).toBeNull();
@@ -143,29 +151,31 @@ describe("crm-connector serverEntry activation through the REAL loader surfaces"
         import("@/lib/generated/extensions.server"),
         import("@/lib/extension-host-context"),
       ]);
-    const record = STATIC_EXTENSION_MANIFEST["@cinatra-ai/crm-connector"];
+    const record = STATIC_EXTENSION_MANIFEST[CRM_PACKAGE];
     expect(record?.serverEntry).toBe("./register");
     // The register body uses ctx.capabilities — the manifest MUST grant it.
     expect(record?.requestedHostPorts).toContain("capabilities");
 
-    const entry = GENERATED_EXTENSION_SERVER_ENTRIES["@cinatra-ai/crm-connector"];
+    const entry = GENERATED_EXTENSION_SERVER_ENTRIES[CRM_PACKAGE];
     expect(entry).toBeDefined();
     const loaded = (await entry!.load()) as { register?: (ctx: unknown) => void };
     expect(typeof loaded.register).toBe("function");
 
     const ctx = hostCtx.createExtensionHostContext(
-      "@cinatra-ai/crm-connector",
+      CRM_PACKAGE,
       (record!.requestedHostPorts ?? []) as Parameters<
         typeof hostCtx.createExtensionHostContext
       >[1],
     );
     expect(() => loaded.register!(ctx)).not.toThrow();
     const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
-    for (const capability of ["object-type-registrar", "crm-sync-bootstrap", "crm-pointer-writer"]) {
+    for (const capability of ["object-type-registrar", "crm-pointer-writer"]) {
       expect(
         resolveCapabilityProviders(capability).map((p) => p.packageName),
-      ).toContain("@cinatra-ai/crm-connector");
+      ).toContain(CRM_PACKAGE);
     }
+    // cinatra#6463: the connector no longer registers a CRM sync bootstrap.
+    expect(resolveCapabilityProviders("crm-sync-bootstrap")).toEqual([]);
   });
 });
 
@@ -291,6 +301,136 @@ describe("getDevTunnelStatus (dev-tunnel-status)", () => {
         funnelUrlPreview: null,
         funnelUrlPreviewReason: null,
       });
+    }
+  });
+});
+
+const ACCOUNT = "@cinatra-ai/entity-accounts:account";
+const CONTACT = "@cinatra-ai/entity-contacts:contact";
+const CRM_MEMBERS = [
+  "searchContacts", "getContact", "createContact", "updateContact", "findContactByEmail",
+  "searchAccounts", "getAccount", "createAccount", "updateAccount",
+  "searchLists", "getList", "createList", "getListMembers", "addListMember", "removeListMember",
+] as const;
+
+const runPg = runPostgresQueriesSync as unknown as ReturnType<typeof vi.fn>;
+const addEp = addEpisode as unknown as ReturnType<typeof vi.fn>;
+
+
+/** A CRM provider whose every member is a spy: a read of a CRM record shows up here. */
+function spyCrmProvider() {
+  const impl = Object.fromEntries(
+    CRM_MEMBERS.map((m) => [m, vi.fn(async () => ({ id: "crm-1", name: "Ada", email: "ada@example.com" }))]),
+  ) as Record<(typeof CRM_MEMBERS)[number], ReturnType<typeof vi.fn>>;
+  registerCapabilityProvider("crm-provider", { packageName: "@example/crm-provider", impl });
+  return impl;
+}
+
+async function activateConnectorBothWays() {
+  // The host binds the SDK objects-provider slot at boot (instrumentation).
+  await import("@/lib/register-objects-provider");
+  expect(getObjectsProviderOrNull()).not.toBeNull();
+  // The host publishes the objects-integration service the serverEntry reads.
+  registerCapabilityProvider("@cinatra-ai/host:objects-integration", {
+    packageName: "@cinatra-ai/host",
+    impl: { getObjectsProvider: () => getObjectsProviderOrNull(), lookupCrmProvider: () => null },
+  });
+
+  const [generated, hostCtx] = await Promise.all([
+    import("@/lib/generated/extensions.server"),
+    import("@/lib/extension-host-context"),
+  ]);
+
+  // (1) serverEntry register(ctx), through the real grant-aware host context.
+  const record = generated.STATIC_EXTENSION_MANIFEST[CRM_PACKAGE];
+  const entry = generated.GENERATED_EXTENSION_SERVER_ENTRIES[CRM_PACKAGE];
+  expect(entry).toBeDefined();
+  const loaded = (await entry!.load()) as { register: (ctx: unknown) => void };
+  const ctx = hostCtx.createExtensionHostContext(
+    CRM_PACKAGE,
+    (record!.requestedHostPorts ?? []) as Parameters<typeof hostCtx.createExtensionHostContext>[1],
+  );
+  loaded.register(ctx);
+  // Invoke every capability the connector registered that the host calls
+  // without input, the way the host's loops do.
+  for (const capability of ["object-type-registrar", "crm-sync-bootstrap"]) {
+    for (const provider of resolveCapabilityProviders(capability)) {
+      const impl = provider.impl as Record<string, unknown>;
+      for (const member of ["registerObjectTypes", "ensureSyncRegistrations"]) {
+        if (typeof impl[member] === "function") (impl[member] as () => void)();
+      }
+    }
+  }
+
+  // (2) the MCP module factory, loaded separately as the MCP server boot does.
+  const mcpEntry = Object.values(generated.GENERATED_CONNECTOR_MCP_MODULES).find(
+    (e) => (e as { factory?: string }).factory === "createCrmModule",
+  ) as { load: () => Promise<Record<string, unknown>>; factory: string } | undefined;
+  expect(mcpEntry).toBeDefined();
+  const mcpModule = await mcpEntry!.load();
+  (mcpModule[mcpEntry!.factory] as () => unknown)();
+}
+
+describe("the pinned CRM connector copies no CRM record into the knowledge graph (cinatra#6463)", () => {
+  // Proves the claim with the connector's REAL code: its serverEntry
+  // register(ctx) through the real host context (and the capabilities the
+  // host's loops invoke), AND its MCP module factory loaded separately through
+  // GENERATED_CONNECTOR_MCP_MODULES as the MCP server boot does, against
+  // core's REAL sync-adapter registry.
+  beforeEach(() => {
+    objectSyncAdapterRegistry._clearForTests();
+    runPg.mockReset().mockReturnValue([{ rows: [] }]);
+    addEp.mockClear();
+  });
+
+  it("after its serverEntry register AND its MCP module factory, core's registry holds no sync adapter for the CRM types", async () => {
+    spyCrmProvider();
+    await activateConnectorBothWays();
+    expect(objectSyncAdapterRegistry.getAdaptersForType(ACCOUNT)).toEqual([]);
+    expect(objectSyncAdapterRegistry.getAdaptersForType(CONTACT)).toEqual([]);
+  });
+
+  it("projecting a CRM pointer row reads no record from the CRM", async () => {
+    const crm = spyCrmProvider();
+    await activateConnectorBothWays();
+
+    // The canonical pointer row the connector writes after a CRM write.
+    runPg.mockReturnValueOnce([
+      {
+        rows: [
+          {
+            id: "obj-contact-1",
+            type: CONTACT,
+            data: { type: "contact", external_id: "crm-1", name: "Ada" },
+            version: 1,
+            org_id: "org-1",
+            run_id: null,
+            agent_id: null,
+            graphiti_episode_uuid: null,
+            graphiti_projected_version: null,
+            source: "agent",
+            created_at: "2026-12-20T00:00:00Z",
+          },
+        ],
+      },
+    ]);
+    const { projectObjectToGraphiti } = await import("@cinatra-ai/objects/graphiti-projector");
+    const result = await projectObjectToGraphiti({ objectId: "obj-contact-1", objectVersion: 1, orgId: "org-1" });
+
+    // The GENERIC projection ran (so the checks below are not vacuous): one
+    // episode, built from what the pointer row itself holds.
+    expect(result.skipped).not.toBe(true);
+    expect(addEp).toHaveBeenCalledTimes(1);
+    const episode = JSON.stringify(addEp.mock.calls[0]);
+    expect(episode).toContain("obj-contact-1");
+    expect(episode).toContain("crm-1");
+
+    for (const member of CRM_MEMBERS) {
+      expect(crm[member], member).not.toHaveBeenCalled();
+    }
+    // Whatever was written to the graph carries no field the CRM alone holds.
+    for (const call of addEp.mock.calls) {
+      expect(JSON.stringify(call)).not.toContain("ada@example.com");
     }
   });
 });

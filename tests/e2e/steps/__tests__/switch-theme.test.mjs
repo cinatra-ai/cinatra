@@ -23,7 +23,7 @@ for (const backend of BACKENDS) {
       await page.goto(`${app.origin}${path}`);
       return theSteps("switchTheme").switchTheme;
     };
-    const rootClass = (page) => page.evaluate(() => document.documentElement.className);
+    const rootMode = (page) => page.evaluate(() => document.documentElement.getAttribute("data-mode"));
 
     it("presses the app's theme control and waits for the island to report the theme", async () => {
       await scene(backend, {}, async ({ app, page, record, lines }) => {
@@ -32,13 +32,13 @@ for (const backend of BACKENDS) {
         expect(result).toMatchObject({ to: "dark", pressed: true, islands: 1 });
         // The card points its island at the new palette 150 ms after the press: the step waited for it.
         expect(result.elapsedMs).toBeGreaterThanOrEqual(100);
-        expect(await rootClass(page)).toBe("dark");
+        expect(await rootMode(page)).toBe("dark");
         expect(lines).toHaveLength(1);
         expect(lines[0]).toMatch(/^switchTheme: pressed "Toggle theme" on \/theme\/follows; the page and its island report dark after \d+ ms$/);
 
         const back = await switchTheme(page, { to: "light", record, ...OPTIONS });
         expect(back).toMatchObject({ to: "light", pressed: true, islands: 1 });
-        expect(await rootClass(page)).toBe("cinatra");
+        expect(await rootMode(page)).toBe("light");
       });
     });
 
@@ -48,7 +48,7 @@ for (const backend of BACKENDS) {
         const result = await switchTheme(page, { to: "dark", record, ...OPTIONS });
         expect(result).toMatchObject({ to: "dark", pressed: false, islands: 1 });
         expect(lines).toEqual(["switchTheme: the page on /theme/dark shows dark already — nothing pressed; its island reports dark"]);
-        expect(await rootClass(page)).toBe("dark");
+        expect(await rootMode(page)).toBe("dark");
       });
     });
 
@@ -133,7 +133,7 @@ for (const backend of BACKENDS) {
         }
         const unrecorded = await refusal(switchTheme(page, { to: "dark" }));
         expect(unrecorded.message).toBe("switchTheme refused (input): hand the step a record callback — nothing was done");
-        expect(await page.evaluate(() => document.documentElement.className), "a refused call switched the theme").toBe("cinatra");
+        expect(await page.evaluate(() => document.documentElement.getAttribute("data-mode")), "a refused call switched the theme").toBe("light");
       });
     });
   });

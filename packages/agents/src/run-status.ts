@@ -44,6 +44,80 @@ export const TERMINAL_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
   "stopped",
 ]);
 
+/** cinatra#5961: the task states in which the runtime has stopped executing a
+ *  leg's task: it ended (completed, failed, canceled, rejected) or it waits for
+ *  an answer (input-required, auth-required). A `submitted` or `working` answer,
+ *  or none, is not one: the runtime may still be executing and writing. */
+const LEG_ENDED_TASK_STATES: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "canceled",
+  "rejected",
+  "input-required",
+  "auth-required",
+]);
+
+/** cinatra#5961: did the runtime's answer to a leg's task end that leg? */
+export function taskStateEndsExecutionLeg(state: string | null | undefined): boolean {
+  return typeof state === "string" && LEG_ENDED_TASK_STATES.has(state);
+}
+
+/**
+ * cinatra#5961 — IS THIS RUN'S EXECUTION OVER: no leg still running, and no
+ * later leg expected? Read from three recorded facts, never from who wrote the
+ * status or from any text:
+ *   - `executionLegEndedAt`: the run's latest leg ended, and no later leg started
+ *     (every edge into `running` clears it). The worker's first dispatch writes it
+ *     and, since cinatra#6074, the resume tool, Continue and the publish card's Allow,
+ *     each after its one handler returned on a final answer; a resume only when the leg
+ *     before it had recorded its end too. A run whose latest leg another road started
+ *     (the review-gate resume delivery) falls into the "NOT over" row: its repair stays open;
+ *   - `executionAttemptId` and `executionLeg`: written only by an edge into
+ *     `running`, never cleared; both empty means no leg ever started;
+ *   - `parkedOnItsOwnWork`: the caller's reading with the hold's own reader
+ *     (`isParkedOnProducedReview`).
+ *
+ *   status                      leg ended   no leg ever   answer
+ *   completed, failed, stopped  yes         -             over
+ *   completed, failed, stopped  no          yes           over (never began)
+ *   completed, failed, stopped  no          no            NOT over: a leg may
+ *                                                         still be executing
+ *   pending_approval, parked
+ *     on its own work           yes         -             over: only the release
+ *                                                         moves it, and that only
+ *                                                         performs the withheld
+ *                                                         terminal write
+ *   pending_approval, at a gate
+ *     or a setup screen         any         any           NOT over: a person's
+ *                                                         answer starts a leg
+ *   pending_input               any         any           NOT over: waits for a
+ *                                                         person, then is queued
+ *   queued                      any         any           NOT over: a worker
+ *                                                         starts it
+ *   armed, pending_trigger,
+ *     waiting_trigger           any         any           NOT over: a trigger
+ *                                                         starts it
+ *   running                     any         any           NOT over
+ *
+ * A terminal run can still be started again by a person (a retry's reset, an
+ * orchestrator resume); a leg started after an escalation writes work no open
+ * repair claims, and the orchestration reviews it like any other.
+ */
+export function runExecutionIsOver(run: {
+  status: string;
+  executionLegEndedAt: Date | string | null;
+  executionAttemptId: string | null;
+  executionLeg: number | null;
+  parkedOnItsOwnWork: boolean;
+}): boolean {
+  const legEnded = run.executionLegEndedAt !== null;
+  if (TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
+    return legEnded || (run.executionAttemptId === null && (run.executionLeg ?? 0) === 0);
+  }
+  if (run.status === "pending_approval" && run.parkedOnItsOwnWork) return legEnded;
+  return false;
+}
+
 /**
  * The run statuses a run holds BEFORE it has ever run (cinatra#2788, S9d).
  *
@@ -99,6 +173,120 @@ export function recommendationRunHasStarted(status: string | null | undefined): 
   if (typeof status !== "string" || status.length === 0) return false;
   return !PRE_EXECUTION_RUN_STATUSES.has(status);
 }
+
+/**
+ * THE ONE STATUS THAT CANNOT ANSWER THE QUESTION ON ITS OWN (cinatra#3062).
+ *
+ * `pending_approval` has TWO producers in the transition table below, and that
+ * table's own comments name them: `queued->pending_approval` is "the setup
+ * interrupt, nothing has executed", and `running->pending_approval` is "an
+ * interrupt raised mid-flight". One of those moments is BEFORE the run has
+ * executed and the other is AFTER it, and the status string is byte-identical in
+ * both. `RUN_START_AWAITING_APPROVAL_CLAUSE` below already says so in words: its
+ * sentence "does not claim the run has yet to start" precisely because the
+ * status alone cannot tell.
+ *
+ * The skills recommendation hold parks the run on the FIRST of the two, so the
+ * status-only boundary above read a run held at the very question the card is
+ * asking as "started" — and the card then drew the once-it-has-started reading
+ * over a run that had not started.
+ *
+ * The ROW settles it. `started_at` is stamped inside the `queued->running`
+ * dispatch CAS and nowhere else, so a `pending_approval` row with no stamp has
+ * not executed and one with a stamp has.
+ */
+export const START_AMBIGUOUS_RUN_STATUSES: ReadonlySet<string> = new Set<AgentRunStatus>([
+  "pending_approval",
+]);
+
+/**
+ * HAS THIS RUN STARTED RUNNING — ASKED OF THE ROW (cinatra#3062).
+ *
+ * THE AUTHORITY IS THE RUN'S OWN `started_at`, never a status string alone and
+ * never a local flag a screen kept across a reload. The stamp is written once,
+ * inside the `queued->running` dispatch CAS, so its presence is the fact "this
+ * run has executed".
+ *
+ * The status is still read, for the two things the stamp cannot answer by
+ * itself:
+ *
+ *   - a status in `START_AMBIGUOUS_RUN_STATUSES` with NO stamp has NOT started
+ *     — the case the card was getting wrong;
+ *   - `queued` with NO stamp has NOT started either (cinatra#3062, fix leg 5).
+ *     `queued` is the dispatch waiting for its worker, and the stamp is written
+ *     in the `queued->running` CAS that ends it — so until that CAS no work step
+ *     has run, which is what §V calls "before the run starts". The status-only
+ *     answer calls it started, and the card drew the read-only reading with no
+ *     Continue for as long as the row sat there right after the one Continue;
+ *   - a row that carries the in-attempt wait marker `humanWaitAttemptId`
+ *     (cinatra#1938) HAS started, whatever its stamp says. The marker is set
+ *     only on `running->pending_approval`, the interrupt raised mid-flight, so
+ *     its presence is the fact "this run executed". It tells a run dispatched
+ *     BEFORE the stamp existed (its `started_at` was left NULL) and paused
+ *     mid-flight at a gate apart from a run parked before it ever ran: both
+ *     read `pending_approval` with no stamp;
+ *   - anything else with no stamp keeps the status-only answer
+ *     `recommendationRunHasStarted` gives, so a row whose stamp is missing for
+ *     any other reason never becomes editable on that account.
+ *
+ * `recommendationRunHasStarted` is unchanged and is still the boundary for a
+ * caller holding nothing but a status. This is THE SAME BOUNDARY asked of a
+ * caller that holds the row — which is what the resolver holds, on every read
+ * and therefore on every reload.
+ */
+export function recommendationRunHasStartedForRow(
+  run:
+    | { status?: string | null; startedAt?: Date | string | null; humanWaitAttemptId?: string | null }
+    | null
+    | undefined,
+): boolean {
+  if (!run) return false;
+  if (run.startedAt !== null && run.startedAt !== undefined) return true;
+  if (run.humanWaitAttemptId !== null && run.humanWaitAttemptId !== undefined) return true;
+  const status = run.status;
+  if (typeof status === "string" && START_AMBIGUOUS_RUN_STATUSES.has(status)) return false;
+  if (status === "queued") return false;
+  return recommendationRunHasStarted(status);
+}
+
+/**
+ * THE SAME BOUNDARY, FOR A GUARD THAT LIVES IN SQL (cinatra#3062).
+ *
+ * A statement cannot call the function above, and the pre-start selection write
+ * puts its status test INSIDE the DELETE and the INSERT on purpose — so a
+ * dispatch cannot land between a status read and the write. That statement needs
+ * the boundary as a VALUE, and this is it: the statuses a run can hold while it
+ * has not executed. Paired with `started_at IS NULL` and
+ * `human_wait_attempt_id IS NULL` in the same predicate it is
+ * `recommendationRunHasStartedForRow` negated, expressed in SQL, except for
+ * `queued` (below) and for an absent status (NULL or empty), which that
+ * function reads as not started and the predicate refuses (`status = ANY(...)`
+ * is not true for it).
+ *
+ * `pending_approval` is in it because the recommendation hold's own park is
+ * BEFORE execution — see `START_AMBIGUOUS_RUN_STATUSES` — and leaving it out is
+ * what refused a returning reader's change on a run that had not started, while
+ * the screen was offering them the box to make it with.
+ *
+ * `queued` IS DELIBERATELY NOT IN IT, although an unstamped queued row reads as
+ * not started above (cinatra#3062, fix leg 5). The dispatch reads the run's
+ * selected skill revisions for its ledger snapshot while the row is still
+ * `queued`, BEFORE the `queued->running` CAS, so a selection written in that
+ * window could miss the snapshot the run is materialized from. The store stays
+ * the conservative authority there. A confirm's replace answers `false` for a
+ * row that is `queued` when its probe reads it, but the probe takes no lock: a
+ * run that moves into the set (the setup interrupt, `queued` to
+ * `pending_approval`) between the probe and the replace's DELETE and INSERT
+ * gets those writes while the answer is `false`. A skip (an all-clear Continue)
+ * locks the run row and reads the same predicate from it in its own
+ * transaction, and gets none of its writes when the locked row is not before
+ * its start. A `false` and a `run_started` are each answered with the
+ * run-started refusal, and the card draws it.
+ */
+export const PRE_START_RUN_STATUSES_WITHOUT_A_START_STAMP: ReadonlySet<string> = new Set<string>([
+  ...PRE_EXECUTION_RUN_STATUSES,
+  ...START_AMBIGUOUS_RUN_STATUSES,
+]);
 
 // Derived from exhaustive grep of existing updateAgentRunStatus* callsites
 // Transition table includes cancel/reject edges from any live state so
@@ -200,6 +388,14 @@ export const __LEGAL_TRANSITIONS__: ReadonlySet<string> = LEGAL_TRANSITIONS;
  *                              LEGAL_TRANSITIONS. Do NOT catch and swallow.
  *   - "stale_from_status"   — race; the DB row changed between read and CAS.
  *                              Usually benign (another worker won); log + continue.
+ *   - "pause_resume_in_flight" — a `→stopped` edge met a live `sending` pause
+ *                              claim (cinatra#4245): a resumed answer is on the
+ *                              wire, so the stop did not land. Not a stale read;
+ *                              a caller that tolerates only "stale_from_status"
+ *                              propagates it (fail-closed).
+ *   - "resume_intent_lease_lost" — cinatra#3745: an edge that carries a resume
+ *                              intent's lease found no row under that lease; the
+ *                              CAS rolled back with it. The delivery stops.
  */
 /**
  * thrown when ownership reassignment is attempted on a template
@@ -221,14 +417,59 @@ export class CannotReassignAfterFirstRun extends Error {
   }
 }
 
+export type RunTransitionErrorCode =
+  | "illegal_transition"
+  | "stale_from_status"
+  | "pause_resume_in_flight"
+  | "resume_intent_lease_lost";
+
+// ---------------------------------------------------------------------------
+// THE PAUSE CLAIM (cinatra#4245): the lease constants and the two control
+// fields of the status seam. The claim lives on the run row (core__0126); its
+// writers are packages/agents/src/run-pause-claim.ts and the seam rules in
+// run-transition.ts. Every expiry is compared with the database clock.
+// ---------------------------------------------------------------------------
+
+/** Claim to fence: one prompt insert, two Redis writes and one token mint. */
+export const PAUSE_CLAIM_LEASE_SECONDS = 120;
+/** A fenced send: the blocking sendTask cannot outlive WAYFLOW_A2A_TIMEOUT_MS
+ *  (wayflow-url.ts, 86 400 000 ms); five minutes more cover the handling of its
+ *  answer. Written as a number so this module stays dependency-free; a unit test
+ *  pins it to WAYFLOW_A2A_TIMEOUT_MS / 1000 + 300. */
+export const PAUSE_SEND_LEASE_SECONDS = 86_700;
+
+/** The longest the host keeps a waiting run's conversation (cinatra#5989,
+ *  waiting-conversation-store.ts). An answer after it ends the run with the
+ *  plain restart reason when the runtime restarted in the meantime; a runtime
+ *  that did not restart needs no row. */
+export const WAITING_CONVERSATION_MAX_AGE_DAYS = 30;
+
+/** `pending_approval → running` under a live `claimed` lease of this token at
+ *  this generation (seam rule 3). `keepsSenderAlive`: the sender keeps its alive time
+ *  (run-pause-claim.ts keepSenderAlive), so the fence starts that time at its own clock
+ *  (cinatra#5983); without it the fence clears the time and no sweep reads the send. */
+export type PauseFence = { readonly token: string; readonly generation: number; readonly keepsSenderAlive?: true };
+/** `→ stopped` only while the pause carries the change-request end mark at this
+ *  generation (seam rule 5). */
+export type PauseEndMark = { readonly generation: number };
+/** cinatra#5983: the claim token of the sender whose reply is being handled. A write of that handling lands only while
+ *  the run still holds this token in phase `sending` (run-send-fence.ts). A stop, a sweep, any status change and a newer
+ *  claim all replace or clear the token, so a write fenced by it never lands on a run that was ended or fenced again. */
+export type SendFence = {
+  readonly token: string;
+  /** Called once per write that was skipped because the run no longer holds the token (the handler then applies
+   *  nothing more of the reply and records no end of its leg). */
+  readonly onLost?: () => void;
+};
+
 export class RunTransitionError extends Error {
-  readonly code: "illegal_transition" | "stale_from_status";
+  readonly code: RunTransitionErrorCode;
   readonly runId: string;
   readonly from: AgentRunStatus;
   readonly to: AgentRunStatus;
 
   constructor(args: {
-    code: "illegal_transition" | "stale_from_status";
+    code: RunTransitionErrorCode;
     runId: string;
     from: AgentRunStatus;
     to: AgentRunStatus;
@@ -243,6 +484,70 @@ export class RunTransitionError extends Error {
     this.runId = args.runId;
     this.from = args.from;
     this.to = args.to;
+  }
+}
+
+/** The gate a resume read: the A2A task the run paused on, in its execution attempt. */
+export type GateClaimIdentity = { a2aTaskId: string; executionAttemptId: string | null };
+
+/**
+ * The run-status writer (transitionRunStatus), passed in by a caller already
+ * inside the org-write perimeter. `P` is the produced-review park the claim
+ * clears; this leaf only carries it from the claim to the release.
+ */
+type GateTransition<A, P> = (
+  runId: string,
+  from: "pending_approval" | "running",
+  to: "running" | "pending_approval",
+  meta: { resumeGate: GateClaimIdentity & { onParkCleared?: (park: P) => void; restorePark?: P | null } },
+  authority: A,
+) => Promise<unknown>;
+
+/**
+ * Claims a paused run's gate for one resume before anything is recorded or
+ * dispatched (cinatra#3745).
+ *
+ * One conditional write moves the run `pending_approval -> running` — the
+ * resume edge, which keeps the execution attempt its step-tool policy is bound
+ * to — so the resumed leg's callbacks find the run running under that attempt.
+ * The write is bound to the gate the caller read (`gate`: the run's
+ * `a2a_task_id` and `execution_attempt_id`), so a gate that was answered, and a
+ * run that has since paused at a later gate, is a lost claim
+ * (`stale_from_status`): `{ claimed: false }`, nothing recorded or sent.
+ * `prepare` (minting the leg's run token) runs only after a won claim. If it
+ * fails, the release (`running -> pending_approval`, bound to the same gate)
+ * puts back the produced-review park the claim cleared, and the error is
+ * rethrown; a release that fails is logged, and the run then stays `running`
+ * with nothing sent (`agent_run_stop` is the operator road). A failure of the
+ * dispatch itself is the caller's and does not release the claim (WayFlow may
+ * already have taken the message).
+ */
+export async function claimGateForResume<A, T, P>(
+  transitionRunStatus: GateTransition<A, P>,
+  runId: string,
+  gate: GateClaimIdentity,
+  authority: A,
+  prepare: () => Promise<T>,
+): Promise<{ claimed: false } | { claimed: true; value: T }> {
+  const cleared: { park: P | null } = { park: null };
+  const identity: GateClaimIdentity = { a2aTaskId: gate.a2aTaskId, executionAttemptId: gate.executionAttemptId };
+  try {
+    await transitionRunStatus(runId, "pending_approval", "running", {
+      resumeGate: { ...identity, onParkCleared: (park) => { cleared.park = park; } },
+    }, authority);
+  } catch (claimErr) {
+    if ((claimErr as { code?: string } | null)?.code === "stale_from_status") return { claimed: false };
+    throw claimErr;
+  }
+  try {
+    return { claimed: true, value: await prepare() };
+  } catch (prepareErr) {
+    await transitionRunStatus(runId, "running", "pending_approval", {
+      resumeGate: { ...identity, restorePark: cleared.park },
+    }, authority).catch((releaseErr) => {
+      console.warn(`[claimGateForResume] could not release the gate claim run=${runId}`, releaseErr);
+    });
+    throw prepareErr;
   }
 }
 
@@ -1073,6 +1378,16 @@ function escapeLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Every clause the platform mints after the start head, longest first (see below). */
+const PLATFORM_START_CLAUSES: readonly string[] = [
+  ...new Set([
+    ...Object.values(RUN_START_CLAUSES),
+    RUN_START_NOT_STARTED_CLAUSE,
+    RUN_START_PARKED_CLAUSE,
+    RUN_START_SCHEDULE_WAIT_CLAUSE,
+  ]),
+].sort((a, b) => b.length - a.length);
+
 /**
  * THE PLATFORM'S OWN SENTENCE FOR ONE RUN, as a pattern.
  *
@@ -1096,17 +1411,7 @@ function escapeLiteral(value: string): string {
  * which sentences are the platform's to rewrite.
  */
 function platformStartSentencePattern(runId: string): RegExp {
-  const clauses = [
-    ...new Set([
-      ...Object.values(RUN_START_CLAUSES),
-      RUN_START_NOT_STARTED_CLAUSE,
-      RUN_START_PARKED_CLAUSE,
-      RUN_START_SCHEDULE_WAIT_CLAUSE,
-    ]),
-  ]
-    .sort((a, b) => b.length - a.length)
-    .map(escapeLiteral)
-    .join("|");
+  const clauses = PLATFORM_START_CLAUSES.map(escapeLiteral).join("|");
   return new RegExp(
     "Dispatched\\s+`([^`\\n]+)`\\s+\\(runId:\\s*`" +
       escapeLiteral(runId) +
@@ -1118,15 +1423,96 @@ function platformStartSentencePattern(runId: string): RegExp {
 }
 
 /**
- * Rewrite the platform's own start sentence for ONE run, wherever it stands in
- * a turn's text, and leave everything else byte-identical.
- *
  * A CLAUSE-LESS SENTENCE IS ONLY THE PLATFORM'S WHEN IT STANDS ALONE. One door
  * mints the head with no clause after it, and that door writes the sentence as
  * the whole line. The same characters INSIDE prose are a quotation of the line,
- * not the line, and a corrector that rewrote a quotation would be a second
- * author of the turn -- so a clause-less match is taken only when nothing but
- * whitespace shares its line.
+ * not the line, so a clause-less match counts only when nothing but whitespace
+ * shares its line. A match that carries one of the minted clauses is the
+ * platform's wherever it stands.
+ *
+ * A line ends at LF or at CRLF: a carriage return just before the line break
+ * is part of the break, not a word that shares the line.
+ *
+ * ONE rule, read by both the renderer's question below and the corrections'
+ * rewrite, so the two take the same complete matches as the platform's sentence.
+ */
+function isThePlatformsOwnMatch(
+  text: string,
+  match: string,
+  clause: string | undefined,
+  offset: number,
+): boolean {
+  if (clause !== undefined) return true;
+  const before = text.slice(0, offset);
+  const after = text.slice(offset + match.length);
+  return /(?:^|\n)[ \t]*$/.test(before) && /^[ \t]*\r?(?:\n|$)/.test(after);
+}
+
+/**
+ * A LINE STILL ARRIVING. While the model streams the line back, the text part
+ * grows chunk by chunk, so the renderer reads states such as "Dispatched … ).
+ * The run": the head is complete and the clause is not yet. Such a state ends
+ * the text with a strict prefix of one of the minted clauses and nothing else
+ * after the head. Read as the platform's line, it keeps the line where the
+ * finished line will stand, so the line does not drop beneath the run's row
+ * and come back up inside one streamed sentence. A text that goes on past the
+ * prefix, or whose words leave every minted clause, is not this state.
+ *
+ * KNOWN LIMIT: this holds only for a line that stands alone. The state does not
+ * read what stands before the head. So a line that follows other words on its
+ * line ("Sure. Dispatched … ).") is not read while its head ends the text, and
+ * is read from the first letters of its clause on; a head quoted inside prose
+ * that ends the text in a clause prefix is read as the platform's line; and a
+ * paraphrased line is read while its words still begin a minted clause and not
+ * after they leave it. Such a line can move while it streams in; the finished
+ * text is drawn as the stands-alone rule and the clauses read it.
+ */
+function endsInAMintedClauseStillArriving(after: string): boolean {
+  const rest = after.replace(/^[ \t]+/, "");
+  if (rest.length === 0 || /[\r\n]/.test(rest)) return false;
+  return PLATFORM_START_CLAUSES.some(
+    (clause) => clause.length > rest.length && clause.startsWith(rest),
+  );
+}
+
+/**
+ * DOES THIS TEXT CARRY THE PLATFORM'S OWN START SENTENCE FOR THIS RUN?
+ * (cinatra#3062, §V: "the assistant says it dispatched the agent and that the
+ * run paused for a decision on the recommended skills — … — and that same turn
+ * carries the chip-row beneath the line".)
+ *
+ * The conversation reads downwards, so the line that says the run was
+ * dispatched stands above the run's own cards. The start's tool result reaches
+ * the turn BEFORE the model says the line back, so the turn's ordered trace
+ * carries the run's part first and the line after it; the renderer asks this to
+ * draw that one line above the run's slot. It reads the same pattern and the
+ * same stands-alone rule (`isThePlatformsOwnMatch`) as the corrections below,
+ * so a finished clause-less sentence quoted inside prose is not the platform's
+ * here either. It takes one state more than the corrections: a line still
+ * arriving (`endsInAMintedClauseStillArriving`), which the corrections leave
+ * alone, because they rewrite a finished sentence. That state does NOT apply
+ * the stands-alone rule (see its known limit). Pure: it reads, it rewrites
+ * nothing.
+ */
+export function textCarriesRunStartSentence(text: string, runId: string): boolean {
+  if (!runId) return false;
+  for (const m of text.matchAll(platformStartSentencePattern(runId))) {
+    const offset = m.index ?? 0;
+    if (isThePlatformsOwnMatch(text, m[0], m[2], offset)) return true;
+    if (m[2] === undefined && endsInAMintedClauseStillArriving(text.slice(offset + m[0].length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rewrite the platform's own start sentence for ONE run, wherever it stands in
+ * a turn's text, and leave everything else byte-identical.
+ *
+ * A clause-less match is taken only when it stands alone on its line
+ * (`isThePlatformsOwnMatch` above): a corrector that rewrote a quotation of the
+ * line would be a second author of the turn.
  */
 function rewritePlatformStartSentence(input: {
   text: string;
@@ -1141,12 +1527,7 @@ function rewritePlatformStartSentence(input: {
       clause: string | undefined,
       offset: number,
     ) => {
-      if (clause === undefined) {
-        const before = input.text.slice(0, offset);
-        const after = input.text.slice(offset + match.length);
-        const ownsTheLine = /(?:^|\n)[ \t]*$/.test(before) && /^[ \t]*(?:\n|$)/.test(after);
-        if (!ownsTheLine) return match;
-      }
+      if (!isThePlatformsOwnMatch(input.text, match, clause, offset)) return match;
       return input.replace(packageName);
     },
   );
@@ -1384,3 +1765,13 @@ function rewriteStandingWaitClause(
     match.replace(RUN_START_SCHEDULE_WAIT_CLAUSE, sentence),
   );
 }
+
+// ---------------------------------------------------------------------------
+// THE ONE GRAMMAR of the optional start key of `agent_run` (cinatra#6285 step 4;
+// the start-key rules live in ./run-start-creation-preflight). The tool schema
+// (./mcp/schemas) and the handler both read it from here, a leaf that imports
+// nothing, so the handler does not load the schema module, and tests that mock
+// ./wayflow-url need to know nothing about the key.
+// ---------------------------------------------------------------------------
+export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
+export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";

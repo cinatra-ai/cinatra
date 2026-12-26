@@ -1,4 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
 import { randomUUID } from "node:crypto";
@@ -78,6 +79,7 @@ import {
   updateHitlPromptExcluded,
   readHitlPromptsForRun,
   readAllHitlPromptsForRun,
+  readReviewGateTimesForRun,
   updateHitlPromptsExcludedForRunAgent,
   readNonExcludedAgentIdsForRun,
 } from "./agent-run-hitl-prompts";
@@ -86,6 +88,7 @@ export {
   updateHitlPromptExcluded,
   readHitlPromptsForRun,
   readAllHitlPromptsForRun,
+  readReviewGateTimesForRun,
   updateHitlPromptsExcludedForRunAgent,
   readNonExcludedAgentIdsForRun,
 };
@@ -266,6 +269,11 @@ export type AgentTemplateRecord = {
   // take the list from a compile. OPTIONAL in the type so
   // legacy fixture objects in tests remain valid.
   publishingSteps?: string[] | null;
+  // The publish card's rows per declared node (cinatra#4150), from
+  // `metadata.cinatra.publishRows`; null = unknown, as publishingSteps.
+  publishRows?: PublishRowsMap | null;
+  // cinatra#4903: the digest of the flow the seed or package install wrote (null = unknown); optional for fixtures.
+  seededFlowDigest?: string | null;
   // template-level default AgentAuthPolicy. null = use
   // DEFAULT_AGENT_AUTH_POLICY from auth-policy.ts. Persisted as JSON-as-text
   // in agent_templates.agent_auth_policy.
@@ -348,6 +356,14 @@ export type CreateAgentTemplateInput = {
   // The nodes the compiled OAS declares `publishes: true` (cinatra#4150). null
   // clears it back to "unknown"; omit to leave the column unchanged.
   publishingSteps?: string[] | null;
+  // The publish card's rows per declared node (cinatra#4150). null clears it
+  // back to "unknown"; omit to leave the column unchanged.
+  publishRows?: PublishRowsMap | null;
+  // cinatra#4903: true only from the bundled seed and the package install: the write stores the digest of the flow
+  // columns the row then holds (agent_templates.seeded_flow_digest). Instance edits never set it.
+  recordSeededFlowDigest?: boolean;
+  // cinatra#5567: the digest as it stood, written back when a failed install is undone.
+  seededFlowDigest?: string | null;
   // template-level default policy; pass null or omit to leave unset
   // (resolves to DEFAULT_AGENT_AUTH_POLICY at read time).
   agentAuthPolicy?: AgentAuthPolicy | null;
@@ -409,7 +425,7 @@ export type CreateAgentRunInput = {
   // When a dispatcher spawns a child run it passes a run-scoped idempotencyKey.
   // A retried at-least-once dispatch with the same key resolves to the SAME
   // child run via the partial-unique index rather than spawning a duplicate.
-  // Omitted by every top-level caller → behavior unchanged.
+  // agent_run passes a caller's start key bound by ./run-start-creation-preflight; omitted → unchanged.
   idempotencyKey?: string;
   // delegated execution-actor snapshot.
   // JSON-serializable identity captured at instantiate. The run-worker
@@ -452,7 +468,7 @@ export type CreateAgentRunInput = {
 // agent_templates row work rather than given a module of its own, which would
 // add a node to every locked route graph. Re-exported here (grouped with the
 // other seam re-exports above) so every ./store importer stays unchanged.
-import { serializeTemplate, deserializeTemplate } from "./store-template-versions";
+import { serializeTemplate, deserializeTemplate, digestOfStoredFlow } from "./store-template-versions";
 export { deserializeTemplate };
 // ---------------------------------------------------------------------------
 // CRUD — agent_templates
@@ -735,7 +751,8 @@ async function _updateAgentTemplateImpl(
   // refusal on the second write rolls the first (and the `path_relocations`
   // row its owner-move trigger inserted) back. Without a claim the executor is
   // `db` and the statement sequence is byte-identical to before.
-  const record = claim
+  // cinatra#4903: a write that records the seeded flow digest is one transaction too (see _runAgentTemplateUpdate).
+  const record = claim || patch.recordSeededFlowDigest
     ? await db.transaction((tx) => _runAgentTemplateUpdate(tx, id, patch, claim))
     : await _runAgentTemplateUpdate(db, id, patch, undefined);
   if (!record) return null;
@@ -833,6 +850,7 @@ export async function _runAgentTemplateUpdate(
   const updates: Partial<ReturnType<typeof serializeTemplate>> & { updatedAt?: Date } = {
     updatedAt: new Date(),
   };
+  if (patch.seededFlowDigest !== undefined) updates.seededFlowDigest = patch.seededFlowDigest;
 
   if (patch.name !== undefined) updates.name = patch.name;
   if (patch.description !== undefined) updates.description = patch.description ?? null;
@@ -892,6 +910,8 @@ export async function _runAgentTemplateUpdate(
   // cinatra#4150 — JSON-stringified like gatedSteps so the text column stays canonical.
   if (patch.publishingSteps !== undefined)
     updates.publishingSteps = patch.publishingSteps ? JSON.stringify(patch.publishingSteps) : null;
+  if (patch.publishRows !== undefined)
+    updates.publishRows = patch.publishRows ? JSON.stringify(patch.publishRows) : null;
   if (patch.gatedSteps !== undefined)
     updates.gatedSteps = patch.gatedSteps ? JSON.stringify(patch.gatedSteps) : null;
   // template-level AgentAuthPolicy patch handler. null clears the
@@ -1018,6 +1038,14 @@ export async function _runAgentTemplateUpdate(
     const verdict = await classifyZeroRowTemplateWrite(exec, id, claim, "update");
     if (verdict.outcome === "missing") return null;
     throw new CannotReassignAfterFirstRun(id);
+  }
+  // cinatra#4903: the digest of the flow the row now holds (columns this patch left unchanged included), written on
+  // the same executor: the caller's transaction, so the flow and its digest commit together or not at all.
+  if (patch.recordSeededFlowDigest) {
+    const [stamped] = await exec.update(agentTemplates).set({ seededFlowDigest: digestOfStoredFlow(row) })
+      .where(eq(agentTemplates.id, row.id)).returning();
+    if (!stamped) throw new Error(`[agent-template] the seeded flow digest of template '${row.id}' was not written`);
+    return deserializeTemplate(stamped);
   }
   return deserializeTemplate(row);
 }
@@ -1706,6 +1734,13 @@ export async function clearAgentRunFailureMetadata(id: string): Promise<void> {
     .where(eq(agentRuns.id, id));
 }
 
+/** The run a start key already created in this org, or null (see ./run-start-creation-preflight). */
+export async function readAgentRunByIdempotencyKey(idempotencyKey: string, orgId: string): Promise<AgentRunRecord | null> {
+  const [row] = await db.select().from(agentRuns)
+    .where(and(eq(agentRuns.idempotencyKey, idempotencyKey), eq(agentRuns.orgId, orgId))).limit(1);
+  return row ? deserializeRun(row) : null;
+}
+
 /**
  * read a single agent_runs row, optionally enforcing
  * AgentAuthPolicy.
@@ -2037,6 +2072,8 @@ export async function readAgentRuns(
 export type BulkStopResult = {
   stopped: number;
   alreadyTerminal: number;
+  /** cinatra#4245: runs not stopped because a live send holds them. `total` is the sum of the three. */
+  resuming: number;
   total: number;
 };
 
@@ -2066,13 +2103,14 @@ const BULK_STOPPABLE_STATUSES: AgentRunStatus[] = [
 async function stopRunOrSwallowStale(
   row: { id: string; status: string },
   authority: OrgWriteAuthority | undefined,
-): Promise<boolean> {
+): Promise<"stopped" | "alreadyTerminal" | "resuming"> {
   let from = row.status;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       await transitionRunStatus(row.id, from as AgentRunStatus, "stopped", undefined, authority);
-      return true;
+      return "stopped";
     } catch (err) {
+      if (err instanceof RunTransitionError && err.code === "pause_resume_in_flight") return "resuming";
       if (!(err instanceof RunTransitionError && err.code === "stale_from_status")) throw err;
       const [cur] = await db
         .select({ status: agentRuns.status, orgId: agentRuns.orgId })
@@ -2086,12 +2124,12 @@ async function stopRunOrSwallowStale(
         cur.orgId !== authority?.orgId ||
         !BULK_STOPPABLE_STATUSES.includes(cur.status as AgentRunStatus)
       ) {
-        return false;
+        return "alreadyTerminal";
       }
       from = cur.status;
     }
   }
-  return false;
+  return "alreadyTerminal";
 }
 
 /**
@@ -2105,19 +2143,15 @@ export async function bulkStopAgentRuns(
   runIds: string[],
   authority: OrgWriteAuthority | undefined,
 ): Promise<BulkStopResult> {
-  if (runIds.length === 0) return { stopped: 0, alreadyTerminal: 0, total: 0 };
+  if (runIds.length === 0) return { stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 };
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
     .where(inArray(agentRuns.id, runIds));
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
-  let stopped = 0;
-  let alreadyTerminal = rows.length - toStop.length;
-  for (const row of toStop) {
-    if (await stopRunOrSwallowStale(row, authority)) stopped += 1;
-    else alreadyTerminal += 1;
-  }
-  return { stopped, alreadyTerminal, total: rows.length };
+  const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
+  for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
+  return { ...counts, total: rows.length };
 }
 
 /**
@@ -2132,14 +2166,9 @@ export async function bulkStopAgentRunsByTemplate(
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
     .where(and(eq(agentRuns.templateId, templateId), inArray(agentRuns.status, BULK_STOPPABLE_STATUSES)));
-  if (rows.length === 0) return { stopped: 0, alreadyTerminal: 0, total: 0 };
-  let stopped = 0;
-  let alreadyTerminal = 0;
-  for (const row of rows) {
-    if (await stopRunOrSwallowStale(row, authority)) stopped += 1;
-    else alreadyTerminal += 1;
-  }
-  return { stopped, alreadyTerminal, total: rows.length };
+  const counts = { stopped: 0, alreadyTerminal: 0, resuming: 0 };
+  for (const row of rows) counts[await stopRunOrSwallowStale(row, authority)] += 1;
+  return { ...counts, total: rows.length };
 }
 
 /**
@@ -2179,7 +2208,9 @@ export async function readAgentRunsByParent(
 export async function updateAgentRunA2ATaskId(
   runId: string,
   taskId: string,
-): Promise<void> {
+  /** cinatra#4245: write only while this claim token holds the row. */
+  opts?: { pauseClaimToken: string },
+): Promise<{ written: boolean }> {
   if (!runId || !taskId) {
     throw new Error("updateAgentRunA2ATaskId: runId and taskId are required");
   }
@@ -2197,11 +2228,12 @@ export async function updateAgentRunA2ATaskId(
   const MAX_ATTEMPTS = 4;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      await db
+      const rows = await db
         .update(agentRuns)
         .set({ a2aTaskId: taskId })
-        .where(eq(agentRuns.id, runId));
-      return;
+        .where(opts ? and(eq(agentRuns.id, runId), eq(agentRuns.pauseClaimToken, opts.pauseClaimToken)) : eq(agentRuns.id, runId))
+        .returning({ id: agentRuns.id });
+      return { written: rows.length > 0 };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const isConcurrentUpdate = msg.includes("tuple concurrently updated");
@@ -2210,6 +2242,7 @@ export async function updateAgentRunA2ATaskId(
       await new Promise((r) => setTimeout(r, 25 * attempt + Math.random() * 25));
     }
   }
+  throw new Error("updateAgentRunA2ATaskId: unreachable");
 }
 
 /**
@@ -2260,7 +2293,7 @@ export async function readAgentRunByContextId(
 // #1193 run-token spine store seam. Extracted verbatim to ./run-token-store to
 // keep this hub under the file-size ratchet ceiling; re-exported here so callers
 // importing from ./store are unchanged (pure mechanical extraction).
-export { setAgentRunTokenHash, readAgentRunByTokenHash, readAgentRunTokenHashById } from "./run-token-store";
+export { setAgentRunTokenHash, readAgentRunByTokenHash, readAgentRunTokenHashById, setAgentRunConnectorInstanceBinding } from "./run-token-store";
 
 /**
  * Update the user-given title for an agent run.
@@ -3010,6 +3043,8 @@ export type CreateAgentRunMessageInput = {
  */
 export async function appendAgentRunMessage(
   input: CreateAgentRunMessageInput,
+  /** cinatra#5983: a transaction of the caller's (the fenced final message); the pooled db otherwise. */
+  executor: Pick<typeof db, "insert" | "select"> = db,
 ): Promise<AgentRunMessageRecord> {
   const id = randomUUID();
   const body = input.body;
@@ -3026,7 +3061,7 @@ export async function appendAgentRunMessage(
       ? body.toolName
       : null;
 
-  await db.insert(agentRunMessages).values({
+  await executor.insert(agentRunMessages).values({
     id,
     runId: input.runId,
     sequence: input.sequence,
@@ -3038,7 +3073,7 @@ export async function appendAgentRunMessage(
     contentJson: JSON.stringify(body),
   });
 
-  const rows = await db
+  const rows = await executor
     .select()
     .from(agentRunMessages)
     .where(eq(agentRunMessages.id, id))
@@ -3680,7 +3715,11 @@ export type CanonicalManifestRow = {
  * status-bleed risk). Given a candidate agent_templates identity and the set
  * of canonical rows for its package, resolve the EFFECTIVE legacy status:
  *   1. EXACT identity match (org_id, owner_level, owner_id, package_name) wins
- *   2. else PLATFORM fallback (org NULL, owner_level=platform, sentinel)
+ *   2. else the fallback that holds for every organization: the WORKSPACE or the
+ *      PLATFORM row (org NULL, sentinel), a live one before an archived one
+ *      (cinatra#5567: a template carries its organization even where the
+ *      installation is workspace-wide, so without the workspace row an archived
+ *      workspace-wide agent read as active and was listed nowhere)
  *   3. else null (no canonical row → caller defaults to "active" grandfather)
  * owner_level/owner_id are normalized to match canonical backfill rules.
  * `locked` collapses to legacy "active" (locked loads like active).
@@ -3700,15 +3739,14 @@ export function pickEffectiveStatusForIdentity(
       r.owner_level === wantLevel &&
       r.owner_id === wantOwnerId,
   );
-  const chosen =
-    exact ??
-    rows.find(
-      (r) =>
-        r.package_name === candidate.packageName &&
-        r.organization_id === null &&
-        r.owner_level === "platform" &&
-        r.owner_id === PLATFORM_OWNER_SENTINEL,
-    );
+  const shared = rows.filter(
+    (r) =>
+      r.package_name === candidate.packageName &&
+      r.organization_id === null &&
+      (r.owner_level === "workspace" || r.owner_level === "platform") &&
+      r.owner_id === PLATFORM_OWNER_SENTINEL,
+  );
+  const chosen = exact ?? shared.find((r) => r.status !== "archived") ?? shared[0];
   return chosen ? toLegacy(chosen.status) : null;
 }
 
@@ -4015,6 +4053,9 @@ export async function purgeAgentTemplateAtomic(
   return result;
 }
 
+// #3745 dispatch fence: the first message's key naming the bound source (the loader's key).
+export { CINATRA_EXPECTED_SOURCE_MESSAGE_KEY } from "./agent-run-serde";
+
 // origin JSONB helpers MOVED to ./agent-template-identity (cinatra#2616): they
 // are package-name-keyed writers of a globally unique identity, so they now
 // carry the claim. Re-exported so `./store` importers are unchanged.
@@ -4023,3 +4064,12 @@ export {
   updateAgentTemplateOrigin,
   updateAgentTemplateVisibility,
 } from "./agent-template-identity";
+
+// #3745 public package subpath remains ./store; no held export-map edit.
+export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
+export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
+// cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
+export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
+// cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
+export { readDecisionOfRun } from "./publish-decision-store";

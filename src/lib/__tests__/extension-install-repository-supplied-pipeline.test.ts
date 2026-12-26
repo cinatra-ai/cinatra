@@ -14,7 +14,7 @@
  * declared would not match the digest of what was materialized, and the pipeline
  * would refuse. It matching is the proof.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -206,7 +206,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
       // digest — and never a registry row.
       expect(writes).toHaveLength(1);
       expect(writes[0].provenance).toEqual({
-        type: "github",
+        type: "git", host: "github.com",
         repo: "acme/pkg",
         ref: "main",
         resolvedSha: COMMIT,
@@ -253,7 +253,7 @@ describe("a GitHub-supplied package of each kind reaches leg 1's entry (criteria
     expect(installed.kind).toBe("connector");
     // THE ROW: honest github provenance, exactly as every other kind records it.
     expect(writes).toHaveLength(1);
-    expect((writes[0].provenance as { type: string }).type).toBe("github");
+    expect((writes[0].provenance as { type: string; host: string })).toMatchObject({ type: "git", host: "github.com" });
     // Admitted for IMPORT, not for privilege: nothing self-granted.
     expect(result.grantStatus).not.toBe("approved");
   });
@@ -403,5 +403,104 @@ describe("the packed tarball reproduces the previewed tree (criterion 20)", () =
     const first = buildNpmLayoutTarball(preview.deliveredEntries);
     const second = buildNpmLayoutTarball(preview.deliveredEntries);
     expect(Buffer.from(first).equals(Buffer.from(second))).toBe(true);
+  });
+});
+
+// cinatra#5421: a repository brings its own tooling with it. The program file rule judges the files the
+// agent SHIPS out of that tree, as CI does, through the real packer, extraction and pipeline.
+describe("the program file rule on a whole repository tree (cinatra#5421)", () => {
+  const roots: string[] = [];
+  afterAll(async () => {
+    for (const root of roots) await rm(root, { recursive: true, force: true });
+  });
+
+  async function installTree(manifest: Record<string, unknown>, tree: Record<string, string>) {
+    const { cinatra, ...rest } = manifest as { cinatra?: Record<string, unknown> };
+    const files: StubFile[] = [
+      {
+        path: "package.json",
+        content: JSON.stringify({ name: "@acme/made-up-agent", version: "1.0.0", files: ["cinatra"], ...rest, cinatra: { kind: "agent", ...cinatra } }),
+      },
+      { path: "cinatra/oas.json", content: "{}" },
+      ...Object.entries(tree).map(([at, content]) => ({ path: at, content })),
+    ];
+    const { deps } = realDigestDeps();
+    let storeDir = "";
+    let begun = 0;
+    const real: SuppliedInstallPipelineDeps = {
+      ...deps,
+      materializeSupplied: async (i) => {
+        const root = await mkdtemp(path.join(tmpdir(), "cinatra-gh-tree-"));
+        roots.push(root);
+        storeDir = path.join(root, "out");
+        await mkdir(storeDir);
+        await writeFile(path.join(root, "package.tgz"), i.tarball);
+        await tar.x({ file: path.join(root, "package.tgz"), cwd: storeDir, strip: 1 });
+        // The base deps digest the tarball they captured.
+        return { ...(await deps.materializeSupplied(i)), storeDir };
+      },
+      beginInstallOp: async () => {
+        begun += 1;
+      },
+    };
+    const client = makeClient(files);
+    const preview = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "made-up-agent", ref: "main" });
+    let message = "";
+    try {
+      await installGitHubSuppliedPackage(
+        {
+          client,
+          owner: "acme",
+          repo: "made-up-agent",
+          ref: "main",
+          pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
+          stageSnapshot: async () => "staged",
+        },
+        real,
+      );
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    return { begun, refused: [...message.matchAll(/\[roles\.program-file-in-agent\] (\S+):/g)].map((m) => m[1]), message };
+  }
+
+  const TOOLING = {
+    ".npmrc": "ignore-scripts=true\n",
+    ".github/workflows/ci.yml": "on: push\n",
+    "ci/check.sh": "echo 1\n",
+    "pnpm-lock.yaml": "lockfileVersion: 9\n",
+    "yarn.lock": "# lock\n",
+    "tests/run.mjs": "export {};\n",
+    "tests/flow.test.mjs": "export {};\n",
+    "vitest.config.ts": "export default {};\n",
+  };
+  const TOOL = { cinatra: { tools: [{ name: "made_up", module: "./tools/tally.mjs" }] } };
+
+  it("an agent repository with .npmrc, tests, a CI folder and a lockfile installs", async () => {
+    const r = await installTree({}, TOOLING);
+    expect(r.message).toBe("");
+    expect(r.begun).toBe(1);
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, string>, string]>([
+    ["a file under cinatra/", {}, { "cinatra/run.mjs": "1;\n" }, "cinatra/run.mjs"],
+    ["a file under src/ the package does not publish", {}, { "src/step.ts": "export {};\n" }, "src/step.ts"],
+    ["a script of a skill", {}, { "skills/tool/run.py": "print(1)\n" }, "skills/tool/run.py"],
+    ["a published folder", { files: ["cinatra", "lib/"] }, { "lib/run.py": "print(1)\n" }, "lib/run.py"],
+    ["a file a pattern may publish", { files: ["cinatra", "*.mjs"] }, { "run.mjs": "1;\n" }, "run.mjs"],
+    ["no files list", { files: undefined }, { "run.mjs": "1;\n" }, "run.mjs"],
+    ["the main file", { main: "lib/index" }, { "lib/index.js": "1;\n" }, "lib/index.js"],
+    ["a file an export names", { exports: { "./x": { import: "./lib/x.mjs" } } }, { "lib/x.mjs": "1;\n" }, "lib/x.mjs"],
+    ["a file an export pattern names", { exports: { "./*": "./lib/*.mjs" } }, { "lib/x.mjs": "1;\n" }, "lib/x.mjs"],
+    ["a module a declared tool imports", TOOL, { "tools/tally.mjs": 'import "../lib/a.mjs";\n', "lib/a.mjs": "1;\n" }, "lib/a.mjs"],
+    ["a module two imports away, without its extension", TOOL, { "tools/tally.mjs": 'import "../data.json";\nimport "../lib/a";\n', "lib/a.ts": 'export * from "./b.js";\n', "lib/b.ts": "1;\n" }, "lib/a.ts lib/b.ts"],
+    ["a module a template names", TOOL, { "tools/tally.mjs": "export const load = (n) => import(`../lib/${n}.mjs`);\n", "lib/a.mjs": "1;\n" }, "lib/a.mjs"],
+    ["a script a declared tool starts by its name", TOOL, { "tools/tally.mjs": 'run(join(root, "scripts", "go.sh"));\n', "scripts/go.sh": "echo 1\n" }, "scripts/go.sh"],
+    ["a package a declared tool imports from a committed node_modules", TOOL, { "tools/tally.mjs": 'import "helper";\n', "node_modules/helper/index.js": "1;\n" }, "node_modules/helper/index.js"],
+  ])("program code the product could reach is refused beside the tooling: %s", async (_what, manifest, tree, files) => {
+    const r = await installTree(manifest, manifest.files === undefined && "files" in manifest ? tree : { ...TOOLING, ...tree });
+    expect(r.refused.filter((f) => !(f in TOOLING)).join(" ")).toBe(files);
+    expect(r.message).toContain("@acme/made-up-agent");
+    expect(r.begun).toBe(0);
   });
 });

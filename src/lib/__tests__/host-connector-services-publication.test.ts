@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, vi, afterAll, beforeAll, afterEach } from "vitest";
+import { inspect } from "node:util";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -25,10 +26,12 @@ vi.mock("server-only", () => ({}));
 // Heavy host deps the binder pulls at module load — stubbed so the boot-time
 // auto-run (registerTransportConnectors()) completes in a unit context.
 const dbCalls: Record<string, unknown[][]> = { read: [], write: [], delete: [] };
+// cinatra#6784: stored rows (empty unless a case adds one; a missing row answers the fallback).
+const dbRows: Record<string, unknown> = {};
 vi.mock("@/lib/database", () => ({
   readConnectorConfigFromDatabase: (...args: unknown[]) => {
     dbCalls.read.push(args);
-    return args[1];
+    return dbRows[String(args[0])] ?? args[1];
   },
   writeConnectorConfigToDatabase: (...args: unknown[]) => {
     dbCalls.write.push(args);
@@ -119,9 +122,11 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/nango-system", () => ({ getNangoStatus: () => ({ status: "connected" }) }));
 vi.mock("@/lib/instance-secrets", () => ({ encryptSecret: (v: string) => v, decryptSecret: (v: string) => v }));
-vi.mock("@/lib/mcp-self-client", () => ({ buildAppMcpSelfClientHeaders: () => ({}) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
-vi.mock("@/lib/runtime-mode", () => ({ isAppDevelopmentMode: () => devBootState.dev }));
+vi.mock("@/lib/runtime-mode", () => ({
+  isAppDevelopmentMode: () => devBootState.dev,
+  getAppRuntimeMode: () => (devBootState.dev ? "development" : "production"),
+}));
 vi.mock("@/lib/notifications", () => ({ createNotification: async () => {} }));
 vi.mock("@/lib/openai-connection-store", () => ({
   readOpenAIConnection: () => ({}),
@@ -133,6 +138,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
   getGoogleOAuthStatus: async () => ({ status: "not_connected" }),
   googleApiFetch: async () => ({}),
   refreshGoogleOAuthAccessTokenIfNeeded: async () => ({}),
+  readGoogleOAuthConfigurationPresenceForPreflight: vi.fn(async () => ({ state: "absent" })),
 }));
 // No extension-package mocks: the binder imports NO extension package since
 // the transport-DI inversion (cinatra#151 Stage 3) — the transports self-bind
@@ -168,6 +174,8 @@ const WP_SUB = {
 // The relocated WordPress client the wordpress-mcp-connector registers under
 // `@cinatra-ai/host:wordpress-mcp` (cinatra#975 Wave 3) — the host publication
 // DELEGATES its client-backed members here (owner-pinned, fail-loud).
+// cinatra#4720: further rows the connector would hold (empty unless a case adds one).
+const wordpressRows: Array<Record<string, unknown> & { id: string }> = [];
 const wordpressConnectorClient = {
   listInstances: () => [] as unknown[],
   getAPIStatus: () => ({
@@ -175,7 +183,8 @@ const wordpressConnectorClient = {
     detail: "1 WordPress instance is configured.",
   }),
   getAPISettings: () => ({ instances: [], loggingEnabled: true }),
-  readInstanceById: (id: string) => (id === WP_ROW.id ? WP_ROW : null),
+  readInstanceById: (id: string) =>
+    id === WP_ROW.id ? WP_ROW : (wordpressRows.find((row) => row.id === id) ?? null),
   deleteInstance: async (...args: unknown[]) => {
     wordpressApiCalls.delete.push(args);
   },
@@ -348,7 +357,14 @@ import {
   type HostRuntimeModeService,
   type HostOpenAIConnectionService,
   type HostAnthropicConnectionService,
+  type HostGoogleOAuthService,
+  type HostPortName,
+  runStaticBundleActivation,
+  isSdkAbiRangeSatisfied,
+  SDK_EXTENSIONS_ABI_VERSION,
 } from "@cinatra-ai/sdk-extensions";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { readGoogleOAuthConfigurationPresenceForPreflight } from "@cinatra-ai/google-oauth-connection";
 import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
@@ -357,6 +373,7 @@ import {
   registerCapabilityProvider,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
+  snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 
 // The owning connector package names — in TEST code only (the coupling gates
@@ -700,6 +717,13 @@ describe("wordpress connection-admin + content + widget-auth services (cinatra#1
       HOST_CONNECTOR_SERVICE_CAPABILITIES.wordpressContent,
     ).filter((p) => p.packageName === "@cinatra-ai/host");
     expect(hostProviders).toEqual([]);
+  });
+
+  it("the CMS review seam is NO LONGER host-published — the content-editor agents file the page snapshot (cinatra#3862 leg 7)", () => {
+    // No connector resolves @cinatra-ai/host:cms-review any more (legs 5 and 6),
+    // so the application publishes nothing under it: no provider at all, the
+    // host's or anyone's.
+    expect(resolveCapabilityProviders("@cinatra-ai/host:cms-review")).toEqual([]);
   });
 
   // The wordpress widget-auth store INVERTED to the wordpress-mcp-connector
@@ -1781,5 +1805,508 @@ describe("drupal-mcp dev writers bind the dev owner host-side (cinatra#4387)", (
       { owner: false, save: "resolved", persist: "resolved", handed: [unbound, unbound] },
     ]);
     expect(polluterRuns.n).toBe(0);
+  });
+});
+
+describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)", () => {
+  const DEV_OWNER = { userId: "dev-admin-1", organizationId: "dev-org-1" };
+  const PREVIEW_ENV = ["CINATRA_RUNTIME_MODE", "CINATRA_INSTALL_PROFILE"] as const;
+  const savedEnv: Record<string, string | undefined> = {};
+  // What the WordPress dev hook hands on its first wire: id, site, user and
+  // application password only (it never sees a user id).
+  const HOOK_INPUT = {
+    id: "dev-wp-row",
+    siteUrl: "http://localhost:8081",
+    username: "admin",
+    applicationPassword: "abcd efgh ijkl mnop",
+  };
+  const BOUND = { ...HOOK_INPUT, orgId: "dev-org-1", runBy: "dev-admin-1" };
+
+  function wordpress(): HostWordPressMcpService {
+    return resolveSingle<HostWordPressMcpService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.wordpressMcp);
+  }
+  function devBoot(owner: { userId: string; organizationId: string } | null) {
+    devBootState.dev = true;
+    devBootState.owner = owner;
+  }
+  function previewBoot(owner: typeof DEV_OWNER | null) {
+    devBootState.dev = false;
+    devBootState.owner = owner;
+    for (const k of PREVIEW_ENV) savedEnv[k] = process.env[k];
+    process.env.CINATRA_RUNTIME_MODE = "production";
+    process.env.CINATRA_INSTALL_PROFILE = "preview";
+  }
+  const settle = (p: Promise<unknown>) =>
+    p.then(
+      () => "resolved",
+      (e: unknown) => `rejected: ${e instanceof Error ? e.message : String(e)}`,
+    );
+
+  afterEach(() => {
+    devBootState.dev = false;
+    devBootState.owner = null;
+    devBootState.orgRole = undefined;
+    wordpressRows.length = 0;
+    for (const k of PREVIEW_ENV) {
+      if (k in savedEnv) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+        delete savedEnv[k];
+      }
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy", async () => {
+    devBoot(DEV_OWNER);
+    await expect(wordpress().devSaveInstance!({ ...HOOK_INPUT })).resolves.toEqual({
+      id: "wp-1",
+      connectionId: "nango-wp-1",
+    });
+    expect(wordpressApiCalls.save.at(-1)).toEqual([BOUND]);
+    await expect(wordpress().devPersistLocalInstanceUnvalidated!({ ...HOOK_INPUT })).resolves.toEqual({
+      id: "wp-1",
+      connectionId: "nango-wp-1",
+    });
+    expect(wordpressApiCalls.devPersist.at(-1)).toEqual([BOUND]);
+  });
+
+  it("preview boot with an owner: both dev writers hand the same binding", async () => {
+    previewBoot(DEV_OWNER);
+    await wordpress().devSaveInstance!({ ...HOOK_INPUT });
+    expect(wordpressApiCalls.save.at(-1)).toEqual([BOUND]);
+    await wordpress().devPersistLocalInstanceUnvalidated!({ ...HOOK_INPUT });
+    expect(wordpressApiCalls.devPersist.at(-1)).toEqual([BOUND]);
+  });
+
+  it("no owner, or an owner holder with only one id: no orgId and no runBy reach the connector (both own and undefined on a new object)", async () => {
+    const holders = [
+      null,
+      { userId: "dev-admin-1", organizationId: "" },
+      { userId: "", organizationId: "dev-org-1" },
+      { userId: "  ", organizationId: "\t " },
+    ];
+    for (const holder of holders) {
+      devBoot(holder);
+      const input = { ...HOOK_INPUT };
+      await wordpress().devSaveInstance!(input);
+      await wordpress().devPersistLocalInstanceUnvalidated!(input);
+      for (const call of [wordpressApiCalls.save.at(-1)!, wordpressApiCalls.devPersist.at(-1)!]) {
+        expect(call).toEqual([HOOK_INPUT]);
+        const handed = call[0] as Record<string, unknown>;
+        expect(handed).not.toBe(input);
+        expect(Object.getOwnPropertyDescriptor(handed, "orgId")).toEqual({
+          value: undefined,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        expect(Object.getOwnPropertyDescriptor(handed, "runBy")).toEqual({
+          value: undefined,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+  });
+
+  it("production boot: both dev writers refuse and nothing reaches the connector", async () => {
+    for (const k of PREVIEW_ENV) savedEnv[k] = process.env[k];
+    for (const profile of [undefined, "demo"]) {
+      devBootState.dev = false;
+      devBootState.owner = DEV_OWNER;
+      process.env.CINATRA_RUNTIME_MODE = "production";
+      if (profile === undefined) delete process.env.CINATRA_INSTALL_PROFILE;
+      else process.env.CINATRA_INSTALL_PROFILE = profile;
+      const saves = wordpressApiCalls.save.length;
+      const persists = wordpressApiCalls.devPersist.length;
+      await expect(wordpress().devSaveInstance!({ ...HOOK_INPUT })).rejects.toThrow(
+        /wordpress-mcp\.devSaveInstance is a dev-only devSetup provisioning member/,
+      );
+      await expect(wordpress().devPersistLocalInstanceUnvalidated!({ ...HOOK_INPUT })).rejects.toThrow(
+        /wordpress-mcp\.devPersistLocalInstanceUnvalidated is a dev-only devSetup provisioning member/,
+      );
+      expect(wordpressApiCalls.save).toHaveLength(saves);
+      expect(wordpressApiCalls.devPersist).toHaveLength(persists);
+    }
+  });
+
+  it("a caller-supplied orgId and runBy never reach the connector, and the caller's object is unchanged", async () => {
+    const forged = { ...HOOK_INPUT, orgId: "evil-org", runBy: "evil-user" };
+    const before = { ...forged };
+    devBoot(DEV_OWNER);
+    await wordpress().devSaveInstance!(forged as never);
+    expect(wordpressApiCalls.save.at(-1)).toEqual([BOUND]);
+    await wordpress().devPersistLocalInstanceUnvalidated!(forged as never);
+    expect(wordpressApiCalls.devPersist.at(-1)).toEqual([BOUND]);
+    devBoot(null);
+    await wordpress().devSaveInstance!(forged as never);
+    expect(wordpressApiCalls.save.at(-1)).toEqual([HOOK_INPUT]);
+    await wordpress().devPersistLocalInstanceUnvalidated!(forged as never);
+    expect(wordpressApiCalls.devPersist.at(-1)).toEqual([HOOK_INPUT]);
+    expect(forged).toEqual(before);
+  });
+
+  it("the refusals name wordpress-mcp: an accessor field or a Proxy input is refused before it runs, and nothing reaches the connector", async () => {
+    let getterRuns = 0;
+    const accessor = {
+      id: "dev-wp-row",
+      siteUrl: "http://localhost:8081",
+      get username() {
+        getterRuns += 1;
+        return "admin";
+      },
+      applicationPassword: "abcd efgh ijkl mnop",
+    };
+    const trapped: string[] = [];
+    const proxy = new Proxy(
+      { ...HOOK_INPUT },
+      {
+        ownKeys(target) {
+          trapped.push("ownKeys");
+          return Reflect.ownKeys(target);
+        },
+        getOwnPropertyDescriptor(target, key) {
+          trapped.push("getOwnPropertyDescriptor");
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+        get(target, key, receiver) {
+          trapped.push("get");
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    const outcomes: Array<{ owner: boolean; results: string[]; saves: number; persists: number }> = [];
+    for (const owner of [DEV_OWNER, null]) {
+      devBoot(owner);
+      const saves = wordpressApiCalls.save.length;
+      const persists = wordpressApiCalls.devPersist.length;
+      const results = [
+        await settle(wordpress().devSaveInstance!(accessor)),
+        await settle(wordpress().devPersistLocalInstanceUnvalidated!(accessor)),
+        await settle(wordpress().devSaveInstance!(proxy)),
+        await settle(wordpress().devPersistLocalInstanceUnvalidated!(proxy)),
+      ];
+      outcomes.push({
+        owner: owner !== null,
+        results,
+        saves: wordpressApiCalls.save.length - saves,
+        persists: wordpressApiCalls.devPersist.length - persists,
+      });
+    }
+    const accessorRefused =
+      "rejected: A wordpress-mcp dev instance save takes data fields only; the accessor field username is refused.";
+    const proxyRefused =
+      "rejected: A wordpress-mcp dev instance save takes a plain object of data fields; a Proxy is refused.";
+    const refused = [accessorRefused, accessorRefused, proxyRefused, proxyRefused];
+    expect(outcomes).toEqual([
+      { owner: true, results: refused, saves: 0, persists: 0 },
+      { owner: false, results: refused, saves: 0, persists: 0 },
+    ]);
+    expect(getterRuns).toBe(0);
+    expect(trapped).toEqual([]);
+  });
+
+  it("deriveAgentRunConnectorInstanceBinding admits the row devSaveInstance saved for a run by the dev owner; the same row unbound is denied instance_unbound", async () => {
+    const { deriveAgentRunConnectorInstanceBinding } = await import("@/lib/connector-instance-write-authority");
+    devBoot(DEV_OWNER);
+    await wordpress().devSaveInstance!({ ...HOOK_INPUT });
+    // The connector's validated save keeps a complete supplied pair
+    // (wordpress-mcp-connector saveWordPressInstance); the row holds what it was handed.
+    const handed = wordpressApiCalls.save.at(-1)![0] as Record<string, unknown> & { id: string };
+    const stamps = { createdAt: "2026-11-17T00:00:00Z", updatedAt: "2026-11-17T00:00:00Z" };
+    wordpressRows.push({ ...handed, ...stamps });
+
+    vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    const authority = vi.spyOn(authorityModule, "requireConnectorAuthority").mockResolvedValue({ allowed: true } as never);
+    devBootState.orgRole = "owner";
+    const run = {
+      runId: "run-4720",
+      runBy: DEV_OWNER.userId,
+      orgId: DEV_OWNER.organizationId,
+      inputParams: { instanceId: HOOK_INPUT.id },
+    };
+
+    await expect(deriveAgentRunConnectorInstanceBinding(run)).resolves.toEqual({
+      connectorKey: "wordpress",
+      instanceId: HOOK_INPUT.id,
+    });
+    expect(authority).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ principalId: DEV_OWNER.userId, organizationId: DEV_OWNER.organizationId }),
+      expect.objectContaining({ instanceId: HOOK_INPUT.id }),
+    );
+
+    // The same row without the binding (what the member handed before cinatra#4720).
+    wordpressRows.length = 0;
+    const { orgId: _o, runBy: _r, ...unbound } = handed;
+    wordpressRows.push({ ...unbound, ...stamps });
+    await expect(deriveAgentRunConnectorInstanceBinding(run)).rejects.toMatchObject({ reason: "instance_unbound" });
+  });
+});
+
+describe("google OAuth configuration presence through the host context (cinatra#5319)", () => {
+  // A made-up connector outside the host build, activated by the real loader
+  // driver with the real host context builder.
+  const EXAMPLE_PKG = "@example-org/presence-connector";
+  const PRESENCE = "connection-configuration-presence";
+  const presenceReader = vi.mocked(readGoogleOAuthConfigurationPresenceForPreflight);
+
+  // What the made-up connector saw inside its own register(ctx).
+  const seen: { abiVersion?: string; hasPresenceMember?: boolean } = {};
+
+  const exampleModule = {
+    register(ctx: {
+      abiVersion: string;
+      capabilities: {
+        registerProvider(capability: string, provider: { packageName: string; impl: unknown }): void;
+        resolveProviders(capability: string): Array<{ packageName: string; impl: unknown }>;
+      };
+    }) {
+      seen.abiVersion = ctx.abiVersion;
+      const host = ctx.capabilities
+        .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+        .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+      seen.hasPresenceMember = typeof host?.readConfigurationPresence === "function";
+      ctx.capabilities.registerProvider(PRESENCE, {
+        // A claimed identity is ignored: the host binds the package name.
+        packageName: "@example-org/claimed-owner",
+        impl: {
+          readPresence: async () => {
+            const svc = ctx.capabilities
+              .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+              .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+            return svc?.readConfigurationPresence?.() ?? { state: "unknown" };
+          },
+        },
+      });
+    },
+  };
+
+  async function activate(ports: HostPortName[]) {
+    return runStaticBundleActivation(
+      [{ packageName: EXAMPLE_PKG, serverEntry: "./dist/server.mjs", sdkAbiRange: ">=2.8.0", requestedHostPorts: ports }],
+      {
+        importServerEntry: async () => exampleModule,
+        makeContext: (name, granted) => createExtensionHostContext(name, granted),
+        // The static loader's own admission rule.
+        abiCompatible: (rec) => isSdkAbiRangeSatisfied(SDK_EXTENSIONS_ABI_VERSION, rec.sdkAbiRange),
+      },
+    );
+  }
+
+  function exampleReaders() {
+    return resolveCapabilityProviders(PRESENCE).filter((p) => p.packageName === EXAMPLE_PKG);
+  }
+
+  afterEach(() => {
+    invalidateProvidersForPackage(EXAMPLE_PKG);
+    presenceReader.mockReset();
+    delete seen.abiVersion;
+    delete seen.hasPresenceMember;
+  });
+
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.17.0 and the new member", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
+    expect(seen.abiVersion).toBe("2.17.0");
+    expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
+    expect(seen.hasPresenceMember).toBe(true);
+  });
+
+  it("publishes readConfigurationPresence on the host Google OAuth service", () => {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+  });
+
+  it("granted: the connector's own reader answers what the preflight reader answers, bound to its package", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).not.toContain("failed");
+    const readers = exampleReaders();
+    expect(readers).toHaveLength(1);
+    expect(resolveCapabilityProviders(PRESENCE).some((p) => p.packageName === "@example-org/claimed-owner")).toBe(false);
+    const readPresence = (readers[0].impl as { readPresence(): Promise<unknown> }).readPresence;
+    for (const state of ["present", "absent"] as const) {
+      presenceReader.mockResolvedValue({ state });
+      const viaConnector = await readPresence();
+      const viaCore = await readGoogleOAuthConfigurationPresenceForPreflight();
+      expect(viaConnector).toEqual({ state });
+      expect(viaConnector).toEqual(viaCore);
+    }
+  });
+
+  it("not granted: the capabilities port refuses and no reader is registered", async () => {
+    expect(() =>
+      createExtensionHostContext(EXAMPLE_PKG, []).capabilities.resolveProviders(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth,
+      ),
+    ).toThrow(/NOT GRANTED/);
+    const results = await activate([]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("failed");
+    expect(exampleReaders()).toHaveLength(0);
+  });
+
+  async function readThroughHost() {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+    return svc.readConfigurationPresence!();
+  }
+
+  it("an extra field from the reader never passes: the answer has the one key state", async () => {
+    presenceReader.mockResolvedValue({ state: "present", clientSecret: "CLIENT_SECRET_SENTINEL" } as never);
+    const result = await readThroughHost();
+    expect(Reflect.ownKeys(result)).toEqual(["state"]);
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+    expect(result).toEqual({ state: "unknown" });
+  });
+
+  it("a value outside present, absent and unknown becomes unknown", async () => {
+    presenceReader.mockResolvedValue({ state: "configured" } as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a non-object answer becomes unknown", async () => {
+    presenceReader.mockResolvedValue("present" as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+    presenceReader.mockResolvedValue([{ state: "present" }] as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a throw becomes unknown and carries no error text", async () => {
+    presenceReader.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));
+    const result = await readThroughHost().catch((error: unknown) => ({ thrown: String(error) }));
+    expect(result).toEqual({ state: "unknown" });
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+  });
+
+  it("a valid answer is a new object, not the reader's own", async () => {
+    const own = { state: "present" as const };
+    presenceReader.mockResolvedValue(own);
+    const result = await readThroughHost();
+    expect(result).toEqual({ state: "present" });
+    expect(result).not.toBe(own);
+  });
+});
+
+describe("the instance's own MCP client stays in the host (cinatra#6784)", () => {
+  const MCP_SERVER_ROW = {
+    publicBaseUrl: "https://instance.example",
+    selfClient: {
+      clientId: "self-client-id-canary",
+      clientSecret: "self-client-secret-canary",
+      scope: "self-client-scope-canary",
+    },
+  };
+  const LEAK = /self-client-(id|secret|scope)-canary|x-cinatra-mcp-/i;
+
+  const OTHER_ROW = { selfClient: "kept" };
+  /** Ids that are no string, but that a template string turns into the row's key. */
+  const COERCED_IDS: [string, unknown][] = [
+    ["an array", ["mcp_server"]],
+    ["an object with toString", { toString: () => "mcp_server" }],
+    ["a String object", new String("mcp_server")],
+  ];
+
+  beforeAll(() => {
+    dbRows.mcp_server = MCP_SERVER_ROW;
+    dbRows.mcp_server_other = OTHER_ROW;
+  });
+  afterAll(() => {
+    delete dbRows.mcp_server;
+    delete dbRows.mcp_server_other;
+  });
+
+  /** Every function an impl carries, nested objects included, with its path. */
+  function membersOf(impl: unknown, at: string, seen = new Set<unknown>()): [string, (...a: unknown[]) => unknown][] {
+    if (impl === null || typeof impl !== "object" || seen.has(impl)) return [];
+    seen.add(impl);
+    return Object.entries(impl).flatMap(([key, value]) =>
+      typeof value === "function"
+        ? [[`${at}.${key}`, value.bind(impl)] as [string, (...a: unknown[]) => unknown]]
+        : membersOf(value, `${at}.${key}`, seen),
+    );
+  }
+
+  const PENDING = Symbol("pending");
+
+  /**
+   * What a call answers; a refusal or a call that needs more than this suite wires
+   * answers its error. A call that does not settle answers PENDING, which fails the test.
+   */
+  async function answerOf(call: () => unknown): Promise<unknown> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(resolve, 2_000, PENDING);
+    });
+    try {
+      return await Promise.race([call(), deadline]);
+    } catch (error) {
+      return error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it("no member of a host service answers the client's id, secret or headers", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("no network in this suite");
+    });
+    try {
+      const hostServices = snapshotCapabilityProviders().filter((p) => p.packageName === "@cinatra-ai/host");
+      const members = hostServices.flatMap(({ capability }) =>
+        resolveCapabilityProviders(capability)
+          .filter((p) => p.packageName === "@cinatra-ai/host")
+          .flatMap((p) => membersOf(p.impl, capability)),
+      );
+      expect(members.map(([name]) => name)).toEqual(
+        expect.arrayContaining([
+          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig}.read`,
+          `${HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient}.buildHeaders`,
+        ]),
+      );
+
+      const leaking: string[] = [];
+      const pending: string[] = [];
+      const argumentLists = [[], ["mcp_server", {}], ...COERCED_IDS.map(([, id]) => [id, {}])];
+      for (const [name, member] of members) {
+        for (const args of argumentLists) {
+          const answer = await answerOf(() => member(...args));
+          if (answer === PENDING) pending.push(name);
+          if (LEAK.test(inspect(answer, { depth: null }))) leaking.push(name);
+        }
+      }
+      expect(leaking).toEqual([]);
+      expect(pending).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the connector-config read answers the MCP server row without the client, and every other row as stored", () => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const stored = structuredClone({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other });
+    expect(svc.read("mcp_server", {})).toEqual({ publicBaseUrl: "https://instance.example" });
+    expect(svc.read("mcp_server_other", {})).toEqual({ selfClient: "kept" });
+    // The stored rows themselves are untouched.
+    expect({ mcp: dbRows.mcp_server, other: dbRows.mcp_server_other }).toEqual(stored);
+  });
+
+  it.each(COERCED_IDS)("the connector-config service refuses %s as the id before the store is reached", (_kind, id) => {
+    const svc = resolveSingle<HostConnectorConfigService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig);
+    const callCounts = () => Object.entries(dbCalls).map(([member, calls]) => [member, calls.length]);
+    const before = callCounts();
+    const refusal = /^The connector-config service takes a string as the connector id\.$/;
+    expect(() => svc.read(id as string, {})).toThrow(refusal);
+    expect(() => svc.write(id as string, {})).toThrow(refusal);
+    expect(() => svc.delete(id as string)).toThrow(refusal);
+    expect(callCounts()).toEqual(before);
+  });
+
+  it("the service a pinned connector may still call answers no headers", () => {
+    const svc = resolveSingle<{ buildHeaders(): Record<string, string> }>(
+      HOST_CONNECTOR_SERVICE_CAPABILITIES.mcpSelfClient,
+    );
+    expect(svc.buildHeaders()).toEqual({});
   });
 });

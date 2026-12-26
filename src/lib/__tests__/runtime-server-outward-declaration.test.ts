@@ -12,6 +12,13 @@
  * the classification reader and the extension-registry reader are test
  * doubles; every double is restored after each case. The server's lazy import
  * of the boundary resolves in this root tier.
+ *
+ * Before the boundary, the wrapper prepares a run frame's call: the frame's
+ * verified executing source must still be current and the step must declare
+ * the tool. The run store's answers are doubles here (their own refusals are
+ * pinned in packages/agents); the preparation itself is the real one. A run
+ * frame without a verified source, or a step that does not declare the tool,
+ * is refused before the boundary and the tool's handler is not invoked.
  */
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionMcpToolConfig } from "@cinatra-ai/sdk-extensions/mcp-contract";
 import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";
+import { OUTWARD_EFFECT_TOOL_NAMES } from "@/lib/authz/mcp-boundary";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
@@ -38,8 +46,39 @@ const TOOL = "example_outward_tool";
 
 const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", status: "enforced" } as const;
 
+// cinatra#3745: the run store's answers for a run frame's verified source and
+// the step's declared tools.
+const runStore = vi.hoisted(() => ({
+  current: vi.fn(async () => true),
+  assert: vi.fn((): unknown => ({ kind: "undeclared" })),
+}));
+vi.mock("@cinatra-ai/agents/store", () => ({
+  isRunExecutedSourceCurrent: (...args: unknown[]) => runStore.current(...(args as [])),
+  readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  // cinatra#3745: the one read that proves the source current and returns the
+  // step's bound policy; it answers as the currency check above does.
+  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
+    if (!(await runStore.current(...(args as [])))) throw new Error("step_tool_run_source_inactive");
+    return { source: "bound-source-under-test" };
+  },
+  assertRunStepToolAllowed: (...args: unknown[]) => runStore.assert(...(args as [])),
+}));
+const executedSource = {
+  contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",
+  sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+};
+
+beforeEach(() => {
+  runStore.current.mockReset().mockResolvedValue(true);
+  runStore.assert.mockReset().mockReturnValue({ kind: "undeclared" });
+});
+
 const runMemberFrame = (): McpRequestContext =>
-  ({ orgId: "org-1", userId: "user-1", runId: "run-1" }) as McpRequestContext;
+  ({
+    orgId: "org-1", userId: "user-1", runId: "run-1",
+    verifiedStepId: "step-1", verifiedExecutedSource: executedSource,
+  }) as McpRequestContext;
 
 type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
 
@@ -120,6 +159,46 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(result.isError).not.toBe(true);
     expect(result.content?.[0]?.text).toBe("served");
     expect(built.handled).toEqual([TOOL]);
+  });
+
+  it("serves a tool whose registration states that it does not act outward on a run's frame by the boundary's other rules", async () => {
+    const config = { title: TOOL, description: TOOL, outward: "none" } satisfies ExtensionMcpToolConfig;
+    const built = await buildOneTool(config);
+    const result = await built.call(runMemberFrame());
+    expect(result.isError).not.toBe(true);
+    expect(result.content?.[0]?.text).toBe("served");
+    expect(built.handled).toEqual([TOOL]);
+  });
+
+  // red-first-pin: holds a tool the host names itself on a run's frame although its registration states that it does not act outward
+  it("holds a tool the host names itself on a run's frame although its registration states that it does not act outward", async () => {
+    const hostNamed = "agent_source_publish";
+    expect(OUTWARD_EFFECT_TOOL_NAMES.has(hostNamed)).toBe(true);
+    const handled: string[] = [];
+    const config = { title: hostNamed, description: hostNamed, outward: "none" } satisfies ExtensionMcpToolConfig;
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-statement-host-named-test",
+      version: "0.0.0",
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          hostNamed,
+          config,
+          async () => {
+            handled.push(hostNamed);
+            return { content: [{ type: "text", text: "served" }] };
+          },
+        );
+      },
+    });
+    const entry = (
+      runtime as unknown as {
+        _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }>;
+      }
+    )._registeredTools[hostNamed];
+    const result = (await mcpRequestContextStorage.run(runMemberFrame(), () => entry.handler({}, {}))) as ToolResult;
+    expect(result.isError).toBe(true);
+    expect(result.content?.[0]?.text).toContain(REASON);
+    expect(handled).toEqual([]);
   });
 
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {
@@ -290,6 +369,16 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     expect(replayed.handled).toEqual([]);
   });
 
+  it("plans `outward: none` as the statement that the tool does not act outward and serves it on a run's frame by the boundary's other rules", async () => {
+    const replayed = await replayRegisteredTool("none");
+    expect(replayed.planned.outwardStatement).toBe("none");
+    expect(replayed.planned.declaredOutward).toBeNull();
+    const result = await replayed.call(runMemberFrame());
+    expect(result.isError).not.toBe(true);
+    expect(result.content?.[0]?.text).toBe("served");
+    expect(replayed.handled).toEqual([TOOL]);
+  });
+
   it("plans no declaration for a registration without one and serves it on a run's frame by the boundary's other rules", async () => {
     const replayed = await replayRegisteredTool();
     expect(replayed.planned.declaredOutward).toBeNull();
@@ -297,5 +386,62 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     expect(result.isError).not.toBe(true);
     expect(result.content?.[0]?.text).toBe("served");
     expect(replayed.handled).toEqual([TOOL]);
+  });
+});
+
+describe("the runtime server prepares a run frame's call against its verified source", () => {
+  let auditSpy: ReturnType<typeof vi.spyOn>;
+  let classificationSpy: ReturnType<typeof vi.spyOn>;
+  let extensionSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    const realLookup = augmentModule.lookupPrimitiveClassification;
+    auditSpy = vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    classificationSpy = vi
+      .spyOn(augmentModule, "lookupPrimitiveClassification")
+      .mockImplementation((name: string) => (name === TOOL ? { ...FIXTURE_CLASSIFICATION } : realLookup(name)));
+    extensionSpy = vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+  });
+
+  afterEach(() => {
+    auditSpy.mockRestore();
+    classificationSpy.mockRestore();
+    extensionSpy.mockRestore();
+  });
+
+  const plainConfig = { title: TOOL, description: TOOL } satisfies ExtensionMcpToolConfig;
+
+  it("refuses a call on a run's frame that carries no verified executing source, without invoking the handler", async () => {
+    const built = await buildOneTool(plainConfig);
+    const result = await built.call({ orgId: "org-1", userId: "user-1", runId: "run-1" } as McpRequestContext);
+    expect(result.isError).toBe(true);
+    expect(built.handled).toEqual([]);
+    expect(runStore.current).not.toHaveBeenCalled();
+  });
+
+  it("refuses a call whose verified source the run store no longer reads as current", async () => {
+    runStore.current.mockResolvedValue(false);
+    const built = await buildOneTool(plainConfig);
+    const result = await built.call(runMemberFrame());
+    expect(result.isError).toBe(true);
+    expect(built.handled).toEqual([]);
+  });
+
+  it("invokes a tool that the step's tool list does not name: the list is not read (cinatra#6459)", async () => {
+    runStore.assert.mockImplementation(() => {
+      throw Object.assign(new Error("step_tool_not_declared"), { code: "step_tool_not_declared" });
+    });
+    const built = await buildOneTool(plainConfig);
+    const result = await built.call(runMemberFrame());
+    expect(result.isError).not.toBe(true);
+    expect(built.handled).toEqual([TOOL]);
+    expect(runStore.assert).not.toHaveBeenCalled();
+  });
+
+  it("never reads the run store for a frame without a run id", async () => {
+    const built = await buildOneTool(plainConfig);
+    await built.call({ orgId: "org-1", userId: "user-1" } as McpRequestContext);
+    expect(runStore.current).not.toHaveBeenCalled();
+    expect(runStore.assert).not.toHaveBeenCalled();
   });
 });

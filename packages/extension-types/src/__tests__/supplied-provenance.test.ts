@@ -14,6 +14,7 @@ import {
   encodeCanonicalTree,
   isContentDigest,
   isPackageRefProvenance,
+  isSourceHost,
   isSuppliedPackageProvenance,
 } from "../index";
 
@@ -118,10 +119,11 @@ describe("explicit supplied provenance", () => {
     expect(isSuppliedPackageProvenance({ type: "local", path: "snap.tgz", contentDigest: digest })).toBe(true);
   });
 
-  it("accepts a complete github provenance", () => {
+  it("accepts a complete git provenance, which carries the host it was read from", () => {
     expect(
       isSuppliedPackageProvenance({
-        type: "github",
+        type: "git",
+        host: "git.example.test",
         repo: "owner/repo",
         ref: "main",
         resolvedSha: "c".repeat(40),
@@ -133,8 +135,32 @@ describe("explicit supplied provenance", () => {
   it("refuses supplied provenance with no content digest — provenance you cannot check is not provenance", () => {
     expect(isSuppliedPackageProvenance({ type: "local", path: "snap.tgz" })).toBe(false);
     expect(
-      isSuppliedPackageProvenance({ type: "github", repo: "o/r", ref: "main", resolvedSha: "abc" }),
+      isSuppliedPackageProvenance({ type: "git", host: "git.example.test", repo: "o/r", ref: "main", resolvedSha: "abc" }),
     ).toBe(false);
+  });
+
+  it("refuses a git provenance with no host or a host that is not a bare host name; core writes no default", () => {
+    const rest = { repo: "o/r", ref: "main", resolvedSha: "c".repeat(40), contentDigest: digest };
+    expect(isSuppliedPackageProvenance({ type: "git", ...rest })).toBe(false);
+    for (const host of ["", "https://git.example.test", "git.example.test/path", "user@git.example.test", "Git.Example.test", 42]) {
+      expect(isSuppliedPackageProvenance({ type: "git", host, ...rest }), String(host)).toBe(false);
+    }
+    expect(isSuppliedPackageProvenance({ type: "git", host: "git.example.test:8443", ...rest })).toBe(true);
+  });
+
+  it("no longer knows the retired github kind: it is refused, not read as git", () => {
+    const rest = { repo: "o/r", ref: "main", resolvedSha: "c".repeat(40), contentDigest: digest };
+    expect(isSuppliedPackageProvenance({ type: "github", ...rest })).toBe(false);
+    expect(isSuppliedPackageProvenance({ type: "github", host: "git.example.test", ...rest })).toBe(false);
+    expect(isPackageRefProvenance({ type: "github", ...rest })).toBe(false);
+  });
+
+  it("isSourceHost reads the host grammar", () => {
+    expect(isSourceHost("git.example.test")).toBe(true);
+    expect(isSourceHost("localhost:3000")).toBe(true);
+    expect(isSourceHost("-bad.example")).toBe(false);
+    expect(isSourceHost("a".repeat(256))).toBe(false);
+    expect(isSourceHost(undefined)).toBe(false);
   });
 
   it("refuses a malformed digest rather than storing it", () => {
@@ -151,7 +177,8 @@ describe("explicit supplied provenance", () => {
     expect(local).toContain("supplied file");
     expect(local).not.toMatch(/registry/i);
     const gh = describeSuppliedProvenance({
-      type: "github",
+      type: "git",
+      host: "git.example.test",
       repo: "owner/repo",
       ref: "v1",
       resolvedSha: "d".repeat(40),

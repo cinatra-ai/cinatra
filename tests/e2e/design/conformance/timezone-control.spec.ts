@@ -15,6 +15,12 @@
  * drawing's fixed indigo, independently of the application's primary token.
  */
 import { test, expect, type Page } from "@playwright/test";
+import { waitForHydration } from "../../config/hydration";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE = "/design-fixtures/header-rule?controls=timezones";
 const CONTROLS = ["timezone-scheduled", "timezone-recurring"] as const;
@@ -42,13 +48,10 @@ async function visitInTheme(
   await page.evaluate((t) => {
     window.localStorage.setItem("theme", t === "dark" ? "dark" : "cinatra");
   }, theme);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "load" });
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
-  const root = await page.evaluate(() => document.documentElement.className);
-  expect(
-    root.split(/\s+/),
-    `the root carries "${root}" rather than the ${theme} palette's own class`,
-  ).toContain(theme === "dark" ? "dark" : "cinatra");
+  const root = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
+  expect(root, `the root carries data-mode="${root}" rather than the ${theme} mode`).toBe(theme === "dark" ? "dark" : "light");
 }
 
 async function open(
@@ -58,6 +61,7 @@ async function open(
 ) {
   await visitInTheme(page, theme, `${FIXTURE}&condition=${condition}`);
   await expect(page.locator("#timezone-scheduled")).toBeVisible();
+  await waitForHydration(page, { selectors: ["#timezone-scheduled"] });
 }
 
 /**
@@ -72,6 +76,12 @@ async function open(
  */
 async function triggerText(page: Page, id: string): Promise<string> {
   const control = page.locator(`#${id}`);
+  // The combobox is a text field and shows the zone as its value; the plain
+  // select of the degraded case shows it as the text of its trigger.
+  if ((await control.evaluate((el) => el.tagName)) === "INPUT") {
+    await expect(control).not.toHaveValue("", { timeout: 15_000 });
+    return (await control.inputValue()).replace(/\s+/g, " ").trim();
+  }
   await expect(control).not.toHaveText("", { timeout: 15_000 });
   return (await control.innerText()).replace(/\s+/g, " ").trim();
 }
@@ -120,93 +130,65 @@ for (const theme of ["light", "dark"] as const) {
       page,
     }) => {
       await open(page, theme);
-      const trigger = page.locator("#timezone-scheduled");
-      await expect(trigger).toHaveAttribute("role", "combobox");
-      await expect(trigger).toHaveAttribute("data-slot", "combobox-trigger");
+      const field = page.locator("#timezone-scheduled");
+      await expect(field).toHaveAttribute("role", "combobox");
+      // The registry combobox: the field is the control of the stock input group.
+      await expect(field).toHaveAttribute("data-slot", "input-group-control");
 
-      await trigger.click();
-      const list = page.locator('[data-slot="command-list"]');
+      await field.click();
+      const list = page.locator('[data-slot="combobox-list"]');
       await expect(list).toBeVisible();
       await expect(list.getByText("Asia/Tokyo", { exact: true })).toBeVisible();
 
-      await page.locator('[data-slot="command-input"]').fill("Berl");
+      await field.fill("Berl");
       await expect(list.getByText("Europe/Berlin", { exact: true })).toBeVisible();
       await expect(
         list.getByText("Asia/Tokyo", { exact: true }),
-        "typing did not filter the list — every zone is still offered",
+        "typing did not filter the list: every zone is still offered",
       ).toHaveCount(0);
     });
 
-    test("the automatically focused search prompt stays visible in its muted ink", async ({ page }) => {
+    test("typing a zone and pressing Enter commits the first match", async ({ page }) => {
       await open(page, theme);
-      await page.locator("#timezone-scheduled").click();
-      const search = page.locator('[data-slot="command-input"]');
-      await expect(search).toBeFocused();
-      await expect(search).toHaveAttribute("placeholder", "Search time zones…");
-      const paint = await search.evaluate(el => {
-        const probe = document.createElement("span");
-        probe.style.color = "var(--muted-foreground)";
-        el.parentElement!.appendChild(probe);
-        const muted = getComputedStyle(probe).color;
-        probe.remove();
-        return { placeholder: getComputedStyle(el, "::placeholder").color, muted };
-      });
-      expect(paint.placeholder).toBe(paint.muted);
-      expect(paint.placeholder).not.toBe("rgba(0, 0, 0, 0)");
+      const field = page.locator("#timezone-scheduled");
+      await field.click();
+      await field.fill("Tokyo");
+      const list = page.locator('[data-slot="combobox-list"]');
+      await expect(
+        list.locator('[data-slot="combobox-item"][data-highlighted]'),
+        "the field highlights the first match while the reader types",
+      ).toHaveText("Asia/Tokyo");
+      await field.press("Enter");
+      await expect(list).toHaveCount(0);
+      expect(await triggerText(page, "timezone-scheduled")).toBe("Asia/Tokyo");
     });
 
-    test("the current value carries the indigo check — measured, not read off a class", async ({
+    test("the current value carries the check, and the check moves with the choice", async ({
       page,
     }) => {
       await open(page, theme);
-      await page.locator("#timezone-scheduled").click();
-      const list = page.locator('[data-slot="command-list"]');
+      const field = page.locator("#timezone-scheduled");
+      await field.click();
+      const list = page.locator('[data-slot="combobox-list"]');
       await expect(list).toBeVisible();
 
-      const checked = list.locator('[data-checked="true"]');
+      const checked = list.locator('[data-slot="combobox-item"][aria-selected="true"]');
       await expect(
         checked,
-        "exactly one row — the current value — carries the check",
+        "exactly one row, the current value, carries the check",
       ).toHaveCount(1);
       await expect(checked).toContainText("Europe/Berlin");
-
-      const mark = checked.locator("svg");
-      await expect(mark).toBeVisible();
-
-      const paint = await page.evaluate(() => {
-        const checked = document.querySelector('[data-slot="command-list"] [data-checked="true"] svg');
-        const highlighted = document.querySelector('[data-slot="command-list"] [data-selected="true"]');
-        if (!checked || !highlighted) throw new Error("current check or highlighted row is absent");
-        // Normalize color-mix()/color(srgb) and rgba through the browser's own
-        // color conversion. The expected ink/tint are literals in the approved
-        // components drawing, not another app token that could share the bug.
-        const normalize = (color: string) => {
-          if (!CSS.supports("color", color)) throw new Error(`unreadable color: ${color}`);
-          const canvas = document.createElement("canvas");
-          canvas.width = canvas.height = 1;
-          const context = canvas.getContext("2d")!;
-          context.fillStyle = color;
-          context.fillRect(0, 0, 1, 1);
-          return Array.from(context.getImageData(0, 0, 1, 1).data);
-        };
-        return {
-          check: normalize(getComputedStyle(checked).color),
-          tint: normalize(getComputedStyle(highlighted).backgroundColor),
-          approvedTint: normalize("rgba(54, 78, 129, 0.06)"),
-        };
-      });
-
-      // design@8b634a3b specs/app-components.html:22,1002 — --blue and the row.
-      expect(paint.check, "the check must be the drawing's indigo in both palettes")
-        .toEqual([54, 78, 129, 255]);
-      expect(paint.tint, "the highlighted row must use the drawing's six-percent indigo tint")
-        .toEqual(paint.approvedTint);
+      await expect(checked.locator("svg")).toBeVisible();
+      await expect(
+        list.locator('[data-slot="combobox-item"][aria-selected="false"] svg'),
+        "no other row draws a check",
+      ).toHaveCount(0);
 
       // The check is on the CURRENT value: choosing another zone moves it.
       await list.getByText("Asia/Tokyo", { exact: true }).click();
       expect(await triggerText(page, "timezone-scheduled")).toContain("Asia/Tokyo");
-      await page.locator("#timezone-scheduled").click();
-      await expect(page.locator('[data-slot="command-list"] [data-checked="true"]')).toContainText(
+      await field.click();
+      await expect(list.locator('[data-slot="combobox-item"][aria-selected="true"]')).toContainText(
         "Asia/Tokyo",
       );
     });

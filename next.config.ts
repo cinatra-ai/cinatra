@@ -1,4 +1,7 @@
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 // ---------------------------------------------------------------------------
 // cinatra#1506 — pin `sonner` to a single resolved module instance under
@@ -62,7 +65,11 @@ const REQUIRED_ENV: string[] = [
   "SUPABASE_DB_URL",
 ];
 
-for (const key of REQUIRED_ENV) {
+// `next typegen` writes the route types and reads no database, so it runs without
+// the address, as in a fresh clone or in the dead-code report.
+const isTypegen = process.argv[2] === "typegen";
+
+for (const key of isTypegen ? [] : REQUIRED_ENV) {
   if (!process.env[key]) {
     throw new Error(
       `Missing required environment variable: ${key}\n` +
@@ -128,11 +135,88 @@ function readBuildKnobInt(name: string, min: number, max: number): number | unde
 // real builder. The knob does not pick a "good" number — the operator's host does.
 const buildCpus = readBuildKnobInt("CINATRA_BUILD_CPUS", 1, 256);
 
+// ---------------------------------------------------------------------------
+// cinatra#4546: `pnpm dev:webpack` keeps the npm client packages external.
+//
+// `src/instrumentation.node.ts` reaches `packages/agents/src/verdaccio/client.ts`,
+// which imports `pacote`. pnpm installs `pacote` for `packages/agents` and
+// `packages/registries` only, so it does not resolve from the repository root.
+// Next's webpack externals handler bundles a package that does not resolve
+// from the root to the same file, even when `serverExternalPackages` names it.
+// Webpack then walks pacote -> @npmcli/run-script -> node-gyp, whose context
+// `require('./' + command)` pulls in `node-gyp/lib/Find-VisualStudio.cs`, the
+// compile fails and every request answers HTTP 500. Turbopack (`pnpm dev`)
+// keeps these packages external and is not affected.
+//
+// For the webpack DEV server's Node.js compile only, this handler externalizes
+// these packages by the path they resolve to from the importing file, so Node
+// loads them from the pnpm store at runtime, as Turbopack does. The `webpack`
+// key is added to the config ONLY in the development-server phase (see the
+// default export at the end of this file): Next treats any `webpack` key as a
+// custom webpack config and then turns the default webpack build worker off,
+// so a key in the production build phase would change that build even when
+// the hook does nothing. A standalone image must also not hold absolute paths
+// of the build machine.
+// ---------------------------------------------------------------------------
+const WEBPACK_DEV_NODE_EXTERNALS = new Set([
+  "pacote",
+  "libnpmpublish",
+  "npm-registry-fetch",
+  "@npmcli/run-script",
+  "node-gyp",
+]);
+
+function packageNameOf(request: string): string {
+  const parts = request.split("/");
+  return request.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+}
+
+function webpackDevNodeExternal(
+  data: { context?: string; request?: string },
+  callback: (err?: Error | null, result?: string) => void,
+): void {
+  const { context, request } = data;
+  if (!context || !request || !WEBPACK_DEV_NODE_EXTERNALS.has(packageNameOf(request))) {
+    callback();
+    return;
+  }
+  let resolved: string;
+  try {
+    resolved = createRequire(path.join(context, "noop.js")).resolve(request);
+  } catch {
+    // Not resolvable from this importer: let webpack report it as usual.
+    callback();
+    return;
+  }
+  // Outside the try: an exception the callback throws propagates, and the
+  // callback is called exactly once.
+  callback(null, `commonjs ${resolved}`);
+}
+
+// The hook the development-server phase adds as the config's `webpack` key.
+// Turbopack never calls it, and the `turbopack` block of the config keeps
+// Next 16 from treating it as an unmigrated webpack config.
+const webpackDevServerHook: NonNullable<NextConfig["webpack"]> = (
+  config,
+  { dev, isServer, nextRuntime },
+) => {
+  if (dev && isServer && nextRuntime === "nodejs") {
+    const current = config.externals;
+    config.externals = [
+      ...(Array.isArray(current) ? current : current ? [current] : []),
+      webpackDevNodeExternal,
+    ];
+  }
+  return config;
+};
+
 const nextConfig: NextConfig = {
   // Emit a self-contained .next/standalone/ at build time so the runtime
   // Docker image only needs the modules actually traced from the app
   // (vs. the full node_modules tree). https://nextjs.org/docs/app/api-reference/config/next-config-js/output
   output: "standalone",
+  // `next dev` would otherwise add a block of its own to AGENTS.md in the work tree.
+  agentRules: false,
   // Skip `next build`'s redundant in-build TypeScript check IN CI ONLY. Types are
   // gated by the separate REQUIRED "Typecheck and unit tests" job, which runs
   // `next typegen` before `tsgo --noEmit` so generated route types
@@ -232,19 +316,20 @@ const nextConfig: NextConfig = {
     // Turbopack BUILD filesystem cache — opt-IN, for the design suite
     // (cinatra#3771).
     //
-    // The Next release this repository pins keeps
-    // `turbopackFileSystemCacheForBuild` off by default and reads it from this
+    // The Next release this repository pins turns
+    // `turbopackFileSystemCacheForBuild` on by default and reads it from this
     // config alone: no environment variable and no `next build` flag reaches
-    // it. So a CI job that keeps `.next/cache` between builds keeps nothing a
-    // later build can reuse unless the config turns it on. The design suite's
+    // it. The cache of one build is about 1.8 GB, and only a job that keeps
+    // `.next/cache` between builds has a use for it. The design suite's
     // self-hosted build sets CINATRA_TURBOPACK_BUILD_FS_CACHE=1 and keeps the
     // cache between jobs (scripts/ci/design-build-cache.sh). Every other build
-    // leaves it unset, and only "1" spreads the option in, so an untouched
-    // build resolves the same config as before.
+    // leaves it unset, and anything but "1" states the option as off.
     // ---------------------------------------------------------------------
-    ...(process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1"
-      ? { turbopackFileSystemCacheForBuild: true }
-      : {}),
+    turbopackFileSystemCacheForBuild: process.env.CINATRA_TURBOPACK_BUILD_FS_CACHE === "1",
+    // The dev server and the build can otherwise ask an outside advisory service
+    // and print upgrade instructions for coding agents. Renovate raises the
+    // framework here.
+    agentUpgrade: false,
     // cinatra#2607 constrained-host build knob — see the block above this
     // config object. Spread in ONLY when set, so an untouched build's resolved
     // config is unchanged.
@@ -334,12 +419,10 @@ const nextConfig: NextConfig = {
     "node-pg-migrate",
   ],
   transpilePackages: [
-    // NOTE on connector entries (cinatra#7): a connector needs an entry here
-    // only when it is node_modules-RESOLVED somewhere in the build graph
-    // (workspace deps of packages/llm / packages/agents, or the root nango
-    // dep). Connectors resolved purely via tsconfig path aliases compile as
-    // sources and need no entry; entries for packages outside the declared
-    // bootable set (cinatra.extensions) were pruned with the shrink.
+    // An extension package needs an entry here only when pnpm links it into
+    // node_modules (a workspace dependency of the root or of a core package,
+    // read in pnpm-lock.yaml). An extension reached through its tsconfig path
+    // alias compiles as source and needs no entry (cinatra#5367).
     "@cinatra-ai/extension-types",
     "@cinatra-ai/extensions",
     "@cinatra-ai/agents",
@@ -348,17 +431,6 @@ const nextConfig: NextConfig = {
     "@cinatra-ai/errors",
     "@cinatra-ai/connectors",
     "@cinatra-ai/connectors-catalog",
-    "@cinatra-ai/anthropic-connector",
-    "@cinatra-ai/audio-artifact",
-    "@cinatra-ai/binary-artifact",
-    "@cinatra-ai/document-artifact",
-    "@cinatra-ai/image-artifact",
-    "@cinatra-ai/json-artifact",
-    "@cinatra-ai/markdown-artifact",
-    "@cinatra-ai/pdf-artifact",
-    "@cinatra-ai/text-artifact",
-    "@cinatra-ai/video-artifact",
-    "@cinatra-ai/zip-artifact",
     "@cinatra-ai/dashboards",
     "@cinatra-ai/design",
     "@cinatra-ai/marketplace-mcp-client",
@@ -366,16 +438,8 @@ const nextConfig: NextConfig = {
     "@cinatra-ai/marketplace-application-reconcile",
     "@cinatra-ai/sdk-dashboard",
     "@cinatra-ai/sdk-extensions",
-    "@cinatra-ai/gemini-connector",
-    "@cinatra-ai/gmail-connector",
-    "@cinatra-ai/google-calendar-connector",
-    "@cinatra-ai/google-appointment-schedules-connector",
-    "@cinatra-ai/nango-connector",
     "@cinatra-ai/google-oauth-connection",
     "@cinatra-ai/mcp-server",
-    "@cinatra-ai/openai-connector",
-    "@cinatra-ai/wordpress-mcp-connector",
-    "@cinatra-ai/crm-connector",
     "@cinatra-ai/a2a",
     "@cinatra-ai/agent-ui-protocol",
     "@cinatra-ai/chat",
@@ -891,15 +955,29 @@ if (!SENTRY_BUILD_READY) {
   };
 }
 
-export default SENTRY_BUILD_READY
-  ? withSentryConfig(nextConfig, {
-      org: process.env.SENTRY_ORG,
-      project: process.env.SENTRY_PROJECT,
-      authToken: process.env.SENTRY_AUTH_TOKEN,
-      silent: !process.env.CI,
-      widenClientFileUpload: true,
-      tunnelRoute: "/monitoring",
-      disableLogger: true,
-      sourcemaps: { deleteSourcemapsAfterUpload: true },
-    })
-  : nextConfig;
+function withSentryWhenReady(config: NextConfig): NextConfig {
+  return SENTRY_BUILD_READY
+    ? withSentryConfig(config, {
+        org: process.env.SENTRY_ORG,
+        project: process.env.SENTRY_PROJECT,
+        authToken: process.env.SENTRY_AUTH_TOKEN,
+        silent: !process.env.CI,
+        widenClientFileUpload: true,
+        tunnelRoute: "/monitoring",
+        disableLogger: true,
+        sourcemaps: { deleteSourcemapsAfterUpload: true },
+      })
+    : config;
+}
+
+// Next calls this function with the phase it runs in. cinatra#4546: only the
+// development-server phase gets the `webpack` key (see
+// WEBPACK_DEV_NODE_EXTERNALS above); every other phase, the production build
+// among them, gets the config without it, exactly as before the hook.
+export default function nextConfigForPhase(phase: string): NextConfig {
+  return withSentryWhenReady(
+    phase === PHASE_DEVELOPMENT_SERVER
+      ? { ...nextConfig, webpack: webpackDevServerHook }
+      : nextConfig,
+  );
+}

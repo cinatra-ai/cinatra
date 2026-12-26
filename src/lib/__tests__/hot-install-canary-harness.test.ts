@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, rm, readFile, readdir, stat } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, rm, readFile, readdir, stat } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -267,10 +267,8 @@ async function packFixture(kind: string): Promise<{ bytes: Buffer; integrity: st
   // Stage the fixture into a `package/` root and pack a real gzipped tarball.
   const stage = path.join(workDir, `pack-${kind}`, "package");
   await mkdir(stage, { recursive: true });
-  const files = await readdir(srcDir);
-  for (const f of files) {
-    await writeFile(path.join(stage, f), await readFile(path.join(srcDir, f)));
-  }
+  // Every file, folders included (the connector ships cinatra/config.json, cinatra#5421).
+  await cp(srcDir, stage, { recursive: true });
   const out = path.join(workDir, `${kind}.tgz`);
   await tar.c({ gzip: true, cwd: path.join(workDir, `pack-${kind}`), file: out }, ["package"]);
   const bytes = await readFile(out);
@@ -389,6 +387,30 @@ describe("hot-install canary — CONNECTOR (card index + render anchor), no rebu
       readInstallOp: async () => (state.journalPhase ? { phase: state.journalPhase } : null),
     });
     expect(anchor?.trustDecision).toBe(true);
+  });
+
+  it("the install refuses the connector without its access declaration, by the manifest rules (cinatra#5421)", async () => {
+    const storeDir = path.join(workDir, "connector-without-access-declaration");
+    await cp(path.join(FIXTURES_ROOT, "connector"), storeDir, { recursive: true });
+    await rm(path.join(storeDir, "cinatra"), { recursive: true, force: true });
+    const integrity = sriForBytes(Buffer.from("connector-without-access-declaration"));
+    let begun = 0;
+    const refusal = await installExtensionFromRegistry(
+      { packageName: PKG, version: "1.0.0", orgId: ORG },
+      {
+        ...makeTestInstallPipelineDeps(),
+        resolveIntegrity: async () => ({ integrity, registryUrl: REGISTRY }),
+        materialize: async () => ({ storeDir, digest: "dgst", integrity, contentHash: "ch" }),
+        beginInstallOp: async () => {
+          begun += 1;
+        },
+      },
+    ).then(
+      () => "installed",
+      (err: Error) => err.message,
+    );
+    expect(refusal).toContain("manifest.connector-missing-access-config");
+    expect(begun).toBe(0);
   });
 
   it("install -> CARD VISIBLE; disable -> card GONE; uninstall -> card GONE (no rebuild); cross-org never sees it", async () => {

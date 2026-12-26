@@ -32,6 +32,7 @@ const VENDOR_APP_ERROR: Record<string, string> = {
   "terms-required": "You must accept the marketplace terms to apply as a vendor.",
   "display-name-required": "Vendor display name is required.",
   "display-name-too-long": "Vendor display name must be 190 characters or fewer.",
+  "trader-required": "Answer whether you act as a trader to apply as a vendor.",
   "terms-stale": "Marketplace terms have been updated. Re-accept the latest terms and resubmit.",
   "terms-digest-mismatch":
     "The accepted terms digest doesn't match the marketplace's canonical digest. Re-fetch the latest terms and resubmit.",

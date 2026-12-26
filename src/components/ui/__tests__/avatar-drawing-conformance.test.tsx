@@ -27,13 +27,22 @@ import { cleanup, render } from "@testing-library/react";
 
 import { Avatar, AvatarBadge, AvatarFallback, AvatarGroup, AvatarGroupCount, AvatarImage } from "@/components/ui/avatar";
 import { ACCENT_PALETTE, EXTENSION_ACCENTS } from "@/lib/extension-accent";
+import { PACK_MODES, seenAccent } from "@/lib/__tests__/accent-in-pack";
+import { avatarAccentProps } from "@/lib/user-avatar";
+
+import { RETRO_RULES, retroAdditive, retroRemap, retroRemapOnRun } from "./retro-stylesheet-rules";
+
+// The avatar is the stock shadcn file (cinatra#5902): 32px, a circle, plain
+// initials. The retro stylesheet gives the stock classes the values of the
+// section, and a call site paints the accent with `avatarAccentProps`.
+const SIZE_9 = "width: calc(var(--spacing) * 9); height: calc(var(--spacing) * 9);";
 
 afterEach(cleanup);
 
 function renderAvatar(size?: "default" | "sm" | "lg", accent?: (typeof EXTENSION_ACCENTS)[number]) {
   const { container } = render(
     <Avatar size={size}>
-      <AvatarFallback accent={accent}>O</AvatarFallback>
+      <AvatarFallback {...avatarAccentProps(accent)}>O</AvatarFallback>
     </Avatar>,
   );
   return {
@@ -50,8 +59,10 @@ describe('specs/app-components.html#Avatar: "36–40px square" and 8px examples'
     // measured on the boot ("avatar box", primitive-wave-leg1.spec.ts) in both
     // palettes.
     const { root } = renderAvatar();
-    expect(root.className).toContain("size-9");
-    expect(root.className).not.toMatch(/(^|\s|:)size-8(\s|$)/);
+    expect(root.className.split(/\s+/)).toContain("size-8");
+    const size = retroRemapOnRun("avatar", "size-8");
+    expect(size.runs).toEqual(["relative flex size-8"]);
+    expect(size.declarations).toBe(SIZE_9);
   });
 
   it("keeps the group's overflow counter on the same step as the avatars beside it", () => {
@@ -68,7 +79,8 @@ describe('specs/app-components.html#Avatar: "36–40px square" and 8px examples'
     ) as HTMLElement;
     // A counter left at the old 32px beside a 36px avatar reads as a
     // misalignment, so the two move together or not at all.
-    expect(count.className).toContain("size-9");
+    expect(count.className.split(/\s+/)).toContain("size-8");
+    expect(retroRemap("avatar-group-count", "size-8")).toBe(SIZE_9);
   });
 
   it("holds the large step at the top of the band", () => {
@@ -98,10 +110,14 @@ describe('specs/app-components.html#Avatar: "36–40px square" and 8px examples'
 
   it("follows the four approved 8px corner examples and inherits their border/fallback shape", () => {
     const { root, fallback } = renderAvatar();
-    expect(root.className.split(/\s+/)).toContain("rounded-[8px]");
-    expect(root.className.split(/\s+/)).toContain("after:rounded-[inherit]");
-    expect(fallback.className.split(/\s+/)).toContain("rounded-[inherit]");
-    expect(root.className.split(/\s+/)).not.toContain("rounded-full");
+    expect(root.className.split(/\s+/)).toContain("rounded-full");
+    expect(root.className.split(/\s+/)).toContain("after:rounded-full");
+    expect(fallback.className.split(/\s+/)).toContain("rounded-full");
+    expect(retroRemapOnRun("avatar", "rounded-full").declarations).toBe("border-radius: 8px;");
+    expect(retroRemapOnRun("avatar-fallback", "rounded-full").declarations).toBe("border-radius: inherit;");
+    expect(retroRemapOnRun("avatar-image", "rounded-full").declarations).toBe("border-radius: inherit;");
+    const hairline = RETRO_RULES.find((rule) => rule.selector.endsWith(".after\\:rounded-full::after"));
+    expect(hairline?.declarations).toBe("border-radius: inherit;");
   });
 
 });
@@ -117,9 +133,15 @@ describe('clause: "random accent ground" / "never indigo or navy"', () => {
     // The clause's exclusion is graded at the palette, which is where it can be
     // enforced once: no accent may resolve to the action indigo (#364e81) or
     // the ink navy (#15213a).
+    // The palette names tokens; the retro pack, which this drawing belongs
+    // to, gives them their colours. So the exclusion is read on the values of
+    // that pack, in both modes.
     const forbidden = new Set(["#364e81", "#15213a"]);
-    for (const accent of EXTENSION_ACCENTS) {
-      expect(forbidden.has(ACCENT_PALETTE[accent].bg.toLowerCase())).toBe(false);
+    for (const mode of PACK_MODES) {
+      for (const accent of EXTENSION_ACCENTS) {
+        expect(ACCENT_PALETTE[accent].bg).toBe(`var(--extension-accent-${accent})`);
+        expect(forbidden.has(seenAccent("retro", mode, accent).bg), `${mode} ${accent}`).toBe(false);
+      }
     }
   });
 
@@ -140,11 +162,14 @@ describe('clause: "random accent ground" / "never indigo or navy"', () => {
 describe('clause: "italic 800 initial" / "Archivo italic 800"', () => {
   it("sets the initial in the display face, italic, at weight 800", () => {
     const { fallback } = renderAvatar();
-    expect(fallback.className).toContain("font-display");
-    expect(fallback.className).toContain("italic");
-    // `font-extrabold` is the 800 step. The computed font-weight and
-    // font-style are read on the boot ("avatar initial").
-    expect(fallback.className).toContain("font-extrabold");
+    // The stock fallback sets no face. The retro stylesheet sets the display
+    // face, italic, at the 800 step. The computed font-weight and font-style
+    // are read on the boot ("avatar initial").
+    expect(fallback.className).not.toMatch(/font-|italic/);
+    const face = retroAdditive("avatar-fallback");
+    expect(face).toContain("font-family: var(--font-display);");
+    expect(face).toContain("font-style: italic;");
+    expect(face).toContain("font-weight: var(--font-weight-extrabold);");
   });
 
   it("keeps the initial legible on the accent ground it is given", () => {
@@ -167,16 +192,18 @@ describe("corner inheritance and preserved caller contracts", () => {
   it("honors root circle classes and inline corner styles without changing child defaults", () => {
     const { container } = render(
       <Avatar className="h-8 w-8 rounded-full" style={{ borderRadius: "13px" }} aria-label="Owner">
-        <AvatarFallback accent="plum">O</AvatarFallback>
+        <AvatarFallback {...avatarAccentProps("plum")}>O</AvatarFallback>
       </Avatar>,
     );
     const root = container.querySelector('[data-slot="avatar"]') as HTMLElement;
     const fallback = container.querySelector('[data-slot="avatar-fallback"]') as HTMLElement;
     expect(root.className.split(/\s+/)).toContain("rounded-full");
-    expect(root.className.split(/\s+/)).not.toContain("rounded-[8px]");
+    // The retro rule matches the stock run of classes only. A call site's
+    // own `rounded-full` is at the end of the list, so it stays a circle.
+    for (const run of retroRemapOnRun("avatar", "rounded-full").runs) expect(root.className).not.toContain(run);
     expect(root.style.borderRadius).toBe("13px");
     expect(root.getAttribute("aria-label")).toBe("Owner");
-    expect(fallback.className.split(/\s+/)).toContain("rounded-[inherit]");
+    expect(fallback.className.split(/\s+/)).toContain("rounded-full");
   });
 
   it("keeps the deliberate nav-menu rounded-lg override and all size props", () => {
@@ -184,7 +211,7 @@ describe("corner inheritance and preserved caller contracts", () => {
       const { container, unmount } = render(<Avatar size={size} className="rounded-lg" data-owner="menu"><AvatarFallback>O</AvatarFallback></Avatar>);
       const root = container.querySelector('[data-slot="avatar"]') as HTMLElement;
       expect(root.className.split(/\s+/)).toContain("rounded-lg");
-      expect(root.className.split(/\s+/)).not.toContain("rounded-[8px]");
+      expect(root.className.split(/\s+/)).not.toContain("rounded-full");
       expect(root.getAttribute("data-size")).toBe(size);
       expect(root.getAttribute("data-owner")).toBe("menu");
       unmount();
@@ -192,10 +219,10 @@ describe("corner inheritance and preserved caller contracts", () => {
   });
 
   it("preserves explicit fallback class/style precedence over inherited shape and accent", () => {
-    const { container } = render(<Avatar><AvatarFallback accent="plum" className="rounded-none" style={{ borderRadius: "3px", background: "red", color: "white" }}>O</AvatarFallback></Avatar>);
+    const { container } = render(<Avatar><AvatarFallback {...avatarAccentProps("plum")} className="rounded-none" style={{ borderRadius: "3px", background: "red", color: "white" }}>O</AvatarFallback></Avatar>);
     const fallback = container.querySelector('[data-slot="avatar-fallback"]') as HTMLElement;
     expect(fallback.className.split(/\s+/)).toContain("rounded-none");
-    expect(fallback.className.split(/\s+/)).not.toContain("rounded-[inherit]");
+    expect(fallback.className.split(/\s+/)).not.toContain("rounded-full");
     expect(fallback.style.borderRadius).toBe("3px");
     expect(fallback.style.background).toBe("red");
     expect(fallback.style.color).toBe("white");
@@ -209,7 +236,7 @@ describe("corner inheritance and preserved caller contracts", () => {
       const image = container.querySelector('[data-slot="avatar-image"]') as HTMLImageElement;
       expect(image).not.toBeNull();
       expect(image.tagName).toBe("IMG");
-      expect(image.className.split(/\s+/)).toContain("rounded-[inherit]");
+      expect(image.className.split(/\s+/)).toContain("rounded-full");
       expect(image.getAttribute("src")).toBe("/owner.png");
       expect(image.getAttribute("alt")).toBe("Owner");
       expect(image.crossOrigin).toBe("anonymous");
@@ -227,7 +254,7 @@ describe("corner inheritance and preserved caller contracts", () => {
       const image = container.querySelector('[data-slot="avatar-image"]') as HTMLImageElement;
       expect(image).not.toBeNull();
       expect(image.className.split(/\s+/)).toContain("rounded-full");
-      expect(image.className.split(/\s+/)).not.toContain("rounded-[inherit]");
+      for (const run of retroRemapOnRun("avatar-image", "rounded-full").runs) expect(image.className).not.toContain(run);
       expect(image.style.borderRadius).toBe("5px");
     } finally {
       cleanup();
@@ -240,7 +267,7 @@ describe("corner inheritance and preserved caller contracts", () => {
     const count = container.querySelector('[data-slot="avatar-group-count"]') as HTMLElement;
     const badge = container.querySelector('[data-slot="avatar-badge"]') as HTMLElement;
     expect(count.className.split(/\s+/)).toContain("rounded-full");
-    expect(count.className.split(/\s+/)).toContain("size-9");
+    expect(count.className.split(/\s+/)).toContain("size-8");
     expect(badge.className.split(/\s+/)).toContain("rounded-full");
     expect(badge.getAttribute("data-status")).toBe("online");
     expect(count.textContent).toBe("+3");

@@ -32,6 +32,7 @@
 // ---------------------------------------------------------------------------
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
+import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -62,4 +63,37 @@ export function roleHintsFromActorEnvelope(
     teamIds: actor?.teamIds ?? [],
     projectGrants: (actor?.projectGrants ?? []) as ActorRoleHints["projectGrants"],
   };
+}
+
+/**
+ * The caller's standing for the start check, read from the store for the
+ * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
+ * same-origin frame that may belong to another signed-in person, and a model
+ * envelope carries no memberships. An actor without a user id, or a failed
+ * read, has no team or project memberships (fail closed).
+ */
+export async function resolveStartProbeRoleHints(
+  actor: PrimitiveActorContext,
+  organizationId: string,
+): Promise<ActorRoleHints> {
+  const standing: ActorRoleHints = {
+    platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
+    actorOrganizationId: organizationId,
+    teamIds: [],
+    projectGrants: [],
+  };
+  if (!actor.userId) return standing;
+  try {
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
+    return {
+      ...standing,
+      teamIds: grants.teamIds,
+      projectGrants: grants.projectGrants,
+      ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
+      ...(grants.orgRole ? { orgRole: grants.orgRole } : {}),
+    };
+  } catch {
+    return standing;
+  }
 }

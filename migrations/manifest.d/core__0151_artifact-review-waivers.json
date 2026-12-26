@@ -1,0 +1,10 @@
+{
+  "seq": "0151",
+  "file": "core/core__0151_artifact-review-waivers.mjs",
+  "summary": "The review waivers a person gives for the scope a run belongs to, and what was not reviewed under them (cinatra#6436). TWO new tables. artifact_review_waivers: one row per waiver (org_id, the exact scope tuple, agent_package_name and agent_flow_digest and/or artifact_type, given_by, given_at, given_run_id, taken_back_by, taken_back_at), with one live waiver per scope and subject (partial unique index). artifact_review_waiver_records: what a waiver did for one artifact revision of one run (not_reviewed, asked_agent_changed or asked_check_found), once per waiver, run, revision and outcome. Adding tables only: no existing row or column changes and no foreign key points at an existing table. Idempotent CREATE ... IF NOT EXISTS twin of the fresh-install bootstrap DDL (src/lib/artifacts/artifact-review-gate-schema.ts), shipped in the SAME change. down() drops both tables. SEQ 0151: 0149 is the highest sequence on main (2026-12-23) and 0150 is taken by an open change.",
+  "destructive": false,
+  "tables": [
+    "artifact_review_waivers",
+    "artifact_review_waiver_records"
+  ]
+}

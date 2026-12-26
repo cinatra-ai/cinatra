@@ -48,16 +48,19 @@ import { electCurrentReviewGate } from "./run-step-rail";
 // ---------------------------------------------------------------------------
 
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import { db } from "./db";
+import { createdAtMicrosSql, isHumanDecisionFingerprint } from "./declared-review-pause";
+import type { GuardedRunTx } from "./org-write-run-seam";
 import { dispatchAutoGateResolved } from "./run-wait-notifier";
 // THE PARK'S OWN READING (cinatra#3046), from the module that writes the marker.
 // Re-exported below for the seed route, which reads this module already and must
 // be able to answer the park from the run row it holds when a slot read fails.
 import { isParkedOnProducedReview } from "./run-produced-review-hold";
 import {
+  agentRunPublishDecisions,
   agentRuns,
   artifactReviewGates,
   artifactReviewAudit,
@@ -68,6 +71,7 @@ import {
   gateAdvisoryComments,
   artifactVerificationRecords,
   artifactProducedOutbox,
+  lifecycleRepair,
   type PinnedReviewTargetRow,
 } from "./schema";
 import {
@@ -91,7 +95,9 @@ import {
   sameDeclaredReviewPlan,
   type DeclaredReviewPlan,
   reviewTargetKey,
+  MAX_REVIEW_TARGETS,
   type ArtifactReviewTarget,
+  type ReviewAnswerEntry,
 } from "@/lib/artifacts/artifact-review-target";
 import type {
   GatePinnedOutcome,
@@ -151,7 +157,7 @@ export class ArtifactReviewGateError extends Error {
 // successor-gate emit + finalize ATOMIC (cinatra#2065 Seam A): a rollback before
 // the caller's commit leaves NO gate row, so a fresh-target retry never strands a
 // gate or hits a pin conflict.
-type GateStoreExecutor =
+export type GateStoreExecutor =
   | typeof db
   | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -207,7 +213,23 @@ export async function emitArtifactReviewGate(input: {
    * none (null — the expiry drain never touches it). Set only on the INSERT: a
    * re-emit onto an existing gate never re-stamps the expiry (idempotent pin). */
   expiresAt?: Date | null;
-}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan): Promise<EmitReviewGateResult> {
+  /** cinatra#4762: the reset generation of the attempt the gate belongs to, carried by that attempt, never read from
+   *  the run row at the raise: the executor passes the generation of the run record it read for the attempt; the
+   *  produced-event drain passes the event's producer_run_generation. A null, a non-integer or an absent value (a
+   *  caller with no attempt identity) is stamped -1, which never counts. "unknown": the output names no attempt (an
+   *  event written before the column existed); the gate is stamped null, as a gate raised before the column existed,
+   *  which the publish gate reads as generation 0 once settled and as holding every attempt while open. */
+  runGeneration?: number | null | "unknown";
+  /** cinatra#4762: a gate that continues a review of the same attempt (a failed verification's reopen, a repair's
+   *  successor) takes the generation of the gate it continues, on the same run, read in the insert, null included (a
+   *  gate of an unknown attempt continues as one). A missing gate, or one of another run, stamps -1. Wins over
+   *  runGeneration. */
+  successorOfGateId?: string;
+  /** cinatra#5983: a gate reached in a sender's reply is written only while the run still holds that sender's token,
+   *  checked under the run row's share lock in the gate's own transaction; a lost token writes nothing and throws
+   *  SendFenceLostError. */
+  sendFence?: import("./run-status").SendFence;
+}, executor: GateStoreExecutor = db, plan?: DeclaredReviewPlan, answerOrder?: readonly ReviewAnswerEntry[]): Promise<EmitReviewGateResult> {
   const normalized = normalizeReviewTargets(input.targets);
   if (!normalized.ok) {
     throw new ArtifactReviewGateError("invalid-targets", normalized.error);
@@ -221,7 +243,8 @@ export async function emitArtifactReviewGate(input: {
         reviewTargetKey(pinned[0]) !== reviewTargetKey(leg.targets[0])) {
       throw new ArtifactReviewGateError("invalid-targets", "The declared review plan does not bind this exact gate.");
     }
-    Object.assign(pinned[0], { declaredReviewPlan: canonical });
+    // cinatra#6846: a waived artifact opens no gate, so the step's own gates record what the answer states.
+    Object.assign(pinned[0], { declaredReviewPlan: canonical, ...(answerOrder ? { answerOrder } : {}) });
   }
   // Only NEW gates must be singleton. An exact replay of a grandfathered gate
   // is a read, not a mint: keep its original pins, status and decision untouched.
@@ -243,57 +266,98 @@ export async function emitArtifactReviewGate(input: {
       "A review gate must pin exactly one artifact revision. Open a separate review for each artifact.",
     );
   }
-  const gateId = randomUUID();
-  const [inserted] = await executor
-    .insert(artifactReviewGates)
-    .values({
-      id: gateId,
-      runId: input.runId,
-      orgId: input.orgId,
-      reviewTaskId: input.reviewTaskId,
-      status: "pending",
-      pinnedTargets: pinned,
-      expiresAt: input.expiresAt ?? null,
-    })
-    // One gate per (run, task) — the run_task_uniq index.
-    .onConflictDoNothing({
-      target: [artifactReviewGates.runId, artifactReviewGates.reviewTaskId],
-    })
-    .returning({ id: artifactReviewGates.id });
+  // cinatra#4762: the gate is written in one transaction (a savepoint of the caller's) that first takes the run row FOR
+  // KEY SHARE, as every writer of the run's output does (lifecycle-emit.ts producerRunLockOps). A publishing call's
+  // check reads the review fence and takes its decision under the same row FOR UPDATE, so this gate is committed before
+  // that read (and seen there), or this transaction reads the call's claim after the lock and refuses.
+  return executor.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from ${agentRuns} where ${agentRuns.id} = ${input.runId} for key share`);
+    if (input.sendFence) {
+      const { lockSendFenceInTx } = await import("./run-send-fence");
+      await lockSendFenceInTx(tx as unknown as typeof db, input.runId, input.sendFence, `the review gate ${input.reviewTaskId}`);
+    }
+    const gateId = randomUUID();
+    const [inserted] = await tx
+      .insert(artifactReviewGates)
+      .values({
+        id: gateId,
+        runId: input.runId,
+        orgId: input.orgId,
+        reviewTaskId: input.reviewTaskId,
+        status: "pending",
+        pinnedTargets: pinned,
+        expiresAt: input.expiresAt ?? null,
+        // cinatra#4762: the attempt the gate belongs to, as its caller carries it (see runGeneration and
+        // successorOfGateId), never the run row's state at the raise: a delayed writer of an ended attempt would read
+        // the next attempt there. A retry's reset raises the generation once, so a review of an ended attempt never
+        // counts again. No attempt identity: -1.
+        // -2 marks a continued gate with no generation inside the read; it is stored as null.
+        runGeneration: typeof input.successorOfGateId === "string"
+          ? sql`nullif(coalesce((select coalesce(prior_gate.run_generation, -2) from ${artifactReviewGates} prior_gate where prior_gate.id = ${input.successorOfGateId} and prior_gate.run_id = ${input.runId}), -1), -2)`
+          : input.runGeneration === "unknown" ? null
+          : Number.isSafeInteger(input.runGeneration) ? (input.runGeneration as number) : -1,
+      })
+      // One gate per (run, task) — the run_task_uniq index.
+      .onConflictDoNothing({
+        target: [artifactReviewGates.runId, artifactReviewGates.reviewTaskId],
+      })
+      .returning({ id: artifactReviewGates.id });
 
-  if (inserted) {
-    return { gateId: inserted.id, targets: rowsToTargets(pinned), idempotent: false };
-  }
+    if (inserted) {
+      // No new review while a publishing call of the run holds its released decision: that call read the review
+      // fence without this review (publish-decision-store claimPublishCall). Thrown inside the transaction, so the
+      // insert rolls back; not a gate refusal (ArtifactReviewGateError), so no caller falls back to another gate.
+      if (await publishCallInFlight(tx, input.runId)) {
+        throw Object.assign(new Error("A publishing call of this run is in flight; no review opens until it ends."),
+          { code: PUBLISH_CALL_IN_FLIGHT });
+      }
+      return { gateId: inserted.id, targets: rowsToTargets(pinned), idempotent: false };
+    }
 
-  // Conflict: a gate already exists for this (run, task). Idempotent iff the
-  // pinned set AND org match; otherwise fail closed (never re-pin / re-tag). The
-  // reconcile read runs on the SAME executor as the insert so an in-transaction
-  // re-emit resolves against the caller's own (possibly uncommitted) row.
-  const existing = await readReviewGateVia(executor, input.runId, input.reviewTaskId);
-  if (!existing) {
-    // Extremely narrow race (row vanished between insert-conflict and read).
-    throw new ArtifactReviewGateError(
-      "pin-conflict",
-      `Review gate ${input.reviewTaskId} on run ${input.runId} could not be reconciled.`,
-    );
-  }
-  if (existing.orgId !== input.orgId) {
-    throw new ArtifactReviewGateError(
-      "pin-conflict",
-      `Review gate ${input.reviewTaskId} on run ${input.runId} is bound to a different org.`,
-    );
-  }
-  const existingPinned = canonicalPinnedSet(rowsToTargets(existing.pinnedTargets));
-  if (plan && !sameDeclaredReviewPlan(pinnedDeclaredReviewPlan(existing.pinnedTargets), plan)) {
-    throw new ArtifactReviewGateError("pin-conflict", "The existing gate has no matching immutable declared review plan.");
-  }
-  if (pinnedSetKey(existingPinned) !== pinnedSetKey(pinned)) {
-    throw new ArtifactReviewGateError(
-      "pin-conflict",
-      `Review gate ${input.reviewTaskId} on run ${input.runId} already pinned a different target set.`,
-    );
-  }
-  return { gateId: existing.id, targets: rowsToTargets(existingPinned), idempotent: true };
+    // Conflict: a gate already exists for this (run, task). Idempotent iff the
+    // pinned set AND org match; otherwise fail closed (never re-pin / re-tag). The
+    // reconcile read runs on the SAME executor as the insert so an in-transaction
+    // re-emit resolves against the caller's own (possibly uncommitted) row.
+    const existing = await readReviewGateVia(tx, input.runId, input.reviewTaskId);
+    if (!existing) {
+      // Extremely narrow race (row vanished between insert-conflict and read).
+      throw new ArtifactReviewGateError(
+        "pin-conflict",
+        `Review gate ${input.reviewTaskId} on run ${input.runId} could not be reconciled.`,
+      );
+    }
+    if (existing.orgId !== input.orgId) {
+      throw new ArtifactReviewGateError(
+        "pin-conflict",
+        `Review gate ${input.reviewTaskId} on run ${input.runId} is bound to a different org.`,
+      );
+    }
+    const existingPinned = canonicalPinnedSet(rowsToTargets(existing.pinnedTargets));
+    if (plan && !sameDeclaredReviewPlan(pinnedDeclaredReviewPlan(existing.pinnedTargets), plan)) {
+      throw new ArtifactReviewGateError("pin-conflict", "The existing gate has no matching immutable declared review plan.");
+    }
+    if (pinnedSetKey(existingPinned) !== pinnedSetKey(pinned)) {
+      throw new ArtifactReviewGateError(
+        "pin-conflict",
+        `Review gate ${input.reviewTaskId} on run ${input.runId} already pinned a different target set.`,
+      );
+    }
+    return { gateId: existing.id, targets: rowsToTargets(existingPinned), idempotent: true };
+  });
+}
+
+/** cinatra#4762: the code of the refusal of a new review while a publishing call of its run is in flight. */
+export const PUBLISH_CALL_IN_FLIGHT = "publish_call_in_flight";
+
+/** cinatra#4762: a decision of the run's current attempt has a publishing call in flight (publish-decision-store
+ *  claimPublishCall). Read after the caller took the run row, so it sees every claim committed before that lock. */
+async function publishCallInFlight(tx: GateStoreExecutor, runId: string): Promise<boolean> {
+  const found = await tx.execute(sql`select 1 from ${agentRunPublishDecisions} call_claim
+    join ${agentRuns} claim_run on claim_run.id = call_claim.run_id
+    where call_claim.run_id = ${runId} and call_claim.calls_in_flight > 0
+      and coalesce(call_claim.run_generation, claim_run.reset_generation) = claim_run.reset_generation
+    limit 1`);
+  return found.rows.length > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -302,12 +366,24 @@ export async function emitArtifactReviewGate(input: {
 
 /** All required singleton rows become visible together. A later refusal or
  * crash rolls back the earlier inserts using the store's existing transaction.
- * Replays cannot change a previously frozen plan or accept a different revision. */
+ * Replays cannot change a previously frozen plan or accept a different revision,
+ * and the answer order stays the one recorded when the rows were inserted. */
 export async function emitDeclaredReviewGateFamily(input: {
   runId: string; orgId: string; reviewTaskId: string; targets: unknown;
+  /** cinatra#4762: the raising attempt's reset generation; every leg carries it (see emitArtifactReviewGate). */
+  runGeneration?: number | null;
+  /** cinatra#5983: every leg carries the sender's token (see emitArtifactReviewGate). */
+  sendFence?: import("./run-status").SendFence;
+  /** cinatra#6846: what the step's answer states, when a review of the step is waived; every leg records it. */
+  answerOrder?: readonly ReviewAnswerEntry[];
 }): Promise<void> {
   const plan = declaredReviewPlan(input);
   if (!plan) throw new ArtifactReviewGateError("invalid-targets", "The declared review set cannot form exact singleton legs.");
+  // Beside the waived artifacts the answer states exactly the plan's legs, in their order.
+  const reviewed = input.answerOrder?.filter((entry) => !entry.waived).map(reviewTargetKey);
+  if (reviewed && JSON.stringify(reviewed) !== JSON.stringify(plan.legs.map((leg) => reviewTargetKey(leg.targets[0])))) {
+    throw new ArtifactReviewGateError("invalid-targets", "The answer order does not name the reviews of this step.");
+  }
   await db.transaction(async tx => {
     // Read before any insert; extra or mismatched historical slots cannot be
     // reinterpreted as the current pause's exact required membership.
@@ -323,7 +399,7 @@ export async function emitDeclaredReviewGateFamily(input: {
       }
     }
     for (const leg of plan.legs) {
-      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan);
+      await emitArtifactReviewGate({ ...input, reviewTaskId: leg.reviewTaskId, targets: leg.targets }, tx, plan, input.answerOrder);
     }
   });
 }
@@ -340,6 +416,95 @@ export interface ReviewGateRow {
   resolvedBy: string | null;
   resolvedAt: Date | null;
   createdAt: Date;
+  /** cinatra#4762 — the run's reset_generation when the gate was raised (-1: the run was not executing); null for a
+   *  gate raised before the column existed. Set by `listReviewGatesForRun`. */
+  runGeneration?: number | null;
+  /** cinatra#4312 — `created_at` in microseconds since the epoch, as decimal text,
+   * signed before 1970 (`createdAtMicrosSql`); set by `listReviewGatesForRun`. */
+  createdAtMicros?: string;
+}
+
+/** cinatra#4762 — a review of a run with the gate that continues it after a change request: the successor the repair of
+ *  this gate recorded in the gate's org (`lifecycle_repair.successor_gate_id`, one repair per gate), or null when no
+ *  repair of it has finished. */
+export type ReviewGateLineageRow = ReviewGateRow & { successorGateId: string | null; reproducedGeneration: number | null };
+
+/** cinatra#4762 — every gate a run owns, as `listReviewGatesForRun` lists it, each with the successor gate its repair
+ *  recorded, read in one statement, and the later attempt that reproduced exactly its pinned revisions
+ *  (`reproducedGeneration`): the run's produced events of every pinned revision, in the gate's org, all stamped with
+ *  one generation newer than the gate's. A retry that writes identical bytes reuses the revision and only restamps its
+ *  event (lifecycle-emit buildProducedEventInsertOp), so the review of those bytes is a review of that attempt too.
+ *  Null when a pinned revision has no such event, the events disagree, or the gate has no generation.
+ *  A plain read; authorization is the caller's job, as for listReviewGatesForRun. */
+export async function listReviewLineageForRun(runId: string, executor: GateStoreExecutor = db): Promise<ReviewGateLineageRow[]> {
+  const rows = await executor
+    .select({
+      ...getTableColumns(artifactReviewGates),
+      createdAtMicros: createdAtMicrosSql(artifactReviewGates.createdAt),
+      successorGateId: lifecycleRepair.successorGateId,
+    })
+    .from(artifactReviewGates)
+    .leftJoin(lifecycleRepair, and(eq(lifecycleRepair.gateId, artifactReviewGates.id), eq(lifecycleRepair.orgId, artifactReviewGates.orgId)))
+    .where(eq(artifactReviewGates.runId, runId))
+    .orderBy(artifactReviewGates.createdAt);
+  const events = rows.length === 0 ? [] : await executor
+    .select({
+      orgId: artifactProducedOutbox.orgId,
+      artifactId: artifactProducedOutbox.artifactId,
+      representationRevisionId: artifactProducedOutbox.representationRevisionId,
+      generation: artifactProducedOutbox.producerRunGeneration,
+    })
+    .from(artifactProducedOutbox)
+    .where(eq(artifactProducedOutbox.producerRunId, runId));
+  const reproducedGeneration = (row: (typeof rows)[number]): number | null => {
+    const own = row.runGeneration;
+    if (own == null) return null;
+    const pinned = (row.pinnedTargets ?? []) as PinnedReviewTargetRow[];
+    const stamps = pinned.map((t) => Math.max(-1, ...events
+      .filter((e) => e.orgId === row.orgId && e.artifactId === t.artifactId && e.representationRevisionId === t.representationRevisionId)
+      .map((e) => e.generation ?? -1)));
+    const [first] = stamps;
+    return first !== undefined && first > own && stamps.every((g) => g === first) ? first : null;
+  };
+  return rows.map((row) => ({
+    id: row.id,
+    runId: row.runId,
+    orgId: row.orgId,
+    reviewTaskId: row.reviewTaskId,
+    status: row.status as "pending" | "resolved",
+    pinnedTargets: row.pinnedTargets as PinnedReviewTargetRow[],
+    disposition: row.disposition,
+    fingerprint: row.fingerprint,
+    resolvedBy: row.resolvedBy,
+    resolvedAt: row.resolvedAt,
+    createdAt: row.createdAt,
+    createdAtMicros: row.createdAtMicros,
+    runGeneration: row.runGeneration,
+    successorGateId: row.successorGateId ?? null,
+    reproducedGeneration: reproducedGeneration(row),
+  }));
+}
+
+/** cinatra#4762 — does an output of this attempt still wait for the review orchestration? A produced event of the run,
+ *  in its org, stamped with the attempt's generation and still pending, may yet raise a review of the attempt (only the
+ *  drain's planner can say it will not), so it counts as a review not yet settled. An event with no generation (written
+ *  before the column existed) names no attempt, so it may be this one's: it counts too (fail closed). Events stamped
+ *  with another attempt's generation, or -1, raise reviews no publish gate of this attempt counts, so they are not read. */
+export async function hasPendingProducedEventForAttempt(
+  input: { orgId: string; runId: string; generation: number },
+  executor: GateStoreExecutor = db,
+): Promise<boolean> {
+  const [row] = await executor
+    .select({ eventId: artifactProducedOutbox.eventId })
+    .from(artifactProducedOutbox)
+    .where(and(
+      eq(artifactProducedOutbox.status, "pending"),
+      eq(artifactProducedOutbox.orgId, input.orgId),
+      eq(artifactProducedOutbox.producerRunId, input.runId),
+      or(eq(artifactProducedOutbox.producerRunGeneration, input.generation), isNull(artifactProducedOutbox.producerRunGeneration)),
+    ))
+    .limit(1);
+  return row !== undefined;
 }
 
 export async function readReviewGate(
@@ -403,7 +568,7 @@ async function readReviewGateVia(
 // ---------------------------------------------------------------------------
 export async function listReviewGatesForRun(runId: string, executor: GateStoreExecutor = db): Promise<ReviewGateRow[]> {
   const rows = await executor
-    .select()
+    .select({ ...getTableColumns(artifactReviewGates), createdAtMicros: createdAtMicrosSql(artifactReviewGates.createdAt) })
     .from(artifactReviewGates)
     .where(eq(artifactReviewGates.runId, runId))
     .orderBy(artifactReviewGates.createdAt);
@@ -419,6 +584,66 @@ export async function listReviewGatesForRun(runId: string, executor: GateStoreEx
     resolvedBy: row.resolvedBy,
     resolvedAt: row.resolvedAt,
     createdAt: row.createdAt,
+    createdAtMicros: row.createdAtMicros,
+    runGeneration: row.runGeneration,
+  }));
+}
+
+/** cinatra#5649 — one review of a revision, as the publish fence reads it (personApproved and the settled outcome). */
+export type ReviewOfRevision = {
+  /** The run whose review it is. */
+  runId: string;
+  status: string;
+  disposition: string | null;
+  fingerprint: string | null;
+  resolvedBy: string | null;
+};
+
+/**
+ * cinatra#5649 — the reviews of exactly these revisions in ONE organization, in any run of it: for each target, every
+ * gate of `orgId` whose pinned set names that artifact at that revision. A gate of another organization, or one that
+ * pins another revision of the same artifact (an edit makes a new revision), is never one of them. The database narrows
+ * by organization and by containment of the pair; each row is then checked again here, pair for pair, so only an exact
+ * match counts. At most MAX_REVIEW_TARGETS targets are read at once (the caller's list is already bounded); an empty
+ * list reads nothing. A plain read; authorization is the caller's job, as for listReviewGatesForRun.
+ */
+export async function listReviewsOfRevisionsInOrg(
+  input: { orgId: string; targets: readonly ArtifactReviewTarget[] },
+  executor: GateStoreExecutor = db,
+): Promise<Array<ArtifactReviewTarget & { reviews: ReviewOfRevision[] }>> {
+  const { orgId } = input;
+  const targets = [...new Map(input.targets.map((t) => [reviewTargetKey(t), t] as const)).values()];
+  if (typeof orgId !== "string" || orgId.length === 0 || targets.length === 0) return [];
+  if (targets.length > MAX_REVIEW_TARGETS) throw new Error("too many revisions to read their reviews at once");
+  const contains = targets.map((t) =>
+    sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: t.artifactId, representationRevisionId: t.representationRevisionId }])}::jsonb`);
+  const rows = await executor
+    .select({
+      runId: artifactReviewGates.runId,
+      orgId: artifactReviewGates.orgId,
+      status: artifactReviewGates.status,
+      pinnedTargets: artifactReviewGates.pinnedTargets,
+      disposition: artifactReviewGates.disposition,
+      fingerprint: artifactReviewGates.fingerprint,
+      resolvedBy: artifactReviewGates.resolvedBy,
+    })
+    .from(artifactReviewGates)
+    .where(and(eq(artifactReviewGates.orgId, orgId), or(...contains)));
+  return targets.map((t) => ({
+    artifactId: t.artifactId,
+    representationRevisionId: t.representationRevisionId,
+    reviews: rows
+      .filter((row) => row.orgId === orgId && Array.isArray(row.pinnedTargets) &&
+        (row.pinnedTargets as unknown[]).some((p) => typeof p === "object" && p !== null &&
+          (p as PinnedReviewTargetRow).artifactId === t.artifactId &&
+          (p as PinnedReviewTargetRow).representationRevisionId === t.representationRevisionId))
+      .map((row) => ({
+        runId: row.runId,
+        status: row.status,
+        disposition: row.disposition ?? null,
+        fingerprint: row.fingerprint ?? null,
+        resolvedBy: row.resolvedBy ?? null,
+      })),
   }));
 }
 
@@ -710,7 +935,7 @@ export async function readGatePinnedTargets(
       typeof options?.decisionFactsForOrgId === "string" && options.decisionFactsForOrgId.length > 0 &&
       gate.orgId === options.decisionFactsForOrgId && gate.runId === runId && gate.reviewTaskId === reviewTaskId &&
       typeof gate.id === "string" && gate.id.length > 0 && gate.disposition === "approve" &&
-      typeof gate.fingerprint === "string" && /^[a-f0-9]{64}$/.test(gate.fingerprint) &&
+      isHumanDecisionFingerprint(gate.fingerprint) &&
       time instanceof Date && Number.isFinite(time.getTime())
       ? { gateId: gate.id, orgId: gate.orgId, runId: gate.runId, reviewTaskId: gate.reviewTaskId,
           fingerprint: gate.fingerprint, disposition: "approve" as const, decidedAt: time.toISOString() }
@@ -896,6 +1121,33 @@ export async function commitReviewDecision(
         });
     }
 
+    // THE NOTE ITSELF (cinatra#3080: "Comment records the note and changes
+    // nothing else"). The audit row records THAT a comment was filed; it has no
+    // body column, so once the Comment→changes_requested overload is gone a note
+    // filed from the floor would land nowhere. It is recorded here, on the gate's
+    // own zero-authority advisory seam: gate-bound, provenance-stamped,
+    // STRUCTURALLY decision-free (the table carries no disposition), idempotent
+    // per (gate, key). The key IS the decision fingerprint, which already covers
+    // the exact words, so a response-lost retry re-files the same note rather
+    // than a second one. Written INSIDE this transaction: the note and the audit
+    // row are one filing. Only a NON-TERMINAL comment writes here.
+    if (!plan.terminal && plan.comment !== null && plan.comment.trim().length > 0) {
+      await tx
+        .insert(gateAdvisoryComments)
+        .values({
+          id: randomUUID(),
+          gateId,
+          authorId: plan.decidedBy ?? "unknown",
+          authorKind: "user",
+          body: plan.comment.trim(),
+          idempotencyKey: plan.fingerprint,
+          runCausation: plan.runId,
+        })
+        .onConflictDoNothing({
+          target: [gateAdvisoryComments.gateId, gateAdvisoryComments.idempotencyKey],
+        });
+    }
+
     // Reject tombstone dispositions (durable record; the objects-store tombstone
     // application is drained downstream via applied_at). Idempotent on
     // (gate_id, artifact_id, representation_revision_id).
@@ -1078,16 +1330,19 @@ export interface ResumeIntentRow {
   attempts: number;
   leaseToken: string | null;
   leaseExpiresAt: Date | null;
+  /** cinatra#3745: set while this gate's delivery holds the run it moved pending_approval -> running. */
+  runClaimedAt: Date | null;
+  /** cinatra#3745: the A2A task this gate's send returned (run token stripped), recorded before the handler ran. */
+  resumeTaskResult: unknown | null;
+  /**
+   * cinatra#3745 with cinatra#4312: true when the intent has used its last
+   * attempt (`attempts >= max_attempts`); on a row the claim returns, this claim
+   * took it. Absent on a row no store read built, which is read as false.
+   */
+  finalAttempt?: boolean;
 }
 
-export async function readResumeIntent(gateId: string): Promise<ResumeIntentRow | null> {
-  const rows = await db
-    .select()
-    .from(artifactReviewResumeOutbox)
-    .where(eq(artifactReviewResumeOutbox.gateId, gateId))
-    .limit(1);
-  const row = rows[0];
-  if (!row) return null;
+function toResumeIntentRow(row: typeof artifactReviewResumeOutbox.$inferSelect): ResumeIntentRow {
   return {
     gateId: row.gateId,
     runId: row.runId,
@@ -1098,7 +1353,20 @@ export async function readResumeIntent(gateId: string): Promise<ResumeIntentRow 
     attempts: row.attempts,
     leaseToken: row.leaseToken,
     leaseExpiresAt: row.leaseExpiresAt,
+    runClaimedAt: row.runClaimedAt ?? null,
+    resumeTaskResult: row.resumeTaskResult ?? null,
+    finalAttempt: row.attempts >= row.maxAttempts,
   };
+}
+
+export async function readResumeIntent(gateId: string): Promise<ResumeIntentRow | null> {
+  const rows = await db
+    .select()
+    .from(artifactReviewResumeOutbox)
+    .where(eq(artifactReviewResumeOutbox.gateId, gateId))
+    .limit(1);
+  const row = rows[0];
+  return row ? toResumeIntentRow(row) : null;
 }
 
 /**
@@ -1128,6 +1396,20 @@ export async function claimPendingResumeIntents(opts?: {
           // Gate-store extension (cinatra#2038 S0): a DEAD-LETTERED intent is
           // never re-claimed — its attempts were exhausted; it awaits ops.
           isNull(artifactReviewResumeOutbox.deadLetteredAt),
+          // cinatra#4312 — nor an intent that has used its attempts but is not
+          // dead-lettered yet: the sweep dead-letters it
+          // (deadLetterExhaustedResumeIntents) instead of a further attempt.
+          // Each claim uses an attempt (the update below), whatever the
+          // delivery then returns, a `retryable` outcome included
+          // (artifact-review-resume-delivery `sweepArtifactReviewResumeIntents`).
+          // cinatra#3745: an intent whose delivery claimed the run is bounded
+          // the same way. The delivery's claim of the last attempt puts a
+          // claimed run with nothing recorded back on its gate instead of a
+          // re-send (artifact-review-resume-delivery). A claimed intent that
+          // used its attempts with its mark still set (the last claim died
+          // before it put the run back) is settled by its own lease
+          // (`leaseExhaustedResumeClaims`), never re-claimed here.
+          lt(artifactReviewResumeOutbox.attempts, artifactReviewResumeOutbox.maxAttempts),
           or(
             eq(artifactReviewResumeOutbox.status, "pending"),
             and(
@@ -1156,30 +1438,171 @@ export async function claimPendingResumeIntents(opts?: {
       .returning();
   });
 
-  return claimed.map((row) => ({
-    gateId: row.gateId,
-    runId: row.runId,
-    reviewTaskId: row.reviewTaskId,
-    kind: row.kind as "approve" | "reject",
-    responseText: row.responseText,
-    status: row.status as "pending" | "delivering" | "done",
-    attempts: row.attempts,
-    leaseToken: row.leaseToken,
-    leaseExpiresAt: row.leaseExpiresAt,
-  }));
+  return claimed.map(toResumeIntentRow);
+}
+
+/**
+ * The held-lease guard every in-flight write of a delivery shares (cinatra#3745):
+ * the row is `delivering`, not dead-lettered, under the caller's lease token. The
+ * token is the fence: a reclaim replaces it. The expiry time is not read here.
+ */
+function heldLease(gateId: string, leaseToken: string) {
+  return and(
+    eq(artifactReviewResumeOutbox.gateId, gateId),
+    eq(artifactReviewResumeOutbox.leaseToken, leaseToken),
+    eq(artifactReviewResumeOutbox.status, "delivering"),
+    isNull(artifactReviewResumeOutbox.deadLetteredAt),
+  );
+}
+
+/**
+ * Extend a held lease (cinatra#3745). The delivery renews while it is in
+ * flight and fences on it before every send, re-send and replay. False when the
+ * lease is no longer this worker's: the caller must send, release and close nothing.
+ */
+export async function renewResumeIntentLease(gateId: string, leaseToken: string, leaseMs: number): Promise<boolean> {
+  const ms = Math.max(1000, leaseMs);
+  const renewed = await db
+    .update(artifactReviewResumeOutbox)
+    .set({ leaseExpiresAt: sql`now() + (${ms} || ' milliseconds')::interval`, updatedAt: sql`now()` })
+    .where(heldLease(gateId, leaseToken))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return renewed.length === 1;
+}
+
+/**
+ * The claim mark and send witness of an intent this worker leases, read AFTER
+ * the run (cinatra#3745): an entry into `running` by another driver clears the
+ * mark in the run's own transaction, so the claim-time copy can be stale. Null
+ * when the row is no longer under this lease.
+ */
+export async function readResumeIntentClaim(
+  gateId: string,
+  leaseToken: string,
+): Promise<{ runClaimed: boolean; result: unknown } | null> {
+  const rows = await db
+    .select({ runClaimedAt: artifactReviewResumeOutbox.runClaimedAt, result: artifactReviewResumeOutbox.resumeTaskResult })
+    .from(artifactReviewResumeOutbox)
+    .where(heldLease(gateId, leaseToken))
+    .limit(1);
+  const row = rows[0];
+  return row ? { runClaimed: row.runClaimedAt != null, result: row.result ?? null } : null;
+}
+
+/**
+ * Record the A2A task this gate's send returned, under the held lease and the
+ * delivery's own run claim (cinatra#3745), BEFORE the handler runs. A
+ * re-claim that finds it replays the handler instead of re-sending. The caller
+ * strips the run token first. False when the lease or the claim is gone.
+ */
+export async function recordResumeTaskResult(gateId: string, leaseToken: string, task: unknown): Promise<boolean> {
+  const recorded = await db
+    .update(artifactReviewResumeOutbox)
+    .set({ resumeTaskResult: task, updatedAt: sql`now()` })
+    .where(and(heldLease(gateId, leaseToken), isNotNull(artifactReviewResumeOutbox.runClaimedAt)))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return recorded.length === 1;
+}
+
+// The two writes a run edge makes to the resume intents (cinatra#3745).
+// transitionRunStatus (run-transition.ts) calls them inside the run's own
+// guarded transaction, right after its CAS. They live here because this store
+// owns every write to the resume outbox (the review-decision writer guard).
+
+/** What a fenced run edge does to its intent's claim mark. */
+export type ResumeIntentClaimMark = "claim" | "release" | "none";
+
+/**
+ * Fence a run edge on its intent's held lease, in the run's transaction, and
+ * move the claim mark with the edge: "claim" sets run_claimed_at and clears the
+ * recorded task, "release" clears both, "none" only fences. A release also
+ * needs the mark still set: an entry into `running` by another driver clears
+ * it, so a delivery that read the run before that entry puts nothing back.
+ * False when no row is `delivering` under this lease for this run (for a
+ * release, with the mark set); the caller then throws, so the run CAS rolls
+ * back with it.
+ */
+export async function fenceResumeIntentLeaseInRunTx(
+  tx: GuardedRunTx,
+  input: { runId: string; gateId: string; leaseToken: string; claimMark: ResumeIntentClaimMark },
+): Promise<boolean> {
+  const claimMark =
+    input.claimMark === "claim"
+      ? { runClaimedAt: sql`now()`, resumeTaskResult: null }
+      : input.claimMark === "release"
+        ? { runClaimedAt: null, resumeTaskResult: null }
+        : {};
+  const fenced = await (tx as unknown as typeof db)
+    .update(artifactReviewResumeOutbox)
+    .set({ ...claimMark, updatedAt: sql`now()` })
+    .where(
+      and(
+        eq(artifactReviewResumeOutbox.gateId, input.gateId),
+        eq(artifactReviewResumeOutbox.runId, input.runId),
+        eq(artifactReviewResumeOutbox.leaseToken, input.leaseToken),
+        eq(artifactReviewResumeOutbox.status, "delivering"),
+        isNull(artifactReviewResumeOutbox.deadLetteredAt),
+        ...(input.claimMark === "release" ? [isNotNull(artifactReviewResumeOutbox.runClaimedAt)] : []),
+      ),
+    )
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return fenced.length === 1;
+}
+
+/**
+ * On every run edge into `running`, in the run's transaction: clear the claim
+ * marks of the run's OTHER delivering intents, because another driver advances
+ * the run from now on. The recorded task is KEPT: it is the witness that the
+ * intent's resume was delivered, so its delivery closes instead of waiting, and
+ * with no mark it is never replayed (cinatra#3745). `keepGateId` is the
+ * delivery's own gate on its claim (null on any other entry). One statement on
+ * the tx's `execute` surface.
+ */
+export async function clearOtherResumeClaimsInRunTx(
+  tx: GuardedRunTx,
+  input: { runId: string; keepGateId: string | null },
+): Promise<void> {
+  const keep = input.keepGateId === null ? sql`` : sql` AND gate_id <> ${input.keepGateId}`;
+  await tx.execute(
+    sql`UPDATE ${artifactReviewResumeOutbox} SET run_claimed_at = NULL, updated_at = now()
+        WHERE run_id = ${input.runId} AND status = 'delivering' AND run_claimed_at IS NOT NULL${keep}`,
+  );
+}
+
+/**
+ * Leave a leased intent for a later lease (cinatra#3745). The delivery found
+ * another driver holding the run with no witness that this gate's resume was
+ * delivered, so it decides nothing now: a claim that fails before its dispatch
+ * puts the run back on this gate. The row stays `delivering` under this lease
+ * until the lease lapses. The claim's attempt stays used, as for every outcome
+ * that leaves an intent for a re-claim (cinatra#4312): a deferral that repeats
+ * on every attempt is dead-lettered for ops like any other. False when the
+ * lease is no longer this worker's.
+ */
+export async function deferResumeIntent(gateId: string, leaseToken: string): Promise<boolean> {
+  const deferred = await db
+    .update(artifactReviewResumeOutbox)
+    .set({ updatedAt: sql`now()` })
+    .where(heldLease(gateId, leaseToken))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return deferred.length === 1;
 }
 
 /**
  * Mark a leased resume intent DELIVERED — single-shot, guarded by the lease
  * token so a STALE worker (whose lease expired and was re-claimed) can never mark
- * another worker's in-flight delivery done. Returns true iff this call owned the
- * live lease.
+ * another worker's in-flight delivery done. Returns true iff the row was still
+ * `delivering` under this token. The token is the fence (a reclaim replaces it);
+ * neither the expiry time nor `dead_lettered_at` is read, so an expired token
+ * that no one reclaimed, and a dead-lettered row still `delivering`, are marked
+ * done (cinatra#3745 states this; it changes nothing here).
  */
 export async function markResumeIntentDelivered(
   gateId: string,
   leaseToken: string,
+  executor: GateStoreExecutor = db,
 ): Promise<boolean> {
-  const done = await db
+  const done = await executor
     .update(artifactReviewResumeOutbox)
     .set({ status: "done", updatedAt: sql`now()` })
     .where(
@@ -1191,6 +1614,102 @@ export async function markResumeIntentDelivered(
     )
     .returning({ gateId: artifactReviewResumeOutbox.gateId });
   return done.length === 1;
+}
+
+/**
+ * cinatra#4312 — run `fn` in one transaction that holds a SHARE lock on the
+ * run's row. The resume worker writes the acknowledgement that keeps a run
+ * parked (another artifact of the pause, or a regenerated artifact's review, is
+ * open; no resume is sent) inside this lock, on a re-read of the family and of
+ * its repair lineages. A close of a lineage with no gate decision takes the
+ * same row with `FOR NO KEY UPDATE` before it reads the lineage and the family's
+ * decisions and inserts a resume intent that carries the latest one
+ * (lifecycle-repair-store `carryDeclaredReviewDecision`). So the two cannot
+ * interleave: either the acknowledgement commits first and the close then reads
+ * the lineage closed and inserts the carrier, or the close commits first and the
+ * re-read sees the lineage closed and the worker resumes the run itself. A run
+ * row that does not exist takes no lock; `fn` still runs.
+ */
+export async function withRunDecisionLock<T>(
+  runId: string,
+  fn: (tx: GateStoreExecutor) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.id, runId)).for("share");
+    return fn(tx);
+  });
+}
+
+/**
+ * cinatra#3745: LEASE the claimed intents that used their attempts, to settle
+ * them. Such an intent's last claim died after it took the attempt and before
+ * it put the run back on its gate: the mark is still set, no lease is live, and
+ * neither the claim nor the dead-letter pass takes it. A fresh lease token and
+ * expiry are stamped, `attempts` is NOT incremented: the settle sends nothing.
+ * It replays a recorded task and closes the intent, or it puts the run back (a
+ * release under this lease) and then dead-letters the intent under the same lease. One winner per row (FOR UPDATE SKIP LOCKED); a
+ * settle that dies is leased again once its lease lapsed.
+ */
+export async function leaseExhaustedResumeClaims(opts?: {
+  limit?: number;
+  leaseMs?: number;
+}): Promise<ResumeIntentRow[]> {
+  const limit = Math.max(1, Math.min(opts?.limit ?? 20, 200));
+  const leaseMs = Math.max(1000, opts?.leaseMs ?? 60_000);
+  const leaseToken = randomUUID();
+
+  const leased = await db.transaction(async (tx) => {
+    const candidates = await tx
+      .select({ gateId: artifactReviewResumeOutbox.gateId })
+      .from(artifactReviewResumeOutbox)
+      .where(
+        and(
+          isNull(artifactReviewResumeOutbox.deadLetteredAt),
+          isNotNull(artifactReviewResumeOutbox.runClaimedAt),
+          gte(artifactReviewResumeOutbox.attempts, artifactReviewResumeOutbox.maxAttempts),
+          eq(artifactReviewResumeOutbox.status, "delivering"),
+          or(
+            isNull(artifactReviewResumeOutbox.leaseExpiresAt),
+            lte(artifactReviewResumeOutbox.leaseExpiresAt, sql`now()`),
+          ),
+        ),
+      )
+      .orderBy(artifactReviewResumeOutbox.createdAt)
+      .limit(limit)
+      .for("update", { skipLocked: true });
+
+    if (candidates.length === 0) return [];
+    return tx
+      .update(artifactReviewResumeOutbox)
+      .set({
+        leaseToken,
+        leaseExpiresAt: sql`now() + (${leaseMs} || ' milliseconds')::interval`,
+        updatedAt: sql`now()`,
+      })
+      .where(inArray(artifactReviewResumeOutbox.gateId, candidates.map((c) => c.gateId)))
+      .returning();
+  });
+
+  return leased.map(toResumeIntentRow);
+}
+
+/**
+ * cinatra#3745: dead-letter ONE intent under the held lease: the settle of a
+ * claimed intent that used its attempts, after it put the run back or found
+ * nothing of this gate to put back. False when the lease is no longer this
+ * worker's.
+ */
+export async function deadLetterResumeIntentUnderLease(
+  gateId: string,
+  leaseToken: string,
+  lastError: string,
+): Promise<boolean> {
+  const dead = await db
+    .update(artifactReviewResumeOutbox)
+    .set({ deadLetteredAt: sql`now()`, lastError, updatedAt: sql`now()` })
+    .where(heldLease(gateId, leaseToken))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return dead.length === 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -1224,6 +1743,13 @@ export async function deadLetterExhaustedResumeIntents(opts?: {
   // actively in-flight (a `delivering` row with a LIVE lease is left to finish).
   const eligibleCond = and(
     isNull(artifactReviewResumeOutbox.deadLetteredAt),
+    // cinatra#3745: an intent whose delivery still holds the run (its claim
+    // mark is set) is left out: a dead letter alone would leave the run
+    // `running` with no driver. The sweep settles it first under its own lease
+    // (`leaseExhaustedResumeClaims`): the run goes back on its gate, then that
+    // lease dead-letters the intent (`deadLetterResumeIntentUnderLease`). Once
+    // a release cleared the mark, this pass takes it like any other.
+    isNull(artifactReviewResumeOutbox.runClaimedAt),
     gte(artifactReviewResumeOutbox.attempts, artifactReviewResumeOutbox.maxAttempts),
     or(
       // A pending (un-leased) exhausted row.
@@ -1261,6 +1787,64 @@ export async function deadLetterExhaustedResumeIntents(opts?: {
     .where(and(inArray(artifactReviewResumeOutbox.gateId, eligible), eligibleCond))
     .returning({ gateId: artifactReviewResumeOutbox.gateId });
   return dead.length;
+}
+
+/** cinatra#4476 — the attempts a re-armed intent gets on top of those it used. */
+export const RECOVERY_ATTEMPTS_BUDGET = 20;
+
+/**
+ * cinatra#4476 — RE-ARM one resume intent that used its attempts, ONCE, for the
+ * upgrade recovery (`declared-review-recovery.ts`, which holds the run row
+ * `FOR NO KEY UPDATE` and the pause's once marker in the same transaction).
+ *
+ * A compare-and-set on the whole state: the row is `pending` or `delivering` (the
+ * two states a writer leaves an open intent in; a `done` row and a row in any other
+ * status are never written), it is dead-lettered or has used its attempts, and no
+ * lease is live (`pending`, or a lease that is missing or expired). So an intent a
+ * worker holds, one the claim can still take, and a closed one are never written.
+ * The write:
+ *   - `status` 'pending', `lease_token` and `lease_expires_at` cleared: the next
+ *     claim takes it like a new intent, and no earlier holder's lease token can
+ *     mark it (the mark is lease-guarded);
+ *   - `dead_lettered_at` cleared: it leaves the ops list;
+ *   - `attempts` kept, `max_attempts` = attempts + RECOVERY_ATTEMPTS_BUDGET: the
+ *     count of claims stays the record, and the bound holds again after the new
+ *     budget;
+ *   - `last_error` keeps the earlier error behind a note of the re-arm.
+ * The kind and response text are not written. Returns true when it wrote the row.
+ */
+export async function rearmExhaustedResumeIntent(
+  executor: GateStoreExecutor,
+  gateId: string,
+): Promise<boolean> {
+  const rows = await executor
+    .update(artifactReviewResumeOutbox)
+    .set({
+      status: "pending",
+      leaseToken: null,
+      leaseExpiresAt: null,
+      deadLetteredAt: null,
+      maxAttempts: sql`${artifactReviewResumeOutbox.attempts} + ${RECOVERY_ATTEMPTS_BUDGET}`,
+      lastError: sql`'re-armed once by the upgrade recovery; before: ' || coalesce(${artifactReviewResumeOutbox.lastError}, 'no error recorded')`,
+      updatedAt: sql`now()`,
+    })
+    .where(
+      and(
+        eq(artifactReviewResumeOutbox.gateId, gateId),
+        inArray(artifactReviewResumeOutbox.status, ["pending", "delivering"]),
+        or(
+          isNotNull(artifactReviewResumeOutbox.deadLetteredAt),
+          gte(artifactReviewResumeOutbox.attempts, artifactReviewResumeOutbox.maxAttempts),
+        ),
+        or(
+          eq(artifactReviewResumeOutbox.status, "pending"),
+          isNull(artifactReviewResumeOutbox.leaseExpiresAt),
+          lte(artifactReviewResumeOutbox.leaseExpiresAt, sql`now()`),
+        ),
+      ),
+    )
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return rows.length === 1;
 }
 
 export interface DeadLetteredResumeRow {

@@ -108,8 +108,7 @@ export function isPlatformSuppliedFlowInput(title) {
  * The three email-campaign agents below are sub-agents of the
  * `@cinatra-ai/email-outreach-agent` pipeline, which creates their runs with
  * `campaignId` (and the drafting agent's `confirmedRecipients`) already in
- * `inputParams` — `mcp/test-delivery-handlers.ts` reads
- * `run.inputParams.campaignId` straight back out. None of them is in the set a
+ * `inputParams`. None of them is in the set a
  * fresh instance installs. Their STANDALONE mounts carry the same latent
  * refusal these entries describe, and want their own change.
  */

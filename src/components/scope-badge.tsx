@@ -9,19 +9,20 @@ import { cva } from "class-variance-authority";
 // vendored into extension repos), tracked with the arbitrary-value lint gate.
 import { cn } from "@cinatra-ai/sdk-ui/lib/utils";
 
-// scope-color tokens should move to CSS variables.
-// Palette maps the skills package level badge colors to the canonical 5-level model.
-// This is the ONLY file in the codebase allowed to use these raw Tailwind palette classes
-// for ownership-level encoding — all call sites MUST consume <ScopeBadge> rather than re-applying.
+// The ownership levels read the semantic tokens (cinatra#5613 item 3): the
+// action colour for the person, the success tint for the team, the fourth
+// categorical chart colour for the organization and the warning tint with its
+// ink for the workspace; the project stands on the surface. Every call site
+// consumes <ScopeBadge>; no call site re-applies these classes.
 export const scopeBadgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-badge-xs font-semibold uppercase tracking-[0.15em]",
+  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-badge-xs font-semibold uppercase tracking-badge",
   {
     variants: {
       level: {
-        user:         "border-sky-200 bg-sky-50 text-sky-700",
-        team:         "border-emerald-200 bg-emerald-50 text-emerald-700",
-        organization: "border-violet-200 bg-violet-50 text-violet-700",
-        workspace:    "border-amber-200 bg-amber-50 text-amber-700",
+        user:         "border-primary/30 bg-primary/10 text-primary",
+        team:         "border-success/30 bg-success/10 text-success",
+        organization: "border-chart-4/30 bg-chart-4/10 text-chart-4",
+        workspace:    "border-warning/40 bg-warning/15 text-mustard-ink",
         project:      "border-line bg-surface-strong text-foreground",
       },
     },

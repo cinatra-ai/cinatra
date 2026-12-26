@@ -148,6 +148,11 @@ export const CLASSIFICATION_ENTRIES: readonly ClassificationEntry[] = [
   // and defers the fine-grained permission (audited, not hard-blocked) to the
   // extension's own handler; the permission below is the audit baseline only.
   { resourceType: "platform",       action: "execute", effect: "execute", requiredAccess: { requiredPermission: "settings.read" } },
+  // cinatra#5365: the other classes an extension tool takes from its markings
+  // and its declared class — `list` (read effect, hard-enforced like `read`) and
+  // `admin` (the permission an admin-declared tool is audited against).
+  { resourceType: "platform",       action: "list",    effect: "read",    requiredAccess: { requiredPermission: "settings.read" } },
+  { resourceType: "platform",       action: "admin",   effect: "admin",   requiredAccess: { requiredPermission: "settings.update" } },
   // ----- operations (operator console / background-job ops) -----
   { resourceType: "operations",     action: "read",    effect: "read",    requiredAccess: { requiredPermission: "operations.read" } },
   { resourceType: "operations",     action: "list",    effect: "read",    requiredAccess: { requiredPermission: "operations.read" } },

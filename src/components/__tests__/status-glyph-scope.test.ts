@@ -48,7 +48,7 @@ const KIND_EMBLEM_SRC = read("src/components/extension-kind-emblem.tsx");
 describe("cinatra#2356 — the identity fallback is NOT swapped to the status glyph", () => {
   it("keeps the neutral lucide PlugZap tile as the unmapped-brand fallback", () => {
     expect(BRAND_ICONS_SRC).toMatch(
-      /<PlugZap className="h-5 w-5 text-muted-foreground" aria-hidden="true" \/>/,
+      /<PlugZap className="h-5 w-5" aria-hidden="true" \/>/,
     );
     expect(BRAND_ICONS_SRC).toMatch(/import \{ PlugZap \} from "lucide-react"/);
   });

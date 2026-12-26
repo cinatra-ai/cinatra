@@ -51,6 +51,13 @@ import {
  * The caps this road enforces. They are the ARCHIVE caps, re-exported rather
  * than re-declared: one number per rule, for every road (criterion 8).
  */
+/**
+ * The host this intake's provenance names. The intake reads through a GitHub
+ * tree client only, so the host is this road's own fact (cinatra#5070): it is
+ * written here, in the GitHub road, and not in a core type or default.
+ */
+const GITHUB_ROAD_HOST = "github.com";
+
 export const GITHUB_INTAKE_ENTRY_CAP = MAX_SUPPLIED_TREE_ENTRIES;
 export const GITHUB_INTAKE_ENTRY_BYTES_CAP = MAX_SUPPLIED_ENTRY_BYTES;
 export const GITHUB_INTAKE_TOTAL_BYTES_CAP = MAX_SUPPLIED_TREE_BYTES;
@@ -159,8 +166,8 @@ export type GitHubSuppliedPackagePreview = ResolvedSuppliedPackageTree & {
   treeSha: string;
   entryCount: number;
   totalBytes: number;
-  /** Ready to record: honest `github` provenance, never a registry claim (criterion 20). */
-  provenance: Extract<SuppliedPackageProvenance, { type: "github" }>;
+  /** Ready to record: honest `git` provenance, never a registry claim (criterion 20). */
+  provenance: Extract<SuppliedPackageProvenance, { type: "git" }>;
 };
 
 /**
@@ -496,7 +503,8 @@ async function buildPreview(input: {
     entryCount: staged.entryCount,
     totalBytes: staged.totalBytes,
     provenance: {
-      type: "github",
+      type: "git",
+      host: GITHUB_ROAD_HOST,
       repo: repository,
       ref: pin.ref,
       resolvedSha: staged.resolvedSha,

@@ -3,7 +3,7 @@
   "component_type": "Flow",
   "id": "parallel-flow-spike",
   "name": "Parallel Flow Spike",
-  "metadata": { "cinatra": { "type": "flow" } },
+  "metadata": { "madeUpFlow": true, "cinatra": { "type": "flow" } },
   "inputs": [],
   "outputs": [
     { "title": "lane_a_started_at", "type": "string" },

@@ -16,6 +16,7 @@ import type {
   LlmProviderSurface,
   LlmProviderAdapterSurface,
   LlmSkillDeliveryAdapterSurface,
+  ModelPriceListProvider,
 } from "@cinatra-ai/sdk-extensions";
 // llm-providers S4 (cinatra#1715) / S4.x (cinatra#1964): the adapter-surface
 // ABI-version literals are author-facing PUBLIC (like `LLM_PROVIDER_ABI_VERSION`
@@ -29,8 +30,14 @@ import {
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
+  MODEL_PRICE_LIST_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
+import {
+  findSkillDeliveryTransportDeclaration,
+  type SkillDeliveryTransportDeclaration,
+} from "@cinatra-ai/agents/llm-provider-policy";
 
 // Structural guard: a capability impl is `unknown` by contract. Members are
 // all-optional by design — consumers optional-chain what they use.
@@ -77,6 +84,33 @@ export function requireLlmProviderSurface(providerId: string): LlmProviderSurfac
     );
   }
   return surface;
+}
+
+function isModelPriceListProvider(impl: unknown): impl is ModelPriceListProvider {
+  return (
+    typeof impl === "object" &&
+    impl !== null &&
+    typeof (impl as { readPriceList?: unknown }).readPriceList === "function"
+  );
+}
+
+/**
+ * The provider of the `model-price-list` capability (cinatra#5066), by the
+ * host's one rule: the chosen provider, else the only one registered. The rule
+ * picks first and the read is checked after, so a provider without the read
+ * never makes the host turn to one nobody chose. "not-installed" (nothing
+ * registers the capability) and "none-usable" (several and none chosen, or the
+ * picked one has no read) stay apart, because the price sync reads its own
+ * source only in the first case.
+ */
+export function chooseModelPriceListProvider(): ModelPriceListProvider | "not-installed" | "none-usable" {
+  const choice = chosenCapabilityProviderId(MODEL_PRICE_LIST_CAPABILITY);
+  if (choice.kind === "none") return "not-installed";
+  if (choice.kind === "ambiguous") return "none-usable";
+  const impl = resolveCapabilityProviders(MODEL_PRICE_LIST_CAPABILITY).find(
+    (p) => p.packageName === choice.providerId,
+  )?.impl;
+  return isModelPriceListProvider(impl) ? impl : "none-usable";
 }
 
 // ===========================================================================
@@ -279,4 +313,17 @@ export function getLlmSkillDeliveryAdapterSurface(
     );
   }
   return claimants[0].impl as LlmSkillDeliveryAdapterSurface;
+}
+
+/**
+ * What the provider's ACTIVE connectors declare as its skill delivery transport
+ * (`skillDeliveryTransport` in the `cinatra.llmProvider` block, cinatra#5112),
+ * three ways: `declared` (exactly one active package declares the provider and
+ * a transport), `none` (no transport declared: core's map decides, as before
+ * the key existed), or `refused` (a block carrying the key was refused, or
+ * several active packages declare the provider and one declares a transport).
+ * A refused declaration is never reported as `none`, so delivery fails closed.
+ */
+export function declaredSkillDeliveryTransport(providerId: string): SkillDeliveryTransportDeclaration {
+  return findSkillDeliveryTransportDeclaration(providerId);
 }

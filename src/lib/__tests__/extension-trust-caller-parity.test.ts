@@ -41,6 +41,7 @@ import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
 const PKG = "@multi-vendor/notes-connector"; // deliberately NON-cinatra scope: trust is vendor-agnostic
 const TRUSTED_REGISTRY = "https://registry.cinatra.ai"; // the fixture publicRegistryUrl → trusted activation host
+const OTHER_REGISTRY = "https://packages.acme.example"; // not a trusted activation host
 const INTEGRITY = "sha512-fixture-integrity";
 const VERSION = "1.2.0";
 
@@ -202,7 +203,10 @@ describe("caller-parity — three callers reach the SAME verdict for a finalized
     { name: "unsigned + DEFAULT (no opt-in) → untrusted (fail-closed)", sign: false, requireSigs: false, registryUrl: TRUSTED_REGISTRY, expectedTier: "untrusted" },
     { name: "unsigned + explicit ALLOW_UNSIGNED_BOOTSTRAP opt-in → trusted-bootstrap", sign: false, requireSigs: false, allowUnsigned: true, registryUrl: TRUSTED_REGISTRY, expectedTier: "trusted-bootstrap" },
     { name: "unsigned + require-signatures on → untrusted", sign: false, requireSigs: true, registryUrl: TRUSTED_REGISTRY, expectedTier: "untrusted" },
-    { name: "signed but NON-trusted host → untrusted (host precedes signature)", sign: true, requireSigs: false, registryUrl: "https://evil.example.com", expectedTier: "untrusted" },
+    // Proves that every caller admits a package signed by a trusted key from another registry (cinatra#5565).
+    // red-first-expect: expected 'untrusted' to be 'trusted-signed'
+    { name: "signed by a trusted key + another registry → trusted-signed", sign: true, requireSigs: false, registryUrl: OTHER_REGISTRY, expectedTier: "trusted-signed" },
+    { name: "unsigned + another registry → untrusted, also with the bootstrap opt-in", sign: false, requireSigs: false, allowUnsigned: true, registryUrl: OTHER_REGISTRY, expectedTier: "untrusted" },
   ];
 
   for (const s of scenarios) {
@@ -230,7 +234,7 @@ describe("caller-parity — connector-UI never renders one the loader refuses (R
   // matrix (incl. the post-install re-checks the install-time callers never see)
   // and assert it renders (non-null) IFF the boot loader's REAL verdict — built
   // from the SAME anchor with the loader's exact construction — is trusted.
-  type Case = { name: string; sign: boolean; requireSigs: boolean; allowUnsigned?: boolean; anchorOver: Partial<InstallTrustAnchor>; integrityVerified: boolean };
+  type Case = { name: string; renders?: boolean; sign: boolean; requireSigs: boolean; allowUnsigned?: boolean; anchorOver: Partial<InstallTrustAnchor>; integrityVerified: boolean };
   const cases: Case[] = [
     { name: "signed + trusted host → renders (signed)", sign: true, requireSigs: false, anchorOver: {}, integrityVerified: true },
     // Unsigned does NOT render by default; only with the explicit opt-in.
@@ -240,7 +244,10 @@ describe("caller-parity — connector-UI never renders one the loader refuses (R
     { name: "revoked decision → refused", sign: true, requireSigs: false, anchorOver: { trustDecision: false }, integrityVerified: true },
     { name: "pending (undefined) decision → refused", sign: true, requireSigs: false, anchorOver: { trustDecision: undefined }, integrityVerified: true },
     { name: "tampered files (integrity fails) → refused", sign: true, requireSigs: false, anchorOver: {}, integrityVerified: false },
-    { name: "unknown/non-trusted host → refused", sign: true, requireSigs: false, anchorOver: { registryUrl: "https://evil.example.com" }, integrityVerified: true },
+    // Proves that the setup page renders what the loader admits from another registry (cinatra#5565).
+    // red-first-expect: expected false to be true
+    { name: "signed by a trusted key + another registry → renders", renders: true, sign: true, requireSigs: false, anchorOver: { registryUrl: OTHER_REGISTRY }, integrityVerified: true },
+    { name: "unsigned + another registry → refused, also with the bootstrap opt-in", renders: false, sign: false, requireSigs: false, allowUnsigned: true, anchorOver: { registryUrl: OTHER_REGISTRY }, integrityVerified: true },
   ];
 
   for (const c of cases) {
@@ -286,6 +293,7 @@ describe("caller-parity — connector-UI never renders one the loader refuses (R
       // PARITY: connector-UI renders ⟺ the loader trusts. Never renders one the
       // loader would refuse.
       expect(rendered !== null).toBe(loaderVerdict.trusted);
+      if (c.renders !== undefined) expect(rendered !== null).toBe(c.renders);
     });
   }
 });

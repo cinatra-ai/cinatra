@@ -89,15 +89,14 @@ describe("email-drafting-agent auditor wiring", () => {
     expect(auditorTarget).toBeUndefined();
   });
 
-  it("declares only its OWN pack-served review screen (post-retirement)", () => {
-    // The gate did not move: it is still the flow's own `approval_gate` between
-    // draft and apply (email-drafting-agent#41, hold decision (a)). What changed
-    // is WHO renders it — the pack's own `:email-drafts-review` binding, no
-    // longer a retired reviewer/auditor screen. Retired ids are reassembled from
-    // parts so this file holds no live reference to either identity.
+  it("declares no review screen of its own, and no retired one (post-retirement)", () => {
+    // The drafts are filed and reviewed on the application's review card
+    // (email-drafting-agent#61), so the flow names no step screen at all.
+    // Retired ids are reassembled from parts so this file holds no live
+    // reference to either identity.
     const oas = JSON.parse(fs.readFileSync(OAS_PATH, "utf8")) as OasShape;
     const screens = oas.metadata?.cinatra?.hitlScreens ?? [];
-    expect(screens).toContain("@cinatra-ai/email-drafting-agent:email-drafts-review");
+    expect(screens).toEqual([]);
     const SCOPE = "@cinatra-ai/";
     expect(screens).not.toContain(`${SCOPE}${"reviewer"}-agent:output`);
     expect(screens).not.toContain(`${SCOPE}${"auditor"}-agent:review`);

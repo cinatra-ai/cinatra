@@ -77,10 +77,30 @@ async function callSkillsHandler<T>(primitiveName: string, input: unknown): Prom
   });
 }
 
+/**
+ * Bring the skills catalog in line with the skill files after a settings save
+ * changed WHICH files the catalog describes. The skill read tools take the
+ * persisted catalog as it is, so the save itself has to bring it up to date.
+ * The setting is already stored here, so a failed rebuild is logged, not thrown;
+ * the next rebuild (boot, an install) picks the files up.
+ */
+async function rebuildCatalogAfterSettingsSave(reason: string): Promise<void> {
+  try {
+    const { rebuildSkillsCatalog } = await import("@cinatra-ai/skills/skill-packages");
+    await rebuildSkillsCatalog({ reason });
+  } catch (error) {
+    console.warn(
+      `[skills] catalog rebuild after ${reason} failed:`,
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
 export async function saveSkillsDataPathAction(formData: FormData) {
   await requireAdminSession();
   const dataPath = String(formData.get("dataPath") ?? "").trim() || "data/skills";
   writeSkillsStorageConfig({ dataPath });
+  await rebuildCatalogAfterSettingsSave("skills-data-path-save");
 }
 
 export async function saveGitHubRepoFromSkillsAction(formData: FormData) {
@@ -93,6 +113,7 @@ export async function saveGitHubRepoFromSkillsAction(formData: FormData) {
     const message = error instanceof Error ? error.message : "Unable to save the repository.";
     throw new Error(message);
   }
+  await rebuildCatalogAfterSettingsSave("skills-repository-save");
   // Returns void on success
 }
 

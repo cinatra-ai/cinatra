@@ -28,6 +28,11 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { SEEDED_INSTALLED_ARCHIVED_COUNT } from "../../../../src/app/design-fixtures/conformance/seed-data";
 import { SEEDED_HARNESS_PATH, ensureSeeded } from "./contract";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const INSTALLED_LIST_SELECTOR = '[data-slot="installed-extension-card"]';
 

@@ -28,13 +28,37 @@
  * When S3 reconciles the catalog + pricing (the Gemini 3.5-only train and the
  * full price sweep), `KNOWN_DB_PRICED_MODELS` shrinks toward empty.
  */
-import { describe, it, expect } from "vitest";
+import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import {
   ALLOWED_MODEL_IDS,
   LLM_PROVIDERS,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
 } from "../llm-provider-policy";
 import { LLM_PRICING } from "@cinatra-ai/metric-cost-api/pricing";
+import {
+  recordLlmProviderDeclarations,
+  requiredGeneratedLlmProviderDeclarationEntries,
+} from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no hand-written copy. The build-known declarations
+// are the generated map (written from the connectors' manifests at build time);
+// ALLOWED_MODEL_IDS answers from the declarations the host records at
+// activation, so this file records them as the host does.
+//
+// Only the REQUIRED provider connectors' declarations are read: they are present
+// in every installation (the required-only CI universe included), so this file
+// reads the same catalog in every run. An OPTIONAL provider connector's
+// catalog-to-pricing coupling is proven in that connector's repository
+// (cinatra#4853), not here.
+const GENERATED = await requiredGeneratedLlmProviderDeclarationEntries();
+const REQUIRED_PROVIDERS = GENERATED.map((e) => e.declaration.provider);
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
+  GENERATED.map((e) => [e.declaration.provider, e.declaration]),
+);
+let clearDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations(GENERATED);
+});
+afterAll(() => clearDeclarations());
 
 // Declared model ids that currently have NO hardcoded `LLM_PRICING` fallback
 // and are priced from the DB (LiteLLM sync) at runtime. Reconciled by S3.
@@ -53,19 +77,27 @@ const KNOWN_DB_PRICED_MODELS: ReadonlySet<string> = new Set<string>([
   "claude-opus-4-7",
   "claude-3-7-sonnet-latest",
   "claude-3-5-haiku-latest",
-  // Gemini — rates belong to the online LiteLLM sync, never copied from 2.5.
-  "gemini-3.5-flash",
 ]);
 
 function allDeclaredModelIds(): string[] {
   const ids = new Set<string>();
-  for (const provider of LLM_PROVIDERS) {
+  for (const provider of REQUIRED_PROVIDERS) {
     for (const id of ALLOWED_MODEL_IDS[provider]) ids.add(id);
   }
   return [...ids];
 }
 
 describe("llm model-catalog ↔ pricing coupling (#1712 AC7)", () => {
+  // red-first-pin: reads a provider connector declaration from every required provider connector
+  it("reads a provider connector declaration from every required provider connector", () => {
+    // Guards against a vacuous pass: the required set carries provider connectors,
+    // each provider at most once, and only known provider ids.
+    expect(GENERATED.length).toBeGreaterThan(0);
+    expect(new Set(REQUIRED_PROVIDERS).size).toBe(REQUIRED_PROVIDERS.length);
+    for (const provider of REQUIRED_PROVIDERS) expect(LLM_PROVIDERS).toContain(provider);
+  });
+
+  // red-first-pin: every declared model id has a hardcoded pricing row OR is a documented DB-priced model
   it("every declared model id has a hardcoded pricing row OR is a documented DB-priced model", () => {
     const uncovered = allDeclaredModelIds().filter(
       (id) => LLM_PRICING[id] === undefined && !KNOWN_DB_PRICED_MODELS.has(id),
@@ -77,6 +109,7 @@ describe("llm model-catalog ↔ pricing coupling (#1712 AC7)", () => {
     expect(uncovered).toEqual([]);
   });
 
+  // red-first-pin: the DB-priced allowlist cannot rot — every entry is still declared and still un-hardcoded
   it("the DB-priced allowlist cannot rot — every entry is still declared and still un-hardcoded", () => {
     const declared = new Set(allDeclaredModelIds());
     const stale: string[] = [];
@@ -92,10 +125,11 @@ describe("llm model-catalog ↔ pricing coupling (#1712 AC7)", () => {
     expect(stale).toEqual([]);
   });
 
+  // red-first-pin: every declared provider default is itself a declared, routable model id
   it("every declared provider default is itself a declared, routable model id", () => {
     // Guards the schema refinement at the coupling layer too: a default that
     // dropped out of its allowlist would route an unpriced/unknown model.
-    for (const provider of LLM_PROVIDERS) {
+    for (const provider of REQUIRED_PROVIDERS) {
       const declaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
       const allowed = ALLOWED_MODEL_IDS[provider];
       expect(allowed.length).toBeGreaterThan(0);

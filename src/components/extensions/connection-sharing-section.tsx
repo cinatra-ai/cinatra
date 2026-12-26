@@ -113,9 +113,8 @@ import type { AvailableScopes } from "@/components/access-scope";
 import type { OwnerView } from "@/components/permissions-form";
 import {
   ConnectorSharingPanels,
-  CONNECTOR_SHARING_INTRO,
   type ConnectorSharingPanelView,
-} from "@cinatra-ai/sdk-ui/connector-sharing-panels";
+} from "@/components/extensions/connector-sharing-panels";
 
 type ConnectionSharingSectionProps = {
   /** The connector package whose OWN connections the actor manages here. */
@@ -314,10 +313,9 @@ export async function ConnectionSharingSection({
           : "mx-auto w-full max-w-3xl px-4 pb-10 sm:px-8 lg:px-6 flex flex-col gap-4"
       }
     >
-      <div>
-        <h2 className="text-base font-semibold text-foreground">Connection sharing</h2>
-        <p className="text-xs text-muted-foreground">{CONNECTOR_SHARING_INTRO}</p>
-      </div>
+      {/* The heading and the intro sentence are drawn by ConnectorSharingPanels
+          itself, above the roll-up and the list, so the conformance harness
+          draws the same words. */}
       {/* The SINGLE shape, on every page this section is mounted on. The
           generated connector page draws no Connections tab: its strip reads
           Setup · Sharing · Help. The pages with no tab strip at all draw

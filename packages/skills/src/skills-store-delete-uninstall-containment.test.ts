@@ -212,6 +212,23 @@ describe("deleteAgentSkillsForSlugs disk-cleanup containment (#300)", () => {
     }
   });
 
+  it("keeps a row named in keepIds, with its files, and removes the others (cinatra#5567)", async () => {
+    const dirOf = (slug: string) => path.join(legacyRoot, "~agent", "evil-pkg", slug);
+    const row = (slug: string) => {
+      mkdirSync(dirOf(slug), { recursive: true });
+      const sourcePath = path.join(dirOf(slug), "SKILL.md");
+      writeFileSync(sourcePath, "x");
+      return agentSkillRow({ id: `custom:evil-pkg:${slug}`, slug, sourcePath });
+    };
+    dbCatalog.skills = [row("kept"), row("added")];
+
+    const result = await deleteAgentSkillsForSlugs(["evil-pkg"], ["custom:evil-pkg:kept"]);
+
+    expect(result.deletedIds).toEqual(["custom:evil-pkg:added"]);
+    const rmTargets = rmSpy.mock.calls.map((c) => path.resolve(String(c[0])));
+    expect(rmTargets).toEqual([path.resolve(dirOf("added"))]);
+  });
+
   it("REJECTS the root-equality case — never rm's the root's PARENT", async () => {
     // sourcePath === skillsRoot. Pre-fix: dirname(root) === parent(root) was
     // rm'd. The fix requires STRICTLY-inside, so this skill contributes NO rm.

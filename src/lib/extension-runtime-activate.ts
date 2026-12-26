@@ -46,7 +46,8 @@ import {
   type ExtensionModule,
   type PackageStoreRecord,
 } from "@cinatra-ai/sdk-extensions";
-import type { ExtensionActivateResult } from "@cinatra-ai/extensions";
+import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
+import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
 
@@ -70,6 +71,9 @@ import { isContainedRealpath } from "@/lib/fs-safety";
  *      them and the maintenance reaper enforces `current + 2`);
  *   3. activate the NEW digest via the shared loader.
  *
+ * THROWS for a pinned extension the image serves with its own code (cinatra#6790):
+ * nothing was torn down, and the message is the reason.
+ *
  * Returns the loader's `ActivationResult[]` for the package (empty when the
  * anchor refuses it — fail-closed; or a single `skipped`/`failed` result when the
  * new digest fails the pre-verify on an update — old left intact).
@@ -85,6 +89,12 @@ export async function activateInstalledPackageInProcess(
   orgId: string | null,
   opts: { currentStoreDir?: string; storeRoot?: string; expectRowId?: string | null } = {},
 ): Promise<ActivationResult[]> {
+  // Before the teardown below, which would take the image copy out of service.
+  // Thrown, not returned: the callers hand the text on as the reason.
+  const { storeCopyRefusal } = await import("@/lib/extension-host-context");
+  const pinned = storeCopyRefusal(packageName, null);
+  if (pinned) throw new Error(pinned);
+
   const storeRoot =
     opts.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
 
@@ -250,6 +260,10 @@ export async function verifyDigestImportsAndRegisters(
         : undefined;
     if (!rec) return { ok: false, reason: "new-digest-record-not-found" };
 
+    const { createExtensionProbeHostContext, storeCopyRefusal } = await import("@/lib/extension-host-context");
+    const pinned = storeCopyRefusal(packageName, rec.serverEntry);
+    if (pinned) return { ok: false, reason: pinned };
+
     const { verifyMaterializedPackageIntegrity } = await import("@/lib/extension-package-store");
     const integrityOk = await verifyMaterializedPackageIntegrity(rec, {
       trustedIntegrity: trusted.integrity,
@@ -280,7 +294,6 @@ export async function verifyDigestImportsAndRegisters(
     // (the old digest is still fully intact — never torn down). Granted ports come
     // from the new digest's approved grant.
     try {
-      const { createExtensionProbeHostContext } = await import("@/lib/extension-host-context");
       // Thread the new digest's manifest-declared env-override input through
       // (cinatra#982) — the probe must see the SAME settings/secrets behavior
       // the real activation would, so a register() that reads an env-backed
@@ -362,6 +375,11 @@ export type HotUpdateRollbackDeps = {
    * tell a CLEAN rollback (every step OK) from a PARTIAL one (≥1 step failed).
    */
   restoreDurableAnchor: () => Promise<DurableRestoreOutcome>;
+  /**
+   * Delete the failed NEW store dir. The pipeline owns the rule: the dir is kept
+   * when another installation may use it (cinatra#6094).
+   */
+  discardNewStoreDir: () => Promise<void>;
 };
 
 export type HotUpdateActivateResult = {
@@ -536,12 +554,21 @@ export async function hotUpdateWithDurableRollback(
   // digest is the sole live registration.
   await teardownPartialNewRegistration(packageName, storeRoot, newStoreDir, grantedPorts);
 
-  // (d-iii) restore the OLD store dir(s) from quarantine AND GC the failed NEW digest
-  // dir, so AFTER the rollback only the OLD digest is discoverable — otherwise the
-  // OLD re-activation (d-iv) would trip the loader's duplicate-name gate (OLD + NEW
-  // both present for one package). The durable anchor now points to OLD, so the NEW
-  // dir is dead weight; removing it keeps the post-rollback store single-digest.
-  await gcStoreDirBestEffort(newStoreDir);
+  // (d-iii) restore the OLD store dir(s) from quarantine AND discard the failed NEW
+  // digest dir this attempt placed: beside the OLD one it would confuse the run
+  // environment and take a place in the reaper's retention window. A NEW dir that
+  // another installation may use is KEPT (cinatra#6094). The loader still does not
+  // load it here: the durable anchor points to OLD again, and the loader picks only
+  // the anchor's digest (a legacy anchor without a digest is refused while two
+  // dirs exist, as at every boot).
+  try {
+    await rollbackDeps.discardNewStoreDir();
+  } catch (err) {
+    console.warn(
+      `[extension-runtime-activate] could not GC failed NEW store dir "${newStoreDir}" during rollback (non-fatal):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
   // Fold the on-disk store restore into the rollback completeness verdict: if the
   // OLD digest's store dir could not be restored from quarantine, the rollback is
   // NOT clean (the old version may be undiscoverable on disk) → the caller surfaces
@@ -778,27 +805,20 @@ async function teardownPartialNewRegistration(
         // cinatra#982: thread the manifest-declared env-override input through
         // so a destroy() hook reading settings/secrets sees the same
         // env-first-else-DB precedence real activation would.
-        const ctx = createExtensionHostContext(rec.packageName, grantedPorts, { envOverrides: rec.envOverrides });
+        // cinatra#4894: the store record's own `cinatra.consumes` reading.
+        const { consumesDeclarationOfStoreRecord } = await import("@/lib/extension-declared-consumes");
+        const ctx = createExtensionHostContext(
+          rec.packageName,
+          grantedPorts,
+          { envOverrides: rec.envOverrides },
+          { consumesDeclaration: consumesDeclarationOfStoreRecord(rec) },
+        );
         await destroyExtensionModule(mod, ctx);
       }
     }
   } catch (err) {
     console.warn(
       `[extension-runtime-activate] could not destroy partial-new "${packageName}" module (non-fatal):`,
-      err instanceof Error ? err.message : err,
-    );
-  }
-}
-
-/** Hard-GC a single store dir + its sibling `.tgz` (best-effort). */
-async function gcStoreDirBestEffort(storeDir: string): Promise<void> {
-  const { rm } = await import("node:fs/promises");
-  try {
-    await rm(storeDir, { recursive: true, force: true });
-    await rm(`${storeDir}.tgz`, { force: true }).catch(() => undefined);
-  } catch (err) {
-    console.warn(
-      `[extension-runtime-activate] could not GC failed NEW store dir "${storeDir}" during rollback (non-fatal):`,
       err instanceof Error ? err.message : err,
     );
   }
@@ -1199,6 +1219,39 @@ async function projectFinalizedArtifactInstall(input: {
   }
 }
 
+/** Both roads' activation half for the kinds that have no in-process module. */
+async function applyNoInProcessModule(
+  deps: Pick<InstallPipelineDeps, "activateInProcess" | "activateUpdateWithRollback">,
+  kind: string,
+): Promise<void> {
+  // cinatra#793: the METADATA-ONLY store kinds (agent/skill/artifact) ship NO
+  // hot-loadable server module — the pipeline's in-process activation
+  // semantics are meaningless for them (their run surface is projected by the
+  // NATIVE handler after this hook returns / by the artifact rescan below).
+  //   - a FRESH install has nothing to import → an inert activateInProcess;
+  //   - an UPDATE must NOT durably roll back on the loader's inevitable
+  //     `no-server-entry` skip — the committed NEW digest stands, and the
+  //     superseded OLD digest dir(s) are RETAINED on disk as prior digests
+  //     (cinatra#796 — the anchor-narrowed readers ignore them; the
+  //     maintenance reaper enforces `current + 2`). The dispatcher gates
+  //     these kinds on `finalized` ONLY.
+  const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
+  if (METADATA_ONLY_STORE_KINDS.has(kind)) {
+    deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
+    deps.activateUpdateWithRollback = async (i) => {
+      const storeRoot =
+        i.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
+      const superseded = await discoverSupersededStoreDirs(i.packageName, storeRoot, i.storeDir);
+      // Metadata-only payloads have no server module — destroy is a no-op by
+      // construction; skip it explicitly and retain the superseded dirs.
+      await teardownSupersededDigests(i.packageName, storeRoot, i.storeDir, superseded, [], {
+        destroyModules: false,
+      });
+      return { activated: false, reason: "metadata-only-kind" };
+    };
+  }
+}
+
 /**
  * Drive a SUPPLIED canonical row (cinatra#3204 D1) through the supplied pipeline
  * entry — the same finalize gate the registry road reports on.
@@ -1254,14 +1307,9 @@ async function runSuppliedInstallAndActivate(
       "@/lib/extension-install-pipeline-deps"
     );
     const deps = await makeDefaultSuppliedInstallPipelineDeps();
-    // cinatra#793 parity: the metadata-only kinds have no hot-loadable module on
-    // this road either, so the in-process activation half is inert for them for
-    // exactly the same reason. Kept as the SAME override the registry road
-    // applies, so the two roads cannot drift on which kinds activate in process.
-    const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
-    if (METADATA_ONLY_STORE_KINDS.has(row.kind)) {
-      deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
-    }
+    // cinatra#793 parity: the SAME override the registry road applies, for a first
+    // install and for other bytes over an earlier finalized install.
+    await applyNoInProcessModule(deps, row.kind);
     const { isExtensionStoreKind } = await import("@/lib/extension-package-store-core");
     const result = await installExtensionFromSuppliedSnapshot(
       {
@@ -1271,9 +1319,10 @@ async function runSuppliedInstallAndActivate(
         supplied: {
           tarball,
           provenance:
-            source.type === "github"
+            source.type === "git"
               ? {
-                  type: "github",
+                  type: "git",
+                  host: source.host,
                   repo: source.repo,
                   ref: source.ref,
                   resolvedSha: source.resolvedSha,
@@ -1299,6 +1348,7 @@ async function runSuppliedInstallAndActivate(
     return {
       finalized: result.installed === true,
       activated: result.activated,
+      ...(result.rolledBack ? { rolledBack: true, rollbackComplete: result.rollbackComplete === true } : {}),
       ...(result.reason ? { reason: result.reason } : {}),
     };
   } catch (err) {
@@ -1319,7 +1369,7 @@ export async function runHostExtensionInstallAndActivate(
   packageName: string,
   orgId: string | null,
   passedVersion?: string,
-  anchor?: { ownerLevel?: string },
+  anchor?: ExtensionActivateAnchor,
 ): Promise<ExtensionActivateResult> {
   // Resolve the canonical row to learn the source + version. The dispatcher
   // created it platform-scoped (organization_id IS NULL); the caller passes the
@@ -1343,6 +1393,21 @@ export async function runHostExtensionInstallAndActivate(
     "@cinatra-ai/extensions/canonical-store"
   );
   const rows = await readInstalledExtensionsByPackageName(packageName);
+  // A restored built-in connector has no pipeline to stamp what it declares, so
+  // it is stamped here (cinatra#5317). A failure never undoes the restore: the
+  // record keeps its previous value until the next boot stamps it.
+  if (rows.some((r) => r.kind === "connector" && r.source?.type === "bundled")) {
+    try {
+      const { stampRestoredBuiltInConnector } = await import("@/lib/static-bundle-lifecycle");
+      await stampRestoredBuiltInConnector(rows);
+    } catch (err) {
+      console.error(
+        "[extension-runtime-activate] could not stamp the declared connection fields of %s: %s",
+        packageName,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
   // The workspace pick is imported ONLY on the branch that needs it, so every
   // existing caller (and every existing test double of this module) sees the
   // exact import shape it saw before #2698.
@@ -1370,10 +1435,13 @@ export async function runHostExtensionInstallAndActivate(
   // provenance the dispatcher recorded honestly, takes the new branch.
   const { isSuppliedDigestSource } = await import("@cinatra-ai/extensions/canonical-types");
   if (isSuppliedDigestSource(row.source)) {
-    return runSuppliedInstallAndActivate(row, packageName, orgId, passedVersion);
+    // cinatra#5567: an upload that replaces the installed version names its own
+    // bytes; only a row that was itself supplied is ever replaced this way.
+    const source = anchor?.suppliedSource ?? row.source;
+    return runSuppliedInstallAndActivate({ ...row, source }, packageName, orgId, passedVersion);
   }
   if (!row.source || row.source.type !== "verdaccio") {
-    // github / local / add-from-chat WITHOUT a content digest, and bundled rows,
+    // github / local / proposed sources WITHOUT a content digest, and bundled rows,
     // are not real-integrity-pipeline sources.
     // finalized:undefined (NOT false) — the dispatcher must NOT roll back a row
     // for a non-verdaccio source it cannot drive through this pipeline (the
@@ -1401,32 +1469,7 @@ export async function runHostExtensionInstallAndActivate(
       "@/lib/extension-install-pipeline"
     );
     const deps = await makeDefaultInstallPipelineDeps();
-    // cinatra#793: the METADATA-ONLY store kinds (agent/skill/artifact) ship NO
-    // hot-loadable server module — the pipeline's in-process activation
-    // semantics are meaningless for them (their run surface is projected by the
-    // NATIVE handler after this hook returns / by the artifact rescan below).
-    //   - a FRESH install has nothing to import → an inert activateInProcess;
-    //   - an UPDATE must NOT durably roll back on the loader's inevitable
-    //     `no-server-entry` skip — the committed NEW digest stands, and the
-    //     superseded OLD digest dir(s) are RETAINED on disk as prior digests
-    //     (cinatra#796 — the anchor-narrowed readers ignore them; the
-    //     maintenance reaper enforces `current + 2`). The dispatcher gates
-    //     these kinds on `finalized` ONLY.
-    const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
-    if (METADATA_ONLY_STORE_KINDS.has(row.kind)) {
-      deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
-      deps.activateUpdateWithRollback = async (i) => {
-        const storeRoot =
-          i.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
-        const superseded = await discoverSupersededStoreDirs(i.packageName, storeRoot, i.storeDir);
-        // Metadata-only payloads have no server module — destroy is a no-op by
-        // construction; skip it explicitly and retain the superseded dirs.
-        await teardownSupersededDigests(i.packageName, storeRoot, i.storeDir, superseded, [], {
-          destroyModules: false,
-        });
-        return { activated: false, reason: "metadata-only-kind" };
-      };
-    }
+    await applyNoInProcessModule(deps, row.kind);
     // cinatra#791: thread the canonical row's kind — it is AUTHORITATIVE for the
     // kind-segregated store placement (the DDL constrains it to the store kinds;
     // the guard keeps the type narrow, an invalid value falls back to the
@@ -1548,7 +1591,14 @@ async function teardownSupersededDigests(
         // instead of a NOT-GRANTED fail-loud Proxy.
         // cinatra#982: thread the manifest-declared env-override input through
         // (same reasoning as the partial-new teardown above).
-        const ctx = createExtensionHostContext(rec.packageName, destroyPorts, { envOverrides: rec.envOverrides });
+        // cinatra#4894: the store record's own `cinatra.consumes` reading.
+        const { consumesDeclarationOfStoreRecord } = await import("@/lib/extension-declared-consumes");
+        const ctx = createExtensionHostContext(
+          rec.packageName,
+          destroyPorts,
+          { envOverrides: rec.envOverrides },
+          { consumesDeclaration: consumesDeclarationOfStoreRecord(rec) },
+        );
         const res = await destroyExtensionModule(mod, ctx);
         if (res.status === "failed") {
           console.warn(

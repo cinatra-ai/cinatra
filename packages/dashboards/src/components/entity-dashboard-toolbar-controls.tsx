@@ -46,14 +46,8 @@
 import { useState } from "react";
 import { ChevronsUpDown, Loader2, Plus } from "lucide-react";
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BoundedDropdownMenuContent } from "@/components/bounded-overlays";
+import { DropdownMenu, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToolbarButton, ToolbarGroup } from "@/components/ui/toolbar";
 import { AddDashboardDialog } from "@/components/dashboards/add-dashboard-dialog";
 import { useScopeAddSources } from "@/components/dashboards/scope-add-sources";
@@ -149,7 +143,7 @@ export function EntityDashboardsToolbarControls() {
               />
             </ToolbarButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-[14rem]">
+          <BoundedDropdownMenuContent align="start" className="min-w-[14rem]">
             <DropdownMenuLabel>Dashboards</DropdownMenuLabel>
             <DropdownMenuRadioGroup
               value={activeId}
@@ -171,7 +165,7 @@ export function EntityDashboardsToolbarControls() {
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
+          </BoundedDropdownMenuContent>
         </DropdownMenu>
 
         {/* NOTHING between the select and the add button. The three-dot

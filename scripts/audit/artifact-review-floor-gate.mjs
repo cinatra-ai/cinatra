@@ -89,8 +89,13 @@
 // BASELINE. Shrink-only, exactly like the sibling artifact ratchets: the live
 // floor set must EQUAL the committed baseline (a new floor type fails; a stale
 // entry fails and must be deleted), and the committed baseline may only shrink
-// against the base branch. So the gate "lands immediately as no new fallbacks"
-// and can only ever "finish at none".
+// against the base branch (against the merge base when the base moved and the
+// change does not touch the baseline: lib/floor-base-guard.mjs). So the gate
+// "lands immediately as no new fallbacks" and can only ever "finish at none".
+// The one admitted exception is a
+// DECLARED one-for-one rename (the baseline's `renames` list, cinatra#4366):
+// the old id stands on the base floor and leaves, the new id keeps its package
+// and form, so the count cannot grow (see `readDeclaredRenames`).
 //
 // Usage:
 //   node scripts/audit/artifact-review-floor-gate.mjs [--json]
@@ -108,6 +113,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -274,10 +280,17 @@ export function declaredFormMimes(accepts, dashboardMime) {
 // Discovery — the shipped registry the review path resolves through.
 // ---------------------------------------------------------------------------
 
-/** The bundled-scan layout `registerArtifactExtensions` walks: a pack dir named
- * `*-artifact` / `*-artifacts`, at the root or under a vendor dir. */
-export function isArtifactExtensionDirName(name) {
-  return name.endsWith("-artifact") || name.endsWith("-artifacts");
+/** Every package the tree carries ON DISK, by the name its manifest declares,
+ * whatever its kind. The completeness check compares the pinned locks against
+ * this set: a pinned pack whose lock entry declares no kind can only be checked
+ * for presence, because an absent pack has no manifest to read its kind from. */
+export function discoverPackNames(root) {
+  const names = new Set();
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
+    if (typeof pkg?.name === "string") names.add(pkg.name);
+  }
+  return names;
 }
 
 /** Every artifact-pack DIRECTORY the tree carries, by package name — including a
@@ -285,21 +298,29 @@ export function isArtifactExtensionDirName(name) {
  * This is what the completeness check compares the pinned locks against. */
 export function discoverArtifactPackNames(root) {
   const names = new Set();
-  for (const dir of artifactPackDirs(root)) {
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    try {
-      const name = JSON.parse(readFileSync(manifestPath, "utf8"))?.name;
-      if (typeof name === "string") names.add(name);
-    } catch {
-      throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
-    }
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
+    if (pkg?.cinatra?.kind !== "artifact") continue;
+    if (typeof pkg.name === "string") names.add(pkg.name);
   }
   return names;
 }
 
-function artifactPackDirs(root) {
+function readPackManifest(dir) {
+  const manifestPath = join(dir, "package.json");
+  try {
+    return JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
+  }
+}
+
+/** The bundled-scan layout `registerArtifactExtensions` walks: a package dir
+ * (one holding a `package.json`) at the root, or under a vendor dir (one holding
+ * none). The kind is read from the manifest, never from the dir's name. */
+function packageDirs(root) {
   if (!existsSync(root)) return [];
+  const isPackageDir = (dir) => existsSync(join(dir, "package.json"));
   const dirs = [];
   const scan = (dir) => {
     let entries;
@@ -309,27 +330,20 @@ function artifactPackDirs(root) {
       return;
     }
     for (const e of entries) {
-      if (e.isDirectory() && isArtifactExtensionDirName(e.name)) dirs.push(join(dir, e.name));
+      if (e.isDirectory() && isPackageDir(join(dir, e.name))) dirs.push(join(dir, e.name));
     }
   };
   scan(root);
   for (const e of readdirSync(root, { withFileTypes: true })) {
-    if (e.isDirectory() && !isArtifactExtensionDirName(e.name)) scan(join(root, e.name));
+    if (e.isDirectory() && !isPackageDir(join(root, e.name))) scan(join(root, e.name));
   }
   return dirs;
 }
 
 export function discoverArtifactPacks(root) {
   const packs = [];
-  for (const dir of artifactPackDirs(root)) {
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    let pkg;
-    try {
-      pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
-    } catch {
-      throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
-    }
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
     if (pkg?.cinatra?.kind !== "artifact") continue;
     const artifact = pkg.cinatra.artifact;
     // A manifest declaring no `objectTypes` mints NO type (the bridge's no-op
@@ -457,8 +471,12 @@ export function classifyDeclaredTypes(input) {
  * scan is not enough: a tree missing one companion repo would simply not see
  * that pack's types, and a floor type it introduces would be reported by
  * neither `added` nor `stale`. The expected set is the union of the two
- * committed clone-back locks, narrowed to the artifact-pack naming convention
- * the bridge's own scan uses.
+ * committed clone-back locks. The kind is never read from the ending of a name
+ * (cinatra#5466): an entry that declares a kind (`kind`) is expected only when
+ * it declares `artifact`; an entry that declares none is expected too, because
+ * an absent pack has no manifest to read its kind from. Such an entry is
+ * checked for presence on disk (`discoverPackNames`), whatever its kind: this is
+ * the stated limit of the check, and it fails closed.
  */
 export function expectedArtifactPackNames(repoRoot) {
   const names = new Set();
@@ -476,7 +494,7 @@ export function expectedArtifactPackNames(repoRoot) {
     for (const entry of lock?.packages ?? []) {
       const name = entry?.packageName;
       if (typeof name !== "string") continue;
-      if (isArtifactExtensionDirName(name)) names.add(name);
+      if (entry.kind === undefined || entry.kind === "artifact") names.add(name);
     }
   }
   if (!sawLock) throw new InfraError("no clone-back lock found — cannot verify the fleet is fully materialized");
@@ -508,42 +526,94 @@ export function diffAgainstBaseline(floorTypes, baseline) {
   };
 }
 
-/** The committed baseline may only SHRINK against the base branch's. */
-export function baselineGrowth(committed, base) {
+const RENAME_KEYS = Object.freeze(["from", "reason", "to"]);
+const nonEmpty = (v) => typeof v === "string" && v.trim().length > 0;
+
+/**
+ * The committed baseline's DECLARED one-for-one renames (cinatra#4366), read
+ * FAIL-CLOSED. A pack that renames a floor type's id moves ONE entry: the old
+ * id leaves and the new id arrives. Without a declaration the new id is growth
+ * and the shrink-only guard refuses it; `renames` is the one way to state the
+ * move, as `[{ from, to, reason }]`.
+ *
+ * Read without the base branch, so a malformed list fails on every run: each
+ * entry carries exactly `from`, `to` and `reason` (non-empty strings),
+ * `from !== to`, no `from` and no `to` repeats (one-for-one, so the count can
+ * never grow), every `to` is a committed floor type and no `from` is. A list
+ * whose renamed type has since left the floor must lose its entry with it.
+ * An absent list is the empty list.
+ */
+export function readDeclaredRenames(committed) {
+  const renames = committed?.renames;
+  if (renames === undefined) return [];
+  if (!Array.isArray(renames)) throw new InfraError("baseline `renames` must be a list of { from, to, reason }");
+  const floor = baselineTypeIds(committed);
+  const froms = new Set();
+  const tos = new Set();
+  for (const r of renames) {
+    const keys = r && typeof r === "object" && !Array.isArray(r) ? Object.keys(r).sort() : null;
+    if (!keys || keys.join(",") !== RENAME_KEYS.join(",") || !RENAME_KEYS.every((k) => nonEmpty(r[k]))) {
+      throw new InfraError(`baseline rename ${JSON.stringify(r)} must carry exactly non-empty from, to and reason`);
+    }
+    if (r.from === r.to) throw new InfraError(`baseline rename ${r.from} names the same id twice`);
+    if (froms.has(r.from) || tos.has(r.to)) {
+      throw new InfraError(`baseline rename ${r.from} -> ${r.to} is not one-for-one (an id is renamed twice)`);
+    }
+    froms.add(r.from);
+    tos.add(r.to);
+    if (!floor.has(r.to)) throw new InfraError(`baseline rename target ${r.to} is not a committed floor type (stale rename)`);
+    if (floor.has(r.from)) throw new InfraError(`baseline rename source ${r.from} is still a committed floor type`);
+  }
+  return renames;
+}
+
+const sameDisposition = (a, b) =>
+  a != null && b != null && a.package === b.package && (a.mime ?? null) === (b.mime ?? null);
+
+/**
+ * The committed baseline may only SHRINK against the base branch's. The one
+ * admitted exception is a DECLARED one-for-one rename (`readDeclaredRenames`):
+ * a new id is not growth when its rename's old id stands on the BASE floor,
+ * and the new id INHERITS the old entry's floor disposition, its package and
+ * form, in the committed entry and (when `live` is given) in the live floor
+ * entry too. Anything else new is growth, exactly as before.
+ */
+export function baselineGrowth(committed, base, live = null) {
   const b = baselineTypeIds(base);
-  return [...baselineTypeIds(committed)].filter((t) => !b.has(t)).sort();
+  const baseEntries = new Map((base?.floorTypes ?? []).map((e) => [e.type, e]));
+  const committedEntries = new Map((committed?.floorTypes ?? []).map((e) => [e.type, e]));
+  const liveEntries = live ? new Map(live.map((e) => [e.type, e])) : null;
+  const renameTo = new Map(readDeclaredRenames(committed).map((r) => [r.to, r]));
+  const admitted = (t) => {
+    const r = renameTo.get(t);
+    if (!r || !b.has(r.from)) return false;
+    const old = baseEntries.get(r.from);
+    if (!sameDisposition(old, committedEntries.get(t))) return false;
+    return liveEntries ? sameDisposition(old, liveEntries.get(t)) : true;
+  };
+  return [...baselineTypeIds(committed)].filter((t) => !b.has(t) && !admitted(t)).sort();
 }
 
 /**
  * The base branch's baseline, or `null` when the path genuinely does not exist
- * there (this gate's own first landing). FAIL CLOSED otherwise: an unresolvable
- * ref, an unreadable blob or invalid JSON is an InfraError, never a silently
- * skipped monotonic guard.
+ * there (this gate's own first landing). When the base moved after the change
+ * branched off and the change left the baseline file as it was, the copy is the
+ * merge base's (`floorComparisonBase`). FAIL CLOSED otherwise: an unresolvable
+ * ref, an unreadable blob, invalid JSON or JSON that holds no `floorTypes` list
+ * is an InfraError, never a silently skipped monotonic guard.
  */
 export function readBaseBaseline(repoRoot, baseRef, relPath) {
-  const git = (args) =>
-    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   try {
-    git(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]);
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
   } catch {
     throw new InfraError(`base ref '${baseRef}' does not resolve — cannot check the shrink-only guard`);
   }
-  try {
-    git(["cat-file", "-e", `${baseRef}:${relPath}`]);
-  } catch {
-    return null; // genuinely absent on the base branch: first landing.
-  }
-  let text;
-  try {
-    text = git(["show", `${baseRef}:${relPath}`]);
-  } catch {
-    throw new InfraError(`could not read ${relPath} at '${baseRef}'`);
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new InfraError(`the baseline at '${baseRef}' is not valid JSON`);
-  }
+  const base = readBaseFloor(repoRoot, floorComparisonBase(repoRoot, baseRef, relPath), relPath, { arrayAt: "floorTypes" });
+  if (base.problem !== undefined) throw new InfraError(base.problem);
+  return base.value ?? null; // absent on the base branch: first landing.
 }
 
 // ---------------------------------------------------------------------------
@@ -585,11 +655,11 @@ export function main(argv = process.argv.slice(2)) {
     if (!argv.includes("--allow-partial-fleet")) {
       const missing = missingArtifactPacks(
         expectedArtifactPackNames(repoRoot),
-        discoverArtifactPackNames(extensionsRoot),
+        discoverPackNames(extensionsRoot),
       );
       if (missing.length > 0) {
         throw new InfraError(
-          `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned artifact pack(s) are absent ` +
+          `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned pack(s) are absent ` +
             `(${missing.join(", ")}). A partial fleet hides the floor types those packs declare; ` +
             `run the clone-extensions step (node scripts/ci/sync-dev-extensions.mjs --pinned) first.`,
         );
@@ -609,10 +679,12 @@ export function main(argv = process.argv.slice(2)) {
       throw new InfraError(`unreadable baseline: ${baselineRel}`);
     }
 
+    // A malformed rename list fails on every run, with or without a base ref.
+    readDeclaredRenames(baseline);
     const baseRef = process.env.ARTIFACT_REVIEW_FLOOR_BASE;
     if (baseRef) {
       const base = readBaseBaseline(repoRoot, baseRef, baselineRel);
-      if (base) grew = baselineGrowth(baseline, base);
+      if (base) grew = baselineGrowth(baseline, base, result.floorTypes);
     }
   } catch (err) {
     if (err instanceof InfraError) {
@@ -675,6 +747,11 @@ export function main(argv = process.argv.slice(2)) {
       `[artifact-review-floor] FAIL — committed baseline GREW vs the base branch (regenerate-to-pass bypass):`,
     );
     for (const t of grew) console.error(`  + ${t}`);
+    console.error(
+      `\n  A pack that only RENAMED a floor type declares it in the baseline's \`renames\` list\n` +
+        `  ({ from, to, reason }): the old id must stand on the base floor and leave, and the\n` +
+        `  new id must keep its package and form. Any other new floor type stays refused.`,
+    );
   }
   process.exit(1);
 }

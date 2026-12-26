@@ -11,7 +11,7 @@ import "server-only";
 
 import type { SocialMediaSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { SOCIAL_MEDIA_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
 // Structural guard: a capability impl is `unknown` by contract.
 function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemProvider {
@@ -19,12 +19,11 @@ function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemPr
   return typeof (impl as { publishPost?: unknown }).publishPost === "function";
 }
 
-/** The live social-media publish facade, or null when the connector is absent. */
+/** The live social-media publish facade: the configured choice
+ *  (pm-work-store-selection) among several providers, else the only registered
+ *  provider, else null (no provider, or several and no valid choice). */
 export function resolveSocialMediaSystem(): SocialMediaSystemProvider | null {
-  const match = resolveCapabilityProviders(SOCIAL_MEDIA_SYSTEM_CAPABILITY).find((p) =>
-    isSocialMediaSystemProvider(p.impl),
-  );
-  return match?.impl ?? null;
+  return chooseCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, isSocialMediaSystemProvider);
 }
 
 /** Fail-loud resolution for features that cannot proceed without the facade. */
@@ -32,8 +31,8 @@ export function requireSocialMediaSystem(): SocialMediaSystemProvider {
   const provider = resolveSocialMediaSystem();
   if (!provider) {
     throw new Error(
-      "Social-media system unavailable — the social-media connector extension is not " +
-        "installed/active. Install/activate it to publish posts.",
+      "Social-media system unavailable — no social-media connector extension is installed/active, " +
+        "or several are and none is chosen. Install/activate one (or choose one) to publish posts.",
     );
   }
   return provider;

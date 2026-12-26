@@ -139,6 +139,7 @@ const canonical = vi.hoisted(() => ({
   listInstalledExtensions: vi.fn(async () => [] as Record<string, unknown>[]),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(async () => []),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     canonical.readInstalledExtensionByIdentity(...(a as [])),
   listInstalledExtensions: (...a: unknown[]) => canonical.listInstalledExtensions(...(a as [])),

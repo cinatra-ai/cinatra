@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   carriesDeniedDelegatedChatVerbToken,
@@ -87,8 +90,6 @@ describe("the core delegated-chat surface", () => {
       "campaigns_get",
       "email_outreach_campaign_list",
       "email_outreach_campaign_get",
-      "blog_project_list",
-      "blog_project_get",
       "dashboards_cube_discover",
       "dashboards_cube_validate",
       "dashboards_cube_load",
@@ -110,6 +111,12 @@ describe("the core delegated-chat surface", () => {
     ]) {
       expect(isCoreDelegatedChatAdmitted(name), name).toBe(true);
     }
+  });
+
+  it("does not admit the blog project tools core deleted (cinatra#4862)", () => {
+    // red-first-expect: expected true to be false
+    expect(isCoreDelegatedChatAdmitted("blog_project_get")).toBe(false);
+    expect(isCoreDelegatedChatAdmitted("blog_project_list")).toBe(false);
   });
 
   it("allows the WordPress governed-invoker primitives, denies the retired narrow reads they replaced (cinatra#2022 S7 PR-δ)", () => {
@@ -382,5 +389,21 @@ describe("coreDelegatedChatAdmittedNames", () => {
     expect(names.length).toBeGreaterThan(50);
     expect([...names]).toEqual([...names].sort());
     expect(new Set(names).size).toBe(names.length);
+  });
+});
+
+// The job-control family is denied as the whole `_jobs_` family, by substring.
+// The deny list names no connector in front of that family: such an entry
+// would deny nothing the family rule does not already deny.
+describe("the job-control family deny names no connector", () => {
+  it("holds no connector-prefixed entry and still refuses every jobs-family name", () => {
+    const source = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "delegated-chat-tool-policy.ts"),
+      "utf8",
+    );
+    expect(source).not.toContain("apollo_jobs_");
+    for (const name of ["example_jobs_run", "apollo_jobs_start", "APOLLO_JOBS_START"]) {
+      expect(isHardDeniedDelegatedChatFamily(name), name).toBe(true);
+    }
   });
 });

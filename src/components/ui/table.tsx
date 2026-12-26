@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-
 import { cn } from "@/lib/utils"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
@@ -19,30 +18,21 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
   )
 }
 
-// Table header rule: "mono-uppercase navy-underline header".
-// The TableHeader carries a navy bottom border (--line-strong) to make the
-// uppercase column labels feel printed rather than UI'd.
 function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b [&_tr]:border-line-strong", className)}
+      className={cn("[&_tr]:border-b", className)}
       {...props}
     />
   )
 }
 
-// Seersucker zebra. Body rows alternate between the table bg and the cool
-// --stripe-light wash. The :last-child rule keeps the "no terminal border"
-// behavior.
 function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
   return (
     <tbody
       data-slot="table-body"
-      className={cn(
-        "[&_tr:last-child]:border-0 [&_tr:nth-child(even)]:bg-stripe-light/50",
-        className,
-      )}
+      className={cn("[&_tr:last-child]:border-0", className)}
       {...props}
     />
   )
@@ -74,15 +64,12 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   )
 }
 
-// Table header cells: mono 10px 700 0.18em uppercase in slate
-// (--muted-foreground). The navy underline lives on the TableHeader row so
-// columns share one continuous rule.
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       data-slot="table-head"
       className={cn(
-        "h-10 px-2 text-left align-middle whitespace-nowrap text-muted-foreground font-mono text-[10px] font-bold uppercase tracking-[0.18em] [&:has([role=checkbox])]:pr-0",
+        "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

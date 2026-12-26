@@ -9,6 +9,7 @@ class EventSourceStub {
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
+  addEventListener() {}
 
   constructor(readonly url: string) {
     EventSourceStub.sources.push(this);

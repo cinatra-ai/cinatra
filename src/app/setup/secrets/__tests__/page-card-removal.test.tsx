@@ -13,7 +13,11 @@
  * Same convention as ../../name/__tests__/page-card-removal.test.tsx: the shared
  * field/input components are stubbed so no unrelated component's own
  * `bg-surface-strong` can shadow the assertion.
+ *
+ * cinatra#5500: the fields come from the connection-service setup provider.
  */
+// Before the fix the page reads the old host reader, which no test wires:
+// red-first-expect: The nango-system capability surface is not registered
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
@@ -24,17 +28,29 @@ vi.mock("next/navigation", () => ({
     throw new Error(`NEXT_REDIRECT:${url}`);
   },
 }));
-vi.mock("@/app/campaigns/actions", () => ({
-  saveNangoConnectionAction: vi.fn(),
+vi.mock("@/lib/auth-session", () => ({
+  requireActorContext: vi.fn().mockResolvedValue({ platformRole: "platform_admin" }),
+}));
+vi.mock("@/lib/connector-policy", () => ({ isOrgAdmin: () => true }));
+vi.mock("../actions", () => ({
+  saveConnectionServiceSetupAction: vi.fn(),
 }));
 vi.mock("@/lib/setup-wizard", () => ({
   getSetupWizardSteps: vi.fn().mockResolvedValue([]),
   getFirstIncompleteStep: vi.fn().mockReturnValue(null),
 }));
-vi.mock("@/lib/nango-system", () => ({
-  getNangoStatus: () => ({ status: "not_connected", detail: "" }),
-  getNangoSettings: () => ({}),
-  getNangoSettingsEnvManaged: () => ({ secretKey: false, serverUrl: false }),
+vi.mock("@/lib/connection-service-setup", () => ({
+  getConnectionServiceSetupProvider: () => ({
+    describe: async () => ({
+      connected: false,
+      description: "Point this instance at the connection service it should use.",
+      fields: [
+        { name: "secretKey", label: "Secret key", kind: "secret", required: true },
+        { name: "serverUrl", label: "Server URL", kind: "url", required: false },
+      ],
+    }),
+    save: async () => {},
+  }),
 }));
 // Element stubs via React.createElement (no JSX) — the raw-element lint rule
 // targets JSX literals; this mirrors the repo's next/link stub convention.
@@ -81,9 +97,9 @@ describe("SetupSecretsPage — cardless (cinatra#2502 item A)", () => {
   it("no longer calls the step Connections — the label the owner renamed is gone from the surface", async () => {
     const { default: SetupSecretsPage } = await import("../page");
     const html = renderToStaticMarkup((await SetupSecretsPage({})) as ReactElement);
-    // "connections" survives only as prose describing what Nango stores (OAuth
-    // connections), never as this step's own name — so the HEADING is the
-    // assertion, not a blanket word ban.
+    // "connections" may survive only as prose in the provider's description,
+    // never as this step's own name — so the HEADING is the assertion, not a
+    // blanket word ban.
     expect(html).toMatch(/<h2[^>]*>Secrets<\/h2>/);
     expect(html).not.toMatch(/<h2[^>]*>Connections<\/h2>/);
   });

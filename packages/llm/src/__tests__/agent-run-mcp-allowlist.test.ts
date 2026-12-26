@@ -35,7 +35,17 @@ vi.mock("@cinatra-ai/mcp-server/credentials", () => ({
 }));
 
 import { buildLlmMcpServerToolForAgentRun } from "../mcp-access";
-import { IN_ADMIN_CMS_MCP_ALLOWED_TOOLS } from "@cinatra-ai/mcp-server/in-admin-cms-tool-policy";
+// The tool list the in-admin CMS content-editor run is pinned to; core reads it
+// from the content-editor agents' declared consumes (cinatra#4530).
+const IN_ADMIN_CMS_MCP_ALLOWED_TOOLS: readonly string[] = [
+  "wordpress_site_tool_call",
+  "wordpress_site_tool_write",
+  "wordpress_site_tools_list",
+  "drupal_node_get",
+  "drupal_node_create_draft_revision",
+  "drupal_node_update",
+  "drupal_node_publish",
+];
 
 const ACTOR = {
   delegation: "agent_run" as const,

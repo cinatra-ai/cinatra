@@ -1,0 +1,4 @@
+{
+  "note": "The kinds of core's step-screen kind table that only a gone mid-run step of a publishing agent used (cinatra#6424; see scripts/audit/confirm-step-kind-gate.mjs). The list is empty: the kind it held when the check landed left the table with cinatra#4852. This list only shrinks: a finding not on it fails, a listed kind that left core's table fails until its entry is removed, and against the base branch a new entry fails.",
+  "findings": []
+}

@@ -28,6 +28,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { sendAcrossRenewal } from "@cinatra-ai/agents/lifecycle-card-runtime";
+import type { PublishDecisionCardRead } from "@cinatra-ai/agents/publish-decision-card-view";
 import {
   AgenticRunPanel,
   type SerializedAgentRunMessage,
@@ -234,6 +235,8 @@ export function InlineAgentRunCard({
   runId,
   onActiveGateChange,
   onReviewReadingChange,
+  onRunChangeSignal,
+  publishRead,
   recommendationDecided,
 }: {
   runId: string;
@@ -246,7 +249,9 @@ export function InlineAgentRunCard({
    * panel mounts none of its own — so the panel has nothing to read it from.
    * The plan's ruling is what it carries: "The agentic run progress card
    * appears once the skills are decided; no skill inside it can be selected."
-   * The panel draws no skill picker when this is true. Absent/false is the
+   * In this turn the bound design's §V supersedes the first half (the turn
+   * stands the panel down beneath the settled row, cinatra#3062). The panel
+   * draws no skill picker when this is true. Absent/false is the
    * unchanged reading, for a run that never had a recommendation.
    */
   recommendationDecided?: boolean;
@@ -266,6 +271,10 @@ export function InlineAgentRunCard({
    * reading is the review screen, and `false` for every other one.
    */
   onReviewReadingChange?: (runId: string, drawsReview: boolean) => void;
+  /** Forwarded to AgenticRunPanel: the publish card read's change signal (status, gate, readings), cinatra#4150. */
+  onRunChangeSignal?: (runId: string, signal: string, status: string) => void;
+  /** Forwarded to AgenticRunPanel: the turn's ONE publish card read, shared with the turn's card (cinatra#4150). */
+  publishRead?: PublishDecisionCardRead;
 }) {
   const [seed, setSeed] = useState<SeedData | null>(null);
   const [loadError, setLoadError] = useState<LoadFailureReason | null>(null);
@@ -432,6 +441,8 @@ export function InlineAgentRunCard({
         initialHitlContext={seed.hitlContext ?? null}
         onActiveGateChange={onActiveGateChange}
         onReviewReadingChange={onReviewReadingChange}
+        onRunChangeSignal={onRunChangeSignal}
+        publishRead={publishRead}
         recommendationDecided={recommendationDecided}
         surface="chat"
         initialReviewGate={seed.reviewGate ?? null}

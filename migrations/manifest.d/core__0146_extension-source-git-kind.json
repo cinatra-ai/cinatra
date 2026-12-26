@@ -1,0 +1,9 @@
+{
+  "seq": "0146",
+  "file": "core/core__0146_extension-source-git-kind.mjs",
+  "summary": "The stored extension source kind 'github' becomes the host-neutral kind 'git' with a 'host' field (cinatra#5070). Rewrites installed_extension.source for every row whose source.type is 'github': type -> 'git', host -> 'github.com' (the one host the old kind stood for); every other field of the source is kept and rows of other kinds are untouched. No dual reader remains: the validators refuse the old kind afterwards. Data rewrite of one jsonb field, no schema change, nothing deleted. Idempotent (selects only rows still of the old kind). down() restores 'github' for git rows whose host is github.com and drops their host field; git rows on any other host are left. SEQ 0146: 0145 is the highest sequence on main (2026-12-19).",
+  "destructive": false,
+  "tables": [
+    "installed_extension"
+  ]
+}

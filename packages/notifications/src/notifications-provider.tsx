@@ -193,10 +193,10 @@ export function NotificationsBellTrigger(): React.ReactElement {
           // var(--paper)` → ring-background).
           //
           // Deliberately a CALL-SITE treatment, not a Badge variant: badge.tsx
-          // is a design-registry primitive vendored byte-for-byte into
-          // companion extension repos (vendor-extension-primitives provenance
-          // gate), so a variant there obligates the multi-repo re-vendor
-          // choreography — out of scope for this one-surface fix. The
+          // is a design-registry primitive that companion extension repos
+          // once vendored byte-for-byte (the host now serves it to them at run
+          // time), so a variant there is a shared-primitive change — out of
+          // scope for this one-surface fix. The
           // explicit `[a]:hover:bg-destructive/80` wins the tailwind-merge
           // slot over the default variant's `[a]:hover:bg-primary/80` (the
           // badge sits inside the bell link).

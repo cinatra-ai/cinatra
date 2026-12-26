@@ -108,7 +108,7 @@ vi.mock("@cinatra-ai/agents/auth-policy", () => ({
   }),
 }));
 
-import { libraryListSchema, createSkillsPrimitiveHandlers } from "./handlers";
+import { libraryListSchema, createSkillsPrimitiveHandlers, recommendForTaskSchema } from "./handlers";
 
 describe("libraryListSchema — agent-level regression", () => {
   it("accepts level: 'agent'", () => {
@@ -390,4 +390,83 @@ describe("skills_personal_skill_create_or_update — owner userId forwarding (#1
     };
     expect(arg.userId).toBeUndefined();
   });
+});
+
+// cinatra#5375: the recommendation tool's description of the target artifact
+// kind gives no example kind of an extension; the scorer reads the field as
+// free text, and the description says so.
+describe("skills_recommend_for_task targetArtifactKind description", () => {
+  it("names no example artifact kind", () => {
+    const description = recommendForTaskSchema.shape.targetArtifactKind.description ?? "";
+    expect(description).not.toMatch(/\b[a-z][\w-]*:[a-z][\w-]*\b/i);
+    expect(description).toContain("free text");
+  });
+});
+
+vi.mock("./auth", () => ({ requireAdminActor: vi.fn() }));
+vi.mock("@/lib/anthropic-skill-config-service", () => ({
+  snapshotSkillPackageIds: vi.fn(() => new Set()),
+  resolveInstalledClosure: vi.fn(() => []),
+  recordSkillInstallConsent: vi.fn(() => ({ grant: false, granted: [] })),
+  revokeSkillPackageUploadConsent: vi.fn(),
+}));
+
+/** One full turn of the event loop: an operation that does not wait for the lock gets on. */
+const oneTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+describe("skill package lifecycle", () => {
+  it.each(["skills_packages_install_from_github", "skills_packages_uninstall"] as const)(
+    "%s waits before reading the catalog",
+    async (name) => {
+      const locks = await import("@cinatra-ai/agents/materialize-agent-package");
+      const catalog = await import("../skill-packages");
+      const consent = await import("@/lib/anthropic-skill-config-service");
+      const { installSkillPackageFromGitHub } = await import("../github");
+      const { uninstallSkillPackage } = await import("../skills-store");
+      const { requireAdminActor } = await import("./auth");
+      const install = name === "skills_packages_install_from_github";
+      const packageId = "github:fixture/one";
+      vi.mocked(installSkillPackageFromGitHub).mockResolvedValue({ packageId, skills: [] } as never);
+      vi.mocked(uninstallSkillPackage).mockResolvedValue(true);
+      const read = vi.spyOn(catalog, "readSkillsCatalogSnapshot").mockResolvedValue({ skills: [], skillPackages: [] });
+      const rebuild = vi.spyOn(catalog, "rebuildSkillsCatalog").mockResolvedValue({} as never);
+      const attempted = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const acquire = locks.withGlobalExtensionLifecycleLock;
+      const entered = Promise.withResolvers<void>();
+      const holder = acquire(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      await entered.promise;
+      const lock = vi.spyOn(locks, "withGlobalExtensionLifecycleLock").mockImplementation((fn) => {
+        attempted.resolve();
+        return acquire(fn);
+      });
+      vi.clearAllMocks();
+      try {
+        const input = install ? { repoRef: "fixture/one" } : { packageId };
+        const pending = createSkillsPrimitiveHandlers()[name]({ input, actor: {} } as never);
+        await Promise.race([attempted.promise, pending]);
+        await oneTurn();
+        expect(requireAdminActor).toHaveBeenCalledOnce();
+        expect(lock).toHaveBeenCalledOnce();
+        expect(consent.snapshotSkillPackageIds).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        expect(installSkillPackageFromGitHub).not.toHaveBeenCalled();
+        expect(uninstallSkillPackage).not.toHaveBeenCalled();
+        release.resolve();
+        await expect(pending).resolves.toMatchObject(install ? { packageId } : { ok: true });
+        expect(install ? consent.snapshotSkillPackageIds : read).toHaveBeenCalledOnce();
+        expect(install ? consent.recordSkillInstallConsent : consent.revokeSkillPackageUploadConsent).toHaveBeenCalledOnce();
+        expect(rebuild).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        await holder;
+        lock.mockRestore();
+        read.mockRestore();
+        rebuild.mockRestore();
+      }
+    },
+  );
 });

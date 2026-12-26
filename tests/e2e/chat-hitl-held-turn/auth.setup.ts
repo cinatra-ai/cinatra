@@ -155,6 +155,17 @@ setup("create the owner, the org and the instance fixtures", async ({ request, b
   const origin = baseURL ?? "http://localhost:3000";
   const headers = { Origin: origin } as const;
 
+  // Registration is closed on a fresh instance and only the first account gets
+  // in on the bootstrap exception, so this harness says out loud that it needs
+  // the public sign-up road open before it uses it.
+  //
+  // BEFORE THE FIRST REQUEST, NOT BETWEEN TWO. This call waits more than ten
+  // seconds for the application's read cache, and the server drops a connection
+  // that is idle for five. When the server is busy at that moment it drops the
+  // connection late, just as the next request arrives on it, and that request
+  // fails with ECONNRESET. Waiting here leaves no open connection to go idle.
+  await openRegistrationForFixtures({ databaseUrl: DATABASE_URL, schema: SCHEMA });
+
   // 0. THE ROUTES THIS SETUP AND THE FLOW DEPEND ON — WAITED FOR, BOUNDED, AND
   //    WITHOUT CREATING ANY STATE.
   //
@@ -241,11 +252,6 @@ setup("create the owner, the org and the instance fixtures", async ({ request, b
         `${ready.elapsedMs}ms`,
     );
   }
-
-  // Registration is closed on a fresh instance and only the first account gets
-  // in on the bootstrap exception, so this harness says out loud that it needs
-  // the public sign-up road open before it uses it.
-  await openRegistrationForFixtures({ databaseUrl: DATABASE_URL, schema: SCHEMA });
 
   // 1. The account. Idempotent — an existing user answers 400/422.
   //

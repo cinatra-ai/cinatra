@@ -501,3 +501,31 @@ describe("MarketplaceListingCard — footer meta cannot be clipped by the card (
     expect(html).toContain(">Compatibility<");
   });
 });
+
+describe("MarketplaceListingCard — a card without a logo shows the first letter of the name (cinatra#4517)", () => {
+  const tileOf = (html: string) => cheerio.load(html)('[data-slot="extension-card-icon"]');
+
+  it.each([
+    ["agent", "Agent"],
+    ["skill", "Skill"],
+    ["connector", "Connector"],
+    ["artifact", "Artifact"],
+  ] as const)("kind=%s: the tile holds the letter and no kind glyph", (kindSlug, kindLabel) => {
+    const html = renderCard({ kindSlug, kindLabel, displayName: "PDF Extractor" });
+    expect(tileOf(html).text()).toBe("P");
+    expect(tileOf(html).find("svg, img").length).toBe(0);
+  });
+
+  it("the name and the kind line, with its glyph, keep their place", () => {
+    const $ = cheerio.load(renderCard({ displayName: "PDF Extractor" }));
+    expect($('[data-slot="extension-card-name"]').text()).toBe("PDF Extractor");
+    expect($('[data-slot="extension-card-publisher"]').text()).toContain("Skill");
+    expect($('[data-slot="extension-card-publisher"] svg').length).toBe(1);
+  });
+
+  it("a declared logo still takes the tile", () => {
+    const html = renderCard({ manifestLogoUrl: "data:image/svg+xml;base64,PHN2Zy8+" });
+    expect(tileOf(html).find("img").length).toBe(1);
+    expect(tileOf(html).text()).toBe("");
+  });
+});

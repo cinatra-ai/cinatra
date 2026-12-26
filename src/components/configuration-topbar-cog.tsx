@@ -55,7 +55,7 @@ export function ConfigurationTopbarCog({
   const active = isConfigurationActive(pathname);
 
   return (
-    <TooltipProvider>
+    <TooltipProvider delayDuration={200}>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button asChild variant="ghost" size="icon" className="rounded-full">

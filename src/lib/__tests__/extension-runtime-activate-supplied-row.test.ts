@@ -12,6 +12,9 @@
  * opened the hook to source TYPE would pass a happy-path test and silently start
  * driving rows the handler owns.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const rows = vi.fn(async (_packageName?: string) => [] as unknown[]);
@@ -116,7 +119,7 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
   it("passes the row's HONEST provenance through to the entry", async () => {
     rows.mockResolvedValue([
       row({
-        type: "github",
+        type: "git", host: "git.example.test",
         repo: "owner/repo",
         ref: "v1",
         resolvedSha: "b".repeat(40),
@@ -129,10 +132,29 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
       supplied: { provenance: Record<string, unknown> };
     };
     expect(input.supplied.provenance).toMatchObject({
-      type: "github",
+      type: "git", host: "git.example.test",
       repo: "owner/repo",
       resolvedSha: "b".repeat(40),
       contentDigest: DIGEST,
+    });
+  });
+
+  // red-first-expect: reading 'supplied'
+  it("installs the uploaded bytes that replace the row's version, not the row's own (cinatra#5567)", async () => {
+    rows.mockResolvedValue([
+      row({ type: "local", path: "snapshots/x.tgz", resolvedCommitOrTreeHash: DIGEST, contentDigest: DIGEST }),
+    ]);
+    const suppliedSource = {
+      type: "local" as const,
+      path: "snapshots/new.tgz",
+      resolvedCommitOrTreeHash: "c".repeat(64),
+      contentDigest: "c".repeat(64),
+    };
+    await runHostExtensionInstallAndActivate(PKG, null, "1.1.0", { suppliedSource } as never);
+    expect((readSuppliedSnapshot.mock.calls[0]?.[0] as { path?: string }).path).toBe("snapshots/new.tgz");
+    expect(installFromSupplied.mock.calls[0]?.[0]).toMatchObject({
+      version: "1.1.0",
+      supplied: { provenance: { contentDigest: "c".repeat(64) } },
     });
   });
 
@@ -158,6 +180,43 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
   });
 });
 
+// An upload that failed in its handler leaves a FINALIZED install behind an archived
+// row, so the corrected upload supersedes it. The kinds without an in-process module
+// must not be rolled back for not loading one.
+describe("other bytes over an earlier finalized supplied install", () => {
+  type UpdateDeps = {
+    activateUpdateWithRollback?: (i: unknown) => Promise<{ activated: boolean; rolledBack?: boolean; reason?: string }>;
+  };
+  const supplied = { type: "local", path: "x.tgz", resolvedCommitOrTreeHash: DIGEST, contentDigest: DIGEST };
+
+  it.each(["agent", "skill", "artifact"])("%s: the new bytes stand, without a module to load", async (kind) => {
+    rows.mockResolvedValue([row(supplied, kind)]);
+    await runHostExtensionInstallAndActivate(PKG, null, "1.0.1");
+    const deps = installFromSupplied.mock.calls[0]?.[1] as UpdateDeps;
+    const storeRoot = mkdtempSync(join(tmpdir(), "supplied-update-"));
+    const answer = await deps.activateUpdateWithRollback?.({
+      packageName: PKG,
+      orgId: null,
+      storeDir: join(storeRoot, "new"),
+      storeRoot,
+    });
+    rmSync(storeRoot, { recursive: true, force: true });
+    expect(answer).toEqual({ activated: false, reason: "metadata-only-kind" });
+  });
+
+  it("connector: a rolled back update is reported as rolled back", async () => {
+    rows.mockResolvedValue([row(supplied, "connector")]);
+    installFromSupplied.mockResolvedValue({
+      installed: true,
+      activated: false,
+      rolledBack: true,
+      rollbackComplete: true,
+    } as never);
+    const result = await runHostExtensionInstallAndActivate(PKG, null, "1.0.1");
+    expect(result).toMatchObject({ rolledBack: true, rollbackComplete: true });
+  });
+});
+
 describe("NO silent widening — every row that exists today keeps its behaviour", () => {
   it("still refuses a local row with NO content digest", async () => {
     rows.mockResolvedValue([row({ type: "local", path: "x", resolvedCommitOrTreeHash: "abc" })]);
@@ -167,7 +226,7 @@ describe("NO silent widening — every row that exists today keeps its behaviour
   });
 
   it("still refuses a github row with NO content digest", async () => {
-    rows.mockResolvedValue([row({ type: "github", repo: "o/r", ref: "main", resolvedSha: "abc" })]);
+    rows.mockResolvedValue([row({ type: "git", host: "git.example.test", repo: "o/r", ref: "main", resolvedSha: "abc" })]);
     const result = await runHostExtensionInstallAndActivate(PKG, null, "1.0.0");
     expect(result.reason).toBe("non-verdaccio-source");
   });

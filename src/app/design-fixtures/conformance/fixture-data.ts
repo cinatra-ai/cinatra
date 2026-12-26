@@ -19,7 +19,8 @@ export type ConformanceCardFixture = {
     | "extension-listing-card-update"
     | "extension-listing-card-restore"
     | "extension-listing-card-installing"
-    | "extension-listing-card-incompatible";
+    | "extension-listing-card-incompatible"
+    | "extension-listing-card-no-logo";
   packageName: string;
   /** Catalog (latest) version. Bare semver — presentation adds any prefix. */
   packageVersion: string;
@@ -130,6 +131,20 @@ export const CONFORMANCE_CARD_FIXTURES: ConformanceCardFixture[] = [
     installed: null,
     ctaDelayMs: 0,
   },
+  {
+    // §I.2 (cinatra#4517): an installed card whose extension declares no logo.
+    // The tile shows the first letter of the name, as the drawing's example does.
+    surfaceId: "extension-listing-card-no-logo",
+    packageName: "@cinatra-fixtures/table-reader",
+    packageVersion: "1.2.0",
+    displayName: "PDF Extractor",
+    description: "Pulls tables and line items out of any document.",
+    kindSlug: "skill",
+    kindLabel: "Skill",
+    sdkAbiRange: "*",
+    installed: { version: "1.2.0", isArchived: false },
+    ctaDelayMs: 0,
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -224,6 +239,10 @@ export const CONFORMANCE_STATUS_PILL_STATUSES = [
   "queued",
   "idle",
   "archived",
+  // The two idle-family pills the marketplace approval states add
+  // (specs/app.html, pill roster and block V.1; cinatra#4296).
+  "withdrawn",
+  "reset",
   "failed",
   "declined",
 ] as const;

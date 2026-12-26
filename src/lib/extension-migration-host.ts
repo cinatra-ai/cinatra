@@ -29,6 +29,8 @@ import "server-only";
 // `cinatra db migrate --down --dir <abs> --namespace <ns>` is the operator
 // escape hatch for reverting an extension's newest ledger rows.
 
+import { createHash } from "node:crypto";
+
 import {
   extensionMigrationNamespace,
   runExtensionMigrationsUnderRole,
@@ -432,7 +434,14 @@ async function isDeclaredTablesActivationCurrentDefault(input: {
       const row = (res.rows as { present?: boolean; granted?: boolean }[])[0];
       if (row?.present !== true || row?.granted !== true) return false;
     }
-    return true;
+    // A table put in place before its rows were bound to the run (cinatra#6254)
+    // reads as "not current" once, and the activation adds the key.
+    const runKeys = await planRunKeyQueries({
+      client: client as unknown as MinimalClient,
+      schemaName: input.schemaName,
+      plan: input.plan,
+    });
+    return runKeys.length === 0;
   } finally {
     await client.end().catch(() => {});
   }
@@ -742,6 +751,12 @@ export async function applyMigrationUnionForTrustedRecords(
 // organisation owner drops them explicitly". `CREATE TABLE IF NOT EXISTS` is
 // what makes a reinstall a no-op over data that is already there.
 //
+// WHAT GOES WITH ITS RUN (cinatra#6254). A row of a table that declares a run
+// column belongs to that run, like the run's own messages and prompts, and is
+// deleted with it: the host puts the same cascading foreign key on it that
+// every run-owned core table carries. The database then holds the rule on every
+// road that deletes a run, in the deleting transaction itself.
+//
 // THE CATALOGUE COMPARE IS AN AUDIT, NEVER THE GUARD (§8.7). The guard is the
 // role; the before/after catalogue is recorded so an operator can read what an
 // install actually added.
@@ -772,11 +787,9 @@ export type ExtensionDeclaredTablesPlan = {
 export function buildDeclaredTableQueries(input: {
   schemaName: string;
   packageName: string;
-  roleName: string;
   tables: readonly DeclaredTable[];
 }): string[] {
   const s = q(input.schemaName);
-  const role = q(input.roleName);
   const out: string[] = [];
   for (const table of input.tables) {
     const physical = declaredTablePhysicalName(input.packageName, table.name);
@@ -796,11 +809,22 @@ export function buildDeclaredTableQueries(input: {
           `ON ${s}.${q(physical)} (${idx.columns.map(q).join(", ")})`,
       );
     }
-    out.push(
-      `GRANT ${EXTENSION_TABLE_PRIVILEGES} ON ${s}.${q(physical)} TO ${role}`,
-    );
   }
   return out;
+}
+
+/** The grants of a parsed declaration: the extension's role on its own tables, and no other. */
+export function buildDeclaredTableGrantQueries(input: {
+  schemaName: string;
+  packageName: string;
+  roleName: string;
+  tables: readonly DeclaredTable[];
+}): string[] {
+  return input.tables.map(
+    (table) =>
+      `GRANT ${EXTENSION_TABLE_PRIVILEGES} ON ${q(input.schemaName)}.` +
+      `${q(declaredTablePhysicalName(input.packageName, table.name))} TO ${q(input.roleName)}`,
+  );
 }
 
 /** The DDL that puts the extension's role in place, with nothing but schema usage. */
@@ -865,6 +889,89 @@ export async function readSchemaCatalogue(
   return (res.rows as { table_name: string }[]).map((r) => r.table_name);
 }
 
+/** The host's own table of agent runs, beside which the declared tables stand. */
+const AGENT_RUNS_TABLE = "agent_runs";
+
+/**
+ * The name of the host's own key to the run, from the table and the column alone.
+ * A key is the host's when its name is the one made from the column it is on; every other
+ * key to the run is somebody else's and is never changed. Hashed, because table
+ * and column together do not fit PostgreSQL's identifier limit.
+ */
+function runKeyName(physicalTable: string, column: string): string {
+  const digest = createHash("sha256").update(`${physicalTable}.${column}`).digest("hex");
+  return `cinatra_run_key_${digest.slice(0, 32)}`;
+}
+
+/**
+ * The statements that bring the host's key to the run on each declared table in
+ * line with its declaration; empty when nothing is left to do. Reads only.
+ *
+ * ONE statement for each table, so a key that moves to another column is never
+ * absent in between, and a new key that the database refuses leaves the old one
+ * in place. `IF EXISTS` on the new name too: two processes that activate at once
+ * both succeed. The statement holds ACCESS EXCLUSIVE on the declared table and
+ * SHARE ROW EXCLUSIVE on the run table (ACCESS EXCLUSIVE when it takes a key
+ * away), for a change of the catalogue only: `NOT VALID` reads no row.
+ *
+ * `NOT VALID` also means that rows whose run was deleted before this key existed
+ * do not refuse the activation. New rows are checked, and every existing row of a
+ * live run is deleted with it all the same. While the run table or the declared
+ * column is not in the database (a schema created from nothing, a table older
+ * than its declaration) nothing changes; the next activation asks again.
+ */
+async function planRunKeyQueries(input: {
+  client: MinimalClient;
+  schemaName: string;
+  plan: ExtensionDeclaredTablesPlan;
+}): Promise<string[]> {
+  const { client, schemaName, plan } = input;
+  const out: string[] = [];
+  for (const table of plan.tables) {
+    const physical = declaredTablePhysicalName(plan.packageName, table.name);
+    const existing = await client.query(
+      `SELECT c.conname AS name, a.attname AS column_name, c.confdeltype = 'c' AS cascades
+         FROM pg_catalog.pg_constraint c
+         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+         JOIN pg_catalog.pg_class r ON r.oid = c.confrelid AND r.relnamespace = t.relnamespace
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.conkey[1]
+        WHERE c.contype = 'f' AND pg_catalog.cardinality(c.conkey) = 1
+          AND n.nspname = $1 AND t.relname = $2 AND r.relname = $3`,
+      [schemaName, physical, AGENT_RUNS_TABLE],
+    );
+    const own = (existing.rows as { name: string; column_name: string; cascades: boolean }[]).filter(
+      (key) => key.name === runKeyName(physical, key.column_name),
+    );
+    const isCurrent = (key: { column_name: string; cascades: boolean }) =>
+      key.cascades && key.column_name === table.runColumn;
+    const actions = own
+      .filter((key) => key.column_name !== table.runColumn)
+      .map((key) => `DROP CONSTRAINT IF EXISTS ${q(key.name)}`);
+    if (table.runColumn !== null && !own.some(isCurrent)) {
+      const bindable = await client.query(
+        `SELECT 1
+           FROM pg_catalog.pg_namespace n
+           JOIN pg_catalog.pg_class t ON t.relnamespace = n.oid AND t.relname = $2
+           JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attname = $3
+            AND a.atttypid = 'pg_catalog.text'::pg_catalog.regtype AND NOT a.attisdropped
+           JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = $4 AND r.relkind = 'r'
+          WHERE n.nspname = $1`,
+        [schemaName, physical, table.runColumn, AGENT_RUNS_TABLE],
+      );
+      if (bindable.rows.length === 0) continue;
+      const name = q(runKeyName(physical, table.runColumn));
+      actions.push(
+        `DROP CONSTRAINT IF EXISTS ${name}`,
+        `ADD CONSTRAINT ${name} FOREIGN KEY (${q(table.runColumn)}) ` +
+          `REFERENCES ${q(schemaName)}.${q(AGENT_RUNS_TABLE)} (${q("id")}) ON DELETE CASCADE NOT VALID`,
+      );
+    }
+    if (actions.length > 0) out.push(`ALTER TABLE ${q(schemaName)}.${q(physical)} ${actions.join(", ")}`);
+  }
+  return out;
+}
+
 /** What an install added or removed from the catalogue, as an audit record. */
 export function compareCatalogues(
   before: readonly string[],
@@ -900,15 +1007,21 @@ export async function ensureExtensionDatabaseObjects(input: {
     await client.query(`CREATE ROLE ${q(plan.roleName)} NOLOGIN NOINHERIT`);
     log(`[ext-tables] created the database role ${plan.roleName} for ${plan.packageName}`);
   }
+  // The tables, then the key to the run, then the privileges. A new table has its
+  // key before the extension's role may write to it, so no row can be left behind
+  // by a run deleted in between; and a key that the database refuses stops the
+  // activation before any privilege is withdrawn.
+  const declared = { schemaName, packageName: plan.packageName, tables: plan.tables };
+  for (const sql of buildDeclaredTableQueries(declared)) {
+    await client.query(sql);
+  }
+  for (const sql of await planRunKeyQueries({ client, schemaName, plan })) {
+    await client.query(sql);
+  }
   for (const sql of buildExtensionRoleQueries({ schemaName, roleName: plan.roleName })) {
     await client.query(sql);
   }
-  for (const sql of buildDeclaredTableQueries({
-    schemaName,
-    packageName: plan.packageName,
-    roleName: plan.roleName,
-    tables: plan.tables,
-  })) {
+  for (const sql of buildDeclaredTableGrantQueries({ ...declared, roleName: plan.roleName })) {
     await client.query(sql);
   }
 

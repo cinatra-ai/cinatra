@@ -20,6 +20,7 @@ import "server-only";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  CONTEXT_ASK_FIELD_RENDERER_KIND,
   validateFieldRendererDeclarations,
   mergeFieldRendererBindings,
   comparableFieldRendererBinding,
@@ -30,6 +31,7 @@ import {
   GENERATED_FIELD_RENDERER_BINDINGS,
 } from "@/lib/generated/agent-bindings";
 import { resolveAgentRuntimeMountDir } from "./agent-runtime-mount";
+import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import type { FieldRendererBindingInput } from "./register-default-renderers";
 import {
   A2UI_MID_RUN_TRANSLATOR_KINDS,
@@ -92,13 +94,17 @@ export function collectInstalledFieldRendererBindings(): CollectedBinding[] {
       const packageName = typeof pkg.name === "string" ? pkg.name : null;
       const declared = pkg.cinatra?.fieldRenderers;
       if (!packageName || declared === undefined) continue;
-      const { entries, errors } = validateFieldRendererDeclarations(
+      // An installed package's binding of a kind core does not know is kept
+      // (warned), so its step gets the plain schema form (cinatra#5849).
+      const { entries, errors, warnings } = validateFieldRendererDeclarations(
         packageName,
         declared,
-      ) as { entries: CollectedBinding[]; errors: string[] };
+        { keepUnknownKind: true },
+      ) as { entries: CollectedBinding[]; errors: string[]; warnings: string[] };
       for (const err of errors) {
         console.warn(`[field-renderer-bindings] skipped invalid declaration: ${err}`);
       }
+      for (const w of warnings) console.warn(`[field-renderer-bindings] ${w}`);
       all.push(...entries);
     }
   }
@@ -164,17 +170,74 @@ export function resolveRendererIdForKind(kind: string): string | undefined {
   return getMergedFieldRendererBindings().find((b) => b.kind === kind)?.id;
 }
 
+/** `schema` without every `x-renderer`, at any depth, that names one of `ids`; the same object when none does. */
+function withoutRenderers(schema: unknown, ids: ReadonlySet<string>): unknown {
+  if (schema === null || typeof schema !== "object") return schema;
+  if (Array.isArray(schema)) {
+    const items = schema.map((item) => withoutRenderers(item, ids));
+    return items.some((item, i) => item !== schema[i]) ? items : schema;
+  }
+  let changed = false;
+  const kept: [string, unknown][] = [];
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "x-renderer" && typeof value === "string" && ids.has(value)) {
+      changed = true;
+      continue;
+    }
+    const next = withoutRenderers(value, ids);
+    if (next !== value) changed = true;
+    kept.push([key, next]);
+  }
+  return changed ? Object.fromEntries(kept) : schema;
+}
+
+/**
+ * A question an agent asks is never drawn with the host's context selector
+ * (cinatra#5988). The selector is the screen of core's own context step, so the
+ * run hands it only to a pause it reads as a context ask; every other pause
+ * goes through here before it is emitted and stored, and every surface draws
+ * what was emitted. A renderer that resolves to the selector, on the pause or
+ * on a field inside its schema, gives way to the generic form: the step is
+ * drawn as if it had named none. Anything else comes back as it is.
+ *
+ * The bindings are read when the run pauses, so it does not matter when the
+ * step was compiled or its binding installed. The names are the ones the client
+ * registry resolves: each binding's id, and the kind's bare alias, which is the
+ * kind's own name (`RENDERER_KIND_TABLE`, register-default-renderers.ts).
+ */
+export function asOrdinaryQuestion<
+  T extends { readonly schema: Record<string, unknown>; readonly xRenderer: string },
+>(artifact: T): T {
+  const selectors = new Set<string>([CONTEXT_ASK_FIELD_RENDERER_KIND]);
+  for (const b of getMergedFieldRendererBindings()) {
+    if (b.kind === CONTEXT_ASK_FIELD_RENDERER_KIND) selectors.add(b.id);
+  }
+  const schema = withoutRenderers(artifact.schema, selectors) as Record<string, unknown>;
+  if (selectors.has(artifact.xRenderer)) {
+    // The schema says which renderer drew the question: a submitted step is
+    // shown again from its stored schema (ReadOnlyHitlReplay).
+    return {
+      ...artifact,
+      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+      schema: { ...schema, "x-renderer": SCHEMA_FIELD_FALLBACK_RENDERER_ID },
+    };
+  }
+  return schema === artifact.schema ? artifact : { ...artifact, schema };
+}
+
 /**
  * Build the A2UI mid-run translator resolver the host injects into
  * A2UiAdapter: full xRenderer ID -> the manifest-declared translator KIND ->
- * the neutral translator primitive owned by agent-ui-protocol.
+ * the neutral translator primitive owned by agent-ui-protocol. The name is any
+ * string a package wrote: only an OWN key of the table is a translator, and the
+ * table is empty today (cinatra#5849).
  */
 export function buildA2UiMidRunTranslatorResolver(): MidRunTranslatorResolver {
   return (xRenderer) => {
     const binding = getMergedFieldRendererBindings().find(
       (b) => b.id === xRenderer && b.a2uiTranslator !== undefined,
     );
-    if (!binding?.a2uiTranslator) return undefined;
-    return A2UI_MID_RUN_TRANSLATOR_KINDS[binding.a2uiTranslator];
+    const name = binding?.a2uiTranslator;
+    return name !== undefined && Object.hasOwn(A2UI_MID_RUN_TRANSLATOR_KINDS, name) ? A2UI_MID_RUN_TRANSLATOR_KINDS[name] : undefined;
   };
 }

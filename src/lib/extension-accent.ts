@@ -1,19 +1,21 @@
 /**
- * Single source of truth for the seven extension accent colours used by
- * `<ExtensionCard>` and the persisted Avatar accent — the categorical
- * accent set of the pinned design spec (`docs@b35fdf4`
- * design-system.html `:root` L31–37): burgundy / red / green / rust /
- * olive / plum / clay (cinatra#988 item 7 reconciliation; the previous
- * six-colour set wrongly used the primary ACTION indigo and the muted
- * text slate as banner grounds and lacked rust/olive/plum/clay).
+ * Single source of truth for the seven extension accents used by
+ * `<ExtensionCard>` and the persisted Avatar accent: burgundy / red /
+ * green / rust / olive / plum / clay, the categorical accent set of the
+ * design source (cinatra#988 item 7 reconciliation).
+ *
+ * The palette holds token references, not colour values: the theme pack of
+ * the design package declares the colours (cinatra#5613). The retro pack
+ * declares the seven categorical colours. The default pack declares the
+ * stock grey pair for all seven.
  *
  * Avatar and ExtensionCard share this module so their accent palettes
- * cannot drift apart. The accent palette is also the source for the
+ * cannot drift apart. The accent names are also the source for the
  * `CHECK` constraint on the DB columns (`public."user".accent_color` and
  * `cinatra.extension_accent_color`).
  *
- * Adding or removing an accent requires updating `ACCENT_PALETTE` and
- * the DB CHECK constraint via a new migration (see
+ * Adding or removing an accent requires updating `ACCENT_PALETTE`, the
+ * tokens of each pack and the DB CHECK constraint via a new migration (see
  * `migrations/core/core__0016_accent-palette-spec-categorical.mjs` for
  * the reconciliation migration + persisted-value remap).
  *
@@ -33,33 +35,45 @@ export const EXTENSION_ACCENTS = [
 export type ExtensionAccent = (typeof EXTENSION_ACCENTS)[number];
 
 export type AccentTone = {
-  /** CSS background colour (raw hex from spec §IV palette + cinatra-design). */
+  /** The accent ground: a reference to the theme token of the accent. */
   bg: string;
-  /**
-   * Foreground colour on the accent ground. The other six grounds retain
-   * their paper ink; clay uses opaque white as drawn in app-extensions
-   * §IV.3 so ordinary name/byline text clears the 4.5 contrast floor.
-   */
+  /** The ink on the accent ground: a reference to its theme token. */
   fg: string;
+  /**
+   * The accent as an ink on a plain surface, for example the emblem on its
+   * white tile: a reference to its theme token.
+   */
+  mark: string;
 };
 
 /**
- * Hex codes mirror the pinned spec's categorical accent tokens exactly
- * (`--burgundy/--red/--green/--rust/--olive/--plum/--clay`). These ARE
- * raw hex literals — they live here precisely so they appear only ONCE
- * in the codebase and `scripts/design/scan-raw-colors.mjs` can allowlist
- * this single file. Do not add new accent rows by hand: extend the
- * `EXTENSION_ACCENTS` tuple AND update the DB CHECK constraint via a
- * new migration.
+ * The palette holds no colour value. Each entry names three theme tokens of
+ * the design package: `--extension-accent-<name>` (the ground),
+ * `--extension-accent-<name>-foreground` (the ink on the ground) and
+ * `--extension-accent-<name>-mark` (the accent as an ink on a plain surface).
+ * Each theme pack declares the 21 tokens, so a theme decides the colours:
+ * the retro pack declares the seven categorical colours of the design
+ * source, and the default pack declares the stock grey pair for all seven
+ * (cinatra#5613). Do not add an accent by hand: extend the
+ * `EXTENSION_ACCENTS` tuple, declare its three tokens in each pack, AND
+ * update the DB CHECK constraint with a new migration.
  */
+function tone(accent: ExtensionAccent): AccentTone {
+  return {
+    bg: `var(--extension-accent-${accent})`,
+    fg: `var(--extension-accent-${accent}-foreground)`,
+    mark: `var(--extension-accent-${accent}-mark)`,
+  };
+}
+
 export const ACCENT_PALETTE: Record<ExtensionAccent, AccentTone> = {
-  red: { bg: "#a6384f", fg: "#f1f1ed" },
-  burgundy: { bg: "#7a2e3a", fg: "#f1f1ed" },
-  green: { bg: "#3f6e6b", fg: "#f1f1ed" },
-  rust: { bg: "#b0613a", fg: "#f1f1ed" },
-  olive: { bg: "#6c6a3a", fg: "#f1f1ed" },
-  plum: { bg: "#574a68", fg: "#f1f1ed" },
-  clay: { bg: "#a2666d", fg: "#ffffff" },
+  red: tone("red"),
+  burgundy: tone("burgundy"),
+  green: tone("green"),
+  rust: tone("rust"),
+  olive: tone("olive"),
+  plum: tone("plum"),
+  clay: tone("clay"),
 };
 
 /**

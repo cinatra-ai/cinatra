@@ -347,6 +347,148 @@ export function validateObjectTypeClaimSchemaSources(input: {
   return errors;
 }
 
+// ---------------------------------------------------------------------------
+// The published fields of a type (cinatra#6401).
+//
+// A type declares, inside the inline JSON Schema of the claim over a type its
+// pack OWNS, which fields of its rows a read returns as the record of where a
+// row was published: the keyword `x-cinatra-published` maps a field name to its
+// kind. The artifact read (`artifacts_get`, `artifacts_list`) returns exactly
+// these fields of a row of that type, and core names no field itself. A JSON
+// Schema validator ignores an unknown keyword, so the schema validates exactly
+// as before (the `x-cinatra-identity` precedent of the registration bridge).
+//
+// The bound the declaration may not cross:
+//   - a field is a flat top-level key of the row's data (letters and digits,
+//     starting with a letter, at most 64 characters): no path, so no way into
+//     nested data; never a key core writes itself (CORE_ARTIFACT_DATA_KEYS) and
+//     never a property of `Object.prototype`;
+//   - a field is a key of the same schema's `properties`, declared there with
+//     `"type": "string"`, so the type's own schema states it and a write of
+//     another value is refused by the same schema;
+//   - a kind is `text` (a non-empty string) or `address` (an absolute http or
+//     https URL, returned as its canonical form);
+//   - at most PUBLISHED_FIELDS_MAX fields per type.
+// The read adds its own bound on top (artifact-service.ts): it checks every
+// registered declaration again (publishedFieldDeclarationProblem), a value over
+// PUBLISHED_FIELD_VALUE_MAX_CHARS characters is left out, an address that
+// carries a user name or password is left out, and a field never replaces a
+// key the read itself answers.
+//
+// Mirrored value-identical in scripts/extensions/lib/conformance-rules.mjs
+// (`publishedFieldsDeclarationProblems`), which the generator, the conformance
+// check and the install road run.
+// ---------------------------------------------------------------------------
+
+/** The JSON Schema keyword of a claim that declares its type's published fields. */
+export const CLAIM_PUBLISHED_FIELDS_KEYWORD = "x-cinatra-published";
+
+/** The kinds of a published field. */
+export const PUBLISHED_FIELD_KINDS = ["text", "address"] as const;
+export type PublishedFieldKind = (typeof PUBLISHED_FIELD_KINDS)[number];
+
+/** The most fields one type declares. */
+export const PUBLISHED_FIELDS_MAX = 16;
+
+/** The longest value a read returns for one field, in characters. */
+export const PUBLISHED_FIELD_VALUE_MAX_CHARS = 2048;
+
+/** A published field's name: a flat key, letters and digits, starting with a letter. */
+export const PUBLISHED_FIELD_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+
+export type PublishedFieldDeclaration = {
+  readonly field: string;
+  readonly kind: PublishedFieldKind;
+};
+
+/**
+ * The top-level keys of an artifact row's data that CORE writes itself (the
+ * creation envelope in src/lib/artifacts/artifact-creation.ts, the revision
+ * envelope in src/lib/artifacts/artifact-revision-append.ts, the connector-ref
+ * pointer data in packages/objects/src/connector-ref.ts; the shape is
+ * `ArtifactObjectData` in packages/artifacts). No type declares one of them as
+ * a published field: they are core's record of the row, not a publish run's.
+ */
+export const CORE_ARTIFACT_DATA_KEYS = [
+  "artifactType",
+  "latestRepresentationRevisionId",
+  "latestDigest",
+  "mime",
+  "size",
+  "originKind",
+  "viewerHint",
+  "title",
+  "excerpt",
+  "connectorRef",
+] as const;
+
+/**
+ * Whether a field name and kind are within the bound (no schema needed): a flat
+ * name, not a key core writes, not a property of `Object.prototype`, a known
+ * kind. The read holds every registered declaration to this too, so a
+ * descriptor registered without `parseClaimPublishedFields` gets no wider read.
+ * Null when allowed, else the reason.
+ */
+export function publishedFieldDeclarationProblem(field: string, kind: unknown): string | null {
+  if (typeof field !== "string" || !PUBLISHED_FIELD_NAME_RE.test(field)) {
+    return "must be letters and digits, start with a letter, and be at most 64 characters";
+  }
+  if ((CORE_ARTIFACT_DATA_KEYS as readonly string[]).includes(field)) {
+    return "is a key core writes on every artifact row";
+  }
+  if (field in Object.prototype) {
+    return "is a property of every object";
+  }
+  if (!(PUBLISHED_FIELD_KINDS as readonly unknown[]).includes(kind)) {
+    return `must have the kind ${PUBLISHED_FIELD_KINDS.join(" or ")}`;
+  }
+  return null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * The published fields a claim's inline JSON Schema declares, in declared order.
+ * `{ ok: true, fields: [] }` when the schema carries no declaration; the
+ * problems when the declaration crosses the bound above.
+ */
+export function parseClaimPublishedFields(
+  schema: unknown,
+): { ok: true; fields: readonly PublishedFieldDeclaration[] } | { ok: false; errors: string[] } {
+  if (!isPlainRecord(schema) || !Object.hasOwn(schema, CLAIM_PUBLISHED_FIELDS_KEYWORD)) {
+    return { ok: true, fields: [] };
+  }
+  const declared = schema[CLAIM_PUBLISHED_FIELDS_KEYWORD];
+  const k = CLAIM_PUBLISHED_FIELDS_KEYWORD;
+  if (!isPlainRecord(declared) || Object.keys(declared).length === 0) {
+    return { ok: false, errors: [`${k} must be an object that maps one or more field names to a kind`] };
+  }
+  const names = Object.keys(declared);
+  const errors: string[] = [];
+  if (names.length > PUBLISHED_FIELDS_MAX) {
+    errors.push(`${k} declares ${names.length} fields; at most ${PUBLISHED_FIELDS_MAX} are allowed`);
+  }
+  const properties = isPlainRecord(schema.properties) ? schema.properties : {};
+  const fields: PublishedFieldDeclaration[] = [];
+  for (const field of names) {
+    const kind = declared[field];
+    const problem = publishedFieldDeclarationProblem(field, kind);
+    if (problem !== null) {
+      errors.push(`${k} field '${field}' ${problem}`);
+      continue;
+    }
+    const property = Object.hasOwn(properties, field) ? properties[field] : undefined;
+    if (!isPlainRecord(property) || property.type !== "string") {
+      errors.push(`${k} field '${field}' must be a property of the schema with "type": "string"`);
+      continue;
+    }
+    fields.push({ field, kind: kind as PublishedFieldKind });
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, fields };
+}
+
 /**
  * Validate a manifest `objectTypes` array (structure only — the schema-source
  * rule needs the dependency list and runs separately). Returns parsed entries

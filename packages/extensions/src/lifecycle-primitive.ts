@@ -15,12 +15,12 @@
 import "server-only";
 
 import {
-  _internalDeleteInstalledExtension,
-  _internalInsertInstalledExtension,
-  _internalReanchorInstallRowAtomic,
-  _internalUpdateInstalledExtensionMetadata,
-  _internalUpdateInstalledExtensionSource,
-  _internalUpdateInstalledExtensionStatus,
+  _internalDeleteInstalledExtension as deleteRow,
+  _internalInsertInstalledExtension as insertRow,
+  _internalReanchorInstallRowAtomic as reanchorRow,
+  _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
+  _internalUpdateInstalledExtensionSource as updateRowSource,
+  _internalUpdateInstalledExtensionStatus as updateRowStatus,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
 } from "./canonical-store";
@@ -48,6 +48,71 @@ import {
   type ResolvedConnectorAccessDeclaration,
 } from "./canonical-types";
 import { validateExtensionDependencyShape } from "./manifest-dependencies";
+import { connectorConnectionProblems } from "../../../scripts/extensions/lib/connector-connection-fields.mjs";
+
+// THE INSTALL-RECORD CHANGE SIGNAL (cinatra#5317, step 1). Every store write of
+// this primitive — install, uninstall, archive, restore, provenance switch,
+// metadata stamp — is followed by a signal, so an in-memory view of the install
+// records (the installed-connector view in src/lib/static-bundle-lifecycle.ts)
+// reloads. The signal is local to this process; another process learns of a
+// change by its own read-through. The listener set hangs on `globalThis` under a
+// registry symbol, so separate copies of this module (one per bundle) share it.
+// A listener that throws is ignored: a signal never fails the write it follows.
+export type InstalledExtensionChange = {
+  /** The package written, or `null` when the writer does not know it (a delete by row id). */
+  packageName: string | null;
+};
+type InstalledExtensionChangeListener = (change: InstalledExtensionChange) => void;
+const CHANGE_LISTENERS_KEY = Symbol.for("cinatra.installed-extension-change-listeners");
+function changeListeners(): Set<InstalledExtensionChangeListener> {
+  const g = globalThis as typeof globalThis & { [CHANGE_LISTENERS_KEY]?: Set<InstalledExtensionChangeListener> };
+  g[CHANGE_LISTENERS_KEY] ??= new Set();
+  return g[CHANGE_LISTENERS_KEY];
+}
+
+/** Listen to every install-record write of this process; returns the unsubscribe. */
+export function onInstalledExtensionChanged(listener: InstalledExtensionChangeListener): () => void {
+  changeListeners().add(listener);
+  return () => {
+    changeListeners().delete(listener);
+  };
+}
+
+/** Signal one install-record write to every listener (never throws). */
+export function notifyInstalledExtensionChanged(change: InstalledExtensionChange): void {
+  for (const listener of [...changeListeners()]) {
+    try {
+      listener(change);
+    } catch (err) {
+      console.warn(
+        "[lifecycle-primitive] an install-record change listener failed; the write stands:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+}
+
+/** Await one store write and follow it, whether it succeeds or fails, with the change signal. */
+async function signalAfter<R>(write: Promise<R>, packageNameOf: (result: R) => string | null = () => null): Promise<R> {
+  let result: R;
+  try {
+    result = await write;
+  } catch (err) {
+    notifyInstalledExtensionChanged({ packageName: null });
+    throw err;
+  }
+  notifyInstalledExtensionChanged({ packageName: packageNameOf(result) });
+  return result;
+}
+
+// The store bindings are read at call time, never at load (a test may mock the store partially).
+const rowPackage = (row: { packageName: string }) => row.packageName;
+const _internalInsertInstalledExtension: typeof insertRow = (...a) => signalAfter(insertRow(...a), rowPackage);
+const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), rowPackage);
+const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
+const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
+const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
+const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
 
 /**
  * Structured error returned when a lifecycle transition is refused.
@@ -712,7 +777,7 @@ export async function deleteSideBySideVersionRow(rowId: string): Promise<void> {
   // (conflicting with concurrent edge inserts' FK KEY SHARE locks), so a
   // dependent bound between check and delete is impossible (codex round-1).
   const { _internalDeleteSideBySideRowIfUnbound } = await import("./canonical-store");
-  const result = await _internalDeleteSideBySideRowIfUnbound(rowId);
+  const result = await signalAfter(_internalDeleteSideBySideRowIfUnbound(rowId));
   if (!result.deleted && result.boundDependents.length > 0) {
     throw new LifecycleTransitionError(
       "ILLEGAL_TRANSITION",
@@ -753,7 +818,7 @@ export async function deleteScopedCanonicalRow(rowId: string): Promise<void> {
     );
   }
   const { _internalDeleteSideBySideRowIfUnbound } = await import("./canonical-store");
-  const result = await _internalDeleteSideBySideRowIfUnbound(rowId);
+  const result = await signalAfter(_internalDeleteSideBySideRowIfUnbound(rowId));
   if (!result.deleted && result.boundDependents.length > 0) {
     throw new LifecycleTransitionError(
       "ILLEGAL_TRANSITION",
@@ -822,12 +887,13 @@ const DEV_RECORD_ACTOR_SOURCES: ReadonlySet<string> = new Set(["dev-compile", "d
 /**
  * Source-switch — explicit reinstall-with-provenance.
  * Identity (package name + scope) preserved; lifecycle status preserved;
- * provenance replaced.
+ * provenance replaced. A supplied source names no version of its own, so a
+ * caller that replaces one by another version passes it as `opts.version`.
  */
 export async function sourceSwitchExtension(
   id: string,
   newSource: ExtensionSource,
-  opts: TransitionOpts,
+  opts: TransitionOpts & { version?: string },
 ): Promise<InstalledExtension> {
   const ext = await readInstalledExtensionById(id);
   if (!ext) {
@@ -925,7 +991,7 @@ export async function sourceSwitchExtension(
     const currentIsSupplied = isSuppliedDigestSource(ext.source);
     const currentIsRegistry = (ext.source as { type?: string } | null)?.type === "verdaccio";
     const newIsCheckout =
-      (newSource.type === "local" || newSource.type === "github") &&
+      (newSource.type === "local" || newSource.type === "git") &&
       !isSuppliedDigestSource(newSource);
     if ((currentIsSupplied || currentIsRegistry) && newIsCheckout) {
       throw new LifecycleTransitionError(
@@ -947,7 +1013,7 @@ export async function sourceSwitchExtension(
     }
   }
   // status preserved (locked stays locked, archived stays archived).
-  const updated = await _internalUpdateInstalledExtensionSource(id, newSource);
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
   return updated;
 }
 
@@ -1020,6 +1086,51 @@ export async function recordExtensionAccessDeclaration(
     );
   }
   return _internalUpdateInstalledExtensionMetadata(id, { accessDeclaration: declaration });
+}
+
+/**
+ * Record the connection fields a connector's own manifest DECLARES on its
+ * canonical row (cinatra#5317, step 1): `cinatra.mcpPrimitivePrefixes`,
+ * `cinatra.consumesConnectionFrom`, `cinatra.connectionConfigurationOnly` (and
+ * whatever further field the one shared rule names), values as written. Called
+ * where the access declaration is recorded: the install finalize seam, the boot
+ * registration of the built-in connectors and the dev setup. Status / provenance
+ * are untouched (a metadata write). The value is judged again by the shared rule
+ * (scripts/extensions/lib/connector-connection-fields.mjs), so a wrong
+ * declaration never reaches the row, whoever calls. `null` records "declares
+ * none"; a row of another kind is refused a non-null value.
+ */
+export async function recordExtensionConnectorConnectionDeclaration(
+  id: string,
+  declaration: Record<string, unknown> | null,
+  opts: TransitionOpts,
+): Promise<InstalledExtension> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) {
+    throw new LifecycleTransitionError(
+      "EXT_NOT_FOUND",
+      `installed_extension '${id}' not found`,
+    );
+  }
+  const problems =
+    declaration === null
+      ? []
+      : typeof declaration !== "object" || Array.isArray(declaration)
+        ? ["the declaration is not an object"]
+        : ext.kind !== "connector"
+          ? [`a package of kind ${ext.kind} declares no connection fields`]
+          : connectorConnectionProblems(declaration, ext.packageName);
+  if (problems.length > 0) {
+    throw new LifecycleTransitionError(
+      "INVALID_INPUT",
+      `recordExtensionConnectorConnectionDeclaration refused for ${ext.packageName} — ` +
+        `${problems.join(" ")} (actor: ${opts.actor.source}, reason: ${opts.reason})`,
+      { declaration },
+    );
+  }
+  return _internalUpdateInstalledExtensionMetadata(id, {
+    connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
+  });
 }
 
 /**

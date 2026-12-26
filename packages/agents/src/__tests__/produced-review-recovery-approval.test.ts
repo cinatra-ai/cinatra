@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// cinatra#4150: every resume road reads the run's newest publish decision before it
+// sends. This suite is about another question, so no publish decision holds its run.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestDecisionForRun: async () => null,
+}));
+
 /**
  * cinatra#3007 — the operator's approval is a DIRECT resume caller: it drives
  * the same terminal handler the execution worker drives, and it owns no job it
@@ -17,6 +24,8 @@ const storeMock = vi.hoisted(() => ({
   readAgentTemplateVersionBySemver: vi.fn(async () => null),
   readAgentTemplateVersionById: vi.fn(async () => null),
   readRunCoOwners: vi.fn(async () => []),
+  // cinatra#5290: the choice check reads the steps bound to the run; none here.
+  readRunPauseSteps: vi.fn(async () => null),
   writeHitlPrompt: vi.fn(async () => undefined),
   setAgentRunTokenHash: vi.fn(async () => {}),
   transitionRunStatus: vi.fn(async () => undefined),
@@ -28,8 +37,13 @@ const storeMock = vi.hoisted(() => ({
     }
   },
   findSavedConnectionForAgentUrl: vi.fn(async () => null),
-  updateAgentRunA2ATaskId: vi.fn(async () => undefined),
+  updateAgentRunA2ATaskId: vi.fn(async () => ({ written: true })),
   updateAgentRunA2AContextId: vi.fn(async () => undefined),
+}));
+// cinatra#4245: the resume road's pause claim always wins here.
+vi.mock("../run-pause-claim", async (orig) => ({
+  ...(await orig<typeof import("../run-pause-claim")>()),
+  ...(await import("./pause-claim-test-fake")).pauseClaimFake,
 }));
 vi.mock("../store", () => storeMock);
 

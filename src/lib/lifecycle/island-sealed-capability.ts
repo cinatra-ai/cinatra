@@ -4,8 +4,8 @@ import "server-only";
 // `PLAN: Agents Lifecycle (C)`, cinatra#3027 / epic #3023).
 //
 // WHY A SHARED SEAL AND NOT TWO COPIES. The island credential
-// (`review-island-credential.ts`) and the capture capability
-// (`capture-capability.ts`) are already the same construction written twice, and
+// (`review-island-credential.ts`) and the former capture capability (removed
+// by cinatra#3862) were already the same construction written twice, and
 // this slice adds two more bearers of exactly that shape: the byte capability
 // (0.6) and the data capability (0.12). A fifth and sixth hand-rolled AES-GCM
 // codec is how one of them eventually forgets an expiry ceiling or a field
@@ -124,7 +124,7 @@ export function openCapability(
   spec: SealedCapabilitySpec,
   encoded: string | null | undefined,
   requiredFields: readonly string[],
-  options?: { nowSeconds?: number },
+  options?: { nowSeconds?: number; optionalFields?: readonly string[] },
 ): OpenedCapability | null {
   if (typeof encoded !== "string") return null;
   if (encoded.length === 0 || encoded.length > SEALED_CAPABILITY_MAX_LENGTH) return null;
@@ -159,6 +159,14 @@ export function openCapability(
   const record = parsed as Record<string, unknown>;
   const out: Record<string, string> = {};
   for (const field of requiredFields) {
+    const value = record[field];
+    if (!isBoundedId(value)) return null;
+    out[field] = value;
+  }
+  // AN OPTIONAL FIELD is absent, or a bounded id like every required one. It is read only when the codec names it, so
+  // a capability minted before the field existed opens exactly as it always did.
+  for (const field of options?.optionalFields ?? []) {
+    if (!Object.prototype.hasOwnProperty.call(record, field)) continue;
     const value = record[field];
     if (!isBoundedId(value)) return null;
     out[field] = value;

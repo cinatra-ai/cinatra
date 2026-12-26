@@ -15,8 +15,13 @@ name: hosted-reclaim-rerun
 # it never runs code from the head under test. The only checkout it performs is
 # of the default branch, purely to load its own script.
 #
-# It writes NOTHING on the pull request and opens nothing. Every re-run it
-# issues leaves ONE ledger artifact behind whose name carries the record
+# A second case (cinatra#6011): the required-only build job of a push to main
+# whose machine stopped answering, so that the run ended cancelled. That one job
+# is re-run once too, under guards of its own in the same script. It is not a
+# reclaim: it leaves the step summary of this run only, and is never counted.
+#
+# It writes NOTHING on the pull request and opens nothing. Every re-run of a
+# reclaimed job leaves ONE ledger artifact behind whose name carries the record
 # (workflow, job id, attempt, runner label); the weekly job below counts those
 # records — the watcher's own records, never a scrape of run logs — and appends
 # the week's numbers to the tracking issue.
@@ -51,7 +56,7 @@ jobs:
     # Cheap pre-filter only. The authoritative guards live in the script and
     # are re-evaluated there against FRESH reads, because the event payload is
     # a snapshot from when the event was queued.
-    if: ${{ github.event_name == 'workflow_run' && github.repository == 'cinatra-ai/cinatra' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' }}
+    if: ${{ github.event_name == 'workflow_run' && github.repository == 'cinatra-ai/cinatra' && ((github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure') || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

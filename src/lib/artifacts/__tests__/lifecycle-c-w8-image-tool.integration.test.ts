@@ -31,14 +31,20 @@
  * temp dir; every app module is dynamically imported in `beforeAll` after the
  * env is set, because `postgresSchema` is a module-load const.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { resolve as resolvePath } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
 import { z } from "zod";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+import { registerArtifactExtensionDir } from "@cinatra-ai/objects/register-artifact-extensions";
+import { serializeArtifactBindingDeclaration } from "@cinatra-ai/agents/artifact-binding";
+import { materializeSuppliedPackageToStore } from "@/lib/extension-package-store";
+import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 import { vi } from "vitest";
@@ -92,6 +98,18 @@ const PICTURE_TYPE = "@cinatra-ai/picture-artifact:picture";
  *  makes and not the only option available. */
 const NOTE_EXT = "@cinatra-ai/note-artifact";
 const NOTE_TYPE = "@cinatra-ai/note-artifact:note";
+
+/**
+ * THE REAL IMAGE TYPE (cinatra#3033, closing reading): the required-lock pin
+ * image-artifact 52d9265c (cinatra-required-extensions.lock.json) declares
+ * `@cinatra-ai/image-artifact:image`. The suite registers it from the pinned
+ * pack's own manifest on disk, through the same bridge the app boots with, so
+ * the schema, the accepted forms and the dispositions are the pack's, not a
+ * copy written here.
+ */
+const IMAGE_EXT = "@cinatra-ai/image-artifact";
+const IMAGE_TYPE = "@cinatra-ai/image-artifact:image";
+const REPO_ROOT = resolvePath(__dirname, "..", "..", "..", "..");
 
 /** Two real 1x1 PNGs — different bytes, so a regeneration is a different
  *  picture and not a de-duplicated re-drive of the first. */
@@ -190,10 +208,15 @@ function providerServing(images: string[]) {
       }),
       // The run package's declared production, in the shape the registry loader
       // returns it.
-      loadProducesRefs: async () => [
-        { extension: PICTURE_EXT, objectTypeId: PICTURE_TYPE },
-        { extension: NOTE_EXT, objectTypeId: NOTE_TYPE },
-      ],
+      // One reading supplies both write facts (cinatra#3035): the fixture
+      // package marks no review gate, so no registry is read for it.
+      loadWriteFacts: async () => ({
+        producesRefs: [
+          { extension: PICTURE_EXT, objectTypeId: PICTURE_TYPE },
+          { extension: NOTE_EXT, objectTypeId: NOTE_TYPE },
+        ],
+        reviewed: false,
+      }),
       ...over,
     }),
   };
@@ -268,16 +291,8 @@ beforeAll(async () => {
   await client.query(`DROP SCHEMA IF EXISTS "${TEST_SCHEMA}" CASCADE`);
   await client.query(`CREATE SCHEMA "${TEST_SCHEMA}"`);
   const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
-  for (const qy of buildCreateStoreSchemaQueries(TEST_SCHEMA)) {
-    const head = qy.text.trim().slice(0, 6).toUpperCase();
-    if (head !== "CREATE" && head !== "ALTER " && head !== "DROP T" && head !== "DROP S") continue;
-    try {
-      await client.query(qy.text, (qy as { values?: unknown[] }).values as never[]);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("does not exist")) throw err;
-    }
-  }
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(client, buildCreateStoreSchemaQueries(TEST_SCHEMA));
   await client.end();
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized =
     true;
@@ -289,7 +304,18 @@ beforeAll(async () => {
   objectTypeRegistry._clearForTests();
   registerPictureType();
   registerNoteType();
+  const imagePackRegistered = registerArtifactExtensionDir(
+    resolvePath(REPO_ROOT, "extensions/cinatra-ai/image-artifact"),
+  );
+  if (!imagePackRegistered || !objectTypeRegistry.resolve(IMAGE_TYPE)) {
+    throw new Error(
+      "the pinned image-artifact pack did not register " +
+        IMAGE_TYPE +
+        ": sync the pinned extensions (scripts/ci/sync-dev-extensions.mjs --pinned) before this tier",
+    );
+  }
   await seedClaim(PICTURE_TYPE, PICTURE_EXT);
+  await seedClaim(IMAGE_TYPE, IMAGE_EXT);
   await seedClaim(NOTE_TYPE, NOTE_EXT);
   await sql(
     `INSERT INTO "${S()}"."agent_templates"
@@ -736,3 +762,240 @@ describe.skipIf(!HAS_REAL_DB)(
     });
   },
 );
+
+describe.skipIf(!HAS_REAL_DB)(
+  "the pipeline's image is filed as the REAL image type, joined to its post (cinatra#3033)",
+  () => {
+    it("files the image as @cinatra-ai/image-artifact:image with data.post equal to the run's post artifact and data.placement featured, as an image/* form", async () => {
+      const runId = nextId("run");
+      await seedRun(runId);
+      // The run's post artifact id: what the draft-writing step filed. The
+      // image names it, and the join below reads it back off the filed row.
+      const postArtifactId = nextId("post-artifact");
+      const provider = providerServing([PNG_RED]);
+
+      const outcome = await tool.generateArtifactImage(
+        {
+          runId,
+          orgId: ORG,
+          templateId: TEMPLATE,
+          packageVersion: "1.0.0",
+          createdBy: "user-3032",
+          nodeId: "image-node",
+          extension: IMAGE_EXT,
+          title: "Featured image",
+          prompt: "a lighthouse at dusk",
+          data: { post: postArtifactId, placement: "featured" },
+        },
+        provider.deps({
+          // The run package declares the real image kind as its production.
+          loadWriteFacts: async () => ({
+            producesRefs: [{ extension: IMAGE_EXT, objectTypeId: IMAGE_TYPE }],
+            reviewed: false,
+          }),
+        }),
+      );
+
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) throw new Error(outcome.error);
+
+      const row = await objectRow(outcome.artifactId);
+      // The filed row's type is the pack's real one, not the stand-in.
+      expect(row?.type).toBe(IMAGE_TYPE);
+      // The join: the image names the post the same run wrote, and where it sits.
+      expect(row?.data.post).toBe(postArtifactId);
+      expect(row?.data.placement).toBe("featured");
+      // An image form, carried on the row and on the outcome.
+      expect(String(row?.data.mime)).toMatch(/^image\//);
+      expect(outcome.mime).toMatch(/^image\//);
+      // The bytes on disk are the bytes the provider produced.
+      expect((await artifactBytes(outcome.artifactId)).toString("base64")).toBe(PNG_RED);
+    });
+  },
+);
+
+// cinatra#5559: an agent an administrator uploaded and nobody published. Its
+// package is unpacked by the product's own store writer, its install row, its
+// finalized install and its run's dispatch record are rows of the real tables,
+// and no road is given its declaration: each reads it, and what is asserted is
+// what the database holds afterwards. This tier has no registry.
+describe.skipIf(!HAS_REAL_DB)("cinatra#5559 — what an uploaded agent files is stored as, and asserted to be, its declared type", () => {
+  const AGENT = "@quorvane/vellith-uploaded-agent";
+  const UPLOADED = "tpl-5559";
+  const PRODUCES = [
+    { extension: PICTURE_EXT, objectTypeId: PICTURE_TYPE },
+    { extension: NOTE_EXT, objectTypeId: NOTE_TYPE },
+  ];
+  const FLOW = Buffer.from(JSON.stringify({ component_type: "Flow", id: "vellith", name: "vellith" }));
+  let dataRoot = "";
+  let storeDir = "";
+
+  beforeAll(async () => {
+    dataRoot = mkdtempSync(path.join(tmpdir(), "cin-5559-packages-"));
+    vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", dataRoot);
+    const stored = await materializeSuppliedPackageToStore({
+      packageName: AGENT,
+      version: "1.0.0",
+      storeRoot: dataRoot,
+      expectedKind: "agent",
+      tarball: buildNpmLayoutTarball([
+        [
+          "package.json",
+          Buffer.from(
+            JSON.stringify({
+              name: AGENT,
+              version: "1.0.0",
+              cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", produces: PRODUCES },
+            }),
+          ),
+        ],
+        ["cinatra/oas.json", FLOW],
+      ]),
+    });
+    storeDir = stored.storeDir;
+    const digest = path.basename(storeDir);
+    await sql(
+      `INSERT INTO "${S()}"."installed_extension"
+         (id, package_name, owner_level, owner_id, organization_id, kind, status, source, version)
+       VALUES ($1, $2, 'workspace', '__platform__', NULL, 'agent', 'active', $3::jsonb, '0.0.0')`,
+      [
+        nextId("install"),
+        AGENT,
+        JSON.stringify({
+          type: "local",
+          path: "upload.tgz",
+          contentDigest: "a".repeat(64),
+          integrity: stored.integrity,
+          contentHash: stored.contentHash,
+          activeDigest: digest,
+        }),
+      ],
+    );
+    const { beginInstallOp, finalizeInstallOp } = await import("@/lib/extension-install-ops");
+    const installOpId = nextId("op");
+    await beginInstallOp({ installOpId, packageName: AGENT, orgId: null, digest });
+    await finalizeInstallOp(installOpId);
+    await sql(
+      `INSERT INTO "${S()}"."agent_templates"
+         (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, status,
+          package_name, package_version, owner_level, owner_id)
+       VALUES ($1, $2, 'uploaded fixture', 'n/a', '{}', '{}', 'auto', 'active', $3, '1.0.0', 'organization', $2)`,
+      [UPLOADED, ORG, AGENT],
+    );
+  });
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    if (dataRoot) rmSync(dataRoot, { recursive: true, force: true });
+  });
+
+  /** A run started from the Run link: no pinned version, its flow recorded by its dispatch. */
+  async function startedRun(): Promise<string> {
+    const runId = nextId("run");
+    await sql(
+      `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params)
+         VALUES ($1, $2, $3, 'user-3032', 'running', '{}')`,
+      [runId, UPLOADED, ORG],
+    );
+    await sql(
+      `INSERT INTO "${S()}"."agent_run_outward_action_policies" (run_id, org_id, execution_attempt_id, policy)
+         VALUES ($1, $2, $3, $4::jsonb)`,
+      [
+        runId,
+        ORG,
+        nextId("attempt"),
+        JSON.stringify({
+          sourceSha256: createHash("sha256").update(FLOW).digest("hex"),
+          pauseSteps: {
+            version: 1,
+            hasArtifactBindings: false,
+            artifactBindings: serializeArtifactBindingDeclaration({ bindings: [], producesRefs: PRODUCES }),
+          },
+        }),
+      ],
+    );
+    return runId;
+  }
+  const writeOf = (runId: string) => ({
+    runId,
+    orgId: ORG,
+    templateId: UPLOADED,
+    packageVersion: null,
+    createdBy: "user-3032",
+    nodeId: "write-node",
+    title: "A vellith",
+  });
+  const picture = { extension: PICTURE_EXT, prompt: "a lighthouse", data: { post: "post-1", placement: "featured" } };
+  /** The tool as the product wires it; only the picture's maker is supplied. */
+  const deps = () => providerServing([PNG_RED]).deps({ loadWriteFacts: tool.artifactImageToolDeps().loadWriteFacts });
+  /**
+   * The artifact's type assertions. The agent's own claim of the type is written
+   * with the artifact; the type's active claim of the organisation then takes its
+   * place in the same transaction, so the agent's row stays as an archived record.
+   */
+  async function assertionsOf(artifactId: string) {
+    const res = await sql(
+      `SELECT extension, asserted_by AS by, assertion_basis AS basis, archived_at IS NULL AS active
+         FROM "${S()}"."semantic_assertion" WHERE org_id=$1 AND artifact_id=$2 ORDER BY asserted_by`,
+      [ORG, artifactId],
+    );
+    return res.rows;
+  }
+  const claimedAs = (extension: string) => [
+    { extension, by: "agent", basis: "classic", active: false },
+    { extension, by: "system", basis: "binding", active: true },
+  ];
+
+  it("files a picture as its declared type, with the agent's own claim of that type", async () => {
+    const outcome = await tool.generateArtifactImage({ ...writeOf(await startedRun()), ...picture }, deps());
+    if (!outcome.ok) throw new Error(outcome.error);
+    expect((await objectRow(outcome.artifactId))?.type).toBe(PICTURE_TYPE);
+    expect(await assertionsOf(outcome.artifactId)).toEqual(claimedAs(PICTURE_EXT));
+  });
+
+  it("files a text as its declared type with the agent's own claim, and appends its revision", async () => {
+    const materializer = await import("@/lib/artifacts/run-artifact-materializer");
+    const { appendArtifactRevision } = await import("@/lib/artifacts/artifact-revision-append");
+    const runId = await startedRun();
+    const write = { ...writeOf(runId), extension: NOTE_EXT, mime: "text/markdown", content: "# One" };
+    const filed = await materializer.materializeToolArtifact(write);
+    if (!filed.ok) throw new Error(filed.error);
+    expect((await objectRow(filed.artifactId))?.type).toBe(NOTE_TYPE);
+    expect(await assertionsOf(filed.artifactId)).toEqual(claimedAs(NOTE_EXT));
+
+    const authorized = await materializer.authorizeToolMaterializeWrite({ ...write, content: "# Two" });
+    if (!authorized.ok) throw new Error(authorized.error);
+    const appended = await appendArtifactRevision({
+      ...write,
+      content: "# Two",
+      artifactId: filed.artifactId,
+      baseRepresentationRevisionId: filed.representationRevisionId,
+      expectedObjectTypeId: authorized.target.objectTypeId,
+    });
+    expect(appended).toMatchObject({ ok: true, revision: 2 });
+    expect((await artifactBytes(filed.artifactId, 2)).toString("utf8")).toBe("# Two");
+  });
+
+  it("reads the page capture's declaration from the run's own dispatch", async () => {
+    const { artifactPageCaptureToolDeps } = await import("@/lib/artifact-page-capture-tool");
+    const refs = await artifactPageCaptureToolDeps().loadProducesRefs({
+      templateId: UPLOADED,
+      packageVersion: null,
+      run: { runId: await startedRun(), orgId: ORG },
+    });
+    expect(refs).toEqual(PRODUCES);
+  });
+
+  it("files nothing once the installed copy was changed, even for the type the changed copy names", async () => {
+    writeFileSync(
+      path.join(storeDir, "package.json"),
+      JSON.stringify({ name: AGENT, version: "1.0.0", cinatra: { produces: [...PRODUCES, { extension: IMAGE_EXT }] } }),
+    );
+    for (const extension of [PICTURE_EXT, IMAGE_EXT]) {
+      const runId = await startedRun();
+      const outcome = await tool.generateArtifactImage({ ...writeOf(runId), ...picture, extension }, deps());
+      expect(outcome).toMatchObject({ ok: false, reason: "write_refused" });
+      expect(outcome.ok ? "" : outcome.error).toContain("missing or was changed");
+      expect(await ledgerRow(runId, "write-node")).toBeNull();
+    }
+  });
+});

@@ -7,6 +7,7 @@ import { getAuthSession } from "@/lib/auth-session";
 import { resolvePostAuthDestination, buildSetupSignUpPath, sanitizeNextPath } from "@/lib/auth-redirect-target";
 import { Main } from "@/components/layout/main";
 import { BrandMark } from "@/components/brand-mark";
+import { BrandingSlot } from "@/components/branding-slot";
 import { PasswordToggleA11y, ForgotPasswordBelowField } from "@/components/password-toggle-a11y";
 import { FORGOT_PASSWORD_LINK_CLASS } from "@/lib/password-toggle-a11y";
 
@@ -87,12 +88,16 @@ export async function PermissionsAuthPage({
     <Main className="flex min-h-screen items-start justify-center pt-10">
       <div className="flex w-full max-w-md flex-col items-center">
         <div className="mb-8 flex items-center">
-          <BrandMark size={30} />
+          {/* The branding slot (cinatra#4730): the operator's mark and the fixed
+              "built with Cinatra" line on the sign-in page when the slot is filled. */}
+          <BrandingSlot size={30} className="items-center">
+            <BrandMark size={30} />
+          </BrandingSlot>
         </div>
         {showBootstrapRegistration ? (
           <div className="grid gap-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">Setup</p>
+              <p className="text-xs font-semibold uppercase tracking-page-label text-muted-foreground">Setup</p>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">Create the first account</h1>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 This workspace has no users yet. The first account registered here becomes the initial full-access admin automatically.
@@ -107,7 +112,7 @@ export async function PermissionsAuthPage({
         ) : showRegistrationClosedNotice ? (
           <div className="grid gap-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">Registration closed</p>
+              <p className="text-xs font-semibold uppercase tracking-page-label text-muted-foreground">Registration closed</p>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">Registration is closed</h1>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 New account registration is closed on this instance. Contact your administrator to request access. Existing users can sign in below.

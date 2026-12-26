@@ -1,5 +1,5 @@
 import path from "node:path";
-import { readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { defaultRepoSyncDeps, normalizeGitHubRemote, syncOneRepo } from "./dev-repo-sync.mjs";
 
 // ---------------------------------------------------------------------------
@@ -33,25 +33,48 @@ import { defaultRepoSyncDeps, normalizeGitHubRemote, syncOneRepo } from "./dev-r
 // `installAfterExtensionSync` in index.mjs (the `setup dev` / `setup clone` flows).
 // ---------------------------------------------------------------------------
 
-const KIND_SUFFIXES = [
-  ["-agent", "agent"],
-  ["-connector", "connector"],
-  ["-artifact", "artifact"],
-  // The retired plural `-skills` suffix is deliberately NOT accepted: the
-  // ratified packaging contract (cinatra#2089/#2090) names skill packages
-  // with the SINGULAR `-skill`, and the last plural pack was consolidated.
-  ["-skill", "skill"],
-  ["-workflow", "workflow"],
-];
+// The kinds an extension may declare. The same list as `EXTENSION_KINDS` in
+// packages/extensions/src/canonical-types.ts, which this plain-node package
+// cannot import (TypeScript source, and no dependency edge to that package).
+const EXTENSION_KINDS = ["agent", "connector", "artifact", "skill", "workflow"];
 
-/** Derive the extension kind WITHOUT cloning — from a declared `kind` or the
- * package-name suffix (best-effort; null when unknown). `--kind` filtering must
- * not require a not-yet-cloned package.json. */
-export function deriveKindFromName(pkgName, declaredKind) {
-  if (declaredKind) return declaredKind;
-  const short = String(pkgName).replace(/^@[^/]+\//, "");
-  for (const [suffix, kind] of KIND_SUFFIXES) if (short.endsWith(suffix)) return kind;
-  return null;
+// An extension's kind is the one its config entry, its lock entry or its
+// manifest (`cinatra.kind`) declares, never the ending of its package name
+// (cinatra#5466). A declared kind outside EXTENSION_KINDS, or a manifest that
+// declares none, fails with the package and the place named.
+function checkedKind(pkgName, kind, where) {
+  if (typeof kind === "string" && EXTENSION_KINDS.includes(kind)) return kind;
+  const found = kind === undefined ? "declares no kind" : `declares the unknown kind ${JSON.stringify(kind)}`;
+  throw new Error(
+    `[cinatra dev-extensions] "${pkgName}": ${where} ${found}; expected one of ${EXTENSION_KINDS.join(", ")}. ` +
+      `The kind is never read from the package name.`,
+  );
+}
+
+/** The kind a `cinatra.devExtensions` entry or its lock entry declares, or
+ * undefined when neither declares one. An entry naming a `skillFolder` is a
+ * skill: its manifest is derived with kind skill (prod-extension-acquisition). */
+function declaredKindOf(pkgName, spec, pin) {
+  if (spec.kind !== undefined) return checkedKind(pkgName, spec.kind, "its cinatra.devExtensions entry");
+  if (pin?.kind !== undefined) return checkedKind(pkgName, pin.kind, `its ${pin.source} entry`);
+  if (spec.skillFolder !== undefined) return "skill";
+  return undefined;
+}
+
+/** The kind the checkout's manifest declares (`cinatra.kind` of `<dir>/package.json`). */
+function manifestKindOf(pkgName, dir, readFile = readFileSync) {
+  const manifestPath = path.join(dir, "package.json");
+  let pkg;
+  try {
+    pkg = JSON.parse(readFile(manifestPath, "utf8"));
+  } catch (err) {
+    const why = err?.code === "ENOENT" ? "has no checkout with a package.json there yet" : `is unreadable (${err.message})`;
+    throw new Error(
+      `[cinatra dev-extensions] "${pkgName}": its kind is read from ${manifestPath}, which ${why}. ` +
+        `The kind is never read from the package name.`,
+    );
+  }
+  return checkedKind(pkgName, pkg?.cinatra?.kind, `the cinatra.kind of ${manifestPath}`);
 }
 
 // A real scoped npm name: @scope/name with conservative segment chars — NO "/"
@@ -88,6 +111,58 @@ export function destDirForExtension(pkgName, spec, targetRoot) {
   const m = String(pkgName).match(/^@([^/]+)\/(.+)$/);
   const dest = path.resolve(targetRoot, "extensions", m[1], m[2]);
   return assertContainedIn(path.join(targetRoot, "extensions"), dest, pkgName, "extensions/");
+}
+
+/**
+ * Shallow pinned mode only (cinatra#4484, CI only): before any checkout is
+ * synced, remove every entry under `extRoot` that is not a declared checkout
+ * or a scope directory holding one — undeclared directories, files, symlinks
+ * (a symlinked scope directory or checkout too) and dot entries. In CI the
+ * tree under extensions/ may come from the actions/cache entry, and no git
+ * command may ever run inside an undeclared restored directory (the stale
+ * checkout prune of scripts/ci/sync-dev-extensions.mjs runs `git status` in
+ * each one). Nothing here runs git or follows a link. Returns the removed
+ * paths, relative to `extRoot`.
+ */
+export function pruneToDeclaredCheckouts({ extRoot, declaredDests, log = () => {} }) {
+  const removed = [];
+  const isRealDir = (p) => {
+    try {
+      return lstatSync(p).isDirectory();
+    } catch (err) {
+      // Only an absent path is absent; any other read error fails the sync.
+      if (err?.code === "ENOENT") return null;
+      throw err;
+    }
+  };
+  const remove = (p) => {
+    rmSync(p, { recursive: true, force: true });
+    const rel = path.relative(extRoot, p) || ".";
+    removed.push(rel);
+    // The name comes from the restored tree: logged escaped, so a newline in
+    // it can never start a log line (or a workflow command) of its own.
+    log(`  extensions/ entry ${JSON.stringify(rel)}: removed — not a declared checkout (a --shallow sync keeps only the declared checkouts).`);
+  };
+  const root = isRealDir(extRoot);
+  if (root === null) return removed;
+  if (root === false) {
+    remove(extRoot);
+    return removed;
+  }
+  const declared = new Set([...declaredDests].map((d) => path.resolve(d)));
+  const scopes = new Set([...declared].filter((d) => path.dirname(path.dirname(d)) === path.resolve(extRoot)).map((d) => path.dirname(d)));
+  for (const scope of readdirSync(extRoot)) {
+    const scopeDir = path.resolve(extRoot, scope);
+    if (!scopes.has(scopeDir) || isRealDir(scopeDir) !== true) {
+      remove(scopeDir);
+      continue;
+    }
+    for (const name of readdirSync(scopeDir)) {
+      const dest = path.join(scopeDir, name);
+      if (!declared.has(dest) || isRealDir(dest) !== true) remove(dest);
+    }
+  }
+  return removed;
 }
 
 export function readDevExtensionsConfig(repoRoot, readFile = readFileSync) {
@@ -193,7 +268,7 @@ export function loadDevExtensionPins(repoRoot, readFile = readFileSync) {
 
   const pins = new Map();
   for (const p of required) {
-    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: REQUIRED_EXTENSIONS_LOCK_FILENAME });
+    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: REQUIRED_EXTENSIONS_LOCK_FILENAME, kind: p.kind });
   }
   for (const p of dev) {
     if (pins.has(p.packageName)) {
@@ -209,7 +284,7 @@ export function loadDevExtensionPins(repoRoot, readFile = readFileSync) {
           `cinatra.devExtensions entry — stale pin; regenerate the dev lock.`,
       );
     }
-    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: DEV_EXTENSIONS_LOCK_FILENAME });
+    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: DEV_EXTENSIONS_LOCK_FILENAME, kind: p.kind });
   }
 
   for (const [pkgName, spec] of Object.entries(config)) {
@@ -251,20 +326,43 @@ export function parseDevExtensionFlags(argv = []) {
     // instead of branch tips. Mutually exclusive with --force by design — the
     // pinned path has no stash/reset semantics.
     pinned: argv.includes("--pinned"),
+    // CI only, with --pinned (cinatra#4484): every checkout is made new at
+    // depth 1 from its pin; an existing one (in CI, restored from the
+    // actions/cache entry) is moved aside and read only as a source of objects.
+    shallow: argv.includes("--shallow"),
   };
 }
 
-/** Apply `--select` / `--kind` / `--exclude` (match full or short name). */
-export function selectEntries(config, flags) {
+/**
+ * Apply `--select` / `--exclude` (match full or short name), then `--kind`.
+ * An entry's `kind` is the one its config entry or lock entry (`pins`)
+ * declares, else undefined until the sync reads its manifest. `--kind` decides
+ * before the sync, so an entry that declares no kind is read from the manifest
+ * of its existing checkout under `targetRoot`; with no checkout there is no
+ * manifest to read, and the selection fails with the package named.
+ */
+export function selectEntries(config, flags, { targetRoot, pins, readFile = readFileSync } = {}) {
   const entries = Object.entries(config).map(([pkgName, spec]) => {
     const normalized = spec && typeof spec === "object" ? spec : { url: String(spec) };
-    return { pkgName, spec: normalized, kind: deriveKindFromName(pkgName, normalized.kind) };
+    return { pkgName, spec: normalized, kind: declaredKindOf(pkgName, normalized, pins?.get(pkgName)) };
   });
   const matches = (set, e) => set.includes(e.pkgName) || set.includes(shortName(e.pkgName));
   return entries.filter((e) => {
     if (flags.select.length && !matches(flags.select, e)) return false;
     if (flags.exclude.length && matches(flags.exclude, e)) return false;
-    if (flags.kinds.length && (!e.kind || !flags.kinds.includes(e.kind))) return false;
+    if (flags.kinds.length) {
+      let kind = e.kind;
+      if (kind === undefined) {
+        if (!targetRoot) {
+          throw new Error(
+            `[cinatra dev-extensions] --kind: "${e.pkgName}" declares no kind in its cinatra.devExtensions or lock entry, ` +
+              `and no checkout root was given to read its manifest from.`,
+          );
+        }
+        kind = manifestKindOf(e.pkgName, destDirForExtension(e.pkgName, e.spec, targetRoot), readFile);
+      }
+      if (!flags.kinds.includes(kind)) return false;
+    }
     return true;
   });
 }
@@ -298,6 +396,25 @@ export async function syncCinatraDevExtensions({
       "[cinatra dev-extensions] --pinned and --force are mutually exclusive — pinned sync never stashes or resets local work.",
     );
   }
+  if (flags.shallow && !flags.pinned) {
+    throw new Error("[cinatra dev-extensions] --shallow requires --pinned — only a pinned commit is fetched at depth 1.");
+  }
+  // The shallow road replaces every existing checkout, local edits included:
+  // CI only (GitHub Actions sets CI=true).
+  if (flags.shallow && env.CI !== "true") {
+    throw new Error(
+      "[cinatra dev-extensions] --shallow runs in CI only (CI=true): it replaces every existing checkout, local edits included.",
+    );
+  }
+  // The shallow road keeps every declared checkout it finds (in CI, restored
+  // from the actions/cache entry), so it must rebuild every one of them: a
+  // filter would keep an unselected restored checkout unverified, and an empty
+  // selection would return before the prune.
+  if (flags.shallow && (flags.select.length > 0 || flags.kinds.length > 0 || flags.exclude.length > 0)) {
+    throw new Error(
+      "[cinatra dev-extensions] --shallow rebuilds every declared checkout: --select, --kind and --exclude are refused.",
+    );
+  }
   // Fail-closed BEFORE any git work: every config entry must be pinnable, or
   // pinned sync refuses outright (a partially-pinned universe would mix
   // committed state with floating tips).
@@ -319,7 +436,8 @@ export async function syncCinatraDevExtensions({
       detachedRepinPins = null;
     }
   }
-  const selected = selectEntries(config, flags);
+  const readFile = deps?.readFile ?? readFileSync;
+  const selected = selectEntries(config, flags, { targetRoot, pins: pins ?? detachedRepinPins, readFile });
   if (selected.length === 0) {
     log("- Dev extensions: nothing matched the --select/--kind/--exclude filters.");
     return { results: [] };
@@ -328,14 +446,31 @@ export async function syncCinatraDevExtensions({
   // config, or a fake `git` in tests) without having to supply the whole git-op
   // surface (`exists`/`git`/`mkdirp`/`readdir`) that `syncOneRepo` needs.
   const realDeps = deps ? { ...defaultRepoSyncDeps(), ...deps } : defaultRepoSyncDeps();
+  if (flags.shallow) {
+    // Every declared entry keeps its checkout; with no filter (refused above)
+    // every one of them is selected and rebuilt below.
+    const declaredDests = Object.entries(config).map(([pkgName, spec]) => destDirForExtension(pkgName, spec, targetRoot));
+    const prune = deps?.pruneToDeclaredCheckouts ?? pruneToDeclaredCheckouts;
+    prune({ extRoot: path.join(targetRoot, "extensions"), declaredDests, log });
+  }
   const results = [];
   log(
     `- Dev extensions (${selected.length} selected${flags.pinned ? ", pinned to the committed lock shas" : ""}${flags.jobs > 1 ? `, --jobs ${flags.jobs} reserved` : ""}):`,
   );
   for (const { pkgName, spec, kind } of selected) {
+    const dest = destDirForExtension(pkgName, spec, targetRoot);
+    if (spec.skillFolder !== undefined) {
+      // A pinned skill folder (cinatra#5320) has no repository of its own to
+      // clone: it is acquired from its required-lock entry by the production
+      // acquisition's own per-entry road, in every mode. Imported lazily: that
+      // module imports `destDirForExtension` from this one.
+      const { acquireDevSkillFolderEntry } = await import("./prod-extension-acquisition.mjs");
+      const r = await acquireDevSkillFolderEntry({ repoRoot, targetRoot, pkgName, spec, dest, fetchImpl: deps?.fetchImpl, log });
+      results.push({ ...r, kind: "skill", dest });
+      continue;
+    }
     const url = env[extensionEnvOverrideVarFor(pkgName)] || spec.url;
     const branch = spec.branch || "main";
-    const dest = destDirForExtension(pkgName, spec, targetRoot);
     const r = syncOneRepo({
       pkgName,
       url,
@@ -345,6 +480,7 @@ export async function syncCinatraDevExtensions({
       // committed config URL, not the override).
       sha: pins ? pins.get(pkgName).sha : undefined,
       lockSha: detachedRepinPins?.get(pkgName)?.sha,
+      shallow: flags.shallow,
       dest,
       force: flags.force,
       deps: realDeps,
@@ -352,7 +488,8 @@ export async function syncCinatraDevExtensions({
       forceFlagHint: "--force",
       stashLabel: "cinatra setup --force (devExtensions)",
     });
-    results.push({ ...r, kind, dest });
+    // A kind no entry declares is read from the checkout the sync just made.
+    results.push({ ...r, kind: kind ?? manifestKindOf(pkgName, dest, readFile), dest });
   }
   return { results };
 }

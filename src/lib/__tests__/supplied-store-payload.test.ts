@@ -53,7 +53,7 @@ describe("selectSuppliedStorePayloadDigest", () => {
           status: "locked",
           kind: "skill",
           source: {
-            type: "github",
+            type: "git", host: "git.example.test",
             repo: "o/r",
             ref: "main",
             resolvedSha: "s",

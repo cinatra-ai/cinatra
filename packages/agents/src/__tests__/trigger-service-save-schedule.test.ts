@@ -195,20 +195,22 @@ describe("Save changes re-arms (plan (A) §7.2)", () => {
     expect(expectedCron).not.toBe("0 9 * * 1-5");
   });
 
-  it("FUTURE TICKS ONLY: the prior scheduler is cancelled before the replacement, and nothing fires now", async () => {
+  it("FUTURE TICKS ONLY: the prior scheduler is cancelled once the replacement stands, and nothing fires now -6981", async () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue(armedRecurring());
 
     await updateRunTriggerScheduleForActor(owner, { runId: RUN_ID, schedule: WEEKDAYS_AT_8 });
 
-    // The old recurring job is cancelled, by its own id — so no tick is ever
-    // scheduled by both the prior expression and the new one.
+    // The old recurring job is cancelled, by its own id, and only after the row names
+    // the new one: a tick starts nothing unless the row names its job.
     expect(schedule.cancelTriggerSchedule).toHaveBeenCalledWith({
       jobSchedulerId: "sched-OLD",
       triggerType: "recurring",
     });
     const cancelOrder = schedule.cancelTriggerSchedule.mock.invocationCallOrder[0];
     const scheduleOrder = schedule.scheduleTrigger.mock.invocationCallOrder[0];
-    expect(cancelOrder).toBeLessThan(scheduleOrder);
+    const writeOrder = triggerStore.createOrUpdateRunTrigger.mock.invocationCallOrder[0];
+    expect(scheduleOrder).toBeLessThan(writeOrder);
+    expect(writeOrder).toBeLessThan(cancelOrder);
     // A re-arm is not a run: nothing is dispatched, so an already-fired tick's
     // clone is untouched and the change only reaches the NEXT one.
     expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
@@ -252,7 +254,7 @@ describe("the refusals, all of them before any write", () => {
     );
   });
 
-  it("a one-off saved to a LATER asked time writes that instant in its zone, after the prior scheduler is cancelled", async () => {
+  it("a one-off saved to a LATER asked time writes that instant in its zone, before the prior scheduler is cancelled -6981", async () => {
     const armed = armedOneOff();
     triggerStore.readRunTriggerByRunId.mockResolvedValue(armed);
 
@@ -302,12 +304,12 @@ describe("the refusals, all of them before any write", () => {
         timezone: "Europe/Berlin",
       }),
     );
-    // Cancel, then the row write, then the new scheduler.
+    // The new scheduler, then the row that names it, then the cancel (cinatra#6981).
     const cancelOrder = schedule.cancelTriggerSchedule.mock.invocationCallOrder[0];
     const writeOrder = triggerStore.createOrUpdateRunTrigger.mock.invocationCallOrder[0];
     const scheduleOrder = schedule.scheduleTrigger.mock.invocationCallOrder[0];
-    expect(cancelOrder).toBeLessThan(writeOrder);
-    expect(writeOrder).toBeLessThan(scheduleOrder);
+    expect(scheduleOrder).toBeLessThan(writeOrder);
+    expect(writeOrder).toBeLessThan(cancelOrder);
     // A save is not a run: nothing is dispatched now.
     expect(enqueue.enqueueAgentRun).not.toHaveBeenCalled();
   });
@@ -406,12 +408,10 @@ describe("the refusals, all of them before any write", () => {
 });
 
 describe("the replacement is atomic or it does not happen (cinatra#2788, convergence F1)", () => {
-  it("REFUSES the save when the prior scheduler cannot be cancelled — one run never gets two schedulers", async () => {
-    // The whole hazard in one line: the cancel fails. Before this fix the
-    // failure was caught, logged and STEPPED OVER, and the replacement was
-    // installed anyway — leaving the old scheduler live beside the new one, two
-    // things able to fire the same run, and a reader who was shown exactly one
-    // schedule.
+  it("takes the save when the prior scheduler cannot be cancelled: the row names the new one alone -6981", async () => {
+    // The cancel fails, so the old scheduler stays beside the new one. It can fire
+    // nothing: the release job starts a run only for the job the row names
+    // (later-start-release-6834.test.ts, a-changed-schedule-loses-nothing-6981.test.ts).
     triggerStore.readRunTriggerByRunId.mockResolvedValue(armedRecurring());
     // ...Once, deliberately: `vi.clearAllMocks()` in beforeEach clears CALLS but
     // not implementations, so a persistent rejection here would leak into the
@@ -419,20 +419,16 @@ describe("the replacement is atomic or it does not happen (cinatra#2788, converg
     schedule.cancelTriggerSchedule.mockRejectedValueOnce(
       new Error("scheduler backend unreachable"),
     );
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const result = await updateRunTriggerScheduleForActor(owner, {
       runId: RUN_ID,
       schedule: WEEKDAYS_AT_8,
     });
 
-    expect(result).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.cancelFailed });
-    // NO SECOND SCHEDULER. Neither the scheduler registration nor the row write
-    // happened, so the schedule the reader is looking at is still the only one.
-    expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
-    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
-    // And the refusal names the state truthfully: nothing changed.
-    expect(result.ok === false && result.error).toMatch(/unchanged and still armed/i);
+    expect(result).toEqual({ ok: true, runId: RUN_ID });
+    expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalledTimes(1);
+    expect(triggerStore.createOrUpdateRunTrigger).toHaveBeenCalledWith(expect.objectContaining({ jobSchedulerId: "sched-NEW" }));
     expect(logged).toHaveBeenCalled();
     logged.mockRestore();
   });
@@ -556,7 +552,7 @@ describe("a stop landing between the re-ask and a failed schedule install", () =
     expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
   });
 
-  it("an ORDINARY failed schedule still cleans up — the guard is narrow", async () => {
+  it("an ORDINARY failed schedule leaves the schedule there was -6981", async () => {
     triggerStore.readRunTriggerByRunId.mockResolvedValue(armedRecurring());
     schedule.scheduleTrigger.mockRejectedValueOnce(new Error("redis is down"));
 
@@ -566,6 +562,8 @@ describe("a stop landing between the re-ask and a failed schedule install", () =
     });
 
     expect(result.ok).toBe(false);
-    expect(triggerStore.deleteRunTriggerByRunId).toHaveBeenCalledWith(RUN_ID);
+    expect(triggerStore.deleteRunTriggerByRunId).not.toHaveBeenCalled();
+    expect(triggerStore.createOrUpdateRunTrigger).not.toHaveBeenCalled();
+    expect(schedule.cancelTriggerSchedule).not.toHaveBeenCalledWith(expect.objectContaining({ jobSchedulerId: "sched-OLD" }));
   });
 });

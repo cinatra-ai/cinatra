@@ -110,7 +110,7 @@ describe("runtime instructions contract", () => {
     });
     const caps = (server.server as any)._capabilities;
     expect(caps.experimental["io.cinatra.protocols"].agUi.version).toBe("0.1");
-    expect(caps.experimental["io.cinatra.protocols"].a2ui.version).toBe("0.9");
+    expect(caps.experimental["io.cinatra.protocols"].a2ui.version).toBe("1.0");
     expect(caps.experimental["io.cinatra.protocols"].a2a.version).toBe("0.3");
   });
 });

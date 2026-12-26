@@ -91,6 +91,18 @@ describe("the settled marker", () => {
     },
   );
 
+  it.each(OUTCOMES)("%s — its pill is the outline badge, with the state in the dot", (outcome) => {
+    const pill = marker(outcome).querySelector<HTMLElement>(
+      '[data-conformance-id="review-gate-settled-pill"]',
+    );
+    expect(pill?.getAttribute("data-slot")).toBe("badge");
+    expect(pill?.getAttribute("data-variant")).toBe("outline");
+    expect(pill?.className ?? "").toMatch(/(?:^|\s)border-border(?:\s|$)/);
+    expect(pill?.className ?? "").toMatch(/(?:^|\s)text-foreground(?:\s|$)/);
+    expect(pill?.className ?? "", "the pill still carries a tint").not.toMatch(/success/);
+    expect(pill?.querySelector("span")?.className ?? "").toMatch(/bg-success/);
+  });
+
   it("keeps the outcome readable on its own attribute, three ways", () => {
     for (const outcome of OUTCOMES) {
       const node = marker(outcome);

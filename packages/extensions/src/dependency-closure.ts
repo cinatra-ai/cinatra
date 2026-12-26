@@ -99,7 +99,7 @@ export type RangeViolation = {
 };
 
 /** The installed (verdaccio-sourced) version of a canonical row, or null
- *  (dev/local/github sources carry no registry version → presence-only). */
+ *  (dev/local/git sources carry no registry version → presence-only). */
 export function installedVersionOfRow(row: InstalledExtension): string | null {
   const src = row.source as { type?: string; version?: string } | null | undefined;
   return src && src.type === "verdaccio" && typeof src.version === "string" && src.version

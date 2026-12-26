@@ -115,7 +115,7 @@ export function UserActions(props: {
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction type="button" disabled={isPending} onClick={handleDelete}>
+              <AlertDialogAction variant="destructive" type="button" disabled={isPending} onClick={handleDelete}>
                 Delete user
               </AlertDialogAction>
             </AlertDialogFooter>

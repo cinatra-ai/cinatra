@@ -130,7 +130,6 @@ function getHandler(): (req: unknown) => Promise<unknown> {
 }
 
 const PKG_JSON = JSON.stringify({ name: `@cinatra-ai/${TEST_SLUG}`, version: "0.1.0" });
-const SKILL_MD = "---\nname: x\n---\nClean.";
 
 function buildRequest(
   input: Record<string, unknown>,
@@ -138,7 +137,8 @@ function buildRequest(
 ) {
   return {
     primitiveName: "agent_source_write_files",
-    input: { packageSlug: TEST_SLUG, packageJson: PKG_JSON, skillMd: SKILL_MD, ...input },
+    // cinatra#6316: an agent package carries no SKILL.md.
+    input: { packageSlug: TEST_SLUG, packageJson: PKG_JSON, ...input },
     actor,
     mode: "deterministic",
   };

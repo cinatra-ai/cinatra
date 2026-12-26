@@ -39,6 +39,17 @@ const WIDGET_PATHS_PATH = path.resolve(
 );
 const widgetPathsSource = fs.readFileSync(WIDGET_PATHS_PATH, "utf-8");
 
+describe("auth-route-guard - the deleted setup status address is no longer open (cinatra#4519)", () => {
+  it("sends a visitor without a session to sign in, and keeps its neighbour open", async () => {
+    const deleted = await guardAppRoute(fakeRequest("/api/app/setup-status"));
+    expect(deleted.status).toBe(307);
+    expect(deleted.headers.get("location")).toContain("/sign-in");
+
+    const neighbour = await guardAppRoute(fakeRequest("/api/app/route-guard-status"));
+    expect(neighbour.status).toBe(200);
+  });
+});
+
 describe("auth-route-guard PUBLIC_PATH_PREFIXES - WayFlow ApiNode bridge routes", () => {
   it("contains /api/llm-bridge (existing pattern)", () => {
     expect(guardSource).toMatch(/"\/api\/llm-bridge"/);
@@ -699,27 +710,10 @@ describe("auth-route-guard - cinatra#2386 /setup/account (first-account bootstra
   });
 });
 
-describe("auth-route-guard - cinatra#2576 (S8c) /api/lifecycle-views/capture widget egress", () => {
-  // The capture egress is painted by a plain `<img src>` inside cinatra's own
-  // embed iframe. Its reader is a broker `cwu_` principal, so there is NO
-  // Better-Auth cookie and an `<img>` cannot send a bearer header either — the
-  // sealed capability in the URL is the whole credential. Without the
-  // PUBLIC_PATH_PREFIXES exemption guardAppRoute 307s the load to /sign-in and
-  // the handler's six-rung ladder never runs at all (the browser then tries to
-  // decode the /sign-in HTML as a PNG). This mirrors /api/assistants/chat and
-  // /api/widget-auth/*: reachability only — the route still self-authorizes.
-  //
-  // The exemption is an EXACT-path entry, not a prefix. A PUBLIC_PATH_PREFIXES
-  // entry would match `pathname === prefix || pathname.startsWith(prefix + "/")`
-  // — which leaves the siblings guarded today, but would ALSO exempt any
-  // /api/lifecycle-views/capture/<descendant> that a later parent catch-all or
-  // a rewrite made routable. The egress is a static leaf that reads no path
-  // params, so the exact list expresses the real contract and does not depend
-  // on the route tree keeping its current shape (Codex round 1 on this diff).
-  //
-  // The sibling lifecycle-view routes (resolve, decide) are COOKIE-SESSION ONLY
-  // by design (their route headers say so) and are pinned below as regressions:
-  // widening this entry to an /api/lifecycle-views prefix would unguard both.
+describe("auth-route-guard - the cookieless /api/lifecycle-views widget exemptions", () => {
+  // The sibling lifecycle-view routes are EXACT entries, pinned below as
+  // regressions: widening any of them to an /api/lifecycle-views prefix would
+  // unguard every sibling at once.
   //
   // STRICT admission check: `NextResponse.next()` is a 200 carrying
   // `x-middleware-next: 1`. Asserting that exact signal (rather than merely
@@ -733,94 +727,20 @@ describe("auth-route-guard - cinatra#2576 (S8c) /api/lifecycle-views/capture wid
     );
   }
 
-  // The real request carries the sealed capability as `?c=…`; the guard keys on
-  // the pathname only, so the query is present here purely to model the actual
-  // shape of the `<img>` load the route serves.
-  function captureRequest(search: string): NextRequest {
-    return {
-      nextUrl: { pathname: "/api/lifecycle-views/capture", search },
-      url: `http://localhost/api/lifecycle-views/capture${search}`,
-      cookies: { get: () => undefined },
-      headers: new Headers(),
-    } as unknown as NextRequest;
-  }
-
-  it("a COOKIELESS GET to /api/lifecycle-views/capture passes the guard (no 307 — the handler runs)", async () => {
-    const res = await guardAppRoute(fakeRequest("/api/lifecycle-views/capture"));
-    expect(isNext(res)).toBe(true);
-  });
-
-  it("the same request WITH the sealed ?c= capability also passes (the real `<img>` shape)", async () => {
-    const res = await guardAppRoute(captureRequest("?c=sealed.capability.value"));
-    expect(isNext(res)).toBe(true);
-    // The regression this pins is the measured one on PR #2640: a 307 whose
-    // Location echoed the whole capability into /sign-in?next=…
-    expect(res.headers?.get?.("location") ?? null).toBeNull();
-  });
-
-  it("SOURCE PIN: the entry is a LIVE exact-path entry with an in-handler-auth comment naming the ladder", () => {
-    // Defense against silent removal — the file's convention for every
-    // security-relevant exemption (see /api/cli, /api/extensions/purge).
-    expect(guardSource).toMatch(/"\/api\/lifecycle-views\/capture"/);
-    const line = guardSource
-      .split("\n")
-      .find((l) => l.includes('"/api/lifecycle-views/capture"'));
-    expect(line).toBeDefined();
-    // A LIVE array entry, not a commented-out one (the behavioural tests above
-    // are the real gate; this keeps the pin from passing on a corpse).
-    expect((line ?? "").trimStart().startsWith('"')).toBe(true);
-    expect((line ?? "").toLowerCase()).toMatch(/auth enforced inside/);
-    expect((line ?? "").toLowerCase()).toMatch(/sealed capability/);
-    expect(line ?? "").toMatch(/decideCaptureCapabilityServe/);
-    // It lives in PUBLIC_EXACT_PATHS and NOT in PUBLIC_PATH_PREFIXES, so a
-    // later move onto the prefix list — which would silently pick up any
-    // descendant path — is a visible, failing edit rather than a quiet one.
-    const exactBlock = guardSource.match(
-      /const PUBLIC_EXACT_PATHS = \[([\s\S]*?)\n\];/,
-    )?.[1];
-    expect(exactBlock).toBeDefined();
-    expect(exactBlock ?? "").toMatch(/"\/api\/lifecycle-views\/capture"/);
-    const prefixBlock = guardSource.match(
-      /const PUBLIC_PATH_PREFIXES = \[([\s\S]*?)\n\];/,
-    )?.[1];
-    expect(prefixBlock).toBeDefined();
-    expect(prefixBlock ?? "").not.toMatch(/lifecycle-views/);
-  });
-
-  it("SOURCE PIN: the exempted path is byte-equal to the route constant the minter builds URLs from", () => {
-    // capture-capability.ts is a `server-only` module and the guard runs in the
-    // proxy bundle, so the guard deliberately carries a LITERAL (exactly like
-    // every other entry) rather than importing it. This reads both sources as
-    // text so a rename on either side breaks here instead of silently
-    // reintroducing the 307.
-    const capabilitySource = fs.readFileSync(
-      path.resolve(__dirname, "..", "lifecycle", "capture-capability.ts"),
-      "utf-8",
-    );
-    const routeConst = capabilitySource.match(
-      /CAPTURE_CAPABILITY_ROUTE\s*=\s*"([^"]+)"/,
-    )?.[1];
-    expect(routeConst).toBe("/api/lifecycle-views/capture");
-    expect(guardSource).toContain(`"${routeConst}"`);
-  });
-
-  it("EXACTNESS: a DESCENDANT of the capture path is NOT exempt (307) — the entry is one path, not a subtree", () => {
-    // The load-bearing consequence of the exact list. On the prefix list these
-    // would all be public; here every one of them stays session-guarded, so a
-    // later parent catch-all or rewrite that made a descendant routable could
-    // not inherit this exemption.
-    return Promise.all(
-      [
-        "/api/lifecycle-views/capture/",
-        "/api/lifecycle-views/capture/anything",
-        "/api/lifecycle-views/capture/../resolve",
-        "/api/lifecycle-views/capture/1/bytes",
-      ].map(async (p) => {
-        const res = await guardAppRoute(fakeRequest(p));
-        expect(res.status, `${p} must stay guarded`).toBe(307);
-        expect(res.headers.get("location")).toContain("/sign-in");
-      }),
-    );
+  it("cinatra#3862: the retired capture egress path is session-guarded again (307), with no exemption left", async () => {
+    // The capture route and its sealed capability left with the stored capture
+    // pair; an exemption for a path with no handler would be an unguarded slot
+    // for any later route mounted there.
+    expect(guardSource).not.toMatch(/"\/api\/lifecycle-views\/capture"/);
+    for (const p of [
+      "/api/lifecycle-views/capture",
+      "/api/lifecycle-views/capture/",
+      "/api/lifecycle-views/capture/anything",
+    ]) {
+      const res = await guardAppRoute(fakeRequest(p));
+      expect(res.status, `${p} must stay guarded`).toBe(307);
+      expect(res.headers.get("location")).toContain("/sign-in");
+    }
   });
 
   it("cinatra#2577 (S8d): the sibling /api/lifecycle-views/resolve is reachable cookieless too", async () => {
@@ -1100,7 +1020,7 @@ describe("auth-route-guard - cinatra#2576 (S8c) /api/lifecycle-views/capture wid
   });
 
   it("SOURCE PIN: every S8f entry states the grant it consumes under and the refusal it produces", () => {
-    // The convention the capture/resolve/decide entries established: a
+    // The convention the resolve/decide entries established: a
     // reachability exemption carries, on its own line, the reason it is safe.
     // Applied to all five so none of them can be reduced to "the widget needs
     // it" by a later edit.
@@ -1156,11 +1076,48 @@ describe("auth-route-guard - cinatra#2576 (S8c) /api/lifecycle-views/capture wid
       "/api/lifecycle-views/hitl-screen/anything",
       "/api/lifecycle-views/hitl-screen/submit/",
       "/api/lifecycle-views/hitl-screen/submit/anything",
+      // cinatra#4150 -- the publish card's read is exact too.
+      "/api/lifecycle-views/publish-decision/",
+      "/api/lifecycle-views/publish-decision/anything",
+      // cinatra#4758 -- and its answer is exact too.
+      "/api/lifecycle-views/publish-decision/decide/",
+      "/api/lifecycle-views/publish-decision/decide/anything",
     ]) {
       const res = await guardAppRoute(fakeRequest(p));
       expect(res.status, `${p} must stay guarded`).toBe(307);
       expect(res.headers.get("location")).toContain("/sign-in");
     }
+  });
+
+  it("cinatra#4150: the publish card's broker read is ADMITTED cookieless, on its own exact entry", async () => {
+    // The widget arm of the card sends a GET with `credentials: "omit"`; without the entry the guard 307s it to
+    // /sign-in before the handler that authorizes the `cwu_` runs, and the card draws nothing.
+    const res = await guardAppRoute(fakeRequest("/api/lifecycle-views/publish-decision"));
+    expect(res.status ?? 200).toBe(200);
+    expect(res.headers.get("x-middleware-next")).toBe("1");
+    expect(res.headers.get("location")).toBeNull();
+    const exact = guardSource.match(/const PUBLIC_EXACT_PATHS = \[([\s\S]*?)\n\];/)?.[1] ?? "";
+    const line = exact.split("\n").find((l) => l.includes('"/api/lifecycle-views/publish-decision"'));
+    expect(line, "the publish card read must have its own entry").toBeDefined();
+    expect((line ?? "").toLowerCase()).toMatch(/reachability only/);
+    expect((line ?? "").toLowerCase()).toMatch(/exact path, never a prefix/);
+    expect(line ?? "").toMatch(/401/);
+  });
+
+  it("cinatra#4758: the publish card's broker ANSWER is ADMITTED cookieless, on its own exact entry", async () => {
+    // The widget arm of the card POSTs with `credentials: "omit"`; without the entry the guard 307s it to /sign-in,
+    // which serves GET only, and the answer never reaches a decision while the run waits.
+    const res = await guardAppRoute(fakeRequest("/api/lifecycle-views/publish-decision/decide"));
+    expect(res.status ?? 200).toBe(200);
+    expect(res.headers.get("x-middleware-next")).toBe("1");
+    expect(res.headers.get("location")).toBeNull();
+    const exact = guardSource.match(/const PUBLIC_EXACT_PATHS = \[([\s\S]*?)\n\];/)?.[1] ?? "";
+    const line = exact.split("\n").find((l) => l.includes('"/api/lifecycle-views/publish-decision/decide"'));
+    expect(line, "the publish card answer must have its own entry").toBeDefined();
+    expect((line ?? "").toLowerCase()).toMatch(/reachability only/);
+    expect((line ?? "").toLowerCase()).toMatch(/exact path, never a prefix/);
+    expect(line ?? "").toMatch(/lifecycle\.decide/);
+    expect(line ?? "").toMatch(/401/);
   });
 
   it("cinatra#2930: BOTH HITL-screen paths are ADMITTED cookieless, and each on its own entry", async () => {
@@ -1226,10 +1183,10 @@ describe("auth-route-guard - cinatra#2576 (S8c) /api/lifecycle-views/capture wid
 
   it("the exemptions are never broadened to an /api/lifecycle-views prefix", () => {
     // A bare namespace prefix would unguard every exempted path in one edit,
-    // and would also unguard every future sibling. SEVEN paths are exempt
-    // (capture; resolve since cinatra#2577; decide since #2575's correction;
+    // and would also unguard every future sibling. SIX paths are exempt
+    // (resolve since cinatra#2577; decide since #2575's correction;
     // the recommendation hold's read and its decision since cinatra#2790; and
-    // the HITL screen's read and its submit since cinatra#2930) and all seven
+    // the HITL screen's read and its submit since cinatra#2930) and all six
     // must be EXACT entries.
     expect(guardSource).not.toMatch(/"\/api\/lifecycle-views"\s*,/);
     const exactBlock = guardSource.match(
@@ -1264,7 +1221,7 @@ describe("auth-route-guard - cinatra#2576 (S8c) /api/lifecycle-views/capture wid
   });
 
   it("SOURCE PIN: cinatra#2577's resolve entry states that the handler still authenticates", () => {
-    // Same convention as the capture entry above: a reachability exemption
+    // Same convention as the decide entry above: a reachability exemption
     // carries, on its own line, the reason it is safe.
     const line = guardSource
       .split("\n")
@@ -1500,7 +1457,7 @@ describe("auth-route-guard - cinatra#2790 (S9f) the recommendation hold's two BR
     // rename: the guard's literals, the paths the card actually POSTs to, and
     // the audiences the `cwu_` is consumed at. The guard carries literals (it
     // runs in the proxy bundle and cannot import `server-only` modules), so
-    // this reads the other two as TEXT, exactly as the capture entry's pin does.
+    // this reads the other two as TEXT.
     const runtimeSource = fs.readFileSync(
       path.resolve(
         __dirname,
@@ -1665,5 +1622,101 @@ describe("auth-route-guard - /api/cli control-plane exemption (behavioral + pin)
   it("the exemption is the precise /api/cli prefix, never a bare /api prefix", () => {
     // A bare "/api" prefix would make EVERY api route public. Only /api/cli.
     expect(guardSource).not.toMatch(/"\/api"\s*,/);
+  });
+});
+
+describe("auth-route-guard - cinatra#3459 /api/lifecycle-views/artifact-bytes island byte egress", () => {
+  // The review island paints every media display (image, video, audio, pdf)
+  // with an <img>/<video>/<audio>/<embed src> pointed at this route, inside
+  // cinatra's own embed iframe on a third-party CMS page. That subresource load
+  // carries no session cookie (a different site) and cannot carry a bearer, so
+  // the sealed byte capability in the URL is the whole credential. Without the
+  // exemption guardAppRoute answers 307 -> /sign-in, the element decodes the
+  // sign-in HTML and paints nothing, and the redirect echoes the capability
+  // into /sign-in?next=. Reachability only: decideIslandByteServe still runs
+  // its whole ladder and answers every "no" with the same empty 404.
+  const BYTE_PATH = "/api/lifecycle-views/artifact-bytes";
+
+  const byteCapabilitySource = fs.readFileSync(
+    path.resolve(__dirname, "..", "lifecycle", "review-island-byte-capability.ts"),
+    "utf-8",
+  );
+
+  function isNext(res: { status?: number; headers?: Headers }): boolean {
+    return (
+      (res.status ?? 200) === 200 &&
+      res.headers?.get?.("x-middleware-next") === "1" &&
+      (res.headers?.get?.("location") ?? null) === null
+    );
+  }
+
+  function byteRequest(pathname: string, search: string): NextRequest {
+    return {
+      nextUrl: { pathname, search },
+      url: `http://localhost${pathname}${search}`,
+      cookies: { get: () => undefined },
+      headers: new Headers(),
+    } as unknown as NextRequest;
+  }
+
+  it("a COOKIELESS GET to the byte route passes the guard (no 307 - the handler runs)", async () => {
+    const res = await guardAppRoute(fakeRequest(BYTE_PATH));
+    expect(isNext(res)).toBe(true);
+  });
+
+  it("the real <img> shape WITH the sealed capability query passes and has NO Location (the capability never reaches /sign-in?next=)", async () => {
+    const param = byteCapabilitySource.match(
+      /REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM\s*=\s*"([^"]+)"/,
+    )?.[1];
+    expect(param).toBeDefined();
+    const res = await guardAppRoute(
+      byteRequest(BYTE_PATH, `?${param}=sealed.capability.value`),
+    );
+    expect(isNext(res)).toBe(true);
+    expect(res.headers?.get?.("location") ?? null).toBeNull();
+  });
+
+  it("EXACTNESS: a trailing slash or any descendant of the byte path stays guarded (307)", async () => {
+    for (const p of [
+      `${BYTE_PATH}/`,
+      `${BYTE_PATH}/anything`,
+      `${BYTE_PATH}/1/bytes`,
+      `${BYTE_PATH}-extra`,
+      "/api/lifecycle-views",
+    ]) {
+      const res = await guardAppRoute(fakeRequest(p));
+      expect(res.status, `${p} must stay guarded`).toBe(307);
+      expect(res.headers.get("location")).toContain("/sign-in");
+    }
+  });
+
+  it("SOURCE PIN: the entry is byte-equal to REVIEW_ISLAND_BYTE_ROUTE, the constant the minter builds URLs from", () => {
+    // review-island-byte-capability.ts is `server-only` and the guard runs in
+    // the proxy bundle, so the guard carries a LITERAL; both sources are read
+    // as text so a rename on either side fails here.
+    const routeConst = byteCapabilitySource.match(
+      /REVIEW_ISLAND_BYTE_ROUTE\s*=\s*"([^"]+)"/,
+    )?.[1];
+    expect(routeConst).toBe(BYTE_PATH);
+    const exactBlock = guardSource.match(
+      /const PUBLIC_EXACT_PATHS = \[([\s\S]*?)\n\];/,
+    )?.[1];
+    expect(exactBlock ?? "").toContain(`"${routeConst}"`);
+  });
+
+  it("SOURCE PIN: a LIVE exact-path entry (never a prefix) whose comment names the in-handler ladder", () => {
+    const line = guardSource
+      .split("\n")
+      .find((l) => l.includes(`"${BYTE_PATH}"`));
+    expect(line).toBeDefined();
+    expect((line ?? "").trimStart().startsWith('"')).toBe(true);
+    expect((line ?? "").toLowerCase()).toMatch(/auth enforced inside/);
+    expect((line ?? "").toLowerCase()).toMatch(/sealed capability/);
+    expect(line ?? "").toMatch(/decideIslandByteServe/);
+    const prefixBlock = guardSource.match(
+      /const PUBLIC_PATH_PREFIXES = \[([\s\S]*?)\n\];/,
+    )?.[1];
+    expect(prefixBlock).toBeDefined();
+    expect(prefixBlock ?? "").not.toMatch(/lifecycle-views/);
   });
 });

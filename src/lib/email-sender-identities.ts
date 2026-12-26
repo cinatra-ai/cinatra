@@ -12,6 +12,9 @@ import "server-only";
 //   - structural validation: non-conforming impls are skipped with a warning;
 //   - failure isolation: a throwing/rejecting provider is skipped with a
 //     warning — it must never fail the loader (degraded -> fewer/empty apps).
+//
+// An agent run's flow step reads the sending addresses through the email
+// connector's own read tool, not through a host tool here.
 
 import type {
   EmailSenderIdentitiesProvider,

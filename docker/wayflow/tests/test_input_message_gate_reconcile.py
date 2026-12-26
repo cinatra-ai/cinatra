@@ -205,6 +205,21 @@ def _expected_value_template(titles):
     )
 
 
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed")
+@pytest.mark.parametrize("value", [[], False, 0, "", {}, None])
+def test_surfacing_template_renders_a_falsy_value_as_null(value):
+    """cinatra#5666: the host reads a choice gate's rows from this message and
+    reads null as no rows. Every falsy value of the input renders as null in the
+    REAL wayflowcore render."""
+    import json as _json
+    from wayflowcore._utils._templating_helpers import render_template
+
+    doc = _surfacing_oas(["candidates"])
+    agent_loader._reconcile_input_message_gates(doc, "hitl-fixture")
+    tpl = doc["$referenced_components"]["gate"]["message_template"]
+    assert _json.loads(render_template(tpl, {"candidates": value})) == {"candidates": None}
+
+
 def test_non_surfacing_gate_stays_byte_identical_empty_guards():
     """SHARED-LAYER REGRESSION GUARD: a gate WITHOUT the opt-in flag must get the
     EXACT pre-D2 empty-guard template — no other gate-bearing agent changes."""

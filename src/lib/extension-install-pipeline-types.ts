@@ -17,6 +17,7 @@ import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types
 import type { OwnershipGrantInstallHooks } from "@/lib/extension-capability-ownership-grants";
 import type { ConnectorAccessDeclarationInstallDeps } from "@/lib/connector-access-config-host";
 import type { WidgetAuthTokenKeysInstallDeps } from "@/lib/extension-install-canonical-row-deps";
+import type { ConnectorConnectionDeclarationInstallDeps } from "@/lib/extension-install-canonical-row-deps";
 import type { AssistantDeclarationInstallDeps } from "@/lib/assistant-declaration-host";
 import type { SkillPackagingInstallDeps } from "@/lib/skill-packaging-install-gate";
 import type { MaterializationPlan } from "@/lib/extension-materialization-plan-core";
@@ -45,7 +46,7 @@ export type InstallPipelineDeps = {
    */
   resolveIntegrity: (packageName: string, version: string) => Promise<{ integrity: string; registryUrl: string; sha256?: string; signature?: string | null; resolvedVersion?: string; materializationPlan?: unknown }>;
   /** Materialize the verified tarball into the store (SRI-checked before write). */
-  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string }>;
+  materialize: (input: { packageName: string; version: string; expectedIntegrity: string; registryUrl: string; storeRoot?: string; expectedKind?: import("@/lib/extension-package-store-core").ExtensionStoreKind; plan?: MaterializationPlan | null; expectedClosureHash?: string | null }) => Promise<{ storeDir: string; digest: string; integrity: string; contentHash: string; /** The dir was in the store before this attempt (cinatra#6094). */ reused?: boolean }>;
   /** Read the materialized package's declared requestedHostPorts. */
   readRequestedPorts: (storeDir: string) => Promise<string[]>;
   /**
@@ -251,6 +252,14 @@ export type InstallPipelineDeps = {
    * `reason:"no-activator"`); the default factory wires
    * `activateInstalledPackageInProcess`.
    */
+  /**
+   * cinatra#5365: AFTER an install or update ACTIVATED (and did not roll back),
+   * record the chat class each tool of this exact version declared on its
+   * registration, so the assistant is offered it with no line in core. Must not
+   * throw: a failure is logged and leaves the tools unadmitted. Optional
+   * (omitted → nothing is recorded); the default factory wires the admission store.
+   */
+  admitInstalledChatTools?: (input: { packageName: string; version: string }) => Promise<void>;
   activateInProcess: (input: {
     packageName: string;
     orgId: string | null;
@@ -286,6 +295,8 @@ export type InstallPipelineDeps = {
      * the caller must NOT report a clean rollback.
      */
     restoreDurableAnchor: () => Promise<{ complete: boolean; reason?: string }>;
+    /** Delete the failed NEW dir, unless another installation may use it (cinatra#6094). */
+    discardNewStoreDir: () => Promise<void>;
   }) => Promise<{ activated: boolean; rolledBack?: boolean; rollbackComplete?: boolean; reason?: string }>;
   /**
    * HOT-UPDATE pre-finalize probe (BEST-EFFORT EARLY-OUT ONLY; NOT
@@ -315,6 +326,14 @@ export type InstallPipelineDeps = {
    */
   trustedActivationHosts?: () => string[];
   allowMarketplaceBootstrapTrust?: () => boolean;
+  /** The instance's own local registry (cinatra#6316); omitted → the real reader. */
+  instanceLocalRegistry?: (probe: {
+    packageName: string;
+    version: string;
+    integrity: string;
+    /** cinatra#6400: the registry the package was resolved from. */
+    registryUrl?: string;
+  }) => Promise<{ host: string; scope: string; publishedByThisInstance: boolean } | null>;
   verifyActivatableBeforeFinalize: (input: {
     packageName: string;
     orgId: string | null;
@@ -330,10 +349,14 @@ export type InstallPipelineDeps = {
    * untrusted-install gate, and a rejected activation probe (for a fresh install
    * as well as an update), so failed bytes never linger on disk to trip the boot
    * duplicate-name gate against an intact previous install. Never called when the
-   * materialized dir IS the live install's dir. Best-effort. Optional (the
-   * default factory wires `rm`).
+   * materialized dir IS the live install's dir. The pipeline wraps it
+   * (`withOwnStoreDirDisposal`, cinatra#6094), so it also never runs for
+   * a dir this attempt reused or another live install uses. Best-effort. Optional
+   * (the default factory wires `rm`).
    */
   gcStoreDir: (storeDir: string) => Promise<void>;
+  /** Whether a live install row of ANY organization uses this directory (cinatra#6094). */
+  isStoreDirInUse?: (input: { packageName: string; orgId: string | null; storeDir: string }) => Promise<boolean>;
   /**
    * Read the materialized manifest's dependency edges (#180) — the DUAL-READ
    * helper over the SRI-verified bytes (`cinatra.dependencies` canonical-wins;
@@ -393,7 +416,7 @@ export type InstallPipelineDeps = {
   // The assistant-declaration install-gate slice (cinatra#1874 W1) lives in
   // assistant-declaration-host.ts: readAssistantInstallSignals (pre-finalize
   // XOR + platform-scope gate).
-} & ConnectorAccessDeclarationInstallDeps & AssistantDeclarationInstallDeps & SkillPackagingInstallDeps & OwnershipGrantInstallHooks & WidgetAuthTokenKeysInstallDeps;
+} & ConnectorAccessDeclarationInstallDeps & AssistantDeclarationInstallDeps & SkillPackagingInstallDeps & OwnershipGrantInstallHooks & WidgetAuthTokenKeysInstallDeps & ConnectorConnectionDeclarationInstallDeps;
 
 /**
  * Structured operational event for a FAILED durable-restore step (cinatra#158).
@@ -404,7 +427,7 @@ export type InstallDurableRestoreFailureEvent = {
   packageName: string;
   orgId: string | null;
   /** Which durable axis failed to restore. */
-  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys";
+  step: "provenance" | "grant" | "ownership-grant" | "dependencies" | "journal" | "access-declaration" | "widget-auth-token-keys" | "connection-declaration";
   /** Which unwind path raised it. */
   scope: "pre-finalize" | "post-commit-rollback";
   reason: string;

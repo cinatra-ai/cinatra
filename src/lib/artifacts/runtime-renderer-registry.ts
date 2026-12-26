@@ -54,6 +54,14 @@ export interface RuntimeRendererActivation {
    * from a torn-down epoch can never resurrect or downgrade the active binding.
    */
   generation: number;
+  /**
+   * The representation patterns the package's manifest declares for this slot
+   * (`cinatra.artifact.ui.renderers.<slot>.representations`), recorded at
+   * admission (cinatra#5076). They travel WITH the activation, so a superseding
+   * admission replaces them and a retire drops them — the representation-provider
+   * binder reads them only through `listActiveRepresentationDeclarations`.
+   */
+  representations?: readonly string[];
 }
 
 /** A digest is quarantined after this many post-admission load/verify failures
@@ -142,6 +150,8 @@ class RuntimeAssetRegistryImpl {
     materialize: () => Promise<void>;
     /** The admission verdict: digest + signature + peer/ABI checks, ALL true. */
     verify: () => Promise<boolean>;
+    /** The manifest-declared representation patterns for this slot (optional). */
+    representations?: readonly string[];
   }): Promise<AdmitAndActivateResult> {
     const { tuple, generation } = args;
     const key = this.keyFor(tuple.packageName, tuple.slot);
@@ -196,6 +206,9 @@ class RuntimeAssetRegistryImpl {
     // Commit atomically: the key's whole prior binding is replaced and the
     // floor advances. Nothing observes an intermediate state.
     const activation: RuntimeRendererActivation = { tuple, generation };
+    if (args.representations && args.representations.length > 0) {
+      activation.representations = [...args.representations];
+    }
     this.byKey.set(key, activation);
     this.generationFloor.set(key, generation);
     return { ok: true, activation };
@@ -238,6 +251,28 @@ class RuntimeAssetRegistryImpl {
       }
     }
     return removed;
+  }
+
+  /**
+   * The representation declarations of every ACTIVE binding that carries any
+   * (cinatra#5076): one row per (package, slot). Only live activations appear,
+   * so a retired or never-admitted slot declares nothing.
+   */
+  listActiveRepresentationDeclarations(): Array<{
+    packageName: string;
+    slot: ArtifactUiSlot;
+    representations: readonly string[];
+  }> {
+    const rows: Array<{ packageName: string; slot: ArtifactUiSlot; representations: readonly string[] }> = [];
+    for (const activation of this.byKey.values()) {
+      if (!activation.representations || activation.representations.length === 0) continue;
+      rows.push({
+        packageName: activation.tuple.packageName,
+        slot: activation.tuple.slot,
+        representations: [...activation.representations],
+      });
+    }
+    return rows;
   }
 
   /** @internal test/diagnostic snapshot of the active bindings. */

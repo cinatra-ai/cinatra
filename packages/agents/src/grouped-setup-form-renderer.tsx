@@ -59,7 +59,9 @@ export const isGroupedSetupFormField: FieldRendererCondition = (_fieldName, sche
 // ---------------------------------------------------------------------------
 
 export function GroupedSetupFormRenderer(props: FieldRendererProps) {
-  const { schema, value, onChange, disabled, context, aiSuggestions } = props;
+  const { schema, value, onChange, disabled, context, aiSuggestions, mode } = props;
+  // An answered form is read, not sent (cinatra#5988).
+  const reading = mode === "view";
 
   const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   const required = ((schema.required ?? []) as string[]);
@@ -93,7 +95,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
   // so the UI reflects upstream changes.
   //
   // Merge with current form values rather than replacing — child components
-  // (e.g. FollowUpCadenceFieldRenderer) seed their own defaults via onChange
+  // may seed their own defaults via onChange
   // on mount. A plain form.reset(value) would wipe those seeds because they
   // run as child effects before this parent effect fires.
   useEffect(() => {
@@ -180,7 +182,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
               const description = (fieldSchema as { description?: string })
                 .description;
 
-              // Resolve the sub-renderer from the registry (gmail-sender, cta, etc.)
+              // Resolve the sub-renderer from the registry
               // or fall back to SchemaFieldRenderer. Pass the field's OWN sub-schema,
               // NOT the grouped wrapper schema to prevent recursive matching.
               //
@@ -224,7 +226,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
                           (fieldState.error?.message as string | undefined) ??
                           null
                         }
-                        mode="edit"
+                        mode={reading ? "view" : "edit"}
                         hideSubmit={true}
                         registerFlush={makeRegisterFlush(fieldName)}
                       />
@@ -237,13 +239,17 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps) {
             {submitError && (
               <p className="text-xs text-destructive">{submitError}</p>
             )}
-            <Separator />
-            <div className="flex justify-end">
-              <Button type="submit" disabled={disabled || submitting} className="gap-1.5">
-                {submitting ? "Starting…" : "Save & start run"}
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
-            </div>
+            {reading ? null : (
+              <>
+                <Separator />
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={disabled || submitting} className="gap-1.5">
+                    {submitting ? "Starting…" : "Save & start run"}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </>
+            )}
         </div>
       </form>
     </Form>

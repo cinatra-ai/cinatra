@@ -250,7 +250,7 @@ describe("the steps that drive a page's own controls", () => {
     const steps = theSteps("uploadFile", "switchTheme", "decideGate");
     expect(steps.UPLOAD_ROW_SELECTOR).toBe('[data-conformance-id="artifacts-library-list"] > li');
     expect(steps.THEME_CONTROL_NAME).toBe("Toggle theme");
-    expect(steps.THEME_ROOT_CLASSES).toEqual({ light: "cinatra", dark: "dark" });
+    expect(steps.THEME_ROOT_ATTRIBUTE).toBe("data-mode");
     expect(steps.ISLAND_THEME_ATTRIBUTE).toBe("data-island-color-scheme");
     expect(steps.GATE_SELECTOR).toBe("[data-lifecycle-card]");
     expect(steps.GATE_WAITING_STATUS).toBe("needs-review");

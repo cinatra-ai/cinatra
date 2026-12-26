@@ -794,8 +794,9 @@ export async function maybeHoldRunForRecommendation(input: {
   //             existing park id, so a retried run-start (a second immediate
   //             trigger, a double-clicked Run) cannot dispatch past a live park
   //             (cinatra#2148). No second park row is written.
-  //   released / policy_unresolved → terminal. The human decided (or the TTL
-  //             sweeper fail-closed the park), so the run dispatches. Without
+  //   released / policy_unresolved → terminal. The human decided (or the
+  //             sweeper ended the park because its run ended or is gone; the
+  //             park has no expiry, cinatra#6437), so the run dispatches. Without
   //             this branch `maybeParkCheckpoint`'s (run,event,checkpoint)
   //             conflict would hand back the TERMINAL park as a fresh hold and
   //             re-hold a run that is already done deciding.

@@ -16,6 +16,7 @@ import { SchemaConfigConnectorForm } from "@/components/extensions/schema-config
 import { toast } from "@/lib/cinatra-toast";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { retroAdditive, retroRemap } from "@/components/ui/__tests__/retro-stylesheet-rules";
 
 // The renderer reads the app router so a successful action can refresh the
 // page's SERVER half (the Sharing tab node the host composes from the live
@@ -468,12 +469,12 @@ describe("SchemaConfigConnectorForm — field-kind expansion (#782)", () => {
     await renderForm({ installId: "i1", packageName: "@x/y", surface });
     const hidden = container.querySelector<HTMLInputElement>('input[name="allowNetwork"]');
     expect(hidden?.value).toBe("true");
-    // Only the hidden input carries a name — the visible Switch must be nameless.
+    // Only the hidden input carries a name — the visible checkbox must be nameless.
     const named = container.querySelectorAll('[name="allowNetwork"]');
     expect(named.length).toBe(1);
     expect(named.item(0)?.getAttribute("type")).toBe("hidden");
-    // Toggle the switch → hidden flips to "false".
-    const toggle = container.querySelector<HTMLButtonElement>("#allowNetwork-toggle");
+    // Untick the checkbox → hidden flips to "false".
+    const toggle = container.querySelector<HTMLButtonElement>('[role="checkbox"]');
     expect(toggle).toBeTruthy();
     await act(async () => {
       toggle!.click();
@@ -860,8 +861,11 @@ describe("SchemaConfigConnectorForm — record-list empty state, delete confirm,
     expect(empty!.querySelector('[data-slot="empty-description"]')?.textContent).toBe(
       "Paste a booking page link below to add one.",
     );
-    // 14px headline over a 12px helper (text-sm / text-xs).
-    expect(empty!.querySelector('[data-slot="empty-title"]')!.className).toMatch(/\btext-sm\b/);
+    // 14px headline over a 12px helper. The headline is the stock title:
+    // it holds the stock size class, and the retro stylesheet gives that
+    // class the 14px size. The helper sets its 12px size at the call site.
+    expect(empty!.querySelector('[data-slot="empty-title"]')!.className).toMatch(/(^|\s)text-lg(\s|$)/);
+    expect(retroRemap("empty-title", "text-lg")).toContain("font-size: var(--text-sm);");
     expect(empty!.querySelector('[data-slot="empty-description"]')!.className).toMatch(/\btext-xs\b/);
     expect(empty!.closest('[data-slot="empty"]')!.className).toMatch(/\btext-center\b/);
     // Not a FieldDescription line: the hook is no longer a paragraph of text.
@@ -951,7 +955,10 @@ describe("SchemaConfigConnectorForm — record-list empty state, delete confirm,
     const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]');
     expect(dialog).toBeTruthy();
     // Header rule + the two actions the drawing names.
-    expect(dialog!.querySelector('[data-slot="alert-dialog-header"]')!.className).toMatch(/divider-etched-after/);
+    // The header is the stock header: it holds no divider class. The retro
+    // stylesheet draws the etched paired line after it.
+    expect(dialog!.querySelector('[data-slot="alert-dialog-header"]')).toBeTruthy();
+    expect(retroAdditive("alert-dialog-header", "::after")).toContain("height: 7px;");
     const cancel = Array.from(dialog!.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Cancel");
     expect(cancel).toBeTruthy();
     const confirmBtn = dialog!.querySelector<HTMLButtonElement>('[data-testid="record-list-delete-confirm"]');

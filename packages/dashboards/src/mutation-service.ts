@@ -241,6 +241,28 @@ async function pairTwin(tx: TwinTx, ctx: DashboardTwinContext): Promise<void> {
   await dispatch(tx, ctx);
 }
 
+/**
+ * cinatra#4762 — take the producing run's row BEFORE the writer's first
+ * dashboards write, through the seam's globalThis port (the `pairTwin` pattern
+ * above). The twin's own lock runs only after the dashboards row and its audit
+ * row are written; a Publish's locked review-fence read could otherwise run
+ * between those writes and the twin's event. Called right after the advisory
+ * lock (the twin's own order: advisory lock, then the run row), before any
+ * insert or update. No run: no call. Seam never loaded: fail closed, as
+ * `pairTwin` does.
+ */
+async function lockProducerRunFirst(tx: TwinTx, runId: string | undefined): Promise<void> {
+  if (!runId) return;
+  const lock = globalThis.__cinatraDashboardArtifactTwinRunLock;
+  if (typeof lock !== "function") {
+    throw new Error(
+      "dashboards-artifact twin seam is not loaded — the producing-run lock " +
+        "cannot be taken before the first write (cinatra#4762, fail-closed).",
+    );
+  }
+  await lock(tx, runId);
+}
+
 /** Build the twin context from a just-written dashboards row + the acting
  *  principal. Pure — NOT a write. */
 function twinCtx(
@@ -251,7 +273,12 @@ function twinCtx(
   // `{ mintMeaningAssertion: true }` to request the pack's meaning assertion; every
   // other call site omits it (default false) so the mint is NARROW to
   // materialization — never an archive/restore re-mint or an adopt/upgrade path.
-  opts?: { readonly mintMeaningAssertion?: boolean },
+  // cinatra#3092: the three content writers an agent reaches through MCP
+  // (create, update, publish) pass the actor's run as `producerRunId`, so a
+  // dashboard an agent run writes names that run as its producer. Every other
+  // writer omits it, so no lifecycle write (archive, restore, rename, adopt,
+  // upgrade, backfill) is ever announced as a run's product.
+  opts?: { readonly mintMeaningAssertion?: boolean; readonly producerRunId?: string },
 ): DashboardTwinContext {
   // The substrate twin is tenant-keyed. An org-NULL WORKSPACE row has no twin
   // (cinatra#2811) and reaches pairing only through `pairTwinUnlessWorkspaceRow`,
@@ -286,6 +313,11 @@ function twinCtx(
     // materialize, adopt, upgrade and backfill — carries it. Never on `delete`
     // (a delete appends no revision).
     ...(operation === "upsert" ? { configuration: row.configJson } : {}),
+    // THE PRODUCING RUN (cinatra#3092): only on an `upsert` from a content
+    // writer whose actor carries a run; absent otherwise.
+    ...(operation === "upsert" && opts?.producerRunId
+      ? { producerRunId: opts.producerRunId }
+      : {}),
   };
 }
 
@@ -324,9 +356,10 @@ async function pairTwinUnlessWorkspaceRow(
   row: DashboardRow,
   operation: "upsert" | "delete",
   actorId: string | null,
+  opts?: { readonly producerRunId?: string },
 ): Promise<void> {
   if (isWorkspaceDashboardRow(row)) return;
-  await pairTwin(tx, twinCtx(row, operation, actorId));
+  await pairTwin(tx, twinCtx(row, operation, actorId, opts));
 }
 
 /**
@@ -744,6 +777,7 @@ export async function createDashboard(
       const tx = guardedTx as unknown as DashboardsDb;
       // Advisory-first (see acquireTwinLockFirst): uniform lock order across writers.
       await acquireTwinLockFirst(tx as unknown as TwinTx, id);
+      await lockProducerRunFirst(tx as unknown as TwinTx, actor.runId);
       const insertRow: NewDashboardRow = {
         id,
         name,
@@ -767,7 +801,10 @@ export async function createDashboard(
         row,
         metadata: { initialStatus: row.status, ownerLevel: row.ownerLevel },
       });
-      await pairTwin(tx as unknown as TwinTx, twinCtx(row, "upsert", actor.userId));
+      await pairTwin(
+        tx as unknown as TwinTx,
+        twinCtx(row, "upsert", actor.userId, { producerRunId: actor.runId }),
+      );
       return row;
       },
     );
@@ -801,6 +838,7 @@ export async function updateDashboard(
     const tx = guardedTx as unknown as DashboardsDb;
     // Advisory-first (see acquireTwinLockFirst): uniform lock order across writers.
     await acquireTwinLockFirst(tx as unknown as TwinTx, id);
+    await lockProducerRunFirst(tx as unknown as TwinTx, actor.runId);
     const row = await selectForUpdate(tx, id);
     if (!row) throw new DashboardNotFoundError(id);
     assertRowTenancy(row, tenancy, "dashboards.update", id);
@@ -865,7 +903,9 @@ export async function updateDashboard(
         dashboardVersion: updated.dashboardVersion,
       },
     });
-    await pairTwinUnlessWorkspaceRow(tx as unknown as TwinTx, updated, "upsert", actor.userId);
+    await pairTwinUnlessWorkspaceRow(tx as unknown as TwinTx, updated, "upsert", actor.userId, {
+      producerRunId: actor.runId,
+    });
     return updated;
     },
   );
@@ -884,6 +924,7 @@ export async function publishDashboard(
     const tx = guardedTx as unknown as DashboardsDb;
     // Advisory-first (see acquireTwinLockFirst): uniform lock order across writers.
     await acquireTwinLockFirst(tx as unknown as TwinTx, id);
+    await lockProducerRunFirst(tx as unknown as TwinTx, actor.runId);
     const row = await selectForUpdate(tx, id);
     if (!row) throw new DashboardNotFoundError(id);
     // A workspace row (org-NULL, cinatra#2811) is written only through the
@@ -936,7 +977,10 @@ export async function publishDashboard(
         dashboardVersion: updated.dashboardVersion,
       },
     });
-    await pairTwin(tx as unknown as TwinTx, twinCtx(updated, "upsert", actor.userId));
+    await pairTwin(
+      tx as unknown as TwinTx,
+      twinCtx(updated, "upsert", actor.userId, { producerRunId: actor.runId }),
+    );
     return updated;
     },
   );
@@ -2503,12 +2547,6 @@ export async function upgradeExtensionDashboards(
 // CONVERGENT (not literally once): a boot phase re-runs every boot; steady state
 // is a single cheap "is anything untwinned?" scan that returns nothing.
 
-/** The `objects.type` a dashboard twin carries. MIRRORS `DASHBOARD_OBJECT_TYPE`
- *  in the host `src/lib/dashboards/dashboard-artifact-twin-writer.ts` (this
- *  package cannot import host `@/lib`); the twin-backfill integration test
- *  cross-checks the two constants so a rename on either side reds CI. */
-export const DASHBOARD_TWIN_OBJECT_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
-
 export interface TwinBackfillResult {
   /** dashboards examined (a dashboard lacking a dashboard-type twin at scan time). */
   scanned: number;
@@ -2527,6 +2565,14 @@ export interface TwinBackfillResult {
 }
 
 export interface BackfillTwinsDeps {
+  /**
+   * The `objects.type` a dashboard twin carries (cinatra#4849). The host passes
+   * the twin writer's `DASHBOARD_OBJECT_TYPE`, which it reads through the
+   * `artifact-dashboard-twin` role in the generated bindings; this package names no pack type. ABSENT (or
+   * null) with a database configured, the sweep fails with the reason before it
+   * scans; the boot phase logs it and retries next boot.
+   */
+  dashboardObjectType?: string | null;
   /** page size for the untwinned scan + per-id pairing (default 200). */
   batchSize?: number;
   /** hard cap on scan iterations (safety; default effectively unbounded). */
@@ -2559,6 +2605,7 @@ export async function pairOneUntwinnedDashboardTwin(
   id: string,
   schemaName: string,
   guard: { organizationId: string; authority: OrgWriteAuthority },
+  dashboardObjectType: string,
 ): Promise<"paired" | "already" | "collision" | "gone"> {
   const objTable = sql.raw(`"${schemaName.replaceAll('"', '""')}"."objects"`);
   // Org-write kernel guard (cinatra#1939 S3): the sweep resolved the row's org
@@ -2613,7 +2660,7 @@ export async function pairOneUntwinnedDashboardTwin(
     const existing = await tx.execute(sql`SELECT type FROM ${objTable} WHERE id = ${id} LIMIT 1`);
     const existingRows = (existing as { rows?: Array<Record<string, unknown>> }).rows ?? [];
     if (existingRows.length > 0) {
-      return existingRows[0].type === DASHBOARD_TWIN_OBJECT_TYPE ? "already" : "collision";
+      return existingRows[0].type === dashboardObjectType ? "already" : "collision";
     }
     // Pair via the registered forward writer (upsert). actor=null — a backfill
     // has no acting principal; the twin's audit row records source='dashboards-twin'.
@@ -2642,6 +2689,13 @@ export async function backfillDashboardArtifactTwins(
   };
   // Fresh install pre-setup: no database configured — nothing to backfill.
   if (!process.env.SUPABASE_DB_URL) return result;
+  const dashboardObjectType = deps.dashboardObjectType;
+  if (!dashboardObjectType) {
+    throw new Error(
+      "twin backfill: no dashboard object type passed (deps.dashboardObjectType) — the " +
+        "host reads it from the dashboard pack's generated declaration (cinatra#4849)",
+    );
+  }
 
   const batchSize = Math.max(1, deps.batchSize ?? 200);
   const maxBatches = Math.max(1, deps.maxBatches ?? 10_000_000);
@@ -2664,7 +2718,7 @@ export async function backfillDashboardArtifactTwins(
       WHERE d.id > ${cursor}
         AND NOT EXISTS (
           SELECT 1 FROM ${objTable} o
-          WHERE o.id = d.id AND o.type = ${DASHBOARD_TWIN_OBJECT_TYPE}
+          WHERE o.id = d.id AND o.type = ${dashboardObjectType}
         )
       ORDER BY d.id
       LIMIT ${batchSize}
@@ -2690,10 +2744,12 @@ export async function backfillDashboardArtifactTwins(
         continue;
       }
       try {
-        const outcome = await pairOneUntwinnedDashboardTwin(id, schemaName, {
-          organizationId: orgId,
-          authority: deps.mintOrgAuthority(orgId),
-        });
+        const outcome = await pairOneUntwinnedDashboardTwin(
+          id,
+          schemaName,
+          { organizationId: orgId, authority: deps.mintOrgAuthority(orgId) },
+          dashboardObjectType,
+        );
         if (outcome === "paired") result.paired += 1;
         else if (outcome === "already") result.alreadyTwinned += 1;
         else if (outcome === "collision") result.collisions += 1;

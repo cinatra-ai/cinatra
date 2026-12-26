@@ -6,7 +6,8 @@
 // Agent ZIP format (app upload path — import-form.tsx, the MCP import
 // handler, and the startup ensure-agent-package builders all produce or
 // consume this shape):
-//   - agent.json    : an OAS Flow document (component_type: "Flow"). DB
+//   - cinatra/oas.json : an OAS Flow document (component_type: "Flow"), the one
+//                     definition file; a root agent.json is not read. DB
 //                     column values (inputSchema, approvalPolicy, prompt,
 //                     packageName, ...) are DERIVED by compileOasAgentJson,
 //                     never read as literal fields.
@@ -37,10 +38,12 @@ import {
 } from "./store";
 import type { CreateAgentTemplateInput } from "./store";
 import { importAgentTemplateCore } from "./import-agent-core";
+import { isCompiledPublishRows } from "./oas-compiler";
 import { publishAgentTemplateAndBindVersion } from "./publish-template";
 import { deriveAgentTemplateIdentityClaim } from "./agent-template-identity";
 import { logAuditEvent } from "@/lib/authz";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
+import type { PublishRowsMap } from "./publish-decision-card";
 
 // ---------------------------------------------------------------------------
 // createLocalAgentTemplateVersion — shared creation path for ZIP imports and
@@ -121,6 +124,9 @@ export type LocalAgentTemplateSeed = {
    * threaded like artifactBindings because the writer below does not spread its
    * seed. Undefined/omitted normalizes to NULL ("unknown") at the store layer. */
   publishingSteps?: string[] | null;
+  /** The publish card's rows per declared node (cinatra#4150), threaded the
+   * same way; omitted normalizes to NULL ("unknown"). */
+  publishRows?: PublishRowsMap | null;
   // Install-time owner tier. NULL means a row whose owner tier has not been
   // normalized yet. Threaded from installRegistryPackageAtScope's target
   // through installAgentPackageWithDependencies -> installAgentFromPackage.
@@ -160,6 +166,15 @@ export async function createLocalAgentTemplateVersion(input: {
   seed: LocalAgentTemplateSeed;
   nameOverride?: string;
 }): Promise<{ templateId: string; versionId: string }> {
+  // cinatra#4150 — this module is "use server", so a client can call this export. The publish card's rows are
+  // accepted only as the compiler produced them (the same object); any other map is refused before anything is written.
+  // The seed is read once: the write carries a copy of the very value checked, never a second read of the seed.
+  const seedPublishRows = input.seed.publishRows ?? null;
+  if (seedPublishRows !== null && !isCompiledPublishRows(seedPublishRows)) {
+    throw new Error("publishRows must be the compiler's own output");
+  }
+  const checkedPublishRows: typeof seedPublishRows =
+    seedPublishRows === null ? null : JSON.parse(JSON.stringify(seedPublishRows));
   const snapshotInput = isRecord(input.seed.snapshot) ? input.seed.snapshot : {};
   const sourceNlValue = snapshotInput.sourceNl ?? input.seed.sourceNl;
   const compiledPlanValue = snapshotInput.compiledPlan ?? input.seed.compiledPlan;
@@ -220,6 +235,11 @@ export async function createLocalAgentTemplateVersion(input: {
     artifactBindings: input.seed.artifactBindings ?? null,
     // cinatra#4150 — the publishing-step declaration rides the same create.
     publishingSteps: input.seed.publishingSteps ?? null,
+    publishRows: checkedPublishRows,
+    // cinatra#4903 — this create serves only the bundled seed and the package
+    // install: the row remembers the digest of the flow it stores, in this same
+    // INSERT (computed by the store from the row's own values, never from input).
+    recordSeededFlowDigest: true,
     status: (input.seed.status as "draft" | "published") ?? "draft",
   });
 
@@ -239,7 +259,7 @@ export async function importAgentTemplate(
   options?: {
     redirect?: boolean;
     status?: "draft" | "published";
-    /** Destination chosen via PublishDestinationPicker; importAgentTemplateCore
+    /** Publish destination; importAgentTemplateCore
      *  resolves the publish destination. */
     destination?: "private" | "public";
     /** Set true after user acknowledges LicenseWarningDialog for copyleft.

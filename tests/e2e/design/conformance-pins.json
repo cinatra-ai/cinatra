@@ -6,36 +6,36 @@
       "id": "app",
       "file": "app.json",
       "source": "repo",
-      "manifestSha256": "32e9d03e579a238296df7319e1fa24306ac176b1404f398c98c1fea88f6d1162",
-      "specContentHash": "sha256:760599a032d86b6e7cfb2bd3a7d20f3735502ea1d05999bb9fce85beb2b9775d"
+      "manifestSha256": "00694dc534c18440c619b3ec714c76fae260f8e033e7e5296f9c3b9403993779",
+      "specContentHash": "sha256:c959a23aca9f3b893c31844ba2a7d5b727054fec71dd2add094fcec3f4d608e1"
     },
     {
       "id": "app-components",
       "file": "app-components.json",
       "source": "published",
-      "manifestSha256": "9de4ae113d47599f8864a544c1835cb12aa57381a84d6899ea3b4d8a70ec05e8",
-      "specContentHash": "sha256:7aceaf73557962256eb36cc308e9f7a814bf4c5c2b7841c566ccc724b35dbc4a"
+      "manifestSha256": "d1d40b0ce41546e684b23f2c745ac7e5db24300936e24159e85008c796470bfb",
+      "specContentHash": "sha256:52064f5cab16a1f6cf38f74ba18deb611435a72a144759cc609d2295de8dd874"
     },
     {
       "id": "app-extensions",
       "file": "app-extensions.json",
       "source": "published",
-      "manifestSha256": "b1f00ffcf9aed87793ed0d1ae7604a030d98a09e0c43db987356484e817533d0",
-      "specContentHash": "sha256:9c86b3006aa25dad2c255088c10f7e3f4d1dc387dd16a6dc40c8527e92235a1a"
+      "manifestSha256": "ff6d8a88640b11775987ae198478422832ac9f8a937817cc47e451559a45f755",
+      "specContentHash": "sha256:ae65659105825fa14424663ab8dd878ac058a58b02701bbdfd8633e54dfab20f"
     },
     {
       "id": "app-connectors",
       "file": "app-connectors.json",
       "source": "published",
-      "manifestSha256": "2293c96c7b10363fcaf15549fd2690ad52b9b0ba4794d1679b1c8f0a150211b4",
-      "specContentHash": "sha256:be15e54fb6267260cdd6b196ff77bab8a6f8a6c76e0758a5528e920121a7b576"
+      "manifestSha256": "95cfeb3b26c46a077b0109eedd014b452f2296ac41b4bc6f75370367b489d292",
+      "specContentHash": "sha256:7ff9807a9d270fc7d1bcbd26d6e7c19ad2e59b631a139fd2e9b472c4d93b8dc4"
     },
     {
       "id": "app-notifications",
       "file": "app-notifications.json",
       "source": "repo",
-      "manifestSha256": "1538d3091aa1e752730d48d2123d4d58bc1a0d90e181bd4c746c44708ed44e11",
-      "specContentHash": "sha256:e27b22817cac8b427e150739674caa0fa4d96bb9fa46a7b846ff46261cb95790"
+      "manifestSha256": "1769529688d866ab7e7bb4e3d5e88a6fc07bd33b78cb048c57427c994f8cffd1",
+      "specContentHash": "sha256:289d16be9b0eeea30c39b95357348d9d299f818ce16c6f47a8b2f7b361209b73"
     }
   ]
 }

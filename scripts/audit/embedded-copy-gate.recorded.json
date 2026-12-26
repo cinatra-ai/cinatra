@@ -1,0 +1,20 @@
+{
+  "note": "cinatra#6403: each finding of the embedded copy check at the pins when it landed, as `<package>: cinatra/oas.json <copy id> <what>` (a difference ends with its content digest, so a change beneath it is a new item), with the issue and the follow-up that remove it; and each pinned agent's copy of another agent that carries no source record yet (`(no source record)`, not read by this stage). The list may only shrink: a new finding fails, a gone item is removed here, and on a pull request the list is compared with the base's copy. See scripts/audit/embedded-copy-gate.mjs.",
+  "findings": [
+    {
+      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json email-delivery-subflow (no source record)",
+      "issue": "cinatra#6403",
+      "followUp": "In the email outreach agent repository: add the source record (packageName, packageVersion) and the declared differences (embeddedDifferences) to the delivery copy."
+    },
+    {
+      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json email-drafting-subflow (no source record)",
+      "issue": "cinatra#6403",
+      "followUp": "In the email outreach agent repository: add the source record (packageName, packageVersion) and the declared differences (embeddedDifferences) to the drafting copy."
+    },
+    {
+      "item": "@cinatra-ai/email-outreach-agent: cinatra/oas.json email-recipient-selection-subflow (no source record)",
+      "issue": "cinatra#6403",
+      "followUp": "In the email outreach agent repository: add the source record (packageName, packageVersion) and the declared differences (embeddedDifferences) to the recipient selection copy."
+    }
+  ]
+}

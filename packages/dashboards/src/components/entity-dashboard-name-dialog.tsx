@@ -13,6 +13,7 @@
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import {
   Dialog,
   DialogContent,
@@ -93,7 +94,7 @@ export function EntityDashboardNameDialog({
         if (!busy) onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-[28rem]">
         <form onSubmit={handleSubmit} noValidate>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -114,9 +115,7 @@ export function EntityDashboardNameDialog({
               placeholder="Dashboard name"
             />
             {error ? (
-              <p role="alert" className="mt-2 text-sm text-destructive">
-                {error}
-              </p>
+              <FieldError className="mt-2">{error}</FieldError>
             ) : null}
           </div>
           <DialogFooter>

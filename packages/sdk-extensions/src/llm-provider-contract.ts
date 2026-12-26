@@ -52,6 +52,10 @@
 //    FAIL-CLOSED (see {@link validateLlmProviderForPublish}).
 
 import { z } from "zod";
+import type {
+  LlmAttachmentInputSurface,
+  LlmAttachmentRule,
+} from "./llm-provider-adapter-contract";
 
 // ===========================================================================
 // Versioning + vocabulary. MIRRORS the host policy leaf's exports of the same
@@ -123,6 +127,20 @@ export type NativeMcpStatus = (typeof NATIVE_MCP_STATUSES)[number];
  */
 export const MCP_APPROVAL_MODES = ["auto_execute", "approval_required", "unsupported"] as const;
 export type McpApprovalMode = (typeof MCP_APPROVAL_MODES)[number];
+
+/**
+ * The skill delivery transports a connector may declare in the optional
+ * `skillDeliveryTransport` key (cinatra#5112). The names are the transport
+ * names of `SkillDeliveryMode`; none names a provider. Core reads a declared
+ * transport first and uses its own provider map only when none is declared.
+ * Byte-mirror of `LLM_SKILL_DELIVERY_TRANSPORTS` in the host policy leaf.
+ */
+export const LLM_SKILL_DELIVERY_TRANSPORTS = [
+  "hosted_shell",
+  "system_prompt_inline",
+  "provider_container",
+] as const;
+export type LlmSkillDeliveryTransport = (typeof LLM_SKILL_DELIVERY_TRANSPORTS)[number];
 
 // ===========================================================================
 // ABI v2 — the setup-time provider-choice flags (cinatra#2093, epic #2086 S6).
@@ -256,6 +274,8 @@ export const LlmProviderDeclarationSchema = z
     defaultCapable: z.boolean(),
     /** May the SETUP WIZARD offer it as the owner's first-run choice? */
     wizardEligible: z.boolean(),
+    /** Optional: the transport the connector's skills reach the model through (cinatra#5112). */
+    skillDeliveryTransport: z.enum(LLM_SKILL_DELIVERY_TRANSPORTS).optional(),
   })
   .strict()
   // Cross-field rule: wizard eligibility is a strict SUBSET of default
@@ -478,5 +498,120 @@ export function declarationSatisfiesCapability(
     default:
       // Defense-in-depth: any future enum member is unsatisfied until declared.
       return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The check of an LLM provider adapter's `attachmentInput` (cinatra#5113).
+// The shape and its documentation are in `./llm-provider-adapter-contract`
+// (`LlmAttachmentInputSurface`), which re-exports this check. It lives in this
+// module because the host's provider registry already loads it: the host reads
+// a statement without loading a further module on its routes.
+// ---------------------------------------------------------------------------
+
+/** The answer of {@link validateLlmAttachmentInput}. */
+export type LlmAttachmentInputValidation =
+  | { readonly ok: true; readonly value: LlmAttachmentInputSurface }
+  | { readonly ok: false; readonly problems: readonly string[] };
+
+const ATTACHMENT_MIME_ENTRY = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/(?:[a-z0-9][a-z0-9!#$&^_.+-]*)?$/;
+
+/** A dense copy of a list of strings, or null. A hole in a sparse list is read
+ *  as `undefined`, so it fails here instead of being skipped. */
+function stringListCopy(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const copy: unknown[] = Array.from(value);
+  return copy.every((v) => typeof v === "string") ? (copy as string[]) : null;
+}
+
+function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
+  const copies: LlmAttachmentRule[] = [];
+  rules.forEach((rule: unknown, index) => {
+    const at = `attachmentInput.rules[${index}]`;
+    if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
+      problems.push(`${at} must be an object`);
+      return;
+    }
+    const r = rule as Record<string, unknown>;
+    const before = problems.length;
+    const modelPrefixes = stringListCopy(r.modelPrefixes);
+    if (modelPrefixes === null || modelPrefixes.length === 0) {
+      problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
+    } else {
+      for (const p of modelPrefixes) {
+        if (p.length === 0 || p !== p.toLowerCase()) {
+          problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
+        }
+      }
+    }
+    const mimeTypes = stringListCopy(r.mimeTypes);
+    if (mimeTypes === null || mimeTypes.length === 0) {
+      problems.push(`${at}.mimeTypes must be a non-empty list of strings`);
+    } else {
+      for (const m of mimeTypes) {
+        if (!ATTACHMENT_MIME_ENTRY.test(m)) {
+          problems.push(
+            `${at}.mimeTypes: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`,
+          );
+        }
+      }
+    }
+    const { maxBytes, nativeKind, cacheTtlMs, providerFileIdIsUrl } = r;
+    if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      problems.push(`${at}.maxBytes must be a positive whole number`);
+    }
+    if (typeof nativeKind !== "string" || nativeKind.length === 0) {
+      problems.push(`${at}.nativeKind must be a non-empty string`);
+    }
+    if (typeof cacheTtlMs !== "number" || !Number.isSafeInteger(cacheTtlMs) || cacheTtlMs < 0) {
+      problems.push(`${at}.cacheTtlMs must be a whole number, 0 or more`);
+    }
+    if (providerFileIdIsUrl !== undefined && typeof providerFileIdIsUrl !== "boolean") {
+      problems.push(`${at}.providerFileIdIsUrl must be true or false when set`);
+    }
+    if (problems.length > before) return;
+    copies.push(
+      Object.freeze({
+        modelPrefixes: Object.freeze(modelPrefixes as string[]),
+        mimeTypes: Object.freeze(mimeTypes as string[]),
+        maxBytes: maxBytes as number,
+        nativeKind: nativeKind as string,
+        cacheTtlMs: cacheTtlMs as number,
+        ...(providerFileIdIsUrl === true ? { providerFileIdIsUrl: true } : {}),
+      }),
+    );
+  });
+  return copies;
+}
+
+/**
+ * Check a value against `LlmAttachmentInputSurface` (the optional
+ * `attachmentInput` member of `LlmProviderAdapter`). Pure; it never throws: a
+ * value it cannot read (a sparse list, a getter that throws) is a problem. The
+ * host reads an adapter's `attachmentInput` only through this check: a value
+ * that fails it is not used, and no attachment is handed to that provider as a
+ * file. The answer on success is a frozen copy, so a later change to the
+ * adapter's own object does not change what the host read.
+ */
+export function validateLlmAttachmentInput(value: unknown): LlmAttachmentInputValidation {
+  try {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return { ok: false, problems: ["attachmentInput must be an object with a `rules` list"] };
+    }
+    const rules = (value as { rules?: unknown }).rules;
+    if (!Array.isArray(rules)) {
+      return { ok: false, problems: ["attachmentInput.rules must be a list"] };
+    }
+    const problems: string[] = [];
+    const copies = checkRules(Array.from(rules as unknown[]), problems);
+    if (problems.length > 0) return { ok: false, problems };
+    return { ok: true, value: Object.freeze({ rules: Object.freeze(copies) }) };
+  } catch (error) {
+    return {
+      ok: false,
+      problems: [
+        `attachmentInput could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
   }
 }

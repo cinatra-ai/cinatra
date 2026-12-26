@@ -93,6 +93,11 @@ ENCRYPTION_KEY="00000000000000000000000000000000000000000000000000000000000000e2
 # boot (missing => a clear soft-required WARN, not a boot abort); provided here so the
 # positive path exercises the "present" branch. The deploy provisions the real value.
 BRIDGE_TOKEN="prod-boot-e2e-bridge-token-0000000000000000"
+# WayFlow step and context attest key (cinatra#4154), soft-required like the bridge
+# token. Provided so each boot's only degraded phases are the ones a case drives:
+# probe keeps the first 300 characters of /api/health, and an extra
+# required-env-soft-check entry in degradedPhases pushed blockingPhases past that cut.
+ATTEST_KEY="prod-boot-e2e-attest-key-00000000000000000000"
 DB_URL_IN_NET="postgresql://postgres:postgres@${PG}:5432/postgres"
 
 # Negative/rollback-case container + volume names (cinatra#789). Torn down alongside
@@ -187,6 +192,7 @@ run_boot_case() {
     -e NANGO_ENCRYPTION_KEY="prod-boot-e2e-placeholder-not-a-real-key" \
     -e OPENAI_API_KEY="sk-prod-boot-e2e-placeholder" \
     -e CINATRA_BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+    -e CINATRA_CONTEXT_ATTEST_KEY="$ATTEST_KEY" \
     "$@" \
     "$IMAGE" >/dev/null 2>&1 || { echo "crashed 0 -"; return 0; }
 
@@ -297,8 +303,7 @@ docker run --rm --network "$NET" \
 # CINATRA_RUNTIME_MODE=production matches the ops secrets file and arms the
 # fail-closed activation assert. Optional platform services (Nango, Neo4j,
 # Graphiti) are deliberately absent — the core must boot and serve without
-# them. OPENAI_API_KEY carries an inert placeholder (same set the Dockerfile
-# build phase needs at import time).
+# them. OPENAI_API_KEY carries an inert test value.
 # ── 2b. Pre-seed the agent-install volume with STALE state (ops#436) ─────────
 # Before boot, plant into the (non-default) install dir:
 #   - a STALE seed-owned dir: vendor `zz-stale`/slug `gone-agent` carrying the
@@ -334,6 +339,7 @@ docker run -d --name "$APP" --network "$NET" \
   -e NANGO_ENCRYPTION_KEY="prod-boot-e2e-placeholder-not-a-real-key" \
   -e OPENAI_API_KEY="sk-prod-boot-e2e-placeholder" \
   -e CINATRA_BRIDGE_TOKEN="$BRIDGE_TOKEN" \
+  -e CINATRA_CONTEXT_ATTEST_KEY="$ATTEST_KEY" \
   -e CINATRA_EXTENSION_DATA_ROOT="$EXTENSION_DATA_ROOT" \
   -v "${AGENT_INSTALL_VOL}:${EXTENSION_DATA_ROOT}" \
   "$IMAGE" >/dev/null
@@ -480,7 +486,71 @@ for FATAL in 'did not activate' 'StaticBundleLoader failed'; do
     fail "app log contains fatal boot marker: '${FATAL}'."
   fi
 done
-echo "    boot log OK (loader reported; no fatal markers)"
+# cinatra#5305: nothing core needs at start is an optional extension. A raw
+# module-not-found of an extension, or a load-guard "absent" line for a REQUIRED
+# one, fails; the guard's line for an absent optional one is the designed
+# degradation. Data from the two locks (scripts/ci/boot-log-extension-imports.mjs).
+CHECK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IMPORT_FAILURES=$(node "${CHECK_DIR}/boot-log-extension-imports.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$APP_LOGS" 2>&1) \
+  || fail "app start log shows an extension import failing at start:"$'\n'"${IMPORT_FAILURES}"
+echo "    boot log OK (loader reported; no fatal markers; no failed extension import)"
+
+# cinatra#5362: the required-only boot writes no database row named after an
+# extension that is not installed. Every row of every ordinary table of the
+# fresh database, one line per row (`<schema>.<table><TAB><row as JSON>`), read
+# by the border gate's leaf reading against the absent set of the two locks;
+# known places stand in scripts/ci/boot-rows-absent-extensions.list.json.
+echo "==> fresh-DB assertion: no row the boot wrote names an absent extension"
+BOOT_ROWS=$(docker exec -i "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 <<'SQL'
+SELECT format('SELECT %L || chr(9) || row_to_json(t)::text FROM %I.%I t', n.nspname || '.' || c.relname, n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+ORDER BY 1 \gexec
+SQL
+) || fail "could not dump the rows of the fresh database."
+# The same database's own catalog after the boot (cinatra#5362 stage 2), one
+# line per object: catalog, kind, schema, table, name, the roles a relation is
+# granted to (the migration host grants a declared table to its extension's own
+# role). A tab or line break inside a quoted name becomes a space, so one name
+# is one field. Appended to the rows dump.
+CATALOG_SQL=$(cat <<'SQL'
+SELECT concat_ws(chr(9), 'catalog', k, translate(s, chr(9) || chr(10) || chr(13), '   '),
+                 translate(t, chr(9) || chr(10) || chr(13), '   '), translate(n, chr(9) || chr(10) || chr(13), '   '),
+                 translate(g, chr(9) || chr(10) || chr(13), '   ')) FROM (
+  SELECT 'schema' AS k, '' AS s, '' AS t, nspname AS n, '' AS g FROM pg_namespace
+  UNION ALL SELECT 'role', '', '', rolname, '' FROM pg_roles
+  UNION ALL SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind IN ('i', 'I') THEN 'index'
+                        WHEN c.relkind = 'S' THEN 'sequence' WHEN c.relkind IN ('v', 'm') THEN 'view'
+                        WHEN c.relkind = 'c' THEN 'type' ELSE 'relation' END,
+                   ns.nspname, '', c.relname,
+                   coalesce((SELECT string_agg(DISTINCT r.rolname, ',') FROM aclexplode(c.relacl) a
+                             JOIN pg_roles r ON r.oid = a.grantee), '')
+    FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+  UNION ALL SELECT 'column', ns.nspname, c.relname, a.attname, ''
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+    WHERE a.attnum > 0 AND NOT a.attisdropped
+  UNION ALL SELECT 'constraint', ns.nspname, coalesce(c.relname, ''), co.conname, ''
+    FROM pg_constraint co JOIN pg_namespace ns ON ns.oid = co.connamespace LEFT JOIN pg_class c ON c.oid = co.conrelid
+  UNION ALL SELECT 'trigger', ns.nspname, c.relname, tg.tgname, ''
+    FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+    WHERE NOT tg.tgisinternal
+  UNION ALL SELECT 'type', ns.nspname, '', ty.typname, ''
+    FROM pg_type ty JOIN pg_namespace ns ON ns.oid = ty.typnamespace
+    WHERE ty.typrelid = 0 AND ty.typcategory <> 'A'
+  UNION ALL SELECT 'function', ns.nspname, '', p.proname, ''
+    FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+) x
+WHERE k IN ('schema', 'role')
+   OR (s NOT IN ('pg_catalog', 'information_schema') AND s NOT LIKE 'pg\_toast%' AND s NOT LIKE 'pg\_temp%')
+ORDER BY 1;
+SQL
+)
+BOOT_CATALOG=$(docker exec "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c "$CATALOG_SQL") \
+  || fail "could not dump the catalog of the fresh database."
+BOOT_ROWS+=$'\n'"${BOOT_CATALOG}"
+ROW_FINDINGS=$(node "${CHECK_DIR}/boot-rows-absent-extensions.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$BOOT_ROWS" 2>&1) \
+  || fail "the required-only boot wrote rows named after an absent extension:"$'\n'"${ROW_FINDINGS}"
+printf '%s\n' "$ROW_FINDINGS" | sed 's/^/    /'
 
 # ── 6c. Required-extension deploy-materialization assertion (ops#436) ────────
 # The app booted with CINATRA_EXTENSION_DATA_ROOT=${EXTENSION_DATA_ROOT}; the

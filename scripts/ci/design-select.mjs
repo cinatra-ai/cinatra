@@ -19,6 +19,39 @@
 //                         contains a changed file.
 //   * A GLOBAL CHANGE  -> run every family, exactly as the suite runs today.
 //
+// Every changed file is one of three kinds (cinatra#6443):
+//
+//   * a file that draws nothing: a script under `scripts/`, a test, a CI
+//     helper file under `.github/`, the unit-test configuration, a known
+//     repository metadata file, or documentation outside the source trees;
+//   * source the import graph reads: a code or data file under `src/` or
+//     `packages/<name>/src/`, judged by the graph (a workspace package file
+//     that a family reaches runs every family; one that no family reaches
+//     runs nothing);
+//   * any other file: a kind this selector does not know, which runs every
+//     family, as does an empty change list.
+//
+// The scripts the comparison job itself runs (to build, seed and boot what it
+// compares) and every module they import run every family as well.
+//
+// The suite's own Playwright configuration and the global setup files it
+// names run before every family in that one job: a file reached from them and
+// by no family runs every family; a file a family reaches keeps its
+// attribution (`setupRoots`).
+//
+// A script the app starts by path rather than imports (a child process the
+// drawn app spawns) is an edge of the walk too, in the two written forms
+// `scriptPaths` reads. That edge only ever ADDS: the selection is the union of
+// the selection without it and the selection with it.
+//
+// Every design sample page is a root of the reach, named by a family's route
+// literal or not, and so are the entries Next loads by name for every page
+// (proxy, middleware, instrumentation, the app's not-found, error and loading
+// files). A file reached only from those runs every family; a file a family
+// reaches keeps its attribution.
+//
+// A file that a family's graph reaches is never read as drawing nothing.
+//
 // A FALSE NEGATIVE — a family the diff really touches, not run — is the only
 // unacceptable error, so every uncertainty widens to the whole suite:
 //
@@ -30,8 +63,8 @@
 //   * an in-repo import inside a family's graph does not resolve (then the
 //     graph is not trustworthy and NOTHING is judged against it, not even a
 //     documentation-only diff),
-//   * a shared primitive, a workspace-package source file, a stylesheet, a
-//     token/theme file, a dependency, an app layout, a pinned conformance
+//   * a shared primitive, a workspace-package source file a family reaches, a
+//     stylesheet, a token/theme file, a dependency, an app layout, a pinned conformance
 //     manifest, the suite config, the generated extension manifest, this
 //     selector, the suite it is proved by, or the workflow that runs the suite
 //     changed,
@@ -97,6 +130,25 @@ const ROUTE_SUBTREE_DEPTH = 3;
 // files: they govern the selection instead of being selected by it.
 const SUITE_WORKFLOW = ".github/workflows/design-visual-verify.yml";
 const SELECTOR_TEST = /^scripts\/ci\/__tests__\/design-select[A-Za-z0-9-]*\.test\.mjs$/;
+// What the comparison job runs besides the selector, its config and its pins:
+// every script the workflow, its clone action and the package's build and
+// postinstall commands name (design-select-file-kinds.test.mjs reads those
+// files and fails when one names a script missing here).
+export const COMPARISON_TOOLING = [
+  "scripts/next-build.mjs",
+  "scripts/vendor-anthropic-skills.mjs",
+  "scripts/apply-public-schema.mjs",
+  "scripts/ci/sync-dev-extensions.mjs",
+  "scripts/ci/design-build-cache.sh",
+  "scripts/ci/design-build-host-lock.sh",
+  "scripts/ci/hosted-build-memory-cap.sh",
+  "scripts/design/check-conformance-ratchet.mjs",
+  "scripts/design/check-conformance-testids.mjs",
+];
+const COMPARISON_ACTION = ".github/actions/clone-extensions/";
+// The data file scripts/apply-public-schema.mjs reads at run time to provision
+// the comparison's database.
+const COMPARISON_DATA = "tests/e2e/rbac/fixtures/public-schema.sql";
 
 // Aliases are READ from tsconfig.json, never assumed. "@/" is src/, but the
 // workspace aliases matter too: packages/*/src modules import "@/..." back
@@ -170,6 +222,93 @@ export function aliasesFor(io) {
   return aliasCache.get(io);
 }
 
+// THE WORKSPACE PACKAGES (cinatra#6443). An import of a workspace package that
+// tsconfig does not name ("@cinatra-ai/agents/lifecycle-card-runtime") is
+// resolved by the build through the package's own package.json, so the graph
+// resolves it there too: through the `exports` map when the package has one,
+// else through `main` and the package directory. Treating it as external hid
+// every module behind it from every family.
+//
+// A conditional export loads a different file under each condition (`import`,
+// `require`, `node`, `browser`, `react-server`, ...), and the graph does not
+// know which condition an edge runs under. So it follows EVERY target any
+// condition or fallback can load: nested conditions and array fallbacks
+// included, only `types` left out (a declaration file never executes). A form
+// it does not understand (a null, a number, a map mixing subpaths and
+// conditions, a condition object naming only `types`) is unresolved, and an
+// unresolved import selects every family.
+const WORKSPACE_DIR = "packages";
+
+/** The workspace packages: {byName: Map(name -> {dir, manifest}), failed: string|null}. */
+export function readWorkspacePackages(io) {
+  const byName = new Map();
+  for (const entry of io.list?.(WORKSPACE_DIR) ?? []) {
+    if (!entry.directory) continue;
+    const file = `${WORKSPACE_DIR}/${entry.name}/package.json`;
+    const source = io.read(file);
+    if (source == null) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(source);
+    } catch (error) {
+      return { byName, failed: `${file} could not be parsed (${error.message})` };
+    }
+    if (typeof manifest?.name === "string") byName.set(manifest.name, { dir: `${WORKSPACE_DIR}/${entry.name}`, manifest });
+  }
+  return { byName, failed: null };
+}
+
+const workspaceCache = new WeakMap();
+export function workspacePackagesFor(io) {
+  if (!workspaceCache.has(io)) workspaceCache.set(io, readWorkspacePackages(io));
+  return workspaceCache.get(io);
+}
+
+/**
+ * EVERY target string one `exports` value can load: a string, a list of
+ * fallbacks or a condition object (nested), `types` left out. Null for a form
+ * this reader does not understand, or one that loads nothing.
+ */
+export function exportTargets(value) {
+  if (typeof value === "string") return [value];
+  const parts = Array.isArray(value)
+    ? value
+    : value !== null && typeof value === "object"
+      ? Object.entries(value)
+          .filter(([key]) => key !== "types")
+          .map(([, inner]) => inner)
+      : null;
+  if (parts === null || parts.length === 0) return null;
+  const targets = [];
+  for (const part of parts) {
+    const inner = exportTargets(part);
+    if (inner === null) return null;
+    targets.push(...inner);
+  }
+  return targets;
+}
+
+/** The repo-relative bases a workspace package import can load, or null when it does not export it. */
+function workspaceBases(pkg, subpath) {
+  const { dir, manifest } = pkg;
+  const { exports } = manifest;
+  let targets;
+  if (exports !== undefined) {
+    let map = exports;
+    if (typeof exports === "string" || Array.isArray(exports)) map = { ".": exports };
+    else if (exports !== null && typeof exports === "object") {
+      const dotted = Object.keys(exports).filter((key) => key.startsWith("."));
+      if (dotted.length === 0) map = { ".": exports };
+      else if (dotted.length !== Object.keys(exports).length) return null;
+    } else return null;
+    targets = Object.hasOwn(map, subpath) ? exportTargets(map[subpath]) : null;
+  } else {
+    targets = [subpath === "." ? (typeof manifest.main === "string" ? manifest.main : "index") : subpath];
+  }
+  if (targets === null) return null;
+  return [...new Set(targets)].map((target) => `${dir}/${target.replace(/^\.\//, "")}`);
+}
+
 const RESOLVE_EXTENSIONS = [
   "",
   ".ts",
@@ -208,7 +347,10 @@ export const WIDENING_RULES = [
   },
   {
     id: "workspace-package",
-    why: "a workspace package under packages/*/src/ can render on any surface",
+    // Only a file a family's graph reaches (cinatra#6443): the selection passes
+    // `reached`, and a workspace package file no family reaches is judged as
+    // source the graph reads, like any other module outside every graph.
+    why: "a workspace package under packages/*/src/ that a design family reaches can render on any surface",
     applies: (p) => /^packages\/[^/]+\/src\//.test(p),
   },
   {
@@ -254,6 +396,15 @@ export const WIDENING_RULES = [
       /^(?:next|tailwind|postcss|playwright)\.config\.[cm]?[jt]s$/.test(p),
   },
   {
+    id: "comparison-tooling",
+    // The scripts the comparison job runs to build, seed and boot what it
+    // compares (cinatra#6443). A change to one must be proved by the whole
+    // suite, never skipped by it; a module they import widens through the
+    // `tooling` reach the walk returns.
+    why: "the comparison job runs this file to build, seed or boot what it compares",
+    applies: (p) => COMPARISON_TOOLING.includes(p) || p === COMPARISON_DATA || p.startsWith(COMPARISON_ACTION),
+  },
+  {
     id: "selector",
     why: "the selection logic itself changed, so it must not narrow its own proof",
     applies: (p) => p === "scripts/ci/design-select.mjs",
@@ -280,10 +431,16 @@ export const WIDENING_RULES = [
  * Widening reason for a changed path, or null.
  *
  * @param {string} path
+ * @param {{reached?: ((path: string) => boolean) | null}} [context] the graph's
+ *   reach; when given, a workspace package file no family reaches does not widen
  * @returns {WideningRule | null}
  */
-export function wideningRuleFor(path) {
-  return WIDENING_RULES.find((rule) => rule.applies(path)) ?? null;
+export function wideningRuleFor(path, { reached = null } = {}) {
+  return (
+    WIDENING_RULES.find(
+      (rule) => rule.applies(path) && !(rule.id === "workspace-package" && reached && !reached(path)),
+    ) ?? null
+  );
 }
 
 /**
@@ -291,8 +448,8 @@ export function wideningRuleFor(path) {
  * graph reaches is UI by construction; this list only decides the "is there any
  * UI in this diff at all" question for files outside every graph.
  */
-export function isUiPath(path) {
-  if (wideningRuleFor(path)) return true;
+export function isUiPath(path, { reached = null } = {}) {
+  if (wideningRuleFor(path, { reached })) return true;
   if (path.startsWith(`${APP_DIR}/`)) return true;
   if (path.startsWith(`${DESIGN_SUITE_DIR}/`)) return true;
   return false;
@@ -370,6 +527,107 @@ export function importSpecifiers(source) {
   }));
 }
 
+// SCRIPTS STARTED BY PATH (cinatra#6443). The app can run a repository script
+// as a child process instead of importing it: `spawn(process.execPath,
+// ["scripts/seed.mjs"])`, `path.join(process.cwd(), "scripts",
+// "preview-capture", "isolated-render.mjs")`. A script run that way runs
+// inside what the comparison draws, so it is an edge of the walk like an
+// import. Read from the code with the comments out, in two forms:
+//
+//   * a string literal whose whole text is a path under `scripts/` with a
+//     script extension, led by nothing, by "./" or by one template
+//     placeholder (on one line or several) and a slash: "scripts/seed.mjs",
+//     "./scripts/x.mjs", `${root}/scripts/x.mjs`;
+//   * a join(...) or resolve(...) call (path.join, path.resolve) with a
+//     "scripts" argument followed only by string literals (any quote, a
+//     template without a placeholder) whose joined path ends in a script
+//     extension.
+//
+// Such a call that goes on after "scripts" with anything else (a variable, a
+// template with a placeholder), or that does not close, cannot be read fully:
+// it is an unresolved edge and the selection runs every family.
+//
+// The path is read from the repository root (the app runs from it). A path
+// that names no file is no edge: nothing at that path can run. Stated limits:
+// a script file name with a space or a leading dot, a path under another
+// folder than scripts/, and a path built from a variable in another form are
+// not read.
+const SCRIPT_FILE = /^scripts\/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\/)*[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\.(?:mjs|cjs|js|ts|sh)$/;
+const SCRIPT_LITERAL = /["'`](?:\.\/|\$\{[^}]*\}\/)?(scripts\/[^"'`\s]+)["'`]/g;
+const JOIN_CALL = /\b(?:join|resolve)\s*\(/g;
+const PLAIN_LITERAL = /^(?:"([^"\n]*)"|'([^'\n]*)'|`([^`$]*)`)$/;
+
+/** The top-level arguments of the call whose "(" ends at `open`, or null when the call does not close. */
+function callArguments(code, open) {
+  const args = [];
+  let depth = 0;
+  let current = "";
+  for (let index = open; index < code.length; index += 1) {
+    const char = code[index];
+    if (char === '"' || char === "'" || char === "`") {
+      let end = index + 1;
+      while (end < code.length && code[end] !== char) end += code[end] === "\\" ? 2 : 1;
+      current += code.slice(index, end + 1);
+      index = end;
+      continue;
+    }
+    if (char === "(" || char === "[" || char === "{") depth += 1;
+    if (char === ")" || char === "]" || char === "}") {
+      if (depth === 0) {
+        args.push(current.trim());
+        return args;
+      }
+      depth -= 1;
+    }
+    if (char === "," && depth === 0) {
+      args.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  return null;
+}
+
+/**
+ * What a source file starts by path: {paths, unreadable}. `paths` are the
+ * repository scripts in the two forms above; `unreadable` the path.join or
+ * path.resolve calls with a "scripts" segment that cannot be read fully.
+ */
+export function scriptPathReading(source) {
+  const code = stripComments(source);
+  const found = new Set();
+  const unreadable = [];
+  for (const match of code.matchAll(SCRIPT_LITERAL)) found.add(match[1]);
+  for (const match of code.matchAll(JOIN_CALL)) {
+    const args = callArguments(code, match.index + match[0].length);
+    const literal = (argument) => {
+      const read = PLAIN_LITERAL.exec(argument ?? "");
+      return read ? (read[1] ?? read[2] ?? read[3]) : null;
+    };
+    const at = args?.findIndex((argument) => literal(argument) === "scripts") ?? -1;
+    if (args === null) {
+      if (/["'`]scripts["'`]/.test(code.slice(match.index, match.index + 200))) {
+        unreadable.push(code.slice(match.index, match.index + 80));
+      }
+      continue;
+    }
+    if (at === -1) continue;
+    const segments = args.slice(at + 1).filter((argument) => argument !== "").map(literal);
+    if (segments.some((segment) => segment === null)) {
+      unreadable.push(`${match[0]}${args.join(", ")})`);
+      continue;
+    }
+    found.add(["scripts", ...segments].join("/"));
+  }
+  return { paths: [...found].filter((path) => SCRIPT_FILE.test(path)), unreadable };
+}
+
+/** The repository scripts a source file starts by path, in the two forms above. */
+export function scriptPaths(source) {
+  return scriptPathReading(source).paths;
+}
+
 /**
  * Route literals a family drives by URL rather than by import: the fixture
  * routes themselves and the API routes those pages and drivers call (the
@@ -416,19 +674,38 @@ const resolveCandidate = (base, io) => {
  * (relative or "@/") is never silently dropped — it fails the whole selection
  * open to the full suite.
  */
-export function resolveSpecifier(specifier, fromFile, { io, aliases = aliasesFor(io) }) {
+export function resolveSpecifier(
+  specifier,
+  fromFile,
+  { io, aliases = aliasesFor(io), workspaces = workspacePackagesFor(io) },
+) {
   const clean = specifier.split("?")[0];
   if (clean === "") return { kind: "external" };
   let base = null;
+  let bases = null;
   if (clean.startsWith(".")) base = joinRelative(fromFile, clean);
   else if (aliases.exact.has(clean)) base = aliases.exact.get(clean);
   else {
     const alias = aliases.prefixes.find(([prefix]) => clean.startsWith(prefix));
     if (alias) base = `${alias[1]}${clean.slice(alias[0].length)}`;
   }
-  if (base === null) return { kind: "external" };
-  const file = resolveCandidate(base, io);
-  return file ? { kind: "file", file } : { kind: "unresolved" };
+  if (base === null) {
+    // A workspace package tsconfig does not name: resolved as the build does.
+    const scoped = /^(@[^/]+\/[^/]+)(\/.+)?$/.exec(clean);
+    const pkg = scoped ? workspaces.byName.get(scoped[1]) : undefined;
+    if (pkg) {
+      bases = workspaceBases(pkg, scoped[2] ? `.${scoped[2]}` : ".");
+      if (bases === null) return { kind: "unresolved" };
+    }
+  }
+  if (bases === null) {
+    if (base === null) return { kind: "external" };
+    bases = [base];
+  }
+  // Every target must resolve: one that does not is an edge gone nowhere known.
+  const files = bases.map((candidate) => resolveCandidate(candidate, io));
+  if (files.some((file) => file === null)) return { kind: "unresolved" };
+  return { kind: "file", file: files[0], files };
 }
 
 /** The route page (and the layouts above it) a /design-fixtures route renders. */
@@ -441,6 +718,186 @@ const leavesIn = (dir, io, names = ROUTE_LEAF_NAMES) => {
   }
   return files;
 };
+
+// The entries Next loads by name for every page, which nothing imports.
+const APP_WIDE_ENTRIES = [
+  "src/proxy",
+  "src/middleware",
+  "src/instrumentation",
+  "src/instrumentation.node",
+  "src/instrumentation.edge",
+  `${APP_DIR}/not-found`,
+  `${APP_DIR}/global-error`,
+  `${APP_DIR}/error`,
+  `${APP_DIR}/loading`,
+  `${APP_DIR}/template`,
+];
+
+/** Every source file below a directory, at any depth; tests and test fixtures left out. */
+const sourceFilesBelow = (dir, io) => {
+  const files = [];
+  for (const entry of io.list?.(dir) ?? []) {
+    const path = `${dir}/${entry.name}`;
+    if (TEST_OR_FIXTURE.test(entry.directory ? `${path}/` : path)) continue;
+    if (entry.directory) files.push(...sourceFilesBelow(path, io));
+    else if (ROUTE_LEAF_EXTENSIONS.some((ext) => entry.name.endsWith(ext))) files.push(path);
+  }
+  return files;
+};
+
+// THE SUITE'S OWN SETUP (cinatra#6443). Before any family runs, Playwright
+// loads the suite's configuration (DESIGN_CONFIG) and the global setup files
+// it names by path (`repoPath("tests/e2e/design/seed-setup.ts")`), in the one
+// job that compares every family. The configuration is read by a character
+// scan (`stringLiterals`) that knows strings, template strings with their
+// placeholders, line and block comments and regular expression literals, so a
+// glob such as "**/*.spec.ts" is never read as a comment and a comment is
+// never read as code. A root is a WHOLE string literal (a quoted string, or a
+// template string without a placeholder) whose text is a repository path
+// under src/, tests/, scripts/ or packages/ with a code extension, naming a
+// file that exists. A configuration the scan cannot read to its end (an
+// unclosed string, comment, template or regular expression) selects every
+// family. Stated limits: a setup path built in another form (from a variable,
+// or by suitePath with segments) and a path spelled with an escape sequence
+// are not read; the test on THIS repository's configuration names the setup
+// files it must find.
+const SETUP_PATH = /^(?:src|tests|scripts|packages)\/[^\s"'`$\\]+\.(?:[cm]?[jt]s|[jt]sx)$/;
+// The characters after which a "/" starts a regular expression, not a division.
+const REGEX_AFTER = new Set([..."(,=:[!&|?{};+-*%<>~^"]);
+const REGEX_AFTER_WORD = /(?:^|[^\w$])(?:return|typeof|case|in|of|void|delete|throw|new|else|do|yield|await)$/;
+
+/**
+ * The whole string literals of a source file: {literals, complete}. `complete`
+ * is false when the scan ends inside a string, a comment, a template string or
+ * a regular expression literal. A literal keeps its text as written (escape
+ * sequences not decoded).
+ */
+export function stringLiterals(source) {
+  const literals = [];
+  const incomplete = () => ({ literals, complete: false });
+  // One entry per open template placeholder: the depth of "{" in its code.
+  const placeholders = [];
+  const length = source.length;
+  // The rest of a template string from `start`: its text, and whether it ends
+  // with "`" (closed) or with "${" (a placeholder opens). Null if unclosed.
+  const templateFrom = (start) => {
+    let text = "";
+    for (let at = start; at < length; at += 1) {
+      const char = source[at];
+      if (char === "\\") {
+        text += source.slice(at, at + 2);
+        at += 1;
+      } else if (char === "`") return { end: at + 1, text, closed: true };
+      else if (char === "$" && source[at + 1] === "{") return { end: at + 2, text, closed: false };
+      else text += char;
+    }
+    return null;
+  };
+  let previous = "";
+  let index = 0;
+  while (index < length) {
+    const char = source[index];
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "/") {
+      const end = source.indexOf("\n", index);
+      index = end === -1 ? length : end;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      const end = source.indexOf("*/", index + 2);
+      if (end === -1) return incomplete();
+      index = end + 2;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      let text = "";
+      let at = index + 1;
+      while (at < length && source[at] !== char) {
+        if (source[at] === "\n") return incomplete();
+        if (source[at] === "\\") {
+          text += source.slice(at, at + 2);
+          at += 2;
+        } else {
+          text += source[at];
+          at += 1;
+        }
+      }
+      if (at >= length) return incomplete();
+      literals.push(text);
+      index = at + 1;
+      previous = char;
+      continue;
+    }
+    const closesPlaceholder = char === "}" && placeholders.length > 0 && placeholders.at(-1) === 0;
+    if (char === "`" || closesPlaceholder) {
+      if (closesPlaceholder) placeholders.pop();
+      const template = templateFrom(index + 1);
+      if (template === null) return incomplete();
+      // Only a template with no placeholder at all is a whole literal.
+      if (template.closed && char === "`") literals.push(template.text);
+      if (!template.closed) placeholders.push(0);
+      index = template.end;
+      previous = "`";
+      continue;
+    }
+    if (char === "/" && (previous === "" || REGEX_AFTER.has(previous) || REGEX_AFTER_WORD.test(source.slice(0, index).trimEnd()))) {
+      let at = index + 1;
+      let inClass = false;
+      while (at < length) {
+        const inner = source[at];
+        if (inner === "\n") return incomplete();
+        if (inner === "\\") at += 2;
+        else {
+          if (inner === "[") inClass = true;
+          else if (inner === "]") inClass = false;
+          else if (inner === "/" && !inClass) break;
+          at += 1;
+        }
+      }
+      if (at >= length) return incomplete();
+      index = at + 1;
+      while (index < length && /[a-z]/i.test(source[index])) index += 1;
+      previous = ")";
+      continue;
+    }
+    if (placeholders.length > 0 && char === "{") placeholders[placeholders.length - 1] += 1;
+    if (placeholders.length > 0 && char === "}") placeholders[placeholders.length - 1] -= 1;
+    previous = char;
+    index += 1;
+  }
+  return { literals, complete: placeholders.length === 0 };
+}
+
+/**
+ * The setup reach's roots, {roots, unreadable}: the suite's configuration and
+ * the setup files it names by a whole path literal; `unreadable` is a reason
+ * when the configuration cannot be read to its end (the selection then runs
+ * every family).
+ */
+export function setupReading(io = defaultIo) {
+  const source = io.read(DESIGN_CONFIG);
+  if (source == null) return { roots: [], unreadable: null };
+  const { literals, complete } = stringLiterals(source);
+  if (!complete) return { roots: [DESIGN_CONFIG], unreadable: "the suite configuration could not be read to its end" };
+  const named = literals.filter((text) => SETUP_PATH.test(text) && text !== DESIGN_CONFIG && io.exists(text));
+  return { roots: [DESIGN_CONFIG, ...new Set(named)], unreadable: null };
+}
+
+/** The roots of the setup reach: the suite's configuration and the setup files it names by a path literal. */
+export function setupRoots(io = defaultIo) {
+  return setupReading(io).roots;
+}
+
+/** The roots of the sample reach: every file under the sample routes, the layouts above them, the app-wide entries. */
+export function sampleRoots(io = defaultIo) {
+  const entries = APP_WIDE_ENTRIES.flatMap((base) =>
+    ROUTE_LEAF_EXTENSIONS.map((ext) => `${base}${ext}`).filter((file) => io.exists(file)),
+  );
+  return [...sourceFilesBelow(`${APP_DIR}${FIXTURE_ROUTE_ROOT}`, io), ...routeFiles(FIXTURE_ROUTE_ROOT, io), ...entries];
+}
 
 /** Every route/page implementation below a directory, dynamic segments included. */
 const leavesBelow = (dir, io, depth = 0) => {
@@ -494,10 +951,12 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
   const unresolved = [];
   const aliases = aliasesFor(io);
   if (aliases.failed) unresolved.push({ from: TSCONFIG, specifier: aliases.failed });
-  for (const spec of specFiles) {
-    const seen = new Set();
-    const routes = new Set();
-    const queue = [spec];
+  const workspaces = workspacePackagesFor(io);
+  if (workspaces.failed) unresolved.push({ from: WORKSPACE_DIR, specifier: workspaces.failed });
+  // One walk: the files `seeds` reach by import and, when `routes` is given, by
+  // the route literals they name. Then, from that reach, the scripts its files
+  // start by path and everything those reach (`followScripts`).
+  const grow = (queue, seen, routes, followScripts) => {
     while (queue.length > 0) {
       const file = queue.pop();
       if (seen.has(file)) continue;
@@ -505,21 +964,82 @@ export function buildFamilies({ specFiles, io = defaultIo }) {
       const source = io.read(file);
       if (source == null) continue;
       for (const { specifier, inCode } of importSpecifiers(source)) {
-        const resolved = resolveSpecifier(specifier, file, { io, aliases });
-        if (resolved.kind === "file") queue.push(resolved.file);
+        const resolved = resolveSpecifier(specifier, file, { io, aliases, workspaces });
+        if (resolved.kind === "file") queue.push(...resolved.files);
         else if (resolved.kind === "unresolved" && inCode && !isPlaceholder(specifier)) {
           unresolved.push({ from: file, specifier });
         }
       }
+      if (followScripts) queue.push(...scriptsStartedBy(file, source));
+      if (!routes) continue;
       for (const route of routeLiterals(source)) {
         routes.add(route);
         for (const routeFile of routeFiles(route, io)) queue.push(routeFile);
       }
     }
-    families.set(spec, seen);
+    return seen;
+  };
+  const scriptsStartedBy = (file, source) => {
+    const { paths, unreadable } = scriptPathReading(source);
+    for (const run of unreadable) {
+      unresolved.push({ from: file, specifier: `a script path it cannot read fully (${run.replace(/\s+/g, " ")})` });
+    }
+    return paths.filter((script) => io.exists(script));
+  };
+  // The reach without the script edge is kept beside the reach with it, so
+  // the selection can take the union of both: the edge only ever adds.
+  const walk = (seeds, routes = null, baseRoutes = null) => {
+    const base = grow([...seeds], new Set(), baseRoutes, false);
+    if (routes && baseRoutes) for (const route of baseRoutes) routes.add(route);
+    const started = [];
+    for (const file of base) {
+      const source = io.read(file);
+      if (source != null) started.push(...scriptsStartedBy(file, source));
+    }
+    return { base, all: grow(started, new Set(base), routes, true) };
+  };
+  const baseFamilies = new Map();
+  const baseRoutes = new Map();
+  for (const spec of specFiles) {
+    const routes = new Set();
+    const before = new Set();
+    const reach = walk([spec], routes, before);
+    families.set(spec, reach.all);
     familyRoutes.set(spec, routes);
+    baseFamilies.set(spec, reach.base);
+    baseRoutes.set(spec, before);
   }
-  return { families, routes: familyRoutes, unresolved };
+  // What the comparison job itself runs, and every module that reaches by
+  // import (cinatra#6443): a node process, so imports only, no route literals.
+  const tooling = walk(COMPARISON_TOOLING);
+  // EVERY design sample page is a root, whether or not a family's route literal
+  // names it (the review of #6445): a family can open a page by a path it builds
+  // at run time (`${HARNESS_PATH}/upload`), which no literal shows. So every file
+  // under the sample routes, the layouts above them, and the entries Next loads
+  // by name for every page are walked too; a changed file reached only from
+  // these runs every family, because it cannot be attributed to one.
+  const samples = walk(sampleRoots(io), new Set(), new Set());
+  // The suite's configuration and global setups, run before every family: by
+  // import and by the route literals they call, like a sample page.
+  const setupRead = setupReading(io);
+  if (setupRead.unreadable) unresolved.push({ from: DESIGN_CONFIG, specifier: setupRead.unreadable });
+  const setup = walk(setupRead.roots, new Set(), new Set());
+  return {
+    families,
+    routes: familyRoutes,
+    unresolved,
+    tooling: tooling.all,
+    samples: samples.all,
+    setup: setup.all,
+    // The same reach without the script edge (the selection's other half).
+    base: {
+      families: baseFamilies,
+      routes: baseRoutes,
+      tooling: tooling.base,
+      samples: samples.base,
+      setup: setup.base,
+    },
+  };
 }
 
 /**
@@ -605,6 +1125,51 @@ export function drawsNothingRule(path, { inAnyFamily = () => true, readLock = ()
   }
   if (path === GENERATED_SERVER_MAP) return "generated-server-map";
   if (EXTENSION_LOCKS.has(path) && readLock(path) === null) return "extension-lock";
+  return null;
+}
+
+// THE KIND OF A CHANGED FILE OUTSIDE EVERY GRAPH (cinatra#6443). Asked only of
+// a file no family's graph reaches and no widening rule or suite path claims.
+//
+//   * "draws-nothing": a script under scripts/, a test, a CI helper file under
+//     .github/, the unit-test configuration, a known repository metadata file,
+//     or documentation outside the two source trees;
+//   * "graph-read": a code or data file under src/ or packages/<name>/src/ —
+//     the graph reads every such file a drawn file imports, so outside every
+//     graph it is not drawn;
+//   * null: a kind this selector does not know — the caller runs every family.
+const GRAPH_READ_FILE = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
+const SOURCE_TREE = /^(?:src|packages\/[^/]+\/src)\//;
+const DRAWS_NOTHING_TREE = /^(?:scripts|docs|tests|vitest|\.github)\//;
+const TEST_DIR = /(?:^|\/)(?:__tests__|tests)\//;
+const TEST_NAME = /\.test\.[A-Za-z0-9]+$/;
+const ROOT_METADATA = new Set([
+  "LICENSE",
+  "CODEOWNERS",
+  ".gitignore",
+  ".gitleaksignore",
+  ".trufflehog-exclude",
+  ".env.example",
+  ".mcp.json",
+  "Makefile",
+  "knip.json",
+  "renovate.json",
+  "eslint.config.mjs",
+  "vitest.config.ts",
+  "vitest.placeholder-db-url.ts",
+]);
+
+/**
+ * @param {string} path a changed file no family's graph reaches
+ * @returns {"draws-nothing" | "graph-read" | null}
+ */
+export function fileKind(path) {
+  if (SOURCE_TREE.test(path)) {
+    if (TEST_DIR.test(path) || TEST_NAME.test(path)) return "draws-nothing";
+    return GRAPH_READ_FILE.test(path) ? "graph-read" : null;
+  }
+  if (DRAWS_NOTHING_TREE.test(path) || ROOT_METADATA.has(path)) return "draws-nothing";
+  if (TEST_DIR.test(path) || TEST_NAME.test(path) || path.endsWith(".md")) return "draws-nothing";
   return null;
 }
 
@@ -795,13 +1360,39 @@ const allResult = (families, summary) => ({
 /**
  * The decision. `changedFiles` are repo-relative paths from the diff.
  * mode "all" | "subset" | "none"; "none" means Playwright must not start.
+ *
+ * With `base` (the reach without the script edge, from buildFamilies) it is
+ * the union of the decision over that reach and the decision over the whole
+ * reach, so the script edge can add families but never remove one.
  */
-export function selectFamilies({
+export function selectFamilies({ base = null, ...input }) {
+  const now = selectOnce(input);
+  if (!base) return now;
+  const before = selectOnce({ ...input, ...base });
+  if (now.mode === "all") return now;
+  if (before.mode === "all") return before;
+  if (before.mode === "none") return now;
+  if (now.mode === "none") return before;
+  const picked = new Map([...now.reasons, ...before.reasons].reverse().map((reason) => [reason.family, reason]));
+  const reasons = [...input.families.keys()].filter((spec) => picked.has(spec)).map((spec) => picked.get(spec));
+  if (reasons.length === now.reasons.length) return now;
+  return {
+    mode: "subset",
+    specs: reasons.map((reason) => reason.family),
+    reasons,
+    summary: `design suite: ${reasons.length} of ${input.families.size} spec families selected`,
+  };
+}
+
+function selectOnce({
   changedFiles,
   families,
   routes = new Map(),
   unresolved = [],
   lockReading = null,
+  tooling = new Set(),
+  samples = new Set(),
+  setup = new Set(),
 }) {
   // An unresolved in-repo import means the walk does not know where that edge
   // went — so it cannot know that ANY changed file is outside the graph, not
@@ -817,6 +1408,9 @@ export function selectFamilies({
   }
 
   const inAnyFamily = (path) => [...families.values()].some((files) => files.has(path));
+  // Reached by a family, or only from a sample page, an app-wide entry or the
+  // suite's own setup.
+  const reachedAny = (path) => inAnyFamily(path) || samples.has(path) || setup.has(path);
   // The lock evidence is read once per lock; a reading that throws is a doubt.
   const lockAnswers = new Map();
   const readLock = (lock) => {
@@ -834,7 +1428,7 @@ export function selectFamilies({
   const quiet = new Map();
   const judged = [];
   for (const path of changedFiles) {
-    const rule = drawsNothingRule(path, { inAnyFamily, readLock });
+    const rule = drawsNothingRule(path, { inAnyFamily: reachedAny, readLock });
     if (rule) quiet.set(rule, (quiet.get(rule) ?? 0) + 1);
     else judged.push(path);
   }
@@ -845,7 +1439,46 @@ export function selectFamilies({
       : ` (${quietCount} read as drawing nothing: ${[...quiet].map(([rule, n]) => `${rule} ${n}`).join(", ")})`;
   const withNote = (result) => ({ ...result, summary: `${result.summary}${note}` });
 
-  const uiFiles = judged.filter((path) => isUiPath(path) || inAnyFamily(path));
+  // An empty change list says nothing about what the change draws (cinatra#6443).
+  if (changedFiles.length === 0) {
+    return allResult(families, "design suite: running ALL families — the change lists no files");
+  }
+  const reached = reachedAny;
+  const runByComparison = judged.find((path) => tooling.has(path));
+  if (runByComparison !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${runByComparison}: a module the comparison job runs ` +
+          "to build, seed or boot what it compares",
+      ),
+    );
+  }
+  // The suite's configuration or a global setup runs this file before every
+  // family, and no family reaches it, so it cannot be attributed to one.
+  const runBySetup = judged.find((path) => setup.has(path) && !inAnyFamily(path));
+  if (runBySetup !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${runBySetup}: the suite's configuration or a global setup ` +
+          "runs it before every family, and no family reaches it",
+      ),
+    );
+  }
+  const uiFiles = judged.filter((path) => isUiPath(path, { reached }) || reachedAny(path));
+  // A file outside every graph and every rule whose kind this selector does not
+  // know cannot be shown to draw nothing (cinatra#6443).
+  const unknown = judged.find((path) => !uiFiles.includes(path) && fileKind(path) === null);
+  if (unknown !== undefined) {
+    return withNote(
+      allResult(
+        families,
+        `design suite: running ALL families — ${unknown}: a file kind the selection does not know, ` +
+          "so it cannot show that the change draws nothing",
+      ),
+    );
+  }
   if (uiFiles.length === 0) {
     return withNote({
       mode: "none",
@@ -856,7 +1489,7 @@ export function selectFamilies({
   }
 
   for (const path of uiFiles) {
-    const rule = wideningRuleFor(path);
+    const rule = wideningRuleFor(path, { reached });
     const coveredComponent = GRAPH_COVERED_COMPONENTS.has(path) && inAnyFamily(path);
     if (rule && !coveredComponent) {
       const lockNote = EXTENSION_LOCKS.has(path) ? ` (the lock evidence: ${readLock(path)})` : "";
@@ -892,6 +1525,15 @@ export function selectFamilies({
       }
     }
     if (matched) continue;
+    if (samples.has(path)) {
+      return withNote(
+        allResult(
+          families,
+          `design suite: running ALL families — ${path} is reached only from a design sample page or an ` +
+            "app-wide entry that no family's route literal names, so it cannot be attributed",
+        ),
+      );
+    }
     // A file the graph cannot reach but that still belongs to the suite: a
     // corpus/golden/asset read at RUNTIME, not imported. Locality decides —
     // every spec at or below its own directory — and a file with no spec below
@@ -1087,8 +1729,10 @@ export function resolveChangedFiles({
     if (mergeBase === "") {
       return { mode: "all", files: [], reason: `no merge base with ${base}` };
     }
+    // Both names of a renamed file: the old path is a change too (a family
+    // that drew it no longer can), and the default diff lists only the new one.
     const files = new Set(
-      git(["diff", "--name-only", mergeBase, head])
+      git(["diff", "--name-only", "--no-renames", mergeBase, head])
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean),
@@ -1098,7 +1742,7 @@ export function resolveChangedFiles({
       // has, not only what is committed.
       for (const line of git(["status", "--porcelain"]).split("\n")) {
         const path = line.slice(3).trim();
-        if (path) files.add(path.includes(" -> ") ? path.split(" -> ")[1] : path);
+        for (const name of path.split(" -> ")) if (name) files.add(name);
       }
     }
     const reason =
@@ -1322,7 +1966,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       : null;
 
   const specFiles = discoverSpecFiles();
-  const { families, routes, unresolved } = buildFamilies({ specFiles });
+  const { families, routes, unresolved, tooling, samples, setup, base } = buildFamilies({ specFiles });
   const diff = hypothetical
     ? { mode: "diff", files: hypothetical, reason: `--changed ${hypothetical.join(" ")}` }
     : resolveChangedFiles({ env });
@@ -1333,7 +1977,17 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const result =
     diff.mode === "all"
       ? allResult(families, `design suite: running ALL families — ${diff.reason}`)
-      : selectFamilies({ changedFiles: diff.files, families, routes, unresolved, lockReading });
+      : selectFamilies({
+          changedFiles: diff.files,
+          families,
+          routes,
+          unresolved,
+          lockReading,
+          tooling,
+          samples,
+          setup,
+          base,
+        });
 
   printPlan(result, diff, env);
 

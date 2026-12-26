@@ -29,6 +29,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
+import { retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+
 import {
   Breadcrumb,
   BreadcrumbEllipsis,
@@ -70,15 +72,20 @@ function renderTrail() {
 describe('clause: "chevron 12px 50% opacity"', () => {
   it("draws the separator chevron at the 12px step", () => {
     const { separator } = renderTrail();
-    // `[&>svg]:size-3` is the 12px step. The computed width/height is read on
-    // the boot ("breadcrumb chevron", primitive-wave-leg1.spec.ts).
-    expect(separator.className).toContain("[&>svg]:size-3");
+    // The component is the stock shadcn file (cinatra#5902): its chevron class
+    // is `[&>svg]:size-3.5`. The retro stylesheet gives that class the 12px
+    // step of the drawing. The computed width/height is read on the boot
+    // ("breadcrumb chevron", primitive-wave-leg1.spec.ts).
+    expect(separator.className.split(/\s+/)).toContain("[&>svg]:size-3.5");
+    const step = retroRemap("breadcrumb-separator", "[&>svg]:size-3.5", " > svg");
+    expect(step).toContain("width: calc(var(--spacing) * 3);");
+    expect(step).toContain("height: calc(var(--spacing) * 3);");
     expect(separator.querySelector("svg")).not.toBeNull();
   });
 
   it("holds the chevron at half opacity", () => {
-    const { separator } = renderTrail();
-    expect(separator.className).toContain("opacity-50");
+    // The stock separator holds no opacity. The retro stylesheet adds it.
+    expect(retroAdditive("breadcrumb-separator")).toContain("opacity: 0.5;");
   });
 
   it("keeps the chevron out of the accessible name of the trail", () => {

@@ -32,7 +32,12 @@ name: truthful-attribution-gate
 # step 3/5 bootstrap precondition).
 
 on:
+  # milestoned: a merge group accepts a queued head only when this check ran on
+  # it at the group's engine pin. After the pin moves, setting a milestone on a
+  # pull request runs this one check again at its head, and nothing else.
+  # Pull requests use no milestones for anything else.
   pull_request:
+    types: [opened, synchronize, reopened, milestoned]
   # merge_group (engineering#484): post this required context on GitHub
   # merge-queue candidates so a queue entry never hangs on "Expected — Waiting"
   # (same forward-safe rationale as build-image.yml). Inert until a merge queue
@@ -76,7 +81,7 @@ jobs:
     # run's referenced_workflows[] entry against the suite's pinned SHA
     # EXACTLY, so the caller `uses:@`, the `ref:` below and
     # gate-suite.json requiredContexts[].pinned must move in one commit.
-    uses: cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml@7c767fe7fabc5e4fb93e2142987a2b2dff502014 # v0.1.4-next.7c767fe
+    uses: cinatra-ai/ci/.github/workflows/truthful-attribution-gate.yml@b04160fe6696b25c7229b39a26afd321c92b5dba # v0.1.4-next.b04160f
     with:
       mode: enforce
-      ref: 7c767fe7fabc5e4fb93e2142987a2b2dff502014 # same SHA as the workflow @ref
+      ref: b04160fe6696b25c7229b39a26afd321c92b5dba # same SHA as the workflow @ref

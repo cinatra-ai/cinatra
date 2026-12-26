@@ -38,6 +38,12 @@
 // the build step, cancelled, with nothing broken before it — and a second
 // attempt is NEVER excused: if the re-run fails, the pull request stays red.
 //
+// A SECOND CASE, a HUNG BUILD ON THE DEFAULT BRANCH (cinatra#6011): decideMainHang
+// below holds its own guards. There the machine stops answering in the build step,
+// the job runs into its own time limit, and the push run ends `cancelled` with no
+// log, so the guards above can never hold. It leaves no ledger record: the weekly
+// count counts reclaims, and this is not one.
+//
 // A step that was SKIPPED before the build step counts as green. This is not
 // laxity: all three jobs carry conditional pre-build steps that skip on the
 // normal path (dashboard-live-verify's "Skip stub (no dashboard-surface
@@ -269,6 +275,72 @@ export function decide({
 }
 
 // ---------------------------------------------------------------------------
+// A HUNG BUILD ON THE DEFAULT BRANCH (cinatra#6011).
+//
+// The machine of the required-only build job sometimes stops answering in the
+// build step. Nothing the runner itself has to do happens then: the step's own
+// time limit does not end the step, the cancel at the job's limit is not
+// acknowledged, and no log is uploaded. The platform closes the job as
+// `cancelled`, and the build of the default branch stays cancelled until a
+// person re-runs it. This re-runs that ONE job, once.
+// ---------------------------------------------------------------------------
+
+/**
+ * The job, its build step, and the job's own limit in build-image.yml. The step
+ * is named as the platform reports it: its `name:` there is not quoted, and YAML
+ * ends such a value at " #", so the rest of that line is a comment.
+ */
+export const MAIN_HANG = Object.freeze({
+  workflow: "Build and publish image",
+  job: "Presence-degraded build (required-only universe)",
+  buildStep: "Build against the shrunk maps (the",
+  limitMinutes: 25,
+});
+
+/** The reason code of that re-run. */
+export const MAIN_HANG_REASON = "hung-build-on-main";
+
+/**
+ * Every condition must hold; the first that does not is returned as `detail`.
+ *
+ * @param {object} input
+ * @param {object} input.run           a FRESH read of the triggering run.
+ * @param {object[]} input.jobs        ALL of the run's latest jobs.
+ * @param {string|null} input.mainHead the default branch's CURRENT head sha.
+ */
+export function decideMainHang({ run, jobs, mainHead }) {
+  const skip = (detail) => ({ skip: true, reason: "not-a-hung-main-build", detail });
+  if (run?.repository?.full_name !== REPOSITORY) return skip("the run belongs to another repository");
+  if (run.event !== "push" || run.head_branch !== "main") return skip("the run is not a push to main");
+  if (run.name !== MAIN_HANG.workflow) return skip("the run is of another workflow");
+  if (run.conclusion !== "cancelled") return skip(`the run concluded ${run.conclusion ?? "unreadable"}`);
+  if (run.run_attempt !== 1) return skip("a second attempt is never re-run");
+  // A newer commit on main cancels this run by design, and its own run decides.
+  if (!SHA_RE.test(mainHead ?? "") || run.head_sha !== mainHead) {
+    return skip("the run's commit is not the current head of main");
+  }
+
+  const open = (Array.isArray(jobs) ? jobs : []).filter((j) => !EARLIER_STEP_OK.has(j.conclusion));
+  const job = open[0];
+  if (open.length !== 1 || job.name !== MAIN_HANG.job || job.conclusion !== "cancelled") {
+    return skip("the hung build job is not the one job that did not pass");
+  }
+  const steps = [...(job.steps ?? [])].sort((a, b) => a.number - b.number);
+  const at = steps.findIndex((s) => s.name === MAIN_HANG.buildStep);
+  // A step that a cancel really ended carries a conclusion; a hung one never gets one.
+  if (at === -1 || steps[at].status !== "in_progress" || steps[at].conclusion) {
+    return skip("the build step is not the step that never ended");
+  }
+  if (steps.slice(0, at).some((s) => !EARLIER_STEP_OK.has(s.conclusion))) {
+    return skip("a step before the build step is not green");
+  }
+  // A person's cancel ends the job before its limit.
+  const minutes = (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 60000;
+  if (!(minutes >= MAIN_HANG.limitMinutes)) return skip("the job did not run into its own time limit");
+  return { rerun: job.id, reason: MAIN_HANG_REASON };
+}
+
+// ---------------------------------------------------------------------------
 // THE LEDGER (cinatra#3316, item 3).
 //
 // The weekly count must come from this watcher's OWN records, never from a
@@ -400,6 +472,21 @@ export async function readJobLog(url, token, doFetch = fetch) {
   return res.ok ? res.text() : "";
 }
 
+/** The job-specific re-run endpoint; a refused request fails the watcher. */
+async function rerunJob(base, jobId, token) {
+  const res = await fetch(`${base}/actions/jobs/${jobId}/rerun`, {
+    method: "POST",
+    headers: { ...headers(token), "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `POST ${base}/actions/jobs/${jobId}/rerun -> ${res.status} ${body.slice(0, 400)}`,
+    );
+  }
+}
+
 function record(lines) {
   const text = `${lines.join("\n")}\n`;
   const file = process.env.GITHUB_STEP_SUMMARY;
@@ -437,9 +524,27 @@ export async function run() {
   // FRESH reads: run_attempt and the conclusion may both have moved on since
   // the event was queued.
   const runNow = await readJson(`${base}/actions/runs/${runId}`, token);
-  const jobs =
-    (await readJson(`${base}/actions/runs/${runId}/jobs?filter=latest&per_page=100`, token))
-      .jobs ?? [];
+  const listing = await readJson(
+    `${base}/actions/runs/${runId}/jobs?filter=latest&per_page=100`,
+    token,
+  );
+  const jobs = listing.jobs ?? [];
+
+  if (runNow.event === "push") {
+    const mainHead = (await readJson(`${base}/branches/main`, token)).commit?.sha ?? null;
+    // A listing that is not whole could hide another job that did not pass.
+    const whole = listing.total_count === jobs.length ? jobs : [];
+    const hang = decideMainHang({ run: runNow, jobs: whole, mainHead });
+    if (!hang.skip) await rerunJob(base, hang.rerun, token);
+    record([
+      `## Hung build on main: ${hang.skip ? "no re-run" : "one job re-run"}`,
+      "",
+      `- decision: \`${hang.reason}\``,
+      `- detail: ${hang.detail ?? `${MAIN_HANG.job} never ended its build step`}`,
+      `- source run: ${runNow.html_url}`,
+    ]);
+    return;
+  }
 
   let pullHead = null;
   const pulls = Array.isArray(runNow.pull_requests) ? runNow.pull_requests : [];
@@ -485,17 +590,7 @@ export async function run() {
     return;
   }
 
-  const res = await fetch(`${base}/actions/jobs/${outcome.rerun}/rerun`, {
-    method: "POST",
-    headers: { ...headers(token), "content-type": "application/json" },
-    body: "{}",
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(
-      `POST ${base}/actions/jobs/${outcome.rerun}/rerun -> ${res.status} ${body.slice(0, 400)}`,
-    );
-  }
+  await rerunJob(base, outcome.rerun, token);
 
   // The record this re-run leaves behind. The artifact NAME is the ledger
   // entry; the file carries the same record in readable form. Written only

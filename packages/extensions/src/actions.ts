@@ -551,7 +551,7 @@ export async function uninstallExtensionPackage(
     // live runtime. Refuse the intent up front — before any registry round-trip —
     // with the stable typed error (the dispatcher primitive is the backstop).
     assertCanRemoveExtension(packageName, "uninstall");
-    const typeId = await resolveExtensionTypeId(packageName, packageVersion);
+    const typeId = await resolveInstalledTypeId(packageName, packageVersion);
     await extensionRegistry.uninstall(
       typeId,
       { registryUrl: "", packageName, version: packageVersion },
@@ -612,6 +612,26 @@ async function resolveRowAnchorForLifecycle(
 }
 
 // ---------------------------------------------------------------------------
+// The kind an INSTALLED extension is removed, archived or restored under: the
+// one its own installation records (cinatra#5567). An uploaded extension is in
+// no registry, so asking one for its kind ends at "agent" for a connector, an
+// artifact and a skill alike, or refuses the call. Only a package with no
+// installation row, or with rows of different kinds, is looked up as before.
+// ---------------------------------------------------------------------------
+async function resolveInstalledTypeId(
+  packageName: string,
+  packageVersion?: string,
+): Promise<string> {
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const rows = await readInstalledExtensionsByPackageName(packageName);
+  const kinds = new Set(rows.map((row) => row.kind));
+  const [kind] = kinds;
+  return kind && kinds.size === 1
+    ? deriveTypeId(kind)
+    : resolveExtensionTypeId(packageName, packageVersion);
+}
+
+// ---------------------------------------------------------------------------
 // Core dispatchers for archive/restore/reinstall/forceDelete.
 // ---------------------------------------------------------------------------
 
@@ -635,7 +655,7 @@ export async function archiveExtensionPackage(
     // cinatra#1036: archive removes a package from the live runtime — refused for
     // a system extension (which is required-in-prod and must stay live).
     assertCanRemoveExtension(packageName, "archive");
-    const typeId = await resolveExtensionTypeId(packageName, packageVersion);
+    const typeId = await resolveInstalledTypeId(packageName, packageVersion);
     await extensionRegistry.archive(
       typeId,
       { registryUrl: "", packageName, version: packageVersion },
@@ -661,7 +681,7 @@ export async function restoreExtensionPackage(
   "use server";
   await requireAdminSession();
   try {
-    const typeId = await resolveExtensionTypeId(packageName);
+    const typeId = await resolveInstalledTypeId(packageName);
     // Version is intentionally empty — the handler reads the archived row's version.
     await extensionRegistry.restore(
       typeId,
@@ -799,7 +819,7 @@ export async function forceDeleteExtensionPackage(
     // cinatra#1036: force-delete is the hardest removal — still refused for a
     // system extension (update is the only permitted destructive-looking op).
     assertCanRemoveExtension(packageName, "force_delete");
-    const typeId = await resolveExtensionTypeId(packageName, packageVersion);
+    const typeId = await resolveInstalledTypeId(packageName, packageVersion);
     const result = await extensionRegistry.forceDelete(
       typeId,
       { registryUrl: "", packageName, version: packageVersion },

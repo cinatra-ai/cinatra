@@ -160,7 +160,7 @@ function blockReadings(selector: string) {
 }
 
 const ROOT_TOKENS = paletteBlock(":root");
-const LIGHT = blockReadings(":root");
+const LIGHT = blockReadings(".cinatra");
 const DARK = blockReadings(".dark");
 
 describe("the review target block is palette-symmetric", () => {

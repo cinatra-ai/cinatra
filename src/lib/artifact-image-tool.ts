@@ -1,5 +1,4 @@
 import "server-only";
-import { createHash } from "node:crypto";
 
 import {
   producesObjectTypeIdForExtension,
@@ -14,22 +13,19 @@ import {
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { logFailure, logFixedLine } from "@/lib/failure-log";
 import { registerAllObjectTypes } from "@/lib/register-all-object-types";
-import { createSemanticArtifact } from "@/lib/artifacts/artifact-creation";
 import { isArtifactExtensionWriteAllowed } from "@/lib/artifacts/artifact-extension-access";
 import { appendArtifactRevision } from "@/lib/artifacts/artifact-revision-append";
+import { fileFirstArtifactWrite, filingLogFields, logFilingFailure } from "@/lib/artifacts/first-artifact-filing";
 import {
-  buildFinalizeMaterializationQuery,
   buildImageGenerationProvenanceQuery,
-  claimMaterialization,
-  isMaterializationFinalizeConflict,
-  readFinalizedMaterialization,
   readRevisionImageProvenance,
   type ImageGenerationProvenance,
 } from "@/lib/artifacts/materialization-ledger";
 import { resolveBoundArtifactTarget } from "@/lib/artifacts/resolve-bound-artifact-type";
 import { mimeAcceptedByAccepts } from "@/lib/artifacts/upload-artifact-type-map";
+import { isPublishCallInFlightAbort } from "@/lib/lifecycle/lifecycle-emit";
 import {
-  loadRunDerivationContext,
+  loadRunImageWriteFacts,
   resolveRunScopeOwnership,
   type ScopeDerivedOwnership,
 } from "@/lib/artifacts/run-artifact-materializer";
@@ -121,7 +117,9 @@ export type ArtifactImageRefusal =
   /** The write itself was refused (accepts, write-eligibility, the ledger). */
   | "write_refused"
   /** A regeneration named a base another write has already built on. */
-  | "stale_base";
+  | "stale_base"
+  /** cinatra#4762: a publishing call of the run is in flight; temporary, try again once it has ended. */
+  | "publish_call_in_flight";
 
 export type ArtifactImageResult =
   | {
@@ -155,10 +153,24 @@ export type ResolvedImageProvider = {
  */
 export type ArtifactImageToolDeps = {
   resolveImageProvider: () => Promise<ResolvedImageProvider | null>;
-  loadProducesRefs: (input: {
+  /**
+   * The run package's write facts from ONE reading (cinatra#3035): the typed
+   * produces refs the write is authorized against, and whether a marked review
+   * gate that executes after the write `nodeId` makes reviews it. A reviewed
+   * first picture takes the intermediate origin, as a reviewed mid-run text
+   * write does — that gate is its review. `refused` (cinatra#5559): the run's
+   * agent was uploaded and its installed copy does not allow this write; the
+   * sentence says why.
+   */
+  loadWriteFacts: (input: {
+    runId: string;
+    orgId: string;
     templateId: string;
     packageVersion: string | null;
-  }) => Promise<readonly SemanticArtifactProducesRef[]>;
+    nodeId: string;
+    extension: string;
+    objectTypeId?: string;
+  }) => Promise<{ producesRefs: readonly SemanticArtifactProducesRef[]; reviewed: boolean; refused?: string }>;
   resolveOwnership: (input: {
     templateId: string;
     runId: string;
@@ -217,15 +229,10 @@ export function artifactImageToolDeps(): ArtifactImageToolDeps {
           }),
       };
     },
-    loadProducesRefs: async (i) =>
-      (await loadRunDerivationContext(i)).producesRefs,
+    loadWriteFacts: (i) => loadRunImageWriteFacts(i),
     resolveOwnership: (i) => resolveRunScopeOwnership(i),
     countRunImages: (i) => countFinalizedRunImages(i),
   };
-}
-
-async function* asImageStream(bytes: Uint8Array): AsyncIterable<Uint8Array> {
-  yield bytes;
 }
 
 export type GenerateArtifactImageInput = {
@@ -237,6 +244,10 @@ export type GenerateArtifactImageInput = {
   createdBy: string | null;
   /** The calling node's id — the ledger's output identity. */
   nodeId: string;
+  /** cinatra#3035: the runtime's signed step of the call, when it verified. The
+   *  picture reads reviewed only when it is the named node: a request's own
+   *  node_id is never the review authority. */
+  verifiedStepId?: string;
   /** The artifact extension the picture belongs to. */
   extension: string;
   /** OPTIONAL declared-type discriminator — the exact `@scope/pkg:local-id`. */
@@ -300,10 +311,19 @@ export async function generateArtifactImage(
     // the extension is one the run's package DECLARED it produces, and the call
     // resolves to exactly one declared object type.
     // ------------------------------------------------------------------
-    const producesRefs = await deps.loadProducesRefs({
+    const writeFacts = await deps.loadWriteFacts({
+      runId: input.runId,
+      orgId: input.orgId,
       templateId: input.templateId,
       packageVersion: input.packageVersion,
+      nodeId: input.nodeId,
+      extension: input.extension,
+      ...(input.objectTypeId !== undefined ? { objectTypeId: input.objectTypeId } : {}),
     });
+    if (writeFacts.refused !== undefined) {
+      return { ok: false, reason: "write_refused", error: `${writeFacts.refused}; no picture was made` };
+    }
+    const producesRefs = writeFacts.producesRefs;
     const declared = producesRefs.map((r) => r.extension);
     if (!declared.includes(input.extension)) {
       return {
@@ -437,6 +457,8 @@ export async function generateArtifactImage(
         orgId: input.orgId,
         runId: input.runId,
         nodeId: input.nodeId,
+        // cinatra#4264: the filing step of this revision, as the runtime signed it.
+        ...(input.verifiedStepId !== undefined ? { verifiedStepId: input.verifiedStepId } : {}),
         artifactId: input.artifactId,
         baseRepresentationRevisionId: input.baseRepresentationRevisionId,
         content: bytes,
@@ -449,7 +471,10 @@ export async function generateArtifactImage(
       if (!appended.ok) {
         return {
           ok: false,
-          reason: appended.reason === "stale_base" ? "stale_base" : "write_refused",
+          reason:
+            appended.reason === "stale_base" || appended.reason === "publish_call_in_flight"
+              ? appended.reason
+              : "write_refused",
           error: appended.error,
         };
       }
@@ -483,123 +508,52 @@ export async function generateArtifactImage(
     if (title.length === 0) {
       return { ok: false, reason: "write_refused", error: "title must be a non-empty string" };
     }
-    const contentHash = createHash("sha256").update(bytes).digest("hex");
-    const claim = await claimMaterialization({
-      orgId: input.orgId,
-      runId: input.runId,
-      outputId: input.nodeId,
-      nodeId: input.nodeId,
-      path: "materialize_tool",
-      extension: input.extension,
-      contentHash,
-    });
-    if (claim.path !== undefined && claim.path !== "materialize_tool") {
-      return {
-        ok: false,
-        reason: "write_refused",
-        error:
-          `the materialization ledger identity collided with a different path ("${claim.path}") ` +
+    const filed = await fileFirstArtifactWrite({
+      tool: "artifact_image_generate",
+      run: input,
+      bytes,
+      mime,
+      target: resolvedTarget.target,
+      // Read only on the writer road, after the claim.
+      writerFields: () => ({
+        createdBy: input.createdBy,
+        title,
+        // cinatra#3035: a first picture an executed marked gate reviews carries
+        // the intermediate origin; that gate is the review of it.
+        originKind:
+          writeFacts.reviewed &&
+          input.verifiedStepId !== undefined &&
+          input.verifiedStepId === input.nodeId
+            ? "live_generator"
+            : "agent_generated",
+      }),
+      // The picture's own data, validated against the type's schema by the
+      // write path itself (item 0.28).
+      typedData: () => (input.data ? input.data : undefined),
+      additionalTx2Ops: ({ ledgerId }) => [
+        buildImageGenerationProvenanceQuery({ schema: schemaId(), ledgerId, orgId: input.orgId, provenance }),
+      ],
+      resolveOwnership: () =>
+        deps.resolveOwnership({ templateId: input.templateId, runId: input.runId, orgId: input.orgId }),
+      // A re-drive of this node with these bytes, or the loser of a double drive:
+      // the first write serves it, with the facts stored with that write.
+      readStored: (refs) => storedPictureResult(input, { ...refs, revision: 1, mime }),
+      texts: {
+        pathCollision: (path) =>
+          `the materialization ledger identity collided with a different path ("${path}") ` +
           `for run ${input.runId} node "${input.nodeId}" extension "${input.extension}" — ` +
           "refusing to alias",
-      };
-    }
-    if (claim.kind === "finalized") {
-      // A re-drive of this node with these bytes: the first write serves it,
-      // with the facts stored with that write — never this attempt's.
-      return storedPictureResult(input, {
-        artifactId: claim.artifactId,
-        representationRevisionId: claim.representationRevisionId,
-        revision: 1,
-        mime,
-      });
-    }
-
-    const ownership = await deps.resolveOwnership({
-      templateId: input.templateId,
-      runId: input.runId,
-      orgId: input.orgId,
+        dataRejected: FILING_DATA_REJECTED_ERROR,
+        writeFailed: FILING_WRITE_FAILED_ERROR,
+      },
+      logFields: () => filingLogFields(input),
     });
-
-    let created: { artifactId: string; representationRevisionId: string };
-    try {
-      created = await createSemanticArtifact({
-        orgId: input.orgId,
-        objectType: resolvedTarget.target.objectTypeId,
-        expectedAcceptMimes: resolvedTarget.target.acceptedFileMimeTypes,
-        createdBy: input.createdBy,
-        ownerLevel: ownership.ownerLevel,
-        ownerId: ownership.ownerId,
-        visibility: ownership.visibility,
-        title,
-        declaredMime: mime,
-        originKind: "agent_generated",
-        stream: asImageStream(bytes),
-        createdByRunId: input.runId,
-        producerAssertionExtension: input.extension,
-        skipFallbackClassification: true,
-        // The picture's own data, validated against the type's schema by the
-        // write path itself (item 0.28).
-        ...(input.data ? { typedData: input.data } : {}),
-        additionalTx2Queries: (ids) => [
-          buildFinalizeMaterializationQuery({
-            ledgerId: claim.ledgerId,
-            orgId: input.orgId,
-            artifactId: ids.artifactId,
-            representationRevisionId: ids.representationRevisionId,
-          }),
-          buildImageGenerationProvenanceQuery({
-            schema: schemaId(),
-            ledgerId: claim.ledgerId,
-            orgId: input.orgId,
-            provenance,
-          }),
-        ],
-      });
-    } catch (err) {
-      // The concurrent-double-drive loser, exactly as the text road recovers it.
-      if (isMaterializationFinalizeConflict(err)) {
-        const winner = await readFinalizedMaterialization({
-          orgId: input.orgId,
-          ledgerId: claim.ledgerId,
-        });
-        if (winner) {
-          // The winner's facts, as stored with its write.
-          return storedPictureResult(input, {
-            artifactId: winner.artifactId,
-            representationRevisionId: winner.representationRevisionId,
-            revision: 1,
-            mime,
-          });
-        }
-      }
-      const schemaRefusal = isSchemaRefusal(err);
-      logFilingFailure("artifact_image_generate", input, err);
-      // A payload the type's schema rejects is a DIFFERENT answer from a write
-      // that failed: the caller sent data the picture's type does not declare,
-      // and restating it correctly is the fix. Both answers are fixed texts.
-      return schemaRefusal
-        ? { ok: false, reason: "data_rejected", error: FILING_DATA_REJECTED_ERROR }
-        : { ok: false, reason: "write_refused", error: FILING_WRITE_FAILED_ERROR };
-    }
-
-    // The meaning matcher, post-commit and best-effort — the same enqueue the
-    // text road makes after an agent-emitted write.
-    try {
-      const { enqueueArtifactMatchRun } = await import("@/lib/artifacts/matcher-enqueue");
-      await enqueueArtifactMatchRun({
-        orgId: input.orgId,
-        artifactId: created.artifactId,
-        representationRevisionId: created.representationRevisionId,
-        createdByRunId: input.runId,
-      });
-    } catch {
-      /* best-effort — never fails a filed picture. */
-    }
-
+    if (filed.kind === "served") return filed.answer;
+    if (filed.kind === "refused") return { ok: false, reason: filed.reason, error: filed.error };
     return {
       ok: true,
-      artifactId: created.artifactId,
-      representationRevisionId: created.representationRevisionId,
+      artifactId: filed.artifactId,
+      representationRevisionId: filed.representationRevisionId,
       revision: 1,
       provider: provenance.provider,
       model: provenance.model,
@@ -607,6 +561,11 @@ export async function generateArtifactImage(
       deduped: false,
     };
   } catch (err) {
+    // cinatra#4762: a publishing call of the run is in flight; nothing was
+    // filed, and the same call is taken once it has ended.
+    if (isPublishCallInFlightAbort(err)) {
+      return { ok: false, reason: "publish_call_in_flight", error: "a publishing call of this run is in flight; try again once it has ended" };
+    }
     logFilingFailure("artifact_image_generate", input, err);
     return { ok: false, reason: "write_refused", error: FILING_UNEXPECTED_ERROR };
   }
@@ -691,48 +650,6 @@ async function explainAbsentClaimsFixed(
     );
   }
   return sentence;
-}
-
-/** The caller's own identifiers a failure's log line carries. Never a throw. */
-function filingLogFields(input: {
-  orgId: string;
-  runId: string;
-  nodeId: string;
-  extension: string;
-}): Record<string, string> {
-  try {
-    return {
-      orgId: input.orgId,
-      runId: input.runId,
-      nodeId: input.nodeId,
-      extension: input.extension,
-    };
-  } catch {
-    return {};
-  }
-}
-
-/**
- * Log a failure on the server: the tool, the run, the node and the error's
- * class word, never text taken from the error. Never a throw (src/lib/failure-log.ts).
- */
-export function logFilingFailure(
-  tool: string,
-  input: { orgId: string; runId: string; nodeId: string; extension: string },
-  err: unknown,
-): void {
-  logFailure(`[${tool}] failed; the error's own text is not logged`, filingLogFields(input), err);
-}
-
-/** A writer's schema refusal, read from a plain message only. Never a throw. */
-function isSchemaRefusal(err: unknown): boolean {
-  try {
-    const message: unknown =
-      typeof err === "string" ? err : err instanceof Error ? err.message : undefined;
-    return typeof message === "string" && /does not satisfy the declared schema/.test(message);
-  } catch {
-    return false;
-  }
 }
 
 /**

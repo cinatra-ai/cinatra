@@ -115,7 +115,7 @@ function readRail(): RailReading | { error: string } {
   });
 
   return {
-    palette: document.documentElement.classList.contains("dark") ? "dark" : "light",
+    palette: document.documentElement.getAttribute("data-mode") === "dark" ? "dark" : "light",
     column: box(column),
     rows,
     separators,
@@ -124,7 +124,7 @@ function readRail(): RailReading | { error: string } {
 
 async function setPalette(page: Page, want: "light" | "dark"): Promise<string> {
   const current = () =>
-    page.evaluate(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
+    page.evaluate(() => (document.documentElement.getAttribute("data-mode") === "dark" ? "dark" : "light"));
   for (let attempt = 0; attempt < 6; attempt += 1) {
     if ((await current()) === want) return want;
     await page.getByRole("button", { name: /Toggle theme/i }).first().click();

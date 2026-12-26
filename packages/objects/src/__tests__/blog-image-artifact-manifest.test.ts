@@ -13,7 +13,12 @@ import { parseSemanticArtifactManifest } from "../semantic-manifest";
 import type { SemanticArtifactManifest } from "../types";
 import { blogImageArtifactManifest } from "../../../../extensions/cinatra-ai/blog-image-artifact/src/index";
 import { expectedMatcherSkillIds } from "./seed-pack-skill-ids";
-import { resolveAttachmentCapability } from "../../../llm/src/attachments/capability-registry";
+// The decision reads the attachment rules each provider connector's adapter
+// states (cinatra#5113: core holds no rule of its own), here read from the
+// pinned connectors' adapter modules. Leaf imports avoid the heavy
+// @cinatra-ai/llm barrel, which the root vitest alias points at actor-context.ts.
+import { decideAttachment } from "../../../llm/src/attachments/resolve-attachments";
+import { statedAttachmentInput } from "../../../llm/src/__tests__/helpers/provider-attachment-statements";
 
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
 const SLUG = "blog-image-artifact";
@@ -74,15 +79,22 @@ describe("blog-image-artifact — registration + visibility", () => {
   it("every image MIME is ingestible by OpenAI + Anthropic + Gemini", () => {
     for (const mime of EXPECTED_MIMES) {
       for (const probe of PROVIDER_PROBES) {
-        const cap = resolveAttachmentCapability({
+        const cap = decideAttachment({
           mime,
           provider: probe.provider,
           model: probe.model,
+          declared: statedAttachmentInput(probe.provider),
         });
         expect(
           cap.ingestible,
           `${mime} must be ingestible by ${probe.provider}`,
         ).toBe(true);
+        // Core grants nothing by itself: without the connector's statement the
+        // same MIME is not handed to the provider (cinatra#5113).
+        expect(
+          decideAttachment({ mime, provider: probe.provider, model: probe.model }).ingestible,
+          `${mime} must not be ingestible by ${probe.provider} without its connector's statement`,
+        ).toBe(false);
       }
     }
   });

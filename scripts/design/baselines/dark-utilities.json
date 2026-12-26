@@ -1,0 +1,14 @@
+{
+  "_doc": "The dark: utility inventory (cinatra#4727): one entry per production .tsx under src/ and packages/ (tests excluded, comments stripped) with its count of dark: variant prefixes, and the total. Shrink-only: `node scripts/design/inventory-dark-utilities.mjs --check` fails when a count grows and when the file is stale; `--write` refreshes it. The counting method is in the script header.",
+  "total": 24,
+  "files": {
+    "packages/agents/src/review-decision-bar.tsx": 4,
+    "packages/agents/src/run-surface-rail.tsx": 2,
+    "packages/agents/src/schedule-proposal-card.tsx": 2,
+    "packages/agents/src/trigger-screen-client.tsx": 2,
+    "packages/connectors/src/connector-badge.tsx": 2,
+    "src/components/extensions/schema-config-connector-form.tsx": 2,
+    "src/components/status-badge.tsx": 6,
+    "src/components/theme-switch.tsx": 4
+  }
+}

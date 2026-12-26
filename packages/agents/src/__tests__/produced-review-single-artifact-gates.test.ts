@@ -8,8 +8,9 @@ type Target = { artifactId: string; representationRevisionId: string };
 type Event = Target & {
   eventId: string; orgId: string; producerRunId: string;
   continuationAddress: string | null; status: string; destinationClass: "none" | "external_publish";
+  producerRunGeneration?: number | null;
 };
-type GateInput = { runId: string; orgId: string; reviewTaskId: string; targets: Target[] };
+type GateInput = { runId: string; orgId: string; reviewTaskId: string; targets: Target[]; runGeneration?: number | null | "unknown" };
 
 const state = vi.hoisted(() => ({
   events: [] as Event[],
@@ -32,6 +33,10 @@ const dbFake = {
     const rows = () => {
       const keys = Object.keys(columns);
       const values = params(where);
+      // cinatra#4245: the event's own row, read under its lock before a gate is emitted.
+      if (keys.includes("continuationAddress") && keys.includes("representationRevisionId") && !keys.includes("eventId")) {
+        return state.events.filter(e => values.includes(e.eventId));
+      }
       if (keys.includes("emitter")) return state.events.filter(e => e.status === "pending");
       if (keys.includes("destinationClass")) return state.events.filter(e => values.includes(e.eventId));
       if (keys.includes("eventId")) return state.events.filter(e => e.status === "pending" && values.includes(e.orgId) && values.includes(e.producerRunId));
@@ -51,6 +56,7 @@ const dbFake = {
       from: () => chain,
       where(condition: SQL) { where = condition; return chain; },
       orderBy: () => chain,
+      for: () => chain,
       async limit(cap: number) { return rows().slice(0, cap); },
       then(resolve: (value: unknown[]) => unknown, reject?: (error: unknown) => unknown) {
         return Promise.resolve(rows()).then(resolve, reject);
@@ -79,6 +85,11 @@ const dbFake = {
 vi.mock("../db", () => ({ db: {
   select: (columns: Record<string, unknown>) => dbFake.select(columns),
   update: () => dbFake.update(),
+  // cinatra#4245: the link decision runs in a transaction on the event row.
+  transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
+    select: (columns: Record<string, unknown>) => dbFake.select(columns),
+    update: () => dbFake.update(),
+  }),
 }, agentBuilderPool: {} }));
 
 const emit = vi.fn(async (input: GateInput) => {
@@ -339,5 +350,31 @@ describe("a sealed production opens one gate per artifact revision", () => {
     const result = await drain(); expect(result.failed).toBe(1); expect(emit).not.toHaveBeenCalled();
     expect(state.events.every(e => e.status === "pending" && e.continuationAddress === null)).toBe(true);
     expect(closeEpoch).not.toHaveBeenCalled();
+  });
+});
+
+describe("an automatic review carries the attempt that produced its revision (cinatra#4762)", () => {
+  const stamped = () => emit.mock.calls.map(([input]) => input.runGeneration);
+
+  it("the drain stamps the event's own generation, so a drain after a retry's reset never credits the next attempt", async () => {
+    // Attempt 0 wrote the revision and failed; a retry's reset moved the run to generation 1 before the drain ran.
+    state.events = [{ ...event("post"), producerRunGeneration: 0 }];
+    await drain();
+    expect(stamped()).toEqual([0]);
+    // The same through the batch road: each gate carries its member's production generation.
+    vi.clearAllMocks(); state.gates.clear(); state.epoch = null;
+    state.events = [{ ...event("a"), producerRunGeneration: 2 }, { ...event("b"), producerRunGeneration: 2 }];
+    await drain();
+    expect(stamped()).toEqual([2, 2]);
+  });
+
+  it("an event written before the generation column, with none, raises a review of an unknown attempt, which holds every fence while open", async () => {
+    state.events = [{ ...event("post"), producerRunGeneration: null }];
+    await drain();
+    expect(stamped()).toEqual(["unknown"]);
+    vi.clearAllMocks(); state.gates.clear(); state.epoch = null;
+    state.events = [event("a"), { ...event("b"), producerRunGeneration: 1 }];
+    await drain();
+    expect(stamped()).toEqual(["unknown", 1]);
   });
 });

@@ -5,7 +5,8 @@ import {
   setDefaultLlmProviderAction,
   setDefaultProvidersAction,
 } from "@/app/campaigns/actions";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BoundedSelectContent } from "@/components/bounded-overlays";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 
@@ -160,13 +161,13 @@ export function DefaultProvidersCard({
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               {llmOptions.map((p) => (
                 <SelectItem key={p} value={p}>
                   {PROVIDER_LABELS[p] ?? p}
                 </SelectItem>
               ))}
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
           <Button
             type="button"
@@ -190,20 +191,20 @@ export function DefaultProvidersCard({
             <SelectTrigger className="w-48">
               <SelectValue>{IMAGE_PROVIDER_LABELS[imageLockedValue] ?? imageLockedValue}</SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               <SelectItem value={imageLockedValue}>{IMAGE_PROVIDER_LABELS[imageLockedValue] ?? imageLockedValue}</SelectItem>
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
         ) : (
           <Select value={imageValue} onValueChange={setImageValue}>
             <SelectTrigger className="w-48">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <BoundedSelectContent>
               <SelectItem value="openai">OpenAI</SelectItem>
               {/* <SelectItem value="anthropic">Claude (Anthropic)</SelectItem> — deactivated */}
               <SelectItem value="gemini">Gemini</SelectItem>
-            </SelectContent>
+            </BoundedSelectContent>
           </Select>
         )}
       </div>
@@ -244,22 +245,22 @@ export function DefaultProvidersCard({
                   <SelectTrigger className="w-44">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <BoundedSelectContent>
                     <SelectItem value="openai">OpenAI</SelectItem>
                     {anthropicConnected && (
                       <SelectItem value="anthropic">Claude (Anthropic)</SelectItem>
                     )}
-                  </SelectContent>
+                  </BoundedSelectContent>
                 </Select>
                 <Select value={acModel} onValueChange={setAcModel}>
                   <SelectTrigger className="w-48">
                     <SelectValue placeholder="Default model" />
                   </SelectTrigger>
-                  <SelectContent>
+                  <BoundedSelectContent>
                     {acModelOptions.map((m) => (
                       <SelectItem key={m} value={m}>{m}</SelectItem>
                     ))}
-                  </SelectContent>
+                  </BoundedSelectContent>
                 </Select>
               </div>
             </div>

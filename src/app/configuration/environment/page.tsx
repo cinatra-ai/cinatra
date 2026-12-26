@@ -22,6 +22,7 @@ import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { buildTabs, resolveEnvTab } from "./environment-tabs";
 import { loadVerdaccioConfigForReads } from "@/lib/verdaccio-config";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { InstanceSetupRequiredCard } from "@/components/instance-setup-required-card";
 import {
@@ -140,13 +141,13 @@ function ModeTabContent({
           </AlertDescription>
         </Alert>
       ) : null}
-      <Alert variant={appRuntimeMode === "production" ? "default" : "success"} className="rounded-panel">
+      <StatusAlert tone={appRuntimeMode === "production" ? "default" : "success"} className="rounded-panel">
         <AlertTitle className="flex items-center gap-2">
           Runtime mode
           <Badge variant={appRuntimeMode === "production" ? "secondary" : "default"}>{modeLabel}</Badge>
         </AlertTitle>
         <AlertDescription>{modeDescription}</AlertDescription>
-      </Alert>
+      </StatusAlert>
 
       <Card className="border-line bg-surface backdrop-blur-none">
         <CardHeader>
@@ -263,9 +264,9 @@ async function InstanceTabContent() {
             </CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            <Alert variant="info">
+            <StatusAlert tone="info">
               <AlertDescription>{getNamespaceMutabilityCopy(isMarketplaceManaged)}</AlertDescription>
-            </Alert>
+            </StatusAlert>
             {isFrozen ? (
               <>
                 <form action={editVendorAction} className="grid gap-4">

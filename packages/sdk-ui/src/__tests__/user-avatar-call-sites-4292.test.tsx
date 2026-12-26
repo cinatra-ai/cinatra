@@ -54,6 +54,10 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
 }
+if (typeof Element.prototype.scrollIntoView !== "function") {
+  // The stock command list (cmdk) scrolls the highlighted row into view.
+  Element.prototype.scrollIntoView = () => {};
+}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -74,20 +78,18 @@ async function render(node: React.ReactElement) {
   });
 }
 
-/** Hex "#a6384f" as the rgb() text jsdom reports for an inline background. */
-function rgbOf(hex: string): string {
-  const n = Number.parseInt(hex.slice(1), 16);
-  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
-}
-
 /** The drawn fallback carries a palette accent, its ground, initials, and no icon. */
 function expectInitialsOnAccent(fallback: Element | null | undefined, initials: string) {
   expect(fallback).toBeTruthy();
   const el = fallback as HTMLElement;
   const accent = el.getAttribute("data-accent");
   expect(EXTENSION_ACCENTS as readonly (string | null)[]).toContain(accent);
-  expect(el.style.background).toBe(rgbOf(ACCENT_PALETTE[accent as ExtensionAccent].bg));
-  expect(el.className).not.toMatch(/\bbg-muted\b/);
+  // The ground names the token of the accent. The theme pack gives the token
+  // its colour (the host test extension-accent-guard holds the value of each pack).
+  expect(el.style.background).toBe(ACCENT_PALETTE[accent as ExtensionAccent].bg);
+  // The fallback is the stock shadcn file (cinatra#5902): it keeps its stock
+  // class `bg-muted`, and the accent ground is an inline style, which wins
+  // against a class. The line above reads that ground.
   expect(el.querySelector("svg")).toBeNull();
   expect(el.textContent).toBe(initials);
 }
@@ -197,7 +199,7 @@ async function openMentionList() {
 
 /** The mention row's avatar fallback, found by its handle's display text. */
 function mentionFallback(index: number): Element | null {
-  const rows = document.body.querySelectorAll('[role="listbox"] > li');
+  const rows = document.body.querySelectorAll('[role="listbox"] [role="option"]');
   return rows[index]?.querySelector('[data-slot="avatar-fallback"]') ?? null;
 }
 
@@ -207,7 +209,7 @@ describe("PromptField mention list (cinatra#4292)", () => {
       <PromptField storageKey="prompt-4292" onSubmit={() => {}} mentionables={MENTIONABLES} />,
     );
     await openMentionList();
-    expect(document.body.querySelectorAll('[role="listbox"] > li').length).toBe(3);
+    expect(document.body.querySelectorAll('[role="listbox"] [role="option"]').length).toBe(3);
 
     expectInitialsOnAccent(mentionFallback(0), "GH");
     expectInitialsOnAccent(mentionFallback(1), "AL");

@@ -33,7 +33,7 @@ const COMPONENT_SURFACES: ReadonlyArray<[string, string[]]> = [
   ["separator", ["separator"]],
   ["toggle", ["toggle"]],
   ["calendar", ["calendar"]],
-  ["combobox", ["combobox-trigger"]],
+  ["combobox", ["input-group-control", "input-group-button"]],
   ["scroll-area", ["scroll-area"]],
   ["input-otp", ["input-otp", "input-otp-slot"]],
 ];

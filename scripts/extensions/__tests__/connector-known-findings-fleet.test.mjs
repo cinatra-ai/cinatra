@@ -16,6 +16,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkKnownFindingsFloorOverTree } from "../conformance-gate.mjs";
+import { CONNECTOR_KNOWN_FINDINGS_FLOOR } from "../lib/conformance-rules.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
@@ -39,6 +40,10 @@ describe("known older findings of connectors over the materialized tree", () => 
     expect(report.infra).toEqual([]);
     expect(report.unmaterialized).toEqual([]);
     expect(report.stale.map((f) => f.detail)).toEqual([]);
-    expect(report.checked.length).toBeGreaterThan(0);
+    // Exactly the packages that hold a line are read; with no line, none.
+    const floored = [...new Set(Object.keys(CONNECTOR_KNOWN_FINDINGS_FLOOR).map((k) => k.split(":")[0]))];
+    expect(report.checked.sort()).toEqual(floored.sort());
+    // The list holds no line now.
+    expect(floored).toEqual([]);
   });
 });

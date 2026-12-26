@@ -18,9 +18,10 @@
  * `resolveAgentRunMcpActor` is only called when a run was selected for minting,
  * so its (non-)invocation is the load-bearing assertion.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { recordGeneratedLlmProviderDeclarations } from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 type LlmProviderId = "openai" | "anthropic" | "gemini";
 
@@ -89,6 +90,40 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// The content-editor agents are optional extensions, so the generated maps of an
+// installation with only the required ones hold none, and the content-editor pin
+// then gives no tool (fail closed, by design). The sticky-pin case below needs a
+// pinned tool: a made-up content-editor agent and its made-up declared
+// `consumes` are added to the generated maps, which the pin's own reader
+// (`extension-declared-consumes`) reads like any other declaration.
+const MADE_UP_EDITOR_PACKAGE = "@example/made-up-content-editor-agent";
+const MADE_UP_EDITOR_TOOL = "made_up_content_editor_tool";
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/generated/extensions.server")>();
+  return {
+    ...actual,
+    GENERATED_WIDGET_STREAM_AGENTS: {
+      ...actual.GENERATED_WIDGET_STREAM_AGENTS,
+      "made-up-content-editor": {
+        load: async () => ({}),
+        packageName: "@example/made-up-cms-connector",
+        factory: "createWidgetChatTool",
+        label: "CMS",
+        subjectNoun: "page",
+        skillCapability: "widget-chat.made-up",
+        relayAgentPackage: MADE_UP_EDITOR_PACKAGE,
+        contextFields: [],
+        auth: {},
+      },
+    },
+    GENERATED_EXTENSION_CONSUMES_DECLARATIONS: {
+      ...actual.GENERATED_EXTENSION_CONSUMES_DECLARATIONS,
+      [MADE_UP_EDITOR_PACKAGE]: {
+        consumes: [{ primitive: MADE_UP_EDITOR_TOOL, requirement: "required" }],
+      },
+    },
+  };
+});
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:
     runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -132,6 +167,7 @@ vi.mock("@/lib/agent-run-actor-resolve", () => ({
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
   return {
+    publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
     readAgentRunByContextId: readAgentRunByContextIdMock,
     readAgentRunById: readAgentRunByIdMock,
     readAgentRunByTokenHash: readAgentRunByTokenHashMock,
@@ -208,6 +244,16 @@ vi.mock("@cinatra-ai/agents", async () => {
     LLM_CAPABILITIES: ["media_input", "function_tools", "native_mcp"] as const,
   };
 });
+
+// cinatra#5115: the native-MCP gate reads the ACTIVATED provider declarations
+// (the host records them when a provider connector registers its adapter).
+// Record the generated map's declarations, as for an installation where every
+// provider connector is active.
+let clearLlmProviderDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearLlmProviderDeclarations());
 
 let POST: (req: Request) => Promise<Response>;
 const BRIDGE_TOKEN = "test-token-32chars-XYZXYZXYZXYZ";
@@ -511,6 +557,7 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     )[3];
     expect(Array.isArray(allowlistArg)).toBe(true);
     expect((allowlistArg as string[]).length).toBeGreaterThan(0);
+    expect(allowlistArg as string[]).toContain(MADE_UP_EDITOR_TOOL);
   });
 
   // --- #1193 RETIREMENT: the context-id serving channel is GONE --------------
@@ -720,6 +767,71 @@ describe("bridge run-token selection for MCP OBO minting", () => {
       buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
     )[1] as { oboCeiling?: unknown };
     expect(actorArg.oboCeiling).toEqual(VICTIM_RUN.oboCeiling);
+  });
+
+  it("cinatra#4220: the run row's connector-instance binding rides the actor token as its pin and the toolbox context", async () => {
+    const binding = { connectorKey: "wordpress", instanceId: "wp-1" };
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, connectorInstanceBinding: binding });
+    const res = await POST(
+      makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }),
+    );
+    expect(res.status).toBe(200);
+    const tool = await invokeOverride();
+    expect(tool).not.toBeNull();
+    expect(buildLlmMcpServerToolForAgentRunMock).toHaveBeenCalledTimes(1);
+    const actorArg = (
+      buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
+    )[1] as { connectorInstancePin?: unknown };
+    expect(actorArg.connectorInstancePin).toEqual(binding);
+    const dispatchArg = (
+      runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0] as unknown[]
+    )[0] as { toolboxBuildContext?: unknown };
+    expect(dispatchArg.toolboxBuildContext).toEqual({
+      surface: "agent_run",
+      connectorInstancePin: binding,
+    });
+  });
+
+  it("cinatra#4220: a run with NO binding mints an actor with no pin key and a surface-only context", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, connectorInstanceBinding: null });
+    const res = await POST(
+      makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }),
+    );
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    expect(buildLlmMcpServerToolForAgentRunMock).toHaveBeenCalledTimes(1);
+    const actorArg = (
+      buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
+    )[1] as Record<string, unknown>;
+    expect("connectorInstancePin" in actorArg).toBe(false);
+    const dispatchArg = (
+      runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0] as unknown[]
+    )[0] as { toolboxBuildContext?: unknown };
+    expect(dispatchArg.toolboxBuildContext).toEqual({ surface: "agent_run" });
+  });
+
+  it("cinatra#4220: a request-body connectorInstancePin adds NO pin (the pin comes only from the run row)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VICTIM_RUN);
+    const res = await POST(
+      makeReqH(
+        { user: "hi", connectorInstancePin: { connectorKey: "wordpress", instanceId: "wp-forged" } },
+        { "x-cinatra-run-token": RUN_TOKEN },
+      ),
+    );
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    expect(buildLlmMcpServerToolForAgentRunMock).toHaveBeenCalledTimes(1);
+    const actorArg = (
+      buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
+    )[1] as Record<string, unknown>;
+    expect("connectorInstancePin" in actorArg).toBe(false);
+    const dispatchArg = (
+      runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0] as unknown[]
+    )[0] as { toolboxBuildContext?: unknown };
+    expect(dispatchArg.toolboxBuildContext).toEqual({ surface: "agent_run" });
   });
 
   it("W1: persisted ceiling MISSING on the run → fail closed (no OBO mint)", async () => {

@@ -14,7 +14,7 @@ This package is server-side (`import "server-only"`) and exposes many named sub-
 - `triggerAgentRun`, `scheduleTrigger`, `cancelTriggerSchedule`, `isTriggerReleased` — run triggering, scheduling, and gate state
 - `estimateRunDuration`, `inferStepSideEffects`, `deriveTriggerMode` — trigger inference and duration estimation
 - `cancelOrchestratorRun`, `buildLedgerFromChildren`, `OrchestratorLedgerSchema` — multi-agent orchestration
-- `publishToRegistry`, `installRegistryPackage`, `installAgentFromPackage`, `installAgentPackageWithDependencies` — registry publish and install flows
+- `installRegistryPackage`, `installAgentFromPackage`, `installAgentPackageWithDependencies` — registry install flows
 - `publishAgentPackage`, `parseAgentPackageManifest`, `buildAgentPackageFiles` — agent package contract and file building
 - `materializeAgentPackageToDisk`, `withInstallLock`, `triggerWayflowReload` — on-disk materialization and runtime reload
 - `enforceRunAccess`, `AgentAuthPolicySchema`, `checkConnectorAccess` — run-access auth policy

@@ -70,7 +70,10 @@ export function CtaRenderer({ fieldName, schema, value, onChange, disabled, requ
           <SelectTrigger id={fieldName} className="border-line">
             <SelectValue placeholder="Select an appointment schedule" />
           </SelectTrigger>
-          <SelectContent>
+          {/* The stock list, placed under the trigger. This module is a display of
+              the host that the display floor measures: it takes no new import,
+              so it does not use the bounded list of the host. */}
+          <SelectContent position="popper">
             {schedules.map((s) => (
               <SelectItem key={s.bookingPageUrl} value={s.bookingPageUrl}>
                 {s.title}

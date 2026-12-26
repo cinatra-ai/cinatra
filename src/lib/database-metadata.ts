@@ -149,6 +149,22 @@ export function buildBumpSkillCatalogGenerationQuery(schema: string) {
   );
 }
 
+/** What a catalog write fails with when another writer committed since its snapshot. */
+export const SKILL_CATALOG_MOVED = "cinatra.skill_catalog_moved";
+
+/**
+ * Query fragment for a catalog write built from a snapshot read AFTER `token`
+ * (cinatra#6807). The write replaces the whole catalog, so under its lock the
+ * batch is aborted once the generation token has moved on.
+ */
+export function buildSkillCatalogUnmovedGuardQuery(schema: string, token: string | null) {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return {
+    text: `SELECT CASE WHEN (SELECT value FROM ${s}."metadata" WHERE key = $1) IS NOT DISTINCT FROM $2 THEN 1 ELSE current_setting('${SKILL_CATALOG_MOVED}')::int END AS skill_catalog_guard`,
+    values: [SKILL_CATALOG_GENERATION_METADATA_KEY, token],
+  };
+}
+
 /**
  * GUARDED metadata upsert (cinatra#1364 completeness fence): writes `writeKey`
  * in one single-statement transaction that LOCKS the `guardKey` row
@@ -382,6 +398,9 @@ export function upgradeLegacyOpenAIConnectionRow(): void {
 
 // Read-only run-start configuration owner. Never use the sync getter, ensure,
 // defaults/CAS/seal-on-read or a configuration cache on this path.
+// A stored secret that cannot be decrypted makes the read unavailable, unless
+// the calling connector states that it supplies the secret from its process
+// settings (`secretKeySuppliedByEnv`); core decides this for no connector by name.
 export async function readConnectorConfigurationForPreflight(connectorId: string, options?: {secretKeySuppliedByEnv?:boolean}): Promise<Record<string, unknown> | null> {
   if (process.env.NEXT_PHASE === "phase-production-build") throw new Error("Connection configuration evidence unavailable");
   try {
@@ -394,7 +413,7 @@ export async function readConnectorConfigurationForPreflight(connectorId: string
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
     const { unsealSecretFields } = await import("@/lib/connector-config-secret-fields");
     const decoded = unsealSecretFields(connectorId,value);
-    if (decoded.decryptFailed && !(connectorId === "nango" && options?.secretKeySuppliedByEnv)) throw new Error();
+    if (decoded.decryptFailed && !options?.secretKeySuppliedByEnv) throw new Error();
     return decoded.value as Record<string,unknown>;
   } catch { throw new Error("Connection configuration evidence unavailable"); }
 }

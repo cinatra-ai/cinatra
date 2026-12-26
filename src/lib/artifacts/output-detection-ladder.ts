@@ -235,7 +235,7 @@ function structuralProbes(text: string): ProbeOutcome {
 
 /**
  * The name rung INVERTS the attachment table the model-provider path already
- * keeps (`packages/llm/src/attachments/capability-registry.ts`'s
+ * keeps (`packages/llm/src/attachments/resolve-attachments.ts`'s
  * `INGESTIBLE_MIME_EXTENSIONS`), restricted to the TEXT family the probes allow.
  * A hint may only choose WITHIN that family — never over a signature, and never
  * into a binary form.

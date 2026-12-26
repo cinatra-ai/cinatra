@@ -172,7 +172,9 @@ import {
   invalidateProvidersForPackage,
 } from "@/lib/extension-capabilities-registry";
 import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
-import { BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS } from "@cinatra-ai/agents/llm-provider-policy";
+// cinatra#5115: core keeps no hand-written copy of the provider declarations;
+// the matrix is the declarations the provider connectors ship (generated map).
+import { generatedLlmProviderDeclarationEntries } from "../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 import { coreDelegatedChatAdmittedNames } from "@cinatra-ai/mcp-server/core-delegated-chat-surface";
 import { delegatedWidgetAllowedToolNames } from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
 // The connectors' REAL adapter factories. Imported by path (the packages'
@@ -198,7 +200,7 @@ function selfMcpToolFixture(): Record<string, unknown> {
     serverLabel: "cinatra",
     serverUrl: PUBLIC_MCP_URL,
     headers: { Authorization: "Bearer delegated-actor-token" },
-    serverDescription: "Cinatra enterprise intelligence MCP",
+    serverDescription: "MCP server of Cinatra, The Open Source Agentic Teams Workspace",
     allowedTools: null,
     approval: "auto_execute",
     transport: "streamable-http",
@@ -507,23 +509,24 @@ function assertNoFlattenedCatalog(
 // Connector host-deps — inert stubs so no log write / DB read happens.
 // ---------------------------------------------------------------------------
 
-function registerInertConnectorDeps() {
+/** `development`: what the HOST answers when an adapter asks for the runtime mode. */
+function registerInertConnectorDeps(development = false) {
   registerOpenAIConnector({
     // openai logging: unset ⇒ OFF, so the writer no-ops.
     readOpenAIConnectionFromDatabase: () => null,
     readConnectorConfigFromDatabase: <T,>(_id: string, fallback: T) => fallback,
-    isAppDevelopmentMode: () => false,
+    isAppDevelopmentMode: () => development,
   } as never);
   registerAnthropicConnector({
     // anthropic logging defaults ON (`enabled !== false`) — turn it OFF here.
     readConnectorConfigFromDatabase: <T,>(id: string, fallback: T) =>
       (id === "anthropic-logging" ? ({ enabled: false } as unknown as T) : fallback),
     readAnthropicConnectionFromDatabase: () => null,
-    isAppDevelopmentMode: () => false,
+    isAppDevelopmentMode: () => development,
   } as never);
   registerGeminiConnector({
     readConnectorConfigFromDatabase: <T,>(_id: string, fallback: T) => fallback,
-    isAppDevelopmentMode: () => false,
+    isAppDevelopmentMode: () => development,
     // Folded into every Gemini request's headers by
     // `buildGeminiRequestHeaders`; empty here (the host's self-client headers
     // are not part of what this gate measures).
@@ -534,8 +537,6 @@ function registerInertConnectorDeps() {
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
-
-const ORIGINAL_RUNTIME_MODE = process.env.CINATRA_RUNTIME_MODE;
 
 beforeEach(() => {
   invalidateProvidersForPackage(TEST_PACKAGE);
@@ -550,8 +551,6 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = REAL_FETCH;
   invalidateProvidersForPackage(TEST_PACKAGE);
-  if (ORIGINAL_RUNTIME_MODE === undefined) delete process.env.CINATRA_RUNTIME_MODE;
-  else process.env.CINATRA_RUNTIME_MODE = ORIGINAL_RUNTIME_MODE;
   vi.clearAllMocks();
 });
 
@@ -563,10 +562,14 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 const COVERED_PROVIDERS = new Set(["openai", "anthropic", "gemini"]);
+const CONNECTOR_DECLARATIONS = Object.fromEntries(
+  (await generatedLlmProviderDeclarationEntries()).map((e) => [e.declaration.provider, e.declaration]),
+);
 
 describe("provider coverage is driven by the declared capability matrix", () => {
+  // red-first-pin: every provider in the matrix has a case in this gate
   it("every provider in the matrix has a case in this gate", () => {
-    const declared = Object.keys(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS);
+    const declared = Object.keys(CONNECTOR_DECLARATIONS);
     const uncovered = declared.filter((p) => !COVERED_PROVIDERS.has(p));
     expect(
       uncovered,
@@ -574,8 +577,9 @@ describe("provider coverage is driven by the declared capability matrix", () => 
     ).toEqual([]);
   });
 
+  // red-first-pin: the matrix still classifies the three providers this gate encodes
   it("the matrix still classifies the three providers this gate encodes", () => {
-    const m = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS;
+    const m = CONNECTOR_DECLARATIONS;
     expect(m.openai.capabilities.native_mcp).toMatchObject({ status: "native" });
     expect(m.anthropic.capabilities.native_mcp).toMatchObject({ status: "native" });
     expect(m.gemini.capabilities.native_mcp).toMatchObject({ status: "unsupported" });
@@ -638,7 +642,8 @@ describe("OpenAI — the self-MCP catalog is ONE hosted reference at the wire", 
   });
 
   it("the dev-only 424 retry REMOVES the MCP entry and flattens NOTHING", async () => {
-    process.env.CINATRA_RUNTIME_MODE = "development";
+    // The host answers development: the adapter asks the host for the runtime mode, never the environment.
+    registerInertConnectorDeps(true);
     responder = (_req, index) => (index === 0 ? openAiMcp424() : openAiSse());
 
     const send = vi.fn();

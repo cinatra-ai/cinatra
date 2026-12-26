@@ -33,7 +33,7 @@ async function resolveConfigOrFriendlyError(): Promise<VerdaccioConfig> {
 
 async function resolveWriteConfigOrFriendlyError(): Promise<VerdaccioConfig> {
   try {
-    return await loadVerdaccioConfigForServer();
+    return await loadVerdaccioConfigForServer({ write: true });
   } catch (e) {
     if (e instanceof InstanceNamespaceNotConfiguredError) {
       throw new Error(INSTANCE_NAMESPACE_FAILURE_MESSAGE);

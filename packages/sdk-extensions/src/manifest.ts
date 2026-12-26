@@ -198,6 +198,16 @@ export type CinatraManifest = {
    */
   devSetup?: string;
   /**
+   * CONNECTOR ONLY. Package-relative path of ONE compose file (recommended
+   * `./dev-services/compose.yml`) that starts the demo copy of the outside
+   * system this connector talks to (cinatra#5374). The host's demo setup checks
+   * the file and starts it after the clone; see `parseDevServices` in
+   * `./dev-services`. Development only, never read by a loader or an install;
+   * NOT part of the frozen `register(ctx)` ABI. `devSetup` above connects to a
+   * service that runs; this field starts one.
+   */
+  devServices?: string;
+  /**
    * Self-declared vendor identity (#12). A `kind:"connector"` extension
    * declares its OWN vendor key + name here — the SDK owns no vendor roster
    * (open marketplace). The marketplace publish gate (separate repo) verifies
@@ -224,6 +234,31 @@ export type CinatraManifest = {
    * external-MCP selector.
    */
   providesExternalMcpToolbox?: boolean;
+
+  /**
+   * CONNECTOR ONLY, with the three fields below (cinatra#5317): what the host needs
+   * to know about this connector's tools and its connection. A value of the wrong
+   * form is refused at install; a package of another kind is not read for them.
+   *
+   * The starts of the names of the tools this connector owns, such as
+   * `["example_"]`: lower case, with a trailing underscore, because the host
+   * compares with "starts with". `[]` says the connector has no tools of its own;
+   * leaving the field out says nothing.
+   */
+  mcpPrimitivePrefixes?: string[];
+  /**
+   * The FULL PACKAGE NAME of the connector whose connection this one uses, for a
+   * connector that holds no connection of its own. It names another package.
+   */
+  consumesConnectionFrom?: string;
+  /** `true`: the setup configures an OAuth client and connects no account. */
+  connectionConfigurationOnly?: boolean;
+  /**
+   * The keys under which the host stores this connector's connections, such as
+   * `["exampleMail"]`: unique non-empty strings (ABI 2.12.0, cinatra#5317). A host
+   * of this ABI checks the value at install; it does not read it yet.
+   */
+  connectionKeys?: string[];
 
   /**
    * Manifest-declared env-override layer (cinatra#982): a map from a
@@ -955,7 +990,8 @@ export type DeclaredTableDeclaration = {
 // THE CONTRACT IS THIS CODE AND THE TESTS BESIDE IT, never a pull request body:
 //
 //   - the list lives at `cinatra.tools`;
-//   - each entry is `{ name, module }`, and nothing else is read;
+//   - each entry is `{ name, module }` plus the optional `embeddable` flag,
+//     and nothing else is read;
 //   - `name` is the name the caller passes to the dispatch, in the same
 //     local-identifier vocabulary a declared table's name uses;
 //   - `module` is a PACKAGE-RELATIVE path INSIDE the package's own tree: it
@@ -965,7 +1001,10 @@ export type DeclaredTableDeclaration = {
 //     the same no-traversal rule `resolveServerEntryPath` enforces;
 //   - the module's CALLABLE EXPORT is the named export
 //     `EXTENSION_TOOL_MODULE_EXPORT`: one function of ONE argument,
-//     `{ input, ports }`, returning the result (or a promise of it).
+//     `{ input, ports }`, returning the result (or a promise of it);
+//   - `embeddable` (cinatra#4154) is this package's own consent that an agent embedding its flow
+//     may reach the tool from a step of that flow. Only an own data `true` consents; an own `false`
+//     is kept, no consent; an inherited key is never read; any other own value refuses the list.
 //
 // ADDITIVE, like every field before it: one new key under `cinatra`, no shape
 // change, so the frozen ABI is untouched.
@@ -977,13 +1016,22 @@ export type DeclaredToolDeclaration = {
   name: string;
   /** Package-relative path of the module that runs it (`./cinatra/tools/x.mjs`). */
   module: string;
+  /** An embedding agent may reach this tool from a step of this package's flow (cinatra#4154). */
+  embeddable?: boolean;
 };
 
 /** A parsed, validated declared tool. */
 export type DeclaredTool = {
   name: string;
   module: string;
+  /** Present only when declared; read it through `declaredToolIsEmbeddable`. */
+  embeddable?: boolean;
 };
+
+/** Whether a declared tool consents to an embedding agent (cinatra#4154): an own data `true` only. */
+export function declaredToolIsEmbeddable(tool: DeclaredTool): boolean {
+  return Object.getOwnPropertyDescriptor(tool, "embeddable")?.value === true;
+}
 
 /**
  * The ONE named export a declared tool module exposes. Pinned here so a pack
@@ -1067,7 +1115,17 @@ export function parseDeclaredTools(raw: unknown, packageName: string): DeclaredT
           `(got ${JSON.stringify(entry.module)})`,
       );
     }
-    out.push({ name, module: (entry.module as string).trim() });
+    // Only the entry's own data property declares: an inherited key and a getter are never read.
+    const flag = Object.getOwnPropertyDescriptor(entry, "embeddable");
+    if (flag !== undefined && typeof flag.value !== "boolean") {
+      // An own getter, an own `undefined` or any other value; the value is not repeated.
+      throw new Error(`[declared-tools] ${packageName} tool "${name}": embeddable must be true or false`);
+    }
+    out.push({
+      name,
+      module: (entry.module as string).trim(),
+      ...(flag === undefined ? {} : { embeddable: flag.value as boolean }),
+    });
   }
   return out;
 }

@@ -3,25 +3,48 @@ import { extensionRegistry } from "../index";
 import {
   deriveTypeId,
   resolveExtensionPackageForLifecycle,
-  type LifecycleResolution,
 } from "../utils";
+import { assertPackageVisible } from "../package-visibility";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getEffectiveViewerScope } from "@/lib/marketplace-credentials";
 import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
 
-// Uniform visibility gate.
-//
-// The publish path persists `origin` to the database
-// `agent_templates.origin` / `skill_packages.origin` JSONB columns, not into
-// the Verdaccio manifest. Reading `pkg.origin` from an extracted package
-// manifest does not provide reliable visibility metadata for lifecycle
-// enforcement.
-//
-// Keep the gate as a single chokepoint so a stronger origin source can be
-// wired in one place. The `extensions_search` visibility filter protects read
-// surfaces; this helper protects install/update/uninstall lifecycle surfaces
-// whenever package resolution supplies origin metadata.
+// Visibility: the one decision lives in `../package-visibility`. An install, and
+// an update that runs through the dependency batch, get it from the batch; on
+// the gatekept path the marketplace decides it when it authorizes the package.
+// The other lifecycle tools below apply it here. The `extensions_search` filter
+// protects the read surface.
+
+// cinatra#4920: the install batch records the packages whose rollback failed
+// as a `rollbackIncomplete` list on the error it throws (also on the two errors
+// it rethrows raw). Read structurally from the error or its `cause` chain (no
+// cross-package import); an empty list is left out of the result.
+function readRollbackIncomplete(err: unknown): string[] {
+  let node: unknown = err;
+  for (let depth = 0; depth < 5 && node !== null && typeof node === "object"; depth++) {
+    const list = (node as { rollbackIncomplete?: unknown }).rollbackIncomplete;
+    if (Array.isArray(list)) return list.filter((p): p is string => typeof p === "string");
+    node = (node as { cause?: unknown }).cause;
+  }
+  return [];
+}
+
+function withRollbackIncomplete<T extends { message: string }>(
+  result: T,
+  err: unknown,
+): T & { rollbackIncomplete?: string[] } {
+  const rollbackIncomplete = readRollbackIncomplete(err);
+  if (rollbackIncomplete.length === 0) return result;
+  return {
+    ...result,
+    rollbackIncomplete,
+    message:
+      `${result.message} ROLLBACK INCOMPLETE for ${rollbackIncomplete.join(", ")}: ` +
+      `these need manual recovery.`,
+  };
+}
+
 // A connector/workflow whose UI can only register at a static boot pass
 // (bundled-react / declared cube contributions) raises a TYPED requires-rebuild
 // error from its handler/saga. Surface it as a CLEAR result state (not a 500),
@@ -32,16 +55,26 @@ import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
 function surfaceRequiresRebuild(
   err: unknown,
   input: { packageName: string; packageVersion: string },
-): { success: false; requiresRebuild: true; packageName: string; packageVersion: string; message: string } | null {
+): {
+  success: false;
+  requiresRebuild: true;
+  packageName: string;
+  packageVersion: string;
+  message: string;
+  rollbackIncomplete?: string[];
+} | null {
   const code = (err as { code?: unknown } | null)?.code;
   if (code !== "REQUIRES_REBUILD") return null;
-  return {
-    success: false,
-    requiresRebuild: true,
-    packageName: input.packageName,
-    packageVersion: input.packageVersion,
-    message: err instanceof Error ? err.message : String(err),
-  };
+  return withRollbackIncomplete(
+    {
+      success: false as const,
+      requiresRebuild: true as const,
+      packageName: input.packageName,
+      packageVersion: input.packageVersion,
+      message: err instanceof Error ? err.message : String(err),
+    },
+    err,
+  );
 }
 
 // A closure member whose `package.json#cinatra` block fails the fail-closed
@@ -63,22 +96,26 @@ function surfaceContractViolation(
   packageVersion: string;
   missingFields: string[];
   message: string;
+  rollbackIncomplete?: string[];
 } | null {
   let node: unknown = err;
   for (let depth = 0; depth < 5 && node != null; depth++) {
     if ((node as { code?: unknown }).code === "AGENT_PACKAGE_CONTRACT_VIOLATION") {
       const viol = node as { packageName?: unknown; missingFields?: unknown };
-      return {
-        success: false,
-        contractViolation: true,
-        packageName:
-          typeof viol.packageName === "string" ? viol.packageName : input.packageName,
-        packageVersion: input.packageVersion,
-        missingFields: Array.isArray(viol.missingFields)
-          ? viol.missingFields.filter((f): f is string => typeof f === "string")
-          : [],
-        message: node instanceof Error ? node.message : String(node),
-      };
+      return withRollbackIncomplete(
+        {
+          success: false as const,
+          contractViolation: true as const,
+          packageName:
+            typeof viol.packageName === "string" ? viol.packageName : input.packageName,
+          packageVersion: input.packageVersion,
+          missingFields: Array.isArray(viol.missingFields)
+            ? viol.missingFields.filter((f): f is string => typeof f === "string")
+            : [],
+          message: node instanceof Error ? node.message : String(node),
+        },
+        err,
+      );
     }
     node = (node as { cause?: unknown }).cause;
   }
@@ -98,6 +135,8 @@ type ExtensionsInstallResult =
       packageName: string;
       packageVersion: string;
       message: string;
+      /** cinatra#4920: packages whose rollback failed; absent when none. */
+      rollbackIncomplete?: string[];
     }
   | {
       success: false;
@@ -106,19 +145,21 @@ type ExtensionsInstallResult =
       packageVersion: string;
       missingFields: string[];
       message: string;
+      /** cinatra#4920: packages whose rollback failed; absent when none. */
+      rollbackIncomplete?: string[];
     };
 
 async function extensionsInstallBody(
   input: { packageName: string; packageVersion: string },
   actor: Actor,
 ): Promise<ExtensionsInstallResult> {
-  // Kind-agnostic resolution plus uniform visibility checking. Inside the
-  // grant context this DERIVES from the root grant (no second authorize).
+  // Kind-agnostic resolution of the exact version. Inside the grant context this
+  // DERIVES from the root grant (no second authorize). The batch below decides
+  // whether the package is visible to this instance (cinatra#4920).
   const resolution = await resolveExtensionPackageForLifecycle(
     input.packageName,
     input.packageVersion,
   );
-  enforceVisibility(resolution, input.packageName);
   // Dispatch + record the EXACT resolved version, not the raw input. The
   // authorize/resolution step already pins a concrete version: gatekept ON
   // → the exact authorized storefront version; OFF → the legacy packument
@@ -127,8 +168,8 @@ async function extensionsInstallBody(
   // what was actually authorized/fetched. Fall back to the raw input only
   // if resolution did not yield a concrete version (defensive — keeps the
   // flag-OFF path non-breaking when a packument has no versions).
-  // (typeId stays resolved above for the visibility gate; the BATCH entry
-  // re-derives member typeIds itself — one packument read per member.)
+  // (The BATCH entry derives member typeIds itself — one packument read per
+  // member.)
   const dispatchVersion = resolution.resolvedVersion ?? input.packageVersion;
   try {
     // DEPENDENCY-BATCH entry (#180): missing required runtime/install-time
@@ -161,22 +202,6 @@ async function extensionsInstallBody(
     packageName: input.packageName,
     packageVersion: dispatchVersion,
   };
-}
-
-function enforceVisibility(
-  resolution: LifecycleResolution,
-  packageName: string,
-): void {
-  // This branch only enforces privacy when origin metadata is available from
-  // package resolution; the structure keeps the fix localized.
-  if (resolution.origin?.visibility !== "private") return;
-  const identity = readInstanceIdentity();
-  const vendorScope = getEffectiveViewerScope(identity);
-  if (!vendorScope || resolution.origin.scope !== vendorScope) {
-    throw new Error(
-      `Package ${packageName} is private and not accessible from this instance.`,
-    );
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,12 +291,12 @@ export function createExtensionsPrimitiveHandlers() {
       input: { packageName: string; packageVersion: string },
       actor: Actor,
     ) {
-      // Kind-agnostic resolution plus uniform visibility checking.
+      // Kind-agnostic resolution; visibility is decided by the batch, or by the
+      // marketplace on the gatekept path (cinatra#4920).
       const resolution = await resolveExtensionPackageForLifecycle(
         input.packageName,
         input.packageVersion,
       );
-      enforceVisibility(resolution, input.packageName);
       const typeId = resolution.typeId;
       // Dispatch + record the EXACT resolved version (see extensions_install).
       const dispatchVersion = resolution.resolvedVersion ?? input.packageVersion;
@@ -329,7 +354,7 @@ export function createExtensionsPrimitiveHandlers() {
         input.packageName,
         input.packageVersion,
       );
-      enforceVisibility(resolution, input.packageName);
+      await assertPackageVisible(resolution.origin, input.packageName);
       const typeId = resolution.typeId;
       await extensionRegistry.uninstall(
         typeId,
@@ -359,7 +384,7 @@ export function createExtensionsPrimitiveHandlers() {
         input.packageName,
         input.packageVersion,
       );
-      enforceVisibility(resolution, input.packageName);
+      await assertPackageVisible(resolution.origin, input.packageName);
       const typeId = resolution.typeId;
       await extensionRegistry.archive(
         typeId,
@@ -382,7 +407,7 @@ export function createExtensionsPrimitiveHandlers() {
       const resolution = await resolveExtensionPackageForLifecycle(
         input.packageName,
       );
-      enforceVisibility(resolution, input.packageName);
+      await assertPackageVisible(resolution.origin, input.packageName);
       const typeId = resolution.typeId;
       await extensionRegistry.restore(
         typeId,
@@ -412,7 +437,7 @@ export function createExtensionsPrimitiveHandlers() {
         input.packageName,
         input.packageVersion,
       );
-      enforceVisibility(resolution, input.packageName);
+      await assertPackageVisible(resolution.origin, input.packageName);
       const typeId = resolution.typeId;
       const result = await extensionRegistry.forceDelete(
         typeId,
@@ -525,7 +550,7 @@ export function createExtensionsPrimitiveHandlers() {
       );
       const { computeDanglingReferences, writeExtensionLifecycleAuditEntry } =
         await import("../audit-log");
-      const config = await loadVerdaccioConfigForServer();
+      const config = await loadVerdaccioConfigForServer({ write: true });
       const ref = {
         registryUrl: config.registryUrl,
         packageName: input.packageName,
@@ -582,7 +607,7 @@ export function createExtensionsPrimitiveHandlers() {
       const { computeDanglingReferences, writeExtensionLifecycleAuditEntry } =
         await import("../audit-log");
       const { quarantineExtensionBeforePurge } = await import("../quarantine");
-      const config = await loadVerdaccioConfigForServer();
+      const config = await loadVerdaccioConfigForServer({ write: true });
       const ref = {
         registryUrl: config.registryUrl,
         packageName: input.packageName,

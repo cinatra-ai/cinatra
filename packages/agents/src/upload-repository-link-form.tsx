@@ -41,7 +41,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/lib/cinatra-toast";
-import type { ExtensionScopedInstallAction } from "@cinatra-ai/extensions/screens/extension-install-scope-panel";
 
 import {
   installSuppliedRepositoryAction,
@@ -55,6 +54,7 @@ import {
   type UploadConsentPromptValue,
   type UploadInstallScopeContext,
 } from "./upload-install-scope-panel";
+import { useSuppliedInstall } from "./upload-replace-dialog";
 
 const KIND_LABEL: Record<string, string> = {
   agent: "Agent",
@@ -151,26 +151,23 @@ export function ImportPackageFromGitHubForm({
   // So the action RECORDS the destination and the effect at the top of this
   // component performs the navigation once the transition has committed —
   // outside it, where the router acts.
-  const installAction: ExtensionScopedInstallAction = async ({ accessTarget }) => {
-    if (!preview || !preview.resolvedSha) return;
-    const consent = consentPayload(consentPrompt, consentChecked);
-    const result = await installPackage({
-      repoUrl,
-      ref: preview.ref ?? "",
-      pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
-      accessTarget,
-      ...(consent ? { anthropicUploadConsent: consent } : {}),
-    });
-    if (!result.ok) {
-      toast.error(result.error);
-      return;
-    }
-    for (const warning of result.warnings ?? []) toast.warning(warning);
-    toast.success(
-      `Installed ${result.packageName} ${result.version} — ${result.observable.label.toLowerCase()}`,
-    );
-    setInstalledDestination(result.observable.href);
-  };
+  const { installAction, dialog: replaceDialog } = useSuppliedInstall({
+    kind: preview?.kind ?? "",
+    packageName: preview?.packageName ?? "",
+    install: async (accessTarget, replace) => {
+      if (!preview || !preview.resolvedSha) return null;
+      const consent = consentPayload(consentPrompt, consentChecked);
+      return installPackage({
+        repoUrl,
+        ref: preview.ref ?? "",
+        pin: { resolvedSha: preview.resolvedSha, contentDigest: preview.contentDigest },
+        accessTarget,
+        ...(consent ? { anthropicUploadConsent: consent } : {}),
+        ...(replace ? { replace } : {}),
+      });
+    },
+    onInstalled: setInstalledDestination,
+  });
 
   return (
     <div className="flex flex-col gap-6">
@@ -192,6 +189,7 @@ export function ImportPackageFromGitHubForm({
                   id="github-repo-url"
                   type="url"
                   placeholder="https://github.com/owner/repo"
+                  className="text-ellipsis"
                   value={repoUrl}
                   onChange={(event) => {
                     setRepoUrl(event.target.value);
@@ -236,6 +234,7 @@ export function ImportPackageFromGitHubForm({
             <Input
               id="github-ref"
               placeholder="the repository's default branch"
+              className="placeholder:text-sm"
               value={ref}
               onChange={(event) => {
                 setRef(event.target.value);
@@ -264,12 +263,12 @@ export function ImportPackageFromGitHubForm({
           onCancel={handleCancel}
           header={
             <div className="flex flex-col gap-1" data-testid="upload-resolved-package">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" data-testid="upload-resolved-kind">
                   {KIND_LABEL[preview.kind] ?? preview.kind}
                 </Badge>
                 <p
-                  className="truncate text-sm font-semibold text-foreground"
+                  className="min-w-0 text-sm font-semibold text-foreground wrap-anywhere"
                   data-testid="upload-resolved-name"
                 >
                   {preview.packageName}
@@ -281,11 +280,14 @@ export function ImportPackageFromGitHubForm({
                   {preview.version}
                 </span>
               </div>
-              <p className="font-mono text-[11px] text-muted-foreground" data-testid="upload-pinned-sha">
+              <p
+                className="font-mono text-micro text-muted-foreground wrap-anywhere"
+                data-testid="upload-pinned-sha"
+              >
                 {preview.repo} pinned at {preview.resolvedSha}
               </p>
               <p
-                className="break-all font-mono text-[11px] text-muted-foreground"
+                className="break-all font-mono text-micro text-muted-foreground"
                 data-testid="upload-resolved-source"
               >
                 {preview.repo} · {preview.ref} · {preview.archiveUrl}
@@ -299,6 +301,8 @@ export function ImportPackageFromGitHubForm({
           }
         />
       )}
+
+      {replaceDialog}
     </div>
   );
 }

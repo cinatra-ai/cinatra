@@ -15,7 +15,14 @@
 //    slot picks up the indigo ring and a blinking caret. Digits set in mono.
 //    Split groups with a short navy dash, never a vertical line."
 //
-// LEG 2 (this file's current state). Leg 1 recorded two departures here as
+// THE STOCK FILE (cinatra#5902). The component is the stock shadcn file. It
+// draws the field of the default theme. Under the retro pack the retro
+// stylesheet draws the values of the drawing on the stock classes: each test
+// reads the stock class on the element and the retro rule for it. The dash is
+// the minus icon of the stock file in each pack; the browser specs measure its
+// drawn line.
+//
+// LEG 2. The history of the two departures of leg 1 follows. Leg 1 recorded two departures here as
 // documented expected failures — the 40px slot and the mono 18px digit. Leg 2
 // FIXES both in the primitive and retires both records: the two assertions are
 // unchanged and now run as plain regression tests. See the two `FIXED IN LEG 2`
@@ -29,6 +36,8 @@ import {
   InputOTPSeparator,
   InputOTPSlot,
 } from "@/components/ui/input-otp";
+
+import { RETRO_DARK, retroAdditive, retroRemap, retroRemapOn, retroState } from "./retro-stylesheet-rules";
 
 // jsdom ships no ResizeObserver and no DOMRect measurement; Radix's positioning
 // layer calls both. Stubbing them is a test-ENVIRONMENT shim, not a relaxed
@@ -100,7 +109,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function renderOTP(options: { slotClassName?: string; separatorClassName?: string; defaultValue?: string; disabled?: boolean } = {}) {
+function renderOTP(options: { slotClassName?: string; defaultValue?: string; disabled?: boolean } = {}) {
   const { container } = render(
     <InputOTP maxLength={6} defaultValue={options.defaultValue} disabled={options.disabled} aria-label="Verification code">
       <InputOTPGroup>
@@ -108,7 +117,7 @@ function renderOTP(options: { slotClassName?: string; separatorClassName?: strin
         <InputOTPSlot index={1} />
         <InputOTPSlot index={2} />
       </InputOTPGroup>
-      <InputOTPSeparator className={options.separatorClassName} data-caller-separator="kept" />
+      <InputOTPSeparator data-caller-separator="kept" />
       <InputOTPGroup>
         <InputOTPSlot index={3} />
         <InputOTPSlot index={4} />
@@ -128,8 +137,10 @@ function renderOTP(options: { slotClassName?: string; separatorClassName?: strin
 }
 
 describe('clause: "white slots" / "with the strong navy border"', () => {
-  it("paints each slot on the strong surface", () => {
-    expect(renderOTP().slots[0].className).toContain("bg-surface-strong");
+  it("paints each slot on the strong surface under the retro pack", () => {
+    expect(renderOTP().slots[0].className).toContain("bg-input/50");
+    expect(retroRemap("input-otp-slot", "bg-input/50")).toBe("background-color: var(--surface-strong);");
+    expect(retroState("input-otp-slot", `:where(${RETRO_DARK})`)).toContain("var(--input-fill) 30%");
   });
 
   it("draws the slot border from the strong navy control token", () => {
@@ -138,8 +149,14 @@ describe('clause: "white slots" / "with the strong navy border"', () => {
 
   it("rounds only the outer ends, so a group reads as one field of slots", () => {
     const cls = renderOTP().slots[0].className;
-    expect(cls).toContain("first:rounded-l-[7px]");
-    expect(cls).toContain("last:rounded-r-[7px]");
+    expect(cls).toContain("first:rounded-l-2xl");
+    expect(cls).toContain("last:rounded-r-2xl");
+    expect(retroRemap("input-otp-slot", "first:rounded-l-2xl", ":first-child")).toBe(
+      "border-top-left-radius: 7px; border-bottom-left-radius: 7px;",
+    );
+    expect(retroRemap("input-otp-slot", "last:rounded-r-2xl", ":last-child")).toBe(
+      "border-top-right-radius: 7px; border-bottom-right-radius: 7px;",
+    );
   });
 });
 
@@ -147,7 +164,11 @@ describe('clause: "active = indigo ring" / "the focused slot picks up the indigo
   it("raises the indigo ring on the active slot", () => {
     const cls = renderOTP().slots[0].className;
     expect(cls).toContain("data-[active=true]:border-ring");
-    expect(cls).toContain("data-[active=true]:ring-ring/50");
+    expect(cls).toContain("data-[active=true]:ring-ring/30");
+    // The retro ring is at half strength.
+    expect(retroRemap("input-otp-slot", "data-[active=true]:ring-ring/30", '[data-active="true"]')).toContain(
+      "var(--ring) 50%",
+    );
   });
 
   // GRADED ON THE BOOT, with the reason: the caret is rendered only while the
@@ -162,26 +183,29 @@ describe('clause: "active = indigo ring" / "the focused slot picks up the indigo
 });
 
 describe('clause: "middle dash separator" / "Split groups with a short navy dash, never a vertical line"', () => {
-  it("splits the groups with a DASH element, not a rule and not an icon", () => {
+  it("splits the groups with the minus icon of the stock file, and with nothing more", () => {
     const { separator } = renderOTP();
-    const dash = separator.querySelector('[data-slot="input-otp-separator-dash"]');
-    expect(dash).not.toBeNull();
+    expect(separator.children).toHaveLength(1);
+    const icon = separator.querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(icon?.getAttribute("class") ?? "").toContain("lucide-minus");
   });
 
-  it("draws the dash SHORT — wider than it is tall — and in the ink token", () => {
-    // The clause's own two halves, pinned on the recipe. The separator used to
-    // render a lucide MinusIcon, whose element is its 24x24 square viewBox
-    // however the glyph inside is drawn: a square can satisfy neither "short"
-    // nor "never a vertical line", and it carried no navy of its own either —
-    // it inherited whatever colour the surrounding text set. The dash states
-    // all three itself, so the live reading has an element to measure.
+  it("draws the dash as one horizontal line in the ink of the separator", () => {
+    // The line of the icon runs from x 5 to x 19 at y 12 of its 24 by 24 box:
+    // it has a length and no height of its own, so it cannot be a vertical
+    // line. The icon is 16px, so the drawn line is short. Its stroke is the
+    // text colour of the separator; the retro pack sets that ink at 40%.
     const { separator } = renderOTP();
-    const dash = separator.querySelector('[data-slot="input-otp-separator-dash"]');
-    const cls = dash?.className ?? "";
-    expect(cls).toMatch(/(^|\s)w-2\.5(\s|$)/);
-    expect(cls).not.toMatch(/(^|\s)w-2(\s|$)/);
-    expect(cls).toContain("h-0.5");
-    expect(cls).toContain("bg-foreground/40");
+    const lines = separator.querySelectorAll("svg > *");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].tagName.toLowerCase()).toBe("path");
+    expect(lines[0].getAttribute("d")).toBe("M5 12h14");
+    expect(separator.querySelector("svg")?.getAttribute("stroke")).toBe("currentColor");
+    expect(separator.className).toContain("[&_svg:not([class*='size-'])]:size-4");
+    expect(retroAdditive("input-otp-separator")).toContain(
+      "color: color-mix(in oklab, var(--foreground) 40%, transparent);",
+    );
   });
 
   it("draws no vertical line anywhere in the separator, which the clause forbids", () => {
@@ -198,36 +222,22 @@ describe('clause: "middle dash separator" / "Split groups with a short navy dash
 describe('approved example: 40px width and 44px height', () => {
   // The prose specifies 40px slots; all six examples explicitly set
   // width:40px;height:44px (831, app-components.html lines1153–1159).
-  // Leg2's h-10 interpreted the prose as a square. Preserve width40 while
-  // correcting height to the example. These are native recipe assertions;
-  // computed CSS geometry is reserved for the browser controls.
-  it('matches all six slots to the explicit 44px example height', () => {
+  // The stock slot is a 32px square (`size-8`). The retro stylesheet gives the
+  // width and the height of the example for that class. These are recipe
+  // assertions; computed CSS geometry is reserved for the browser controls.
+  it("gives every slot the 40px width and the 44px height of the example under the retro pack", () => {
     for (const slot of renderOTP().slots) {
-      expect(slot.className).toMatch(/(^|\s)h-11(\s|$)/);
-      expect(slot.className).not.toMatch(/(^|\s)h-10(\s|$)/);
+      expect(slot.className).toMatch(/(^|\s)size-8(\s|$)/);
     }
+    expect(retroRemap("input-otp-slot", "size-8")).toBe(
+      "width: calc(var(--spacing) * 10); height: calc(var(--spacing) * 11);",
+    );
   });
 
-  it('preserves the stated 40px width for every slot', () => {
-    for (const slot of renderOTP().slots) {
-      expect(slot.className).toMatch(/(^|\s)w-10(\s|$)/);
-    }
-  });
-
-  // THE CARET, RE-READ. Leg 1 asked for this explicitly: "re-reads the caret,
-  // which is `h-4` and centred inside the slot — the caret's proportion to the
-  // slot changes with the box and should be re-measured, not assumed."
-  //
-  // MEASURED AGAINST THE DRAWING, not against a ratio: the section's own
-  // example draws the focused slot's caret as a 2px-wide, 20px-tall bar
-  // (`width:2px;height:20px;background:var(--blue)`). 20px is `h-5`; the old
-  // `h-4` (16px) was the reading that fitted the 36px box leg 1 measured. The
-  // primitive is taken to `h-5` with the slot.
-  //
-  // It cannot be graded HERE, for leg 1's own stated reason: the caret mounts
-  // only while its slot is the ACTIVE one, which needs real focus inside the
-  // hidden OTP input, and jsdom drives no such focus. The height is read on the
-  // live boot instead, in both palettes ("otp caret",
+  // THE CARET. The example of the drawing draws the caret of the focused slot
+  // as a 20px bar. The stock caret is 16px (`h-4`); the retro stylesheet gives
+  // 20px for that class (the last test of this file reads the rule). The
+  // rendered height is read on the live boot, in both palettes ("otp caret",
   // tests/e2e/design/conformance/primitive-wave-leg2.spec.ts).
   it.skip(
     "graded on the boot instead: the caret's 20px height needs the real focus that mounts it — see primitive-wave-leg2.spec.ts",
@@ -235,54 +245,30 @@ describe('approved example: 40px width and 44px height', () => {
   );
 });
 
-describe('FIXED IN LEG 2: clause "mono 18px digit" / "Digits set in mono"', () => {
-  // DEPARTURE RETIRED IN LEG 2. Leg 1 recorded this clause as a documented
-  // expected failure and spelled out, in the MEASURED and FOLLOW-UP notes
-  // below, the exact value the fix had to reach. Leg 2 applies that fix in the
-  // primitive itself, so the SAME assertion — unchanged, not relaxed — now runs
-  // as a plain regression test: it fails on leg 1's head and passes here, and
-  // that is what retires the record. Leg 1's own reading is kept verbatim below
-  // so the checklist still says what was wrong and why the value is this one.
-  it('FIXED IN LEG 2: sets the digit in mono at the stated 18px — clause "mono 18px digit" / "Digits set in mono"', () => {
-    // LEG 1'S READING, KEPT VERBATIM — beyond the first ten rows of issue #3189's table.
-    //
-    // MEASURED: the slot carries `text-sm` (14px) and NO mono face at all, so
-    // the digits render in the sans body face four pixels under the stated
-    // size. This is the clause's most visible half: a one-time code is exactly
-    // the content mono exists for, and the drawing states it twice (in the
-    // chrome line and again in the prose).
-    //
-    // FOLLOW-UP: leg 2 sets `font-mono text-[18px]` on the slot, taken
-    // together with the 40px slot fix above — the two are one geometry change
-    // and splitting them would leave 18px digits in a 36px box.
-    const cls = renderOTP().slots[0].className;
-    expect(cls).toContain("font-mono");
-    expect(cls).toContain("text-[18px]");
+describe('clause "mono 18px digit" / "Digits set in mono"', () => {
+  // Leg 1 recorded this clause as a departure (a 14px digit in the sans face),
+  // and leg 2 fixed it in the component. The stock slot is `text-sm` with no
+  // face of its own; the retro stylesheet sets the mono face and the 18px size.
+  it("sets the digit in mono at the stated 18px under the retro pack", () => {
+    expect(renderOTP().slots[0].className).toMatch(/(^|\s)text-sm(\s|$)/);
+    expect(retroAdditive("input-otp-slot")).toContain("font-family: var(--font-mono);");
+    expect(retroRemap("input-otp-slot", "text-sm")).toBe("font-size: 18px; line-height: inherit;");
   });
 });
 
 
-describe('geometry change preserves caller and OTP behavior', () => {
-  it('lets a caller override slot height while preserving width and props', () => {
-    const { slots } = renderOTP({ slotClassName: 'h-12' });
-    expect(slots[0].className).toMatch(/(^|\s)h-12(\s|$)/);
-    expect(slots[0].className).not.toMatch(/(^|\s)h-11(\s|$)/);
-    expect(slots[0].className).toMatch(/(^|\s)w-10(\s|$)/);
+describe('the component keeps caller and OTP behavior', () => {
+  it('puts a class of the call site on the slot and keeps its props', () => {
+    const { slots } = renderOTP({ slotClassName: 'mx-1' });
+    expect(slots[0].className).toMatch(/(^|\s)mx-1(\s|$)/);
+    expect(slots[0].className).toMatch(/(^|\s)size-8(\s|$)/);
     expect(slots[0].getAttribute('data-caller-slot')).toBe('kept');
   });
 
-  it('preserves separator caller styling and props without changing its dash', () => {
-    const { separator } = renderOTP({ separatorClassName: 'px-3 [&_[data-slot=input-otp-separator-dash]]:w-4' });
-    expect(separator.className).toContain('px-3');
-    expect(separator.className).not.toMatch(/(^|\s)px-1(\s|$)/);
-    expect(separator.className).toContain('[&_[data-slot=input-otp-separator-dash]]:w-4');
+  it('keeps the props of the call site and the role on the separator', () => {
+    const { separator } = renderOTP();
     expect(separator.getAttribute('data-caller-separator')).toBe('kept');
     expect(separator.getAttribute('role')).toBe('separator');
-    // The existing API styles the wrapper. A caller can target the dash
-    // through a descendant utility; no new dash-class API is introduced.
-    const dash = separator.querySelector('[data-slot="input-otp-separator-dash"]');
-    expect(dash?.className).toMatch(/(^|\s)w-2\.5(\s|$)/);
-    expect(dash?.className).toContain('h-0.5');
   });
 
   it('keeps real input props, digits and two groups of three slots', () => {
@@ -305,11 +291,13 @@ describe('geometry change preserves caller and OTP behavior', () => {
     expect(document.activeElement).toBe(input);
     const active = slots.find(slot => slot.getAttribute('data-active') === 'true');
     expect(active).toBeDefined();
-    expect(active?.className).toContain('data-[active=true]:ring-[3px]');
-    expect(active?.className).toContain('data-[active=true]:ring-ring/50');
+    expect(active?.className).toContain('data-[active=true]:ring-3');
+    expect(active?.className).toContain('data-[active=true]:ring-ring/30');
     const caret = active?.querySelector('.animate-caret-blink');
     expect(caret).not.toBeNull();
-    expect(caret?.className).toContain('h-5');
+    expect(caret?.className).toContain('h-4');
     expect(caret?.className).toContain('w-px');
+    // The retro caret is 20px high, as the example of the drawing.
+    expect(retroRemapOn('[data-slot="input-otp-slot"] > div > div', 'h-4')).toBe('height: calc(var(--spacing) * 5);');
   });
 });

@@ -36,6 +36,8 @@ import { eq, and, max } from "drizzle-orm";
 import { db } from "./db";
 import { agentRunMessages } from "./schema";
 import { appendAgentRunMessage, type AgentRunMessageRecord } from "./store";
+import type { SendFence } from "./run-status";
+import { lockSendFenceInTx } from "./run-send-fence";
 
 /**
  * How many times a sequence collision is retried.
@@ -66,9 +68,14 @@ export const RUN_FINAL_RESPONSE_SEQUENCE_ATTEMPTS = 5;
 export async function recordRunFinalResponseMessage(input: {
   runId: string;
   text: string;
+  /** cinatra#5983: the message of a sender's reply is written only while the run still holds that sender's token: each
+   *  attempt checks it under the run row's share lock in the transaction that writes, and a lost token throws
+   *  SendFenceLostError with nothing written. */
+  sendFence?: SendFence;
 }): Promise<AgentRunMessageRecord | null> {
   if (!input.runId) throw new Error("recordRunFinalResponseMessage: runId is required");
   if (input.text.length === 0) return null;
+  if (input.sendFence) return recordFencedFinalResponseMessage({ ...input, sendFence: input.sendFence });
 
   if (await hasFinalMessage(input.runId)) return null;
 
@@ -106,9 +113,46 @@ export async function recordRunFinalResponseMessage(input: {
     : new Error("recordRunFinalResponseMessage: could not claim a sequence number");
 }
 
+/** The fenced form: the same writer, each attempt in one transaction that holds the run row while it still holds the
+ *  sender's token. A sequence collision aborts that transaction, so the retry opens a new one and checks again. */
+async function recordFencedFinalResponseMessage(input: {
+  runId: string;
+  text: string;
+  sendFence: SendFence;
+}): Promise<AgentRunMessageRecord | null> {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < RUN_FINAL_RESPONSE_SEQUENCE_ATTEMPTS; attempt += 1) {
+    try {
+      return await db.transaction(async (tx) => {
+        await lockSendFenceInTx(tx, input.runId, input.sendFence, "the final transcript message");
+        if (await hasFinalMessage(input.runId, tx)) return null;
+        const [{ highWater } = { highWater: null }] = await tx
+          .select({ highWater: max(agentRunMessages.sequence) })
+          .from(agentRunMessages)
+          .where(eq(agentRunMessages.runId, input.runId));
+        return appendAgentRunMessage(
+          {
+            runId: input.runId,
+            sequence: (highWater ?? 0) + 1,
+            body: { messageType: "final", role: "assistant", text: input.text },
+          },
+          tx,
+        );
+      });
+    } catch (err) {
+      lastErr = err;
+      if (!isUniqueViolation(err)) throw err;
+      if (await hasFinalMessage(input.runId)) return null;
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("recordRunFinalResponseMessage: could not claim a sequence number");
+}
+
 /** Does this run already carry its `final` transcript row? */
-async function hasFinalMessage(runId: string): Promise<boolean> {
-  const existing = await db
+async function hasFinalMessage(runId: string, executor: Pick<typeof db, "select"> = db): Promise<boolean> {
+  const existing = await executor
     .select({ id: agentRunMessages.id })
     .from(agentRunMessages)
     .where(

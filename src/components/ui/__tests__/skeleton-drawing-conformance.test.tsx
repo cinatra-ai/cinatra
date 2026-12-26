@@ -12,6 +12,8 @@
 //    overlay when a skeleton would do."
 //
 // The drawing also gives both example bars an explicit 4px corner.
+// The component is the stock shadcn file (cinatra#5902): the 4px corner is the
+// rule of the retro stylesheet for the stock class `rounded-2xl`.
 // Native CSS compilation checks the recipe; the separate browser case reads
 // the final cascade in both palettes.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -23,6 +25,10 @@ import { dirname, resolve } from "node:path";
 import { compile } from "tailwindcss";
 
 import { Skeleton } from "@/components/ui/skeleton";
+
+import { retroRemap } from "./retro-stylesheet-rules";
+
+import { retroRadiusPx } from "./compiled-radius";
 
 afterEach(cleanup);
 
@@ -84,6 +90,12 @@ let paletteRadius: Record<"cinatra" | "dark", number>;
 beforeAll(async () => {
   const stylesheet = resolve(process.cwd(), "src/app/globals.css");
   const globals = await readFile(stylesheet, "utf8");
+  // The palettes as the app composes them: the one token source
+  // (the design package, cinatra#4726), then the host's own rules.
+  const paletteSheet = [
+    await readFile(resolve(process.cwd(), "packages/design/src/tokens.css"), "utf8"),
+    globals,
+  ].join("\n");
   const require = createRequire(resolve(process.cwd(), "package.json"));
   const compiled = await compile(globals, {
     base: dirname(stylesheet),
@@ -101,14 +113,17 @@ beforeAll(async () => {
     },
   });
   const css = compiled.build(["rounded-md", "rounded-[4px]", "rounded-none", "rounded-lg"]);
-  radiusRules = [...css.matchAll(/(\.rounded[^{}]+)\{([^{}]+)\}/g)].map((rule) => {
+  // A rule counts only when the utility class starts its selector. A retro
+  // rule that ends in the class (a slot selector, then `.rounded-lg`) is a
+  // rule for another component, and the skeleton does not match it.
+  radiusRules = [...css.matchAll(/^\s*(\.rounded[^{}]+)\{([^{}]+)\}/gm)].map((rule) => {
     const value = rule[2].match(/border-radius:\s*([^;]+);/)?.[1];
     if (!value) throw new Error(`Missing compiled radius for ${rule[1]}`);
     return { selector: rule[1].trim(), value };
   });
   paletteRadius = { cinatra: 0, dark: 0 };
   for (const palette of ["cinatra", "dark"] as const) {
-    const block = globals.match(new RegExp(`\\.${palette}\\s*\\{([^}]+)\\}`))?.[1];
+    const block = paletteSheet.match(new RegExp(`\\.${palette}\\s*\\{([^}]+)\\}`))?.[1];
     const rem = block?.match(/--radius:\s*([\d.]+)rem;/)?.[1];
     if (!rem) throw new Error(`Missing actual ${palette} radius`);
     paletteRadius[palette] = Number(rem) * 16;
@@ -118,29 +133,36 @@ beforeAll(async () => {
 function radiusPx(element: HTMLElement, palette: "cinatra" | "dark") {
   const matching = radiusRules.filter((rule) => element.matches(rule.selector));
   expect(matching).toHaveLength(1);
-  const value = matching[0].value.replace("var(--radius)", `${paletteRadius[palette]}px`);
-  if (value === "0") return 0;
-  if (/^[\d.]+px$/.test(value)) return Number.parseFloat(value);
-  const calc = value.match(/^calc\(([\d.]+)px - ([\d.]+)px\)$/);
-  if (!calc) throw new Error(`Unsupported compiled radius: ${value}`);
-  return Number(calc[1]) - Number(calc[2]);
+  // The theme holds a stock term and a retro term for each step
+  // (cinatra#5927); the palettes of this file are the retro palettes.
+  return retroRadiusPx(matching[0].value, paletteRadius[palette]);
 }
 
 describe("specs/app-components.html#Skeleton: the default bars have 4px corners", () => {
   for (const palette of ["cinatra", "dark"] as const) {
-    it(`resolves the default corner to 4px in ${palette}`, () => {
-      expect(radiusPx(renderSkeleton(), palette)).toBe(4);
-    });
     it(`keeps explicit caller corner overrides in ${palette}`, () => {
-      expect(radiusPx(renderSkeleton("rounded-none"), palette)).toBe(0);
-      expect(radiusPx(renderSkeleton("rounded-lg h-4 w-40"), palette)).toBe(paletteRadius[palette]);
+      // A caller's corner class replaces the stock class (tailwind-merge), so
+      // the retro rule no longer matches and the caller's corner holds.
+      const square = renderSkeleton("rounded-none");
+      expect(square.className).not.toContain("rounded-2xl");
+      expect(radiusPx(square, palette)).toBe(0);
+      const large = renderSkeleton("rounded-lg h-4 w-40");
+      expect(large.className).not.toContain("rounded-2xl");
+      expect(radiusPx(large, palette)).toBe(paletteRadius[palette]);
     });
   }
-  it("distinguishes the old palette-dependent medium radius", () => {
+  it("resolves the default corner to 4px under the retro pack", () => {
+    // One rule for both retro palettes: it names no mode.
+    expect(renderSkeleton().className).toContain("rounded-2xl");
+    expect(retroRemap("skeleton", "rounded-2xl")).toBe("border-radius: 4px;");
+  });
+  it("reads the medium step from the one radius base of both retro palettes", () => {
+    // The dark palette declared 0.625rem once, so this step read 8px there.
+    // The retro pack states one base, 0.5rem, in both modes (cinatra#5874).
     const probe = document.createElement("div");
     probe.className = "rounded-md";
     expect(radiusPx(probe, "cinatra")).toBe(6);
-    expect(radiusPx(probe, "dark")).toBe(8);
+    expect(radiusPx(probe, "dark")).toBe(6);
   });
   it("forwards ordinary div properties and handlers", () => {
     const onClick = vi.fn();

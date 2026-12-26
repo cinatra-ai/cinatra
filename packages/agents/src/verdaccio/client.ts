@@ -14,7 +14,7 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -44,6 +44,8 @@ import {
   resolveTypedProducesContract,
   agentProducesSchema,
   artifactDepVersionQuery,
+  agentLifecycleDeclarationSchema,
+  type AgentLifecycleDeclaration,
 } from "./package-contract";
 // The AUTHORITATIVE `cinatra.consumes` parser is imported DYNAMICALLY inside
 // carryManifestConsumes (route-graph ratchet: keeps the sdk consumes module
@@ -74,6 +76,44 @@ export async function carryManifestConsumes(
   if (raw === undefined) return undefined;
   const { parseConsumedPrimitives } = await import("@cinatra-ai/sdk-extensions/consumes");
   return parseConsumedPrimitives({ name: packageName, cinatra: { consumes: raw } }, { packageName });
+}
+
+/**
+ * Carry the source `cinatra.tools` and `cinatra.declaredTables` into the
+ * publisher's REBUILT cinatra block (cinatra#3924).
+ *
+ * A run reads both from the registry manifest of the version its template is
+ * bound to (`src/lib/extension-run-package.ts`): the generic tool dispatch
+ * resolves a declared tool's name against `cinatra.tools`, and the data tool
+ * and the data port operate only on `cinatra.declaredTables`. This publisher
+ * builds a fresh cinatra block, so without this carry both were lost on
+ * publish and every declared tool name was refused as undeclared.
+ *
+ * Each value is validated by the SDK parser the run itself applies
+ * (`parseDeclaredTools`, `parseDeclaredTables`); a declaration that does not
+ * parse THROWS and aborts the publish before anything is written. A value that
+ * parses is carried VERBATIM, so the run parses exactly what the author
+ * declared. Absent (missing or `null`, which both parsers read as an empty
+ * list) stays absent.
+ */
+export async function carryManifestRunDeclarations(
+  gitPkgJson: Record<string, unknown>,
+  packageName: string,
+): Promise<{ tools?: unknown; declaredTables?: unknown }> {
+  const cinatra = gitPkgJson.cinatra;
+  if (typeof cinatra !== "object" || cinatra === null || Array.isArray(cinatra)) return {};
+  const { tools, declaredTables } = cinatra as Record<string, unknown>;
+  const { parseDeclaredTools, parseDeclaredTables } = await import("@cinatra-ai/sdk-extensions/manifest");
+  const carried: { tools?: unknown; declaredTables?: unknown } = {};
+  if (tools !== undefined && tools !== null) {
+    parseDeclaredTools(tools, packageName);
+    carried.tools = tools;
+  }
+  if (declaredTables !== undefined && declaredTables !== null) {
+    parseDeclaredTables(declaredTables, packageName);
+    carried.declaredTables = declaredTables;
+  }
+  return carried;
 }
 
 /**
@@ -290,6 +330,10 @@ export type PublishAgentPackageResult = {
   registryUrl: string;
   published: boolean;
   alreadyPublished: boolean;
+  /** cinatra#6316: the sha512 SRI of the tarball this call published (absent when nothing was published). */
+  integrity?: string;
+  /** cinatra#6400: the refusal of `checkPackageDir` over the files sent, or null when they passed (absent without a check). */
+  checkRefusal?: { code: string; error: string } | null;
 };
 
 type RegistryPackument = {
@@ -374,10 +418,18 @@ async function registryJson<T>(
 // must not refuse a republish that this function would classify as
 // `alreadyPublished`, because that publish writes nothing and never reaches the
 // DB claim. One oracle, one definition — the preflight asks THIS.
-export async function isVersionPublished(config: VerdaccioConfig, packageName: string, version: string): Promise<boolean> {
+export async function isVersionPublished(
+  config: VerdaccioConfig,
+  packageName: string,
+  version: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<boolean> {
   // Single packument fetch — eliminates the TOCTOU race from two sequential calls.
   try {
-    const packument = (await pacote.packument(packageName, pacoteOptions(config, { fullMetadata: true }))) as RegistryPackument;
+    const packument = (await pacote.packument(
+      packageName,
+      pacoteOptions(config, { fullMetadata: true, ...(opts.signal ? { signal: opts.signal } : {}) }),
+    )) as RegistryPackument;
     return Boolean(packument.versions?.[version]);
   } catch (error) {
     const status = (error as { statusCode?: number; code?: string }).statusCode;
@@ -392,6 +444,10 @@ export async function isVersionPublished(config: VerdaccioConfig, packageName: s
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
+  options: {
+    /** cinatra#6400 — run over the exact package folder that is packed, before the registry write; a throw counts as a refusal. Its answer does not stop the publish. */
+    checkPackageDir?: (packageDir: string) => Promise<{ code: string; error: string } | null>;
+  } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
@@ -423,6 +479,15 @@ export async function publishAgentPackage(
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".
+    let checkRefusal: { code: string; error: string } | null | undefined;
+    if (options.checkPackageDir) {
+      try {
+        checkRefusal = await options.checkPackageDir(tempDir);
+      } catch (checkErr) {
+        checkRefusal = { code: "package_check_failed", error: `the package could not be checked: ${checkErr instanceof Error ? checkErr.message : String(checkErr)}` };
+      }
+    }
+
     const entries = await readdir(tempDir);
     const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -475,6 +540,9 @@ export async function publishAgentPackage(
       registryUrl: resolvedConfig.registryUrl,
       published: true,
       alreadyPublished: false,
+      // cinatra#6400 — the sha512 of the exact tarball sent, for the publish record.
+      integrity: tarballIntegrity,
+      ...(checkRefusal !== undefined ? { checkRefusal } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
@@ -484,10 +552,25 @@ export async function publishAgentPackage(
   }
 }
 
+// An agent's one definition file is cinatra/oas.json. These are the old-layout
+// definition files: a publish never copies them into a tarball. The sibling
+// credential scan skips them as canonical definition files, so shipping a stale
+// one beside cinatra/oas.json would ship it unscanned.
+const OLD_LAYOUT_DEFINITION_FILES: readonly string[] = ["cinatra/agent.json", "agent.json"];
+
 export async function publishAgentPackageFromGitDir(
   input: {
     agentDir: string;
     changelog?: string | null;
+    /** cinatra#6332 — the build of an agent proposal: the dist-tag the version
+     *  is published under (default `latest`; a proposal leaves `latest` where
+     *  it is), a bound on the tarball, a signal that ends the registry calls,
+     *  and a step that runs with the tarball's integrity before the registry
+     *  write (the proposal row records it; a throw publishes nothing). */
+    distTag?: string;
+    maxTarballBytes?: number;
+    signal?: AbortSignal;
+    beforeRegistryWrite?: (p: { packageName: string; packageVersion: string; integrity: string }) => Promise<void>;
   },
   config?: VerdaccioConfig,
 ): Promise<PublishAgentPackageResult> {
@@ -524,31 +607,42 @@ export async function publishAgentPackageFromGitDir(
   }
 
   // Overwrite guard — refuse to publish a version that already exists
-  if (await isVersionPublished(resolvedConfig, packageName, packageVersion)) {
+  if (await isVersionPublished(resolvedConfig, packageName, packageVersion, { signal: input.signal })) {
     return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: false, alreadyPublished: true };
   }
 
-  // Read the agent definition. Probe order:
-  //   1. cinatra/oas.json — canonical
-  //   2. cinatra/agent.json — transitional
-  //   3. agent.json — flat legacy
-  let oasSourcePath: string | null = null;
-  let raw: string | null = null;
-  for (const candidate of [
-    path.join(input.agentDir, "cinatra", "oas.json"),
-    path.join(input.agentDir, "cinatra", "agent.json"),
-    path.join(input.agentDir, "agent.json"),
-  ]) {
-    try {
-      raw = await readFile(candidate, "utf8");
-      oasSourcePath = candidate;
-      break;
-    } catch {
-      // try next rung
+  // Read the agent definition: cinatra/oas.json, the one definition file of an
+  // agent. A source tree in the old layout (cinatra/agent.json or a root
+  // agent.json) is refused with the file to move.
+  // cinatra#4264: the source is read ONCE, as bytes. The compile is handed
+  // these bytes and the tarball ships them; the path is never opened again.
+  const oasSourcePath = path.join(input.agentDir, "cinatra", "oas.json");
+  let oasBytes: Buffer;
+  try {
+    oasBytes = await readFile(oasSourcePath);
+  } catch {
+    let oldLayoutFile: string | null = null;
+    for (const rel of OLD_LAYOUT_DEFINITION_FILES) {
+      if (await access(path.join(input.agentDir, rel)).then(() => true, () => false)) {
+        oldLayoutFile = rel;
+        break;
+      }
     }
+    throw new Error(
+      `Cannot read cinatra/oas.json from ${input.agentDir}` +
+        (oldLayoutFile ? `; found ${oldLayoutFile} (old layout), move it to cinatra/oas.json` : ""),
+    );
   }
-  if (!oasSourcePath || raw === null) {
-    throw new Error(`Cannot read oas.json or agent.json from ${input.agentDir}`);
+  let raw: string;
+  try {
+    // Fatal decode: a byte that is not valid UTF-8 refuses the publish instead
+    // of decoding to U+FFFD. The BOM is kept, as readFile(..., "utf8") keeps it.
+    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(oasBytes);
+  } catch {
+    throw new Error(
+      `publishAgentPackageFromGitDir: ${oasSourcePath} is not valid UTF-8 ` +
+        `(${packageName}@${packageVersion}, cinatra#4264)`,
+    );
   }
   let gitAgentJson: Record<string, unknown>;
   try {
@@ -561,37 +655,41 @@ export async function publishAgentPackageFromGitDir(
   const agentId = typeof gitAgentJson.id === "string" ? gitAgentJson.id : randomUUID();
   const description = typeof gitPkgJson.description === "string" ? gitPkgJson.description : null;
 
-  // Compile the OAS flow to derive approvalPolicy, inputSchema, taskSpec, and type.
+  // Compile the OAS flow to derive approvalPolicy and type.
   // Flow-type agents don't store these in metadata.cinatra — they're derived from the
-  // flow graph at compile time. Fall back to metadata.cinatra values if compilation
-  // fails (e.g. leaf agents whose oasSourcePath is already fully baked).
+  // flow graph at compile time. cinatra#4264: compile the SAME file this publish
+  // packages (the resolved oasSourcePath, not a packageName lookup), and refuse
+  // the publish on a failed or thrown compile, before any tarball or registry
+  // write. A compiled value the result does not carry still falls back to
+  // metadata.cinatra below.
   let compiledApprovalPolicy: { steps: Array<{ requiresApproval?: boolean }> } | null = null;
-  let compiledInputSchema: Record<string, unknown> | null = null;
-  let compiledTaskSpec: string | null = null;
   let compiledAgentType: string | null = null;
-  let compiledHitlScreens: string[] | null = null;
-  try {
-    const compileResult = await compileOasAgentJson({ packageName });
-    if (compileResult.ok) {
-      const v = compileResult.value;
-      if (v.approvalPolicy) compiledApprovalPolicy = v.approvalPolicy as { steps: Array<{ requiresApproval?: boolean }> };
-      if (v.inputSchema) compiledInputSchema = v.inputSchema as Record<string, unknown>;
-      if (v.prompt) compiledTaskSpec = v.prompt;
-      if (v.type) compiledAgentType = v.type;
-      if (Array.isArray(v.hitlScreens) && v.hitlScreens.length > 0) compiledHitlScreens = v.hitlScreens as string[];
-    }
-  } catch {
-    // Non-fatal — fall through to metadata.cinatra fallbacks below
+  const compileResult = await compileOasAgentJson({ packageName, oasSourcePath, oasSource: oasBytes }).catch((error: unknown) => {
+    throw new Error(
+      `publishAgentPackageFromGitDir: compile failed for ${packageName}@${packageVersion} ` +
+        `(cinatra#4264): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
+  if (!compileResult.ok) {
+    throw new Error(
+      `publishAgentPackageFromGitDir: compile failed for ${packageName}@${packageVersion} ` +
+        `(cinatra#4264): ${compileResult.error}`,
+    );
+  }
+  // cinatra#4264: the compile was handed these exact bytes; the tarball ships them.
+  const compiledOasSource: Buffer = oasBytes;
+  const oasRelPath = path.relative(input.agentDir, oasSourcePath).split(path.sep).join("/");
+  {
+    const v = compileResult.value;
+    if (v.approvalPolicy) compiledApprovalPolicy = v.approvalPolicy as { steps: Array<{ requiresApproval?: boolean }> };
+    if (v.type) compiledAgentType = v.type;
   }
 
   const agentType = compiledAgentType ?? (cinatra.type ?? "leaf") as string;
   const executionProvider = typeof cinatra.executionProvider === "string" ? cinatra.executionProvider : null;
-  const inputSchema = compiledInputSchema ?? (cinatra.inputSchema ?? { type: "object", properties: {}, required: [] }) as Record<string, unknown>;
-  const compiledPlan = (cinatra.compiledPlan ?? []) as unknown[];
   const approvalPolicy = compiledApprovalPolicy ?? (cinatra.approvalPolicy ?? { steps: [] }) as { steps: Array<{ requiresApproval?: boolean }> };
-  const taskSpec = compiledTaskSpec ?? (typeof cinatra.taskSpec === "string" ? cinatra.taskSpec : null);
   const agentDeps = ((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.agentDependencies ?? {}) as Record<string, string>;
-  // Surface connector dependencies into the published manifest + payload so the
+  // Surface connector dependencies into the published manifest so the
   // install resolver can resolve them via pacote without re-reading the source
   // git package.json.
   const connectorDeps = ((gitPkgJson.cinatra as Record<string, unknown> | undefined)?.connectorDependencies ?? {}) as Record<string, string>;
@@ -640,13 +738,33 @@ export async function publishAgentPackageFromGitDir(
   // An explicitly-present empty array is PRESERVED (declared-nothing !=
   // undeclared); absence stays absent.
   const consumesEntries = await carryManifestConsumes(gitPkgJson, packageName);
+  // cinatra#4264: carry the source `cinatra.lifecycle` block (`repairCapable`,
+  // `repairFindingsInput`, ...) through the fresh cinatra block, after the
+  // strict parse the install path applies. A declared block that does not
+  // parse refuses the publish here, before any write; an absent block stays
+  // absent.
+  const lifecycleRaw = (gitPkgJson.cinatra as Record<string, unknown> | undefined)?.lifecycle;
+  let lifecycle: AgentLifecycleDeclaration | undefined;
+  if (lifecycleRaw !== undefined) {
+    const parsedLifecycle = agentLifecycleDeclarationSchema.safeParse(lifecycleRaw);
+    if (!parsedLifecycle.success) {
+      throw new Error(
+        `publishAgentPackageFromGitDir: invalid cinatra.lifecycle for ${packageName}@${packageVersion} ` +
+          `(cinatra#4264): ${parsedLifecycle.error.issues
+            .map((i) => `${i.path.join(".") || "<root>"} ${i.message}`)
+            .join("; ")}`,
+      );
+    }
+    lifecycle = parsedLifecycle.data;
+  }
+  // cinatra#3924: the declarations a run reads from this manifest. Validated
+  // here, before any write; see `carryManifestRunDeclarations`.
+  const runDeclarations = await carryManifestRunDeclarations(gitPkgJson, packageName);
   const hasApprovalGates = approvalPolicy.steps.some((s) => s.requiresApproval);
-  const publishedAt = new Date().toISOString();
 
   const { createHash } = await import("node:crypto");
   const sourceTemplateId = agentId;
   const sourceVersionId = randomUUID();
-  const contentHash = createHash("sha256").update(JSON.stringify(gitAgentJson)).digest("hex").slice(0, 16);
 
   // Preserve the agent's source license. The license-detection helper
   // (packages/extensions/src/license-detection.ts) checks `package.json#license`
@@ -673,6 +791,7 @@ export async function publishAgentPackageFromGitDir(
   // reasoning.
   const displayName = carryManifestDisplayName(gitPkgJson);
   const vendor = carryManifestVendor(gitPkgJson);
+  const changelog = input.changelog?.trim() || undefined;
 
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
   const distManifest: Record<string, unknown> = {
@@ -698,12 +817,22 @@ export async function publishAgentPackageFromGitDir(
       ...(Array.isArray(cinatraDeps) && cinatraDeps.length > 0 ? { dependencies: cinatraDeps } : {}),
       ...(producesEntries.length > 0 ? { produces: producesEntries } : {}),
       ...(consumesEntries !== undefined ? { consumes: consumesEntries } : {}),
+      // cinatra#4264: the lifecycle declarations survive the rebuild.
+      ...(lifecycle !== undefined ? { lifecycle } : {}),
+      // cinatra#3924: the declared tools and tables a run reads survive the rebuild.
+      ...(runDeclarations.tools !== undefined ? { tools: runDeclarations.tools } : {}),
+      ...(runDeclarations.declaredTables !== undefined
+        ? { declaredTables: runDeclarations.declaredTables }
+        : {}),
       // cinatra#2469: the agent's self-declared card logo survives the rebuild.
       ...(logo !== undefined ? { logo } : {}),
       // cinatra#2494: the agent's self-declared card displayName/vendor
       // survive the rebuild — same class of fix, same rebuild site as logo.
       ...(displayName !== undefined ? { displayName } : {}),
       ...(vendor !== undefined ? { vendor } : {}),
+      // The release note the publisher supplied. It no longer lives in a root
+      // agent.json; the registry read (`toSummary`) takes it from this block.
+      ...(changelog !== undefined ? { changelog } : {}),
       ...(executionProvider && executionProvider !== "default" ? { executionProvider } : {}),
       // Unconditionally force kind + apiVersion on the published manifest.
       // Without normalization, chat-created packages can lack `cinatra.kind`,
@@ -804,51 +933,11 @@ export async function publishAgentPackageFromGitDir(
     }
   }
 
-  // Build distribution-format agent.json (satisfies AgentPackagePayload schema)
-  const distPayload: Record<string, unknown> = {
-    formatVersion: 2,
-    packageName,
-    packageVersion,
-    publishedAt,
-    title: typeof gitAgentJson.name === "string" ? gitAgentJson.name : packageName,
-    description,
-    changelog: input.changelog?.trim() || null,
-    template: {
-      sourceTemplateId,
-      ownerOrgId: null,
-      name: typeof gitAgentJson.name === "string" ? gitAgentJson.name : packageName,
-      description,
-      sourceNl: taskSpec ?? "",
-      type: agentType,
-      compiledPlan,
-      inputSchema,
-      outputSchema: null,
-      approvalPolicy,
-      taskSpec,
-      status: "published",
-      ...(executionProvider && executionProvider !== "default" ? { executionProvider } : {}),
-      ...(compiledHitlScreens ? { hitlScreens: compiledHitlScreens } : {}),
-    },
-    version: {
-      sourceVersionId,
-      sourceVersionNumber: 1,
-      contentHash,
-      snapshot: { name: typeof gitAgentJson.name === "string" ? gitAgentJson.name : packageName, type: agentType, compiledPlan, inputSchema, approvalPolicy, taskSpec },
-    },
-    publish: {
-      riskLevel: "low",
-      toolAccess: [],
-      hasApprovalGates,
-      ...(Object.keys(agentDeps).length > 0 ? { agentDependencies: agentDeps } : {}),
-      ...(Object.keys(connectorDeps).length > 0 ? { connectorDependencies: connectorDeps } : {}),
-    },
-  };
-
-  // Build tarball: distribution package.json + agent.json, plus preserved SKILL.md and cinatra/ sidecar
+  // Build tarball: distribution package.json, plus preserved SKILL.md and the cinatra/ sidecar
+  // (cinatra/oas.json is the agent's one definition file; no root agent.json ships).
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-git-publish-"));
   try {
     await writeFile(path.join(tempDir, "package.json"), `${JSON.stringify(distManifest, null, 2)}\n`, "utf8");
-    await writeFile(path.join(tempDir, "agent.json"), `${JSON.stringify(distPayload, null, 2)}\n`, "utf8");
 
     // Align the tarball file-set with the sibling-scanner file-set. A blind
     // recursive copy would include node_modules/, dist/, .git/, etc. — files
@@ -871,27 +960,52 @@ export async function publishAgentPackageFromGitDir(
     // having declared one, which is the failure mode #1482/#2467 exist to end.
     //
     // Derived from the ACTUAL copy set, not the raw walk (codex round-4): the
-    // loop below additionally drops the synthesized package.json/agent.json and
-    // every `isEnvBlocked` file, so asserting against the unfiltered walk would
+    // loop below additionally drops the synthesized package.json, any old-layout
+    // definition file (cinatra/agent.json, agent.json) and every `isEnvBlocked`
+    // file, so asserting against the unfiltered walk would
     // certify a file the tarball does not in fact contain. Same predicate, one
     // definition, so the two cannot drift.
     const shipsInTarball = (f: { relPath: string; isEnvBlocked: boolean }): boolean =>
-      f.relPath !== "package.json" && f.relPath !== "agent.json" && !f.isEnvBlocked;
+      f.relPath !== "package.json" &&
+      !OLD_LAYOUT_DEFINITION_FILES.includes(f.relPath) &&
+      !f.isEnvBlocked;
+    const staleDefinitions = publishableFiles
+      .map((f) => f.relPath)
+      .filter((relPath) => OLD_LAYOUT_DEFINITION_FILES.includes(relPath));
+    if (staleDefinitions.length > 0) {
+      console.warn(
+        `[publishAgentPackageFromGitDir] ${packageName}@${packageVersion}: not shipping ` +
+          `${staleDefinitions.join(", ")} (old layout); the one definition file is cinatra/oas.json. ` +
+          "Delete the stale file from the source.",
+      );
+    }
     assertDeclaredLogoShips({
       logo,
       packageRoot: input.agentDir,
       relPaths: publishableFiles.filter(shipsInTarball).map((f) => f.relPath),
       packageName,
     });
+    // cinatra#4264: the tarball must ship the compiled OAS source, as the exact
+    // bytes compiled. The walk can leave it out (a generated directory, a
+    // blocked file), and then the publish is refused.
+    if (!publishableFiles.some((f) => f.relPath === oasRelPath && shipsInTarball(f))) {
+      throw new Error(
+        `publishAgentPackageFromGitDir: the compiled OAS source ${oasRelPath} does not ship in the ` +
+          `tarball of ${packageName}@${packageVersion} (cinatra#4264); move it to cinatra/oas.json`,
+      );
+    }
     for (const file of publishableFiles) {
-      // Top-level package.json + agent.json are synthesized above (distManifest
-      // + distPayload), so skip the original-on-disk versions. .env* files
+      // The top-level package.json is synthesized above (distManifest), so skip
+      // the original-on-disk version; an old-layout definition file never ships. .env* files
       // (other than .env.example) MUST NOT ship — the sibling scan would have
       // rejected the package at the gate; this is defense-in-depth.
       if (!shipsInTarball(file)) continue;
       const dstPath = path.join(tempDir, file.relPath);
       await mkdir(path.dirname(dstPath), { recursive: true });
-      if (file.isBinary) {
+      if (file.relPath === oasRelPath) {
+        // The compiled bytes, never a second read of the source file.
+        await writeFile(dstPath, compiledOasSource);
+      } else if (file.isBinary) {
         // Preserve binary content verbatim (do not UTF-8-decode + re-encode).
         const bytes = await readFile(file.absPath);
         await writeFile(dstPath, bytes);
@@ -909,15 +1023,22 @@ export async function publishAgentPackageFromGitDir(
         .on("error", (err: unknown) => reject(err));
     });
 
+    if (input.maxTarballBytes !== undefined && tarballData.byteLength > input.maxTarballBytes) {
+      throw new Error(
+        `publishAgentPackageFromGitDir: the package ${packageName}@${packageVersion} is ${tarballData.byteLength} bytes, ` +
+          `more than the ${input.maxTarballBytes} bytes allowed`,
+      );
+    }
     const tarballBase64 = tarballData.toString("base64");
     const tarballName = `${packageName}-${packageVersion}.tgz`;
     const tarballShasum = createHash("sha1").update(tarballData).digest("hex");
     const tarballIntegrity = `sha512-${createHash("sha512").update(tarballData).digest("base64")}`;
+    await input.beforeRegistryWrite?.({ packageName, packageVersion, integrity: tarballIntegrity });
 
     const publishBody = {
       _id: packageName,
       name: packageName,
-      "dist-tags": { latest: packageVersion },
+      "dist-tags": { [input.distTag ?? "latest"]: packageVersion },
       versions: {
         [packageVersion]: {
           ...(distManifest as Record<string, unknown>),
@@ -940,9 +1061,10 @@ export async function publishAgentPackageFromGitDir(
     await registryJson<void>(resolvedConfig, `/${encodeURIComponent(packageName)}`, {
       method: "PUT",
       body: JSON.stringify(publishBody),
+      ...(input.signal ? { signal: input.signal } : {}),
     });
 
-    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false };
+    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false, integrity: tarballIntegrity };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
@@ -955,7 +1077,7 @@ export async function publishAgentPackageFromGitDir(
  * Publish a DECLARATIVE extension package directory (SDK-P5).
  *
  * Distinct from `publishAgentPackageFromGitDir`: it does NOT require/compile a
- * `cinatra/oas.json` and does NOT build the agent-shaped distManifest/distPayload
+ * `cinatra/oas.json` and does NOT build the agent-shaped distManifest
  * (no agent_templates coupling). It publishes the source package dir as-is for
  * a declarative kind (artifact / skill) — reading name/version/cinatra
  * from the dir's package.json, carrying the `cinatra` block through to the
@@ -1123,7 +1245,7 @@ export async function publishExtensionPackageFromDir(
       body: JSON.stringify(publishBody),
     });
 
-    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false };
+    return { packageName, packageVersion, registryUrl: resolvedConfig.registryUrl, published: true, alreadyPublished: false, integrity: tarballIntegrity };
   } catch (error) {
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
@@ -1282,7 +1404,7 @@ export async function listAgentPackageVersions(
  * Read the AUTHORITATIVE extension kind from the registry packument. npm
  * stores the full package.json per version, so `versions[<v>].cinatra.kind` is
  * the package.json field as published — trustworthy for skill/connector
- * packages that have NO agent.json payload (getAgentPackage throws for those).
+ * packages that have NO cinatra/oas.json payload (getAgentPackage yields none for those).
  * Returns the latest version's declared kind, or null when absent / no explicit
  * kind (legacy agents).
  */

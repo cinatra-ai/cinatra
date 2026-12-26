@@ -14,12 +14,25 @@
  * localStorage write is the same path a real user takes via the theme
  * switcher.
  *
+ * Packs (cinatra#4728, cinatra#5614): the suite opens every page in the
+ * default pack, `neutral` (the person's pack cookie, set in
+ * tests/e2e/config/design.config.ts). This spec takes its baselines in both
+ * packs and names the pack of each describe itself. The neutral pack, the
+ * product's default, has the two baselines `design-fixtures-neutral-{light,dark}.png`.
+ * The retro pack keeps the two committed baselines `design-fixtures-{light,dark}.png`:
+ * its describe opens in retro (`openInPack`, tests/e2e/design/pack-state.ts).
+ * Until the CI runner draws a neutral baseline (the baseline refresh workflow),
+ * a missing neutral baseline skips its test by name instead of failing it.
+ *
  * axe-core gate: zero `serious` or `critical` violations on this route.
  * Site-wide accessibility cleanup is out of scope for this harness (it
  * would convert this work into unrelated cleanup).
  */
+import { existsSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { THEME_PACK_COOKIE } from "../../../src/lib/mode";
+import { openInPack } from "./pack-state";
 
 const FIXTURE_PATH = "/design-fixtures";
 
@@ -31,10 +44,33 @@ async function setTheme(page: import("@playwright/test").Page, theme: "cinatra" 
     window.localStorage.setItem("theme", t);
   }, theme);
   // 3. Reload so SSR + the inline anti-flicker script pick up the new
-  //    value before paint.
-  await page.reload({ waitUntil: "networkidle" });
+  //    value before paint. The reload waits for the load event only, not for
+  //    network idle: once the pairs card's island frames load after
+  //    hydration, Playwright's network idle never came in CI (cinatra#4188).
+  //    Steps 4 and 5 (fonts ready, both islands `timed-out`) are the page's
+  //    readiness reading, and `toHaveScreenshot` waits for two equal frames.
+  await page.reload({ waitUntil: "load" });
   // 4. Wait for fonts to settle so AA hinting is stable across runs.
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
+  // 5. Wait until the pairs card's two islands both read `timed-out`
+  //    (cinatra#4188), in ONE reading inside the page: an empty, partial or
+  //    otherwise-settled card never passes. They reach their failed-body plate
+  //    at once when the frame serves the island's denial, or at their
+  //    12-second bound.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() =>
+          Array.from(
+            document.querySelectorAll(
+              '[data-fixture="review-target-pairs"] [data-conformance-id="review-target-island"]',
+            ),
+            (island) => island.getAttribute("data-island-load-state"),
+          ),
+        ),
+      { timeout: 30_000 },
+    )
+    .toEqual(["timed-out", "timed-out"]);
 }
 
 async function expectAxeClean(page: import("@playwright/test").Page, label: string) {
@@ -91,12 +127,16 @@ async function expectAxeClean(page: import("@playwright/test").Page, label: stri
 }
 
 test.describe("/design-fixtures visual + a11y harness", () => {
+  // The retro pack: these two baselines are the retro drawing (cinatra#5614).
+  openInPack(test, "retro");
+
   test("light theme — pixel-diff + axe clean", async ({ page }) => {
     await setTheme(page, "cinatra");
 
     await expect(page).toHaveScreenshot("design-fixtures-light.png", {
       fullPage: true,
     });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "retro");
 
     await expectAxeClean(page, "design-fixtures (light)");
   });
@@ -107,7 +147,32 @@ test.describe("/design-fixtures visual + a11y harness", () => {
     await expect(page).toHaveScreenshot("design-fixtures-dark.png", {
       fullPage: true,
     });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "retro");
 
     await expectAxeClean(page, "design-fixtures (dark)");
   });
+});
+
+test.describe("/design-fixtures in the neutral pack (cinatra#4728)", () => {
+  for (const [mode, theme] of [
+    ["light", "cinatra"],
+    ["dark", "dark"],
+  ] as const) {
+    test(`neutral ${mode} theme: pixel-diff + axe clean`, async ({ page, context, baseURL }, testInfo) => {
+      const baseline = `design-fixtures-neutral-${mode}.png`;
+      const drawing = testInfo.config.updateSnapshots === "all" || testInfo.config.updateSnapshots === "changed";
+      test.skip(
+        !drawing && !existsSync(testInfo.snapshotPath(baseline)),
+        `the neutral baseline ${baseline} is pending: the CI runner draws it (design-baselines-refresh)`,
+      );
+      await context.addCookies([{ name: THEME_PACK_COOKIE, value: "neutral", url: baseURL! }]);
+      await setTheme(page, theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "neutral");
+      await expect(page.locator("html")).toHaveAttribute("data-mode", mode);
+
+      await expect(page).toHaveScreenshot(baseline, { fullPage: true });
+
+      await expectAxeClean(page, `design-fixtures (neutral, ${mode})`);
+    });
+  }
 });

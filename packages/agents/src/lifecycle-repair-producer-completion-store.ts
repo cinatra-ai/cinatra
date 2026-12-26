@@ -26,54 +26,87 @@ import "server-only";
 // other producer core repairs. Those repairs sat `dispatched` forever with their
 // production unclaimed, which is precisely the reading the capture photographed.
 //
-// This drain is the generic completer. It mirrors the CMS one exactly — same
-// bounded, per-row-isolated, best-effort shape; same live re-authorization of
-// the originating human; same refusal to finalize on nothing — and differs in
-// one way only: it claims the production by the REPAIR RUN's own id rather than
-// by a resource identity, because a producer that is not writing into a CMS has
-// no second identity to match on. What the repair run produced IS the answer to
-// the repair, for the same reason the run was minted at all.
+// This drain is the generic completer. It follows the CMS one in its bounded,
+// per-row-isolated, best-effort shape, in the live re-authorization of the
+// originating human, and in its refusal to finalize on nothing. It differs
+// from the CMS one in how it claims the production: by the REPAIR RUN's own id
+// rather than by a resource identity, because a producer that is not writing
+// into a CMS has no second identity to match on. What the repair run produced
+// IS the answer to the repair, for the same reason the run was minted at all
+// (which of its writes, when it made several, is `claimProduction`'s rule).
+// The CMS completer also differed in other ways: it took the matching capture
+// itself as the successor instead of re-filing an answer onto the base, it
+// attempted the repaired-picture capture and counted its outcomes, and it read
+// the settled repair again to verify that picture's successor binding.
 //
-// THE TWO COMPLETERS NEVER RACE FOR A ROW. A repair whose base target IS a
-// captured CMS snapshot is left untouched here: that repair's answer is a
-// matching capture, not merely "something this run wrote", and finalizing it on
-// the looser rule would pin a successor the CMS completer would then have to
-// disagree with. The ownership test is the CMS bridge's own
-// (`resolveCmsRepairBaseTarget`), dynamically imported so this module does not
-// pull the capture writer's graph into the common drain path.
+// THE ONE COMPLETER THE SWEEP RUNS (cinatra#3862 leg 7). It used to leave a
+// repair whose base target was a captured CMS snapshot to the CMS bridge's
+// completer. The maintenance sweep no longer runs that completer, so this drain
+// takes every dispatched repair into its candidates, a captured CMS snapshot's
+// included, on the one rule above. (Since cinatra#4424 the dispatch drain no
+// longer asks the bridge for a CMS base's `instructions`: a producer declares
+// the input that gets the reviewer's findings, for every base.)
 //
 // NOTHING SILENTLY DROPS, and nothing silently finalizes. A repair run still
-// working is `pending` and re-checked next pass. A run that reached a terminal
-// status having produced nothing this drain can claim leaves the repair OPEN
-// (`dispatched`) and counts `unresolved` — ops sees it through the existing
-// status — rather than closing a review on work that does not exist.
+// working is `pending` and re-checked next pass. A run that left nothing this
+// drain can claim never closes a review on work that does not exist: while a
+// leg of it may still write, the repair stays OPEN (`dispatched`) and counts
+// `unresolved`; once its execution is over (cinatra#5961, `runExecutionIsOver`)
+// the repair is ESCALATED and owes the reviewed run's initiator a notice.
 // ---------------------------------------------------------------------------
 
 import { and, asc, desc, eq, ne, notInArray, sql } from "drizzle-orm";
 import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
-import { agentRuns, artifactProducedOutbox, lifecycleRepair } from "./schema";
-import { TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
+import { agentRunStepSnapshots, agentRuns, artifactProducedOutbox, artifactReviewGates, lifecycleRepair } from "./schema";
+import { TERMINAL_RUN_STATUSES, runExecutionIsOver, type AgentRunStatus } from "./run-status";
+import {
+  dispatchRepairEndedWithoutWork,
+  REPAIR_ENDED_NOTICE_NONE,
+  REPAIR_ENDED_NOTICE_OWED,
+} from "./run-wait-notifier";
 import { readRepair, submitRepairResponse } from "./lifecycle-repair-store";
-import { repairRunId, readDeliveredRepairRequest } from "./lifecycle-repair-dispatch-store";
+import {
+  escalateRegenerateRepairOfUndeclaredRun,
+  escalateRepairOfEndedRun,
+  escalateRepairOfRemovedRequester,
+  repairRunId,
+  readDeliveredRepairRequest,
+} from "./lifecycle-repair-dispatch-store";
+import {
+  claimSegmentProduction,
+  hasRegenerateIntent,
+  recordedRegenerateInput,
+  REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT,
+  SEGMENT_RECEIPT_MISMATCH,
+  SEGMENT_RECEIPT_NODE_ID,
+  type SegmentClaimDeps,
+} from "./regenerate-segment";
 
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
+import { routeRegenerateFindings } from "@/lib/lifecycle/lifecycle-policy";
 import {
   advanceArtifactPointerOntoRevision,
   refileRevisionOntoArtifact,
   SemanticArtifactRevisionAppendRefusal,
 } from "@/lib/artifacts/artifact-revision-append";
 
-/** The CMS-snapshot capture emitter — the one emitter this drain does not claim,
- * because the CMS completer matches it on a resource identity this one cannot
- * see. The literal mirrors `CMS_SNAPSHOT_EMITTER` in the CMS bridge for the same
- * reason that one mirrors the host's: an agents-package leaf must not pull the
- * host's blob-store-backed capture writer into its graph for one string. */
+/** Why a Regenerate's finding is reported skipped: its words reached no input
+ *  of the segment run (cinatra#4264). */
+export const REGENERATE_FINDING_NOT_DELIVERED =
+  "the producing step declares no input for this field, so the run was not given these words";
+
+/** The CMS-snapshot capture emitter, the one emitter this drain does not claim.
+ * Its rows were the answers the CMS bridge's retired completer matched on a
+ * resource identity; this drain claims by run id only and keeps them out of that claim,
+ * so a host capture is never re-filed as a run's answer. The host writer that
+ * emitted it left the application (cinatra#3862); its rows stay in the outbox,
+ * and the emitter stays in the closed enumeration. */
 const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
 
 /** How many candidate rows are read per unit of pass budget — the window that
- * keeps the other completer's rows from starving this one's. See the scan. */
+ * keeps rows this drain cannot finish from starving the rest. See the scan. */
 const CANDIDATE_WINDOW_FACTOR = 8;
 /** The hard ceiling on that window, so a pass is always bounded. */
 const MAX_CANDIDATE_WINDOW = 500;
@@ -97,6 +130,75 @@ const objectsLivenessRef = appSchema.table("objects", {
   data: jsonb("data"),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
+
+/** A minimal read-only projection of the materialization ledger: which step
+ * the runtime verified for a write (cinatra#4264). Nothing here writes it. */
+const materializationLedgerRef = appSchema.table("artifact_materializations", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id"),
+  runId: text("run_id"),
+  artifactId: text("artifact_id"),
+  representationRevisionId: text("representation_revision_id"),
+  path: text("path"),
+  phase: text("phase"),
+  verifiedStepId: text("verified_step_id"),
+});
+
+/** The reads a Regenerate segment run's claim needs (cinatra#4264 B1b). */
+const segmentClaimDeps: SegmentClaimDeps = {
+  listProductions: (orgId, runId) =>
+    db
+      .select({
+        artifactId: artifactProducedOutbox.artifactId,
+        representationRevisionId: artifactProducedOutbox.representationRevisionId,
+      })
+      .from(artifactProducedOutbox)
+      .where(
+        and(
+          eq(artifactProducedOutbox.orgId, orgId),
+          eq(artifactProducedOutbox.producerRunId, runId),
+          ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
+        ),
+      )
+      .limit(2),
+  readVerifiedSteps: async ({ orgId, runId, artifactId, representationRevisionId }) => {
+    const rows = await db
+      .select({ verifiedStepId: materializationLedgerRef.verifiedStepId })
+      .from(materializationLedgerRef)
+      .where(
+        and(
+          eq(materializationLedgerRef.orgId, orgId),
+          eq(materializationLedgerRef.runId, runId),
+          eq(materializationLedgerRef.artifactId, artifactId),
+          eq(materializationLedgerRef.representationRevisionId, representationRevisionId),
+          eq(materializationLedgerRef.path, "materialize_tool"),
+          eq(materializationLedgerRef.phase, "finalized"),
+        ),
+      )
+      .limit(2);
+    return rows.map((row) => row.verifiedStepId ?? null);
+  },
+  readReceiptRow: async (orgId, runId) => {
+    const [row] = await db
+      .select({
+        nodeId: agentRunStepSnapshots.nodeId,
+        inputsJson: agentRunStepSnapshots.inputsJson,
+        inputsSha256: agentRunStepSnapshots.inputsSha256,
+        flowSha256: agentRunStepSnapshots.flowSha256,
+        ambiguous: agentRunStepSnapshots.ambiguous,
+      })
+      .from(agentRunStepSnapshots)
+      .where(
+        and(
+          eq(agentRunStepSnapshots.orgId, orgId),
+          eq(agentRunStepSnapshots.runId, runId),
+          eq(agentRunStepSnapshots.nodeId, SEGMENT_RECEIPT_NODE_ID),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  },
+};
 
 /**
  * WHERE THE LAST PASS STOPPED (cinatra#3862 leg 1, a review finding on the
@@ -123,21 +225,19 @@ export interface ProducerRepairCompletionSummary {
   pending: number;
   /**
    * A terminal run with no claimable production, a delivered request that can no
-   * longer be read, a live re-authorization that no longer verifies, or a
+   * longer be read or names no human, or a
    * `submitRepairResponse` rejection (stale base, lineage mismatch, a successor
    * pin already occupied). The repair stays OPEN rather than finalizing wrong.
    */
   unresolved: number;
-  /** A repair this drain does not own — its base target is a CMS snapshot. */
-  skipped: number;
   /**
-   * A repair whose OWNERSHIP could not be read, so it was left to the completer
-   * that can answer. Counted apart from `skipped` because the two are different
-   * facts: `skipped` is "this is the CMS completer's row", this one is "nobody
-   * here could tell whose row it is", and a drain that folded the second into
-   * the first would report a read outage as ordinary, correct routing.
+   * A Regenerate repair whose finished run's inputs are not the declared-input
+   * form (cinatra#4264): escalated, its run's work never applied. And a repair
+   * whose run's execution is over with nothing claimable (cinatra#5961):
+   * escalated, the requested change not made, a notice owed. And a repair whose
+   * requester lost access (cinatra#6007): ended, no notice owed.
    */
-  skippedUnknownOwner: number;
+  escalated: number;
   failed: number;
 }
 
@@ -147,24 +247,67 @@ interface ClaimedProduction {
   representationRevisionId: string;
 }
 
+/** A run that wrote several artifacts and none of them the reviewed one (cinatra#6861). */
+const SEVERAL_OTHER_ARTIFACTS = "several-other-artifacts" as const;
+
+/** Why a repair whose run is over was not repaired: the run wrote nothing. */
+const REPAIR_RUN_ENDED_WITHOUT_WORK = "the repair run ended without new work";
+
+/** Why it was not: the run wrote several artifacts, none of them the reviewed one (cinatra#6861). */
+const REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS =
+  "the repair run wrote several artifacts and none of them is the reviewed one";
+
+/** The revisions table, read only for the number of a revision of the reviewed artifact. */
+const representationRef = appSchema.table("representation", { id: text("id").primaryKey() });
+
 /**
- * The production this repair run answered with: the LATEST artifact it wrote
- * through the produced-event outbox, excluding the CMS-snapshot emitter this
- * drain does not claim.
+ * The production this repair run answered with, read from the produced-event
+ * outbox, excluding the CMS-snapshot emitter this drain does not claim.
  *
- * THE LATEST, not the first. A producing step that wrote more than once has
- * answered with what it ended on; pinning an intermediate write into the
- * successor gate would ask a reviewer to decide on a draft the producer had
- * already moved past.
+ * THE REVIEWED ARTIFACT FIRST (cinatra#6861). A run may write several artifacts.
+ * A write to the reviewed artifact itself is the answer, whatever else the run
+ * wrote and in whatever order: taking the run's last write instead filed another
+ * artifact's content as a revision of the reviewed one.
+ *
+ * FAILING THAT, THE ONE OTHER ARTIFACT. A producing step that writes through the
+ * create road mints an artifact of its own, so a run that wrote exactly one
+ * artifact, and not the reviewed one, answers with it. Whether the reviewed
+ * artifact accepts its type is the re-file door's question.
+ *
+ * FAILING THAT, NOTHING. Of several other artifacts none says that it answers the
+ * request, so none is taken (`SEVERAL_OTHER_ARTIFACTS`): the repair is not
+ * repaired, and each of them gets its ordinary review once the repair has ended.
+ * Artifacts are counted, not writes, and also those of a type the reviewed
+ * artifact does not accept.
+ *
+ * OF SEVERAL WRITES OF THE ANSWERING ARTIFACT, THE HIGHEST REVISION, whichever
+ * artifact it is. Pinning an intermediate write into the successor gate would ask
+ * a reviewer to decide on a draft the producer had already moved past, and the
+ * event time does not tell which write that is: a draft's event can carry the
+ * same or a later time than the final write's. It only settles the order of
+ * writes for which no revision is recorded.
+ *
+ * STATED LIMIT: the claim reads what is written when it runs. A stopped or
+ * failed run whose execution leg is still active can write the reviewed artifact
+ * again afterwards. The boundary is the one read of the artifact's pointer
+ * (`resolveCurrentBaseRevisionId`), which the response does not repeat. A write
+ * between this claim and that read moves the pointer, so the response is handed a
+ * moved base and the repair ends stale. A write after that read is not seen: the
+ * repair is accepted with the older revision, and the newer one stays the
+ * artifact's revision but is not the successor the gate pins.
  */
 async function claimProduction(
   orgId: string,
   producerRunId: string,
-): Promise<ClaimedProduction | null> {
+  baseArtifactId: string,
+): Promise<ClaimedProduction | typeof SEVERAL_OTHER_ARTIFACTS | null> {
+  const ofTheReviewed = sql`${artifactProducedOutbox.artifactId} = ${baseArtifactId}`;
   const [row] = await db
     .select({
       artifactId: artifactProducedOutbox.artifactId,
       representationRevisionId: artifactProducedOutbox.representationRevisionId,
+      // Over every write the filter below admits, not only the row returned.
+      severalArtifacts: sql<boolean>`min(${artifactProducedOutbox.artifactId}) OVER () <> max(${artifactProducedOutbox.artifactId}) OVER ()`,
     })
     .from(artifactProducedOutbox)
     .where(
@@ -179,9 +322,61 @@ async function claimProduction(
         ne(artifactProducedOutbox.emitter, CMS_SNAPSHOT_EMITTER),
       ),
     )
-    .orderBy(desc(artifactProducedOutbox.createdAt))
+    .orderBy(
+      // A write of the reviewed artifact stands before every other write.
+      desc(sql`(${ofTheReviewed})`),
+      // Then by revision number, for every artifact alike. The outer columns are
+      // named through their table: a bare column of a one-table select is rendered
+      // without it.
+      sql`(
+        SELECT written.revision FROM ${representationRef} written
+         WHERE written.id = ${artifactProducedOutbox}.representation_revision_id
+           AND written.org_id = ${orgId}
+           AND written.artifact_id = ${artifactProducedOutbox}.artifact_id) DESC NULLS LAST`,
+      desc(artifactProducedOutbox.createdAt),
+    )
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  if (row.artifactId !== baseArtifactId && row.severalArtifacts) return SEVERAL_OTHER_ARTIFACTS;
+  return { artifactId: row.artifactId, representationRevisionId: row.representationRevisionId };
+}
+
+/**
+ * How a repair run that is over ended, as the reason its escalation records, or
+ * null when this is no ending without an answer. Asked by
+ * `escalateRepairOfEndedRun` while it holds the run's row, and at module level on
+ * purpose: nothing the drain read before the lock is in scope, because the run
+ * can be retried and write in between. It reads the repair and the run's writes
+ * itself and takes the run's inputs from the locked row (cinatra#6861).
+ *
+ * Null leaves the repair open for the next pass, which decides it by the drain's
+ * own rules: an answer landed, the repair moved on, or a Regenerate's inputs or
+ * receipt are not the recorded ones (each has its own escalation).
+ */
+async function endingOfLockedRun(
+  repairId: string,
+  lockedRun: { inputParams: string | null },
+): Promise<string | null> {
+  const repair = await readRepair(repairId);
+  if (!repair || repair.status !== "dispatched") return null;
+  const runId = repairRunId(repair.id);
+  let claimed: Awaited<ReturnType<typeof claimProduction>> | typeof SEGMENT_RECEIPT_MISMATCH;
+  if (hasRegenerateIntent(repair.regenerateNodeId)) {
+    const record = repair.regenerateNodeId
+      ? recordedRegenerateInput({
+          regenerateNodeId: repair.regenerateNodeId,
+          findings: repair.findings,
+          inputParams: lockedRun.inputParams,
+        })
+      : null;
+    if (!record) return null;
+    claimed = await claimSegmentProduction({ orgId: repair.orgId, runId, record }, segmentClaimDeps);
+  } else {
+    claimed = await claimProduction(repair.orgId, runId, repair.baseArtifactId);
+  }
+  if (claimed === null) return REPAIR_RUN_ENDED_WITHOUT_WORK;
+  if (claimed === SEVERAL_OTHER_ARTIFACTS) return REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS;
+  return null;
 }
 
 /**
@@ -227,53 +422,78 @@ async function resolveCurrentBaseRevisionId(
   return pointer;
 }
 
-/**
- * Whose repair is this — the CMS completer's, this one's, or unknown?
- *
- * THREE ANSWERS, NOT TWO (cinatra#3080). A read that cannot answer
- * must not be read as "not a CMS repair" — claiming a row this drain may not own
- * is the one mistake that pins a wrong successor — so it still yields the row.
- * But it is not the same fact as "this is the CMS completer's", and reporting it
- * as one made a read outage look like ordinary routing: every non-CMS repair
- * would be handed away, silently, for as long as the outage lasted. It is
- * counted and logged on its own.
- *
- * THE REPAIR'S REAL BASE TARGET IS WHAT IS ASKED ABOUT. The call used to hand
- * `resolveCmsRepairBaseTarget` an EMPTY STRING where its declared operand names
- * a representation revision. It is ignored today — that resolver keys on the
- * artifact id alone — but a fabricated operand is a trap the day the resolver
- * starts reading the field it declares, and it costs nothing to pass the
- * repair's own base revision, which is the thing the question is about.
- */
-type RepairOwnership = "cms" | "mine" | "unknown";
-
-async function repairOwnership(
-  baseArtifactId: string,
-  baseRevisionId: string,
-): Promise<RepairOwnership> {
-  try {
-    const { resolveCmsRepairBaseTarget } = await import("./lifecycle-repair-cms-production-bridge");
-    const target = await resolveCmsRepairBaseTarget({
-      baseTarget: { artifactId: baseArtifactId, representationRevisionId: baseRevisionId },
-    });
-    return target !== null ? "cms" : "mine";
-  } catch (err) {
-    console.error(
-      `[lifecycle-repair-producer-completion-store] the CMS-ownership read for base artifact ` +
-        `${baseArtifactId} could not answer, so the repair is left to the completer that can: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-    );
-    return "unknown";
-  }
+/** What one pass of the owed-notice sender did (cinatra#5961). */
+export interface RepairEndedNoticePass {
+  /** Owed notices handed to the notifier; each is written at most once (its fence). */
+  attempted: number;
+  /** Owed notices whose reviewed run names no one to tell: discharged as 'none'. */
+  none: number;
 }
 
 /**
- * Complete every DISPATCHED `producer_repair` repair whose repair run has done
- * its work — opening the successor gate the drawing requires.
+ * cinatra#5961 — write the notices still owed by repairs escalated because their
+ * run ended with nothing. The escalation sets `ended_notice = 'owed'` in its own
+ * commit; this pass hands each owed notice to the notifier, which writes the
+ * notification row and moves the repair to 'sent' in ONE fenced statement
+ * (`buildRepairEndedNoticeFence`). A notifier that fails, is not wired, or a
+ * process that stops before it runs leaves the notice owed, and the next pass
+ * tries again; a notice is never written twice (the fence). A reviewed run that
+ * names no initiator (or no longer exists) has no one to tell: its notice is
+ * discharged as 'none', and so is one whose initiator is no longer a member of the
+ * organization (cinatra#6007).
+ */
+export async function sendOwedRepairEndedNotices(opts?: { limit?: number }): Promise<RepairEndedNoticePass> {
+  const limit = Math.max(1, Math.min(opts?.limit ?? 50, 200));
+  const pass: RepairEndedNoticePass = { attempted: 0, none: 0 };
+  const owed = await db
+    .select({ id: lifecycleRepair.id, gateId: lifecycleRepair.gateId, orgId: lifecycleRepair.orgId })
+    .from(lifecycleRepair)
+    .where(and(eq(lifecycleRepair.status, "escalated"), eq(lifecycleRepair.endedNotice, REPAIR_ENDED_NOTICE_OWED)))
+    .orderBy(asc(lifecycleRepair.updatedAt), asc(lifecycleRepair.id))
+    .limit(limit);
+  for (const repair of owed) {
+    try {
+      const [gate] = await db
+        .select({ runId: artifactReviewGates.runId })
+        .from(artifactReviewGates)
+        .where(and(eq(artifactReviewGates.id, repair.gateId), eq(artifactReviewGates.orgId, repair.orgId)))
+        .limit(1);
+      const [reviewed] = gate
+        ? await db.select({ runBy: agentRuns.runBy }).from(agentRuns).where(eq(agentRuns.id, gate.runId)).limit(1)
+        : [];
+      // cinatra#6007: a person who is no longer a member of the organization is
+      // never told; the notice is discharged as 'none'.
+      if (!gate || !reviewed?.runBy || !(await resolveOrgRoleForUser(repair.orgId, reviewed.runBy))) {
+        await db
+          .update(lifecycleRepair)
+          .set({ endedNotice: REPAIR_ENDED_NOTICE_NONE, updatedAt: sql`now()` })
+          .where(and(eq(lifecycleRepair.id, repair.id), eq(lifecycleRepair.endedNotice, REPAIR_ENDED_NOTICE_OWED)));
+        pass.none += 1;
+        continue;
+      }
+      pass.attempted += 1;
+      await dispatchRepairEndedWithoutWork({ runId: gate.runId, repairId: repair.id });
+    } catch (err) {
+      console.error(
+        `[lifecycle-repair-producer-completion-store] the notice of repair ${repair.id} stays owed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+  return pass;
+}
+
+/**
+ * Complete the DISPATCHED `producer_repair` repairs, within the candidate window
+ * below, whose repair run has done its work — opening the successor gate the
+ * drawing requires.
  *
- * Best-effort and per-row isolated, exactly like the dispatch drain it follows:
- * one row's failure never blocks the rest, and this function never throws.
+ * Best-effort and per-row isolated, like the dispatch drain it follows: one
+ * row's failure does not block the rest, and no error from a row's own work
+ * leaves this function. The candidate queries run outside that per-row guard,
+ * so a rejection of theirs does reach the caller; the maintenance sweep catches
+ * it.
  */
 export async function completeDispatchedProducerRepairs(opts?: {
   limit?: number;
@@ -284,31 +504,23 @@ export async function completeDispatchedProducerRepairs(opts?: {
     completed: 0,
     pending: 0,
     unresolved: 0,
-    skipped: 0,
-    skippedUnknownOwner: 0,
+    escalated: 0,
     failed: 0,
   };
 
-  // A WINDOW OF CANDIDATES, AND A BUDGET ONLY THIS DRAIN'S OWN ROWS SPEND
+  // A WINDOW OF CANDIDATES, AND A BUDGET ONLY COMPLETABLE ROWS SPEND
   // (cinatra#3080).
   //
-  // The scan used to be `oldest `limit` dispatched rows`, and the two completers
-  // would then starve each other. Both read the SAME `dispatched` +
-  // `producer_repair` set oldest-first; each hands the other's rows back
-  // untouched — and a handed-back row is still `dispatched`, so it sorts first
-  // again on the next pass, forever. Twenty-five old CMS repairs at the head of
-  // the queue and no blog repair behind them is ever reached, which is the very
-  // defect this drain exists to close, arrived at a second way. The same holds
-  // for a row this drain leaves OPEN by design (a terminal run with nothing to
-  // claim): it stays `dispatched` and keeps its place at the head.
+  // The scan used to be `oldest `limit` dispatched rows`. A row this drain
+  // leaves OPEN by design (a terminal run with nothing to claim) stays
+  // `dispatched`, so it sorts first again on the next pass, forever, and a
+  // queue of such rows as long as the limit hides every repair behind it.
   //
-  // So the LIMIT now bounds the work this pass DOES, not the rows it looks at: a
-  // wider window is read, a row that is not this drain's costs a cheap ownership
-  // read and no budget, and the pass stops when it has spent its budget on the
-  // rows it can actually COMPLETE (the decrement below). The window is still
-  // bounded (never a full-table scan), and the ordering is unchanged — oldest
-  // first, so nothing this drain owns is reordered around anything else it
-  // owns.
+  // So the LIMIT bounds the work this pass DOES, not the rows it looks at: a
+  // wider window is read, and the pass stops when it has spent its budget on
+  // the rows it can actually COMPLETE (the decrement below). The window is
+  // still bounded (never a full-table scan), and the ordering is unchanged —
+  // oldest first.
   //
   // AND IT ROTATES (cinatra#3862 leg 1). The window starts after the row the
   // previous pass looked at last (`candidateCursor`) and wraps to the head, so
@@ -360,19 +572,6 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // pass reconciles; never treat a race as a failure.
       if (!repair || repair.status !== "dispatched") continue;
 
-      const ownership = await repairOwnership(
-        repair.baseArtifactId,
-        repair.baseRepresentationRevisionId,
-      );
-      if (ownership !== "mine") {
-        // Not this drain's row, or nobody could say whose it is. Either way it
-        // is handed back untouched, and it spends no budget — that is what stops
-        // a queue of the other completer's rows from starving this one's.
-        if (ownership === "cms") summary.skipped += 1;
-        else summary.skippedUnknownOwner += 1;
-        continue;
-      }
-
       const runId = repairRunId(repair.id);
 
       // THE RUN MUST HAVE FINISHED BEFORE ANYTHING IT WROTE IS AN ANSWER
@@ -387,7 +586,16 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // past, with no way back. A run that is still going has not answered yet:
       // it is `pending`, and the next pass asks again.
       const [run] = await db
-        .select({ status: agentRuns.status })
+        .select({
+          status: agentRuns.status,
+          inputParams: agentRuns.inputParams,
+          producedReviewPark: agentRuns.producedReviewPark,
+          stepResults: agentRuns.stepResults,
+          // cinatra#5961: what `runExecutionIsOver` reads.
+          executionLegEndedAt: agentRuns.executionLegEndedAt,
+          executionAttemptId: agentRuns.executionAttemptId,
+          executionLeg: agentRuns.executionLeg,
+        })
         .from(agentRuns)
         .where(eq(agentRuns.id, runId))
         .limit(1);
@@ -397,7 +605,23 @@ export async function completeDispatchedProducerRepairs(opts?: {
         summary.unresolved += 1;
         continue;
       }
-      if (!TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
+      // cinatra#5959 — A RUN PARKED ON THE REVIEW OF ITS OWN WORK HAS FINISHED
+      // PRODUCING. The hold for produced work parks a run only at its terminal
+      // edge, after its writes were recorded and in place of the terminal status
+      // it then withholds (`holdRunForProducedReview`); nothing but the release of
+      // that park moves the run again, and the release only performs the withheld
+      // terminal write. A repair run always parks there: its answer stays pending
+      // while the repair is open, so the hold cannot clear before this completer
+      // answers. Waiting for a terminal status here waited for the hold, which
+      // waited for this completer. Such a run is read as finished; the hold stays
+      // in force, so the run reaches its end only when every ordinary review its
+      // work opened (a sibling's included) is decided, as for any run.
+      // A run parked at a gate its flow declares carries no withheld write and is
+      // still waiting for a person (below).
+      const parkedOnItsOwnWork =
+        run.status === "pending_approval" &&
+        (await import("./run-produced-review-hold")).isParkedOnProducedReview(run);
+      if (!parkedOnItsOwnWork && !TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) {
         if (WEDGED_RUN_STATUSES.has(run.status)) {
           // A repair run WAITING FOR A PERSON is not working (cinatra#3080).
           // This is the exact shape the first capture
@@ -419,8 +643,104 @@ export async function completeDispatchedProducerRepairs(opts?: {
         continue;
       }
 
-      const production = await claimProduction(repair.orgId, runId);
-      if (!production) {
+      // cinatra#4264 B1b: a Regenerate segment run answers with its filing
+      // node's ONE write, proven by the ledger's verified step and the
+      // runtime's signed receipt; anything else leaves the repair open. An
+      // ordinary repair follows `claimProduction`'s rule. A strict NULL check: a
+      // blank intent claims nothing and is never read as an ordinary repair.
+      const segmentIntent = hasRegenerateIntent(repair.regenerateNodeId);
+      const regenerateNodeId = repair.regenerateNodeId ?? null;
+      if (segmentIntent && !regenerateNodeId) {
+        summary.unresolved += 1;
+        console.error(
+          `[lifecycle-repair-producer-completion-store] repair ${repair.id} names a blank Regenerate node; ` +
+            `its run's writes are not claimed.`,
+        );
+        continue;
+      }
+      // cinatra#4264: a Regenerate run is accepted only when its stored inputs
+      // are the declared-input form its dispatch recorded in them
+      // (`recordedRegenerateInput`: the record the dispatch wrote, and the
+      // repair's own findings; the template and the installed flow are not
+      // read, so an agent updated after the run was made never decides). A
+      // run an older build made in the earlier form (no record: an older
+      // dispatcher during a rolling deployment) is never applied, and one the
+      // run start failed is never left `dispatched` with no successor: the
+      // repair is escalated, by the rule the run start follows
+      // (`escalateRegenerateRepairOfUndeclaredRun`). A second pass finds the
+      // repair escalated and writes nothing.
+      const regenerateInput =
+        segmentIntent && regenerateNodeId
+          ? recordedRegenerateInput({ regenerateNodeId, findings: repair.findings, inputParams: run.inputParams })
+          : null;
+      if (segmentIntent && regenerateNodeId && !regenerateInput) {
+        if (await escalateRegenerateRepairOfUndeclaredRun(repair.id)) summary.escalated += 1;
+        console.error(
+          `[lifecycle-repair-producer-completion-store] the run of repair ${repair.id} was not made in the ` +
+            `declared-input form; the repair is escalated and the run's work is not applied.`,
+        );
+        continue;
+      }
+      // A Regenerate's receipt is bound to the recorded declaration: a
+      // valid receipt for another step or node escalates the repair.
+      const production = segmentIntent && regenerateInput
+        ? await claimSegmentProduction(
+            { orgId: repair.orgId, runId, record: regenerateInput },
+            segmentClaimDeps,
+          )
+        : await claimProduction(repair.orgId, runId, repair.baseArtifactId);
+      if (production === SEGMENT_RECEIPT_MISMATCH) {
+        if (await escalateRegenerateRepairOfUndeclaredRun(repair.id, REGENERATE_RECEIPT_NOT_RECORDED_SEGMENT)) {
+          summary.escalated += 1;
+        }
+        console.error(
+          `[lifecycle-repair-producer-completion-store] the run of repair ${repair.id} finished another segment ` +
+            `than its recorded step; the repair is escalated and the run's work is not applied.`,
+        );
+        continue;
+      }
+      // cinatra#6861: several artifacts and none of them the reviewed one is no
+      // answer. The repair takes the road of a run that left nothing to claim.
+      if (!production || production === SEVERAL_OTHER_ARTIFACTS) {
+        // cinatra#6007: a requester who lost access ends the repair first, so a
+        // run that ended with nothing never carries a decision for a removed
+        // person (`escalateRepairOfEndedRun` would).
+        const requester = (await readDeliveredRepairRequest(runId))?.originatingRunBy ?? null;
+        if (requester && !(await resolveOrgRoleForUser(repair.orgId, requester))) {
+          if (await escalateRepairOfRemovedRequester(repair, "dispatched", requester)) summary.escalated += 1;
+          else summary.unresolved += 1;
+          continue;
+        }
+        // cinatra#5961 — NOTHING TO CLAIM. When the repair run's execution is
+        // over (`runExecutionIsOver`: its latest leg recorded its own end and no
+        // leg followed, or it never began, and no later leg is expected), its
+        // produced work is written, so no answer is still to come (but for a
+        // tool call the runtime gave up on before it answered: the record does
+        // not cover it, see the column comment in ./schema.ts):
+        // the repair is escalated, which closes its lineage without a successor,
+        // lets a declared review's parked run go on with the review's latest
+        // decision, and owes the reviewed run's initiator a notice. Otherwise it
+        // stays open (unresolved), and a write that still lands is taken as the
+        // answer by a later pass. What was read above decides only whether to ask
+        // for the escalation: it re-reads the run under a share lock with the same
+        // rule, and `endingOfLockedRun` alone says how the run ended.
+        const over = runExecutionIsOver({
+          status: run.status,
+          executionLegEndedAt: run.executionLegEndedAt ?? null,
+          executionAttemptId: run.executionAttemptId ?? null,
+          executionLeg: run.executionLeg ?? null,
+          parkedOnItsOwnWork,
+        });
+        if (over && (await escalateRepairOfEndedRun(repair.id, (lockedRun) => endingOfLockedRun(id, lockedRun)))) {
+          summary.escalated += 1;
+          continue;
+        }
+        if (!over && production) {
+          console.error(
+            `[lifecycle-repair-producer-completion-store] repair ${repair.id} stays open, its run may still write; ` +
+              `so far ${REPAIR_RUN_WROTE_ONLY_OTHER_ARTIFACTS}.`,
+          );
+        }
         summary.unresolved += 1;
         continue;
       }
@@ -434,11 +754,22 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // LIVE re-verification (the cinatra#2286 S10 PR2 principal rule, kept): the
       // SAME originating human the dispatch verified, re-checked NOW rather than
       // trusted from the delivered request. A membership revoked between dispatch
-      // and completion refuses the finalize and the repair stays open.
+      // and completion refuses the finalize. cinatra#6007 (maintainer decision of
+      // 2026-12-15): nobody takes the repair over, so it ends, with no notice to
+      // the removed person and no decision carried on their behalf, and the
+      // reviewed run that person started ends with it rather than staying parked
+      // (`escalateRepairOfRemovedRequester`). A request that names no human stays open.
       const reauthorized = delivered.originatingRunBy
         ? Boolean(await resolveOrgRoleForUser(repair.orgId, delivered.originatingRunBy))
         : false;
       if (!reauthorized) {
+        if (
+          delivered.originatingRunBy &&
+          (await escalateRepairOfRemovedRequester(repair, "dispatched", delivered.originatingRunBy))
+        ) {
+          summary.escalated += 1;
+          continue;
+        }
         summary.unresolved += 1;
         continue;
       }
@@ -446,7 +777,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // THE BUDGET IS SPENT ON THE WORK, NOT ON THE LOOKING (cinatra#3080, the
       // fix leg for the three carried defects).
       //
-      // The decrement used to sit immediately after the ownership read, BEFORE
+      // The decrement used to sit immediately after the repair was read, BEFORE
       // this pass had looked at the run, the production or the delivered
       // request — so a repair that cannot complete AT ALL (no repair run,
       // nothing produced, a membership that no longer verifies) spent a unit of
@@ -454,8 +785,7 @@ export async function completeDispatchedProducerRepairs(opts?: {
       // `dispatched`, so it sorts oldest-first again, and the next pass buys the
       // same nothing with the same budget. A run of them at the head of the
       // queue as long as the limit starves every completable repair behind it,
-      // indefinitely — the same starvation the candidate window above closes for
-      // the OTHER completer's rows, reached from inside this drain's own set.
+      // indefinitely.
       //
       // So the budget is spent HERE, where the pass has decided this repair CAN
       // be completed and is about to do the completing work (the re-file and the
@@ -479,8 +809,8 @@ export async function completeDispatchedProducerRepairs(opts?: {
       //
       // A producing step is a generic agent run: it answers by writing its work
       // the only way a run can, through the create road, which mints an artifact
-      // of its own. `claimProduction` above reads exactly that — "the LATEST
-      // artifact it wrote through the produced-event outbox" — and this seam used
+      // of its own. `claimProduction` above reads exactly that when the run wrote
+      // one artifact and it is not the reviewed one — and this seam used
       // to pin that artifact straight into the successor gate. So the reviewer
       // decided on one artifact and was handed another: gate `d6301eed` on
       // artifact `90dbf854`, successor `096296ae` on artifact `d8eca6bd`, with
@@ -545,10 +875,40 @@ export async function completeDispatchedProducerRepairs(opts?: {
         refiledOntoBase = true;
       }
 
+      // The producing step carries no per-finding "which one did I fix"
+      // channel: it was handed the words and made the work again. An ordinary
+      // repair run is handed every finding, so each is reported applied. A
+      // Regenerate segment run is handed only the words of the review field
+      // that belongs to the reviewed work (`routeRegenerateFindings`,
+      // cinatra#4264): the picture's prompt, which the review store records
+      // only for a picture with a recorded prompt, or else the Note. So only
+      // the findings those words deliver are reported applied; a
+      // finding that reached no input of the run is reported skipped. This is
+      // an annotation, not a security boundary: the post-change verification
+      // is what measures the produced revision against what the review
+      // authorized.
+      const deliveredFindingIds = segmentIntent
+        ? new Set(
+            regenerateInput
+              ? (routeRegenerateFindings(repair.findings)?.deliveredFindingIds ?? [])
+              : [],
+          )
+        : null;
+      const findingOutcomes = repair.findings.map((f) =>
+        deliveredFindingIds === null || deliveredFindingIds.has(f.id)
+          ? { findingId: f.id, applied: true }
+          : { findingId: f.id, applied: false, skipReason: REGENERATE_FINDING_NOT_DELIVERED },
+      );
+      const appliedCount = findingOutcomes.filter((o) => o.applied).length;
+
       const result = await submitRepairResponse({
         repairId: repair.id,
         currentBaseRevisionId,
         reauthorized: true,
+        // cinatra#4264 B1b: the segment run's own write, recorded in the same
+        // update as the successor, so its produced event settles under the
+        // successor gate (one gate). Ordinary repairs pass none.
+        ...(segmentIntent ? { sourceTarget: production } : {}),
         response: {
           gateId: repair.gateId,
           baseTarget: {
@@ -559,13 +919,8 @@ export async function completeDispatchedProducerRepairs(opts?: {
             artifactId: successorTarget.artifactId,
             representationRevisionId: successorTarget.representationRevisionId,
           },
-          // The producing step carries no per-finding "which one did I fix"
-          // channel — it was handed the note and made the work again — so every
-          // requested finding is reported applied. This is an annotation, not a
-          // security boundary: the post-change verification is what measures the
-          // produced revision against what the review authorized.
-          findingOutcomes: repair.findings.map((f) => ({ findingId: f.id, applied: true })),
-          changeSummary: `The producing step ran again from the reviewer's note and answered ${repair.findings.length} requested change(s).`,
+          findingOutcomes,
+          changeSummary: `The producing step ran again from the reviewer's note and answered ${appliedCount} requested change(s).`,
           producerProvenance: { runId, agentId: null },
         },
       });

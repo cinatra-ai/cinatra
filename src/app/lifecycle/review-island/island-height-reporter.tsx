@@ -39,6 +39,7 @@ export function IslandHeightReporter(): ReactElement {
       container.classList.remove("cinatra", "dark");
       container.classList.add(islandPaletteClass(scheme), "min-h-dvh", "text-foreground");
       container.dataset.islandColorScheme = scheme;
+      container.dataset.mode = scheme;
       container.style.colorScheme = scheme;
       container.ownerDocument.documentElement.style.colorScheme = scheme;
     };

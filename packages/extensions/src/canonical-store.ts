@@ -64,6 +64,11 @@ export const installedExtensionTable = canonicalSchema.table("installed_extensio
   // the mutable store). Schema DDL lives in src/lib/drizzle-store.ts +
   // migrations/core/core__0075.
   widgetAuthTokenKeys: jsonb("widget_auth_token_keys"),
+  // The connection fields a connector's own manifest DECLARES (cinatra#5317,
+  // step 1), values as written; NULL for other kinds, for a connector that
+  // declares none and for rows written before the column. Schema DDL lives in
+  // src/lib/extension-grant-schema.ts + migrations/core/core__0145.
+  connectorConnectionDeclaration: jsonb("connector_connection_declaration"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -167,6 +172,8 @@ function rowToCanonical(
     // NULL column (legacy row) stays null so arm (c)'s P5 fails closed; a
     // recorded array (incl. []) is surfaced verbatim.
     widgetAuthTokenKeys: (row.widgetAuthTokenKeys as string[] | null) ?? null,
+    connectorConnectionDeclaration:
+      (row.connectorConnectionDeclaration as Record<string, unknown> | null) ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -545,7 +552,7 @@ export async function listInstalledExtensions(filters: {
 /**
  * Derive the storage `version` from a source when the writer did not supply one
  * (cinatra#1040 S1). Mirrors the core__0022 backfill: verdaccio / bundled
- * sources carry `version`; github / local sources carry none, so they floor to
+ * sources carry `version`; git / local sources carry none, so they floor to
  * `0.0.0`. Keeping the derivation here means existing install-row writers do NOT
  * have to thread version through — the version-aware write path (a writer that
  * chooses version + default explicitly) is a later slice.
@@ -625,12 +632,13 @@ export async function _internalUpdateInstalledExtensionStatus(
 export async function _internalUpdateInstalledExtensionSource(
   id: string,
   source: ExtensionSource,
+  version?: string,
 ): Promise<InstalledExtension> {
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, updatedAt: new Date() })
+      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
       .where(eq(installedExtensionTable.id, id))
       .returning();
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
@@ -646,6 +654,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
     manifestHash?: string | null;
     accessDeclaration?: InstalledExtension["accessDeclaration"];
     widgetAuthTokenKeys?: string[] | null;
+    connectorConnectionDeclaration?: Record<string, unknown> | null;
   },
 ): Promise<InstalledExtension> {
   const db = await getDb();
@@ -654,6 +663,7 @@ export async function _internalUpdateInstalledExtensionMetadata(
   if (patch.manifestHash !== undefined) setClause.manifestHash = patch.manifestHash;
   if (patch.accessDeclaration !== undefined) setClause.accessDeclaration = patch.accessDeclaration;
   if (patch.widgetAuthTokenKeys !== undefined) setClause.widgetAuthTokenKeys = patch.widgetAuthTokenKeys;
+  if (patch.connectorConnectionDeclaration !== undefined) setClause.connectorConnectionDeclaration = patch.connectorConnectionDeclaration;
   // ONE transaction for the row patch + edge replacement + hydrated return
   // (cinatra#1040 S2): a failed edge write rolls the metadata patch back too.
   return db.transaction(async (tx) => {

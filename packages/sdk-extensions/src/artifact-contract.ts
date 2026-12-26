@@ -255,6 +255,18 @@ export type SemanticArtifactRef = { extension: string; objectTypeId?: string };
 // the VALUE's safety (in-package containment, symlink escape, `.svg`-only,
 // SVG-sanitizer verdict) is owned fail-closed by `resolveDeclaredLogo` at
 // generation. Narrowly additive — unknown keys stay rejected.
+//
+// `declaredTables` (cinatra#6254, the owner's ruling "3410 B": the artifact
+// extension owns the table of its items): the tables this extension OWNS, in the
+// one shape every kind declares them (`CinatraManifest.declaredTables`, parsed
+// by `parseDeclaredTables` in `./manifest`). The host road that creates them is
+// already kind-agnostic — the install pipeline's migration step and the boot
+// pass read the declaration from the materialized manifest, whatever its kind —
+// so this allowlist was what kept an artifact extension from declaring one.
+// Unlike the presentation keys above, the VALUE is checked where the key is
+// admitted: the artifact handler and the artifact authoring tools run the SAME
+// `parseDeclaredTables` an agent's declaration meets, so a broken declaration
+// is refused with the same message for either kind.
 export const ARTIFACT_ALLOWED_CINATRA_KEYS: ReadonlySet<string> = new Set([
   "kind",
   "apiVersion",
@@ -267,6 +279,7 @@ export const ARTIFACT_ALLOWED_CINATRA_KEYS: ReadonlySet<string> = new Set([
   "views",
   "fieldRenderers",
   "dashboardContribution",
+  "declaredTables",
 ]);
 
 // ===========================================================================
@@ -431,7 +444,6 @@ export type ArtifactUiRegistryItemType = (typeof ARTIFACT_UI_REGISTRY_ITEM_TYPES
 /**
  * The roads by which extension code makes the application create an artifact
  * (cinatra#3821): the host capabilities whose services store an artifact (the
- * CMS review seam's staged-write snapshot, the
  * sent-mail and received-reply records of the mail routing) and the tools that
  * author or materialize one. An agent extension's flow may reach them; a
  * connector must not — a connector gives an agent its connection and its
@@ -441,11 +453,25 @@ export type ArtifactUiRegistryItemType = (typeof ARTIFACT_UI_REGISTRY_ITEM_TYPES
  * (`scripts/extensions/lib/conformance-rules.mjs`) — never a re-listed copy.
  */
 export const ARTIFACT_CREATING_ROADS = [
-  "@cinatra-ai/host:cms-review",
   "@cinatra-ai/host:email-routing",
   "artifact_materialize",
   "artifact_authoring_emit",
 ] as const;
+
+/**
+ * The host ports whose calls write artifact content (cinatra#4529): the
+ * `objects` port registers object types and writes object rows, and an object
+ * row is the content of an artifact. An agent extension's flow may request
+ * them; a connector must not — a connector gives an agent its connection and
+ * its tools, and the agent files the content. The host grants a port only when
+ * the manifest's `requestedHostPorts` names it, so a connector that does not
+ * request one of these ports cannot call it.
+ *
+ * Pure data, each entry a name of `HOST_PORT_NAMES`. Read AS A LITERAL by the
+ * conformance gate's rule derivation (`scripts/extensions/lib/conformance-rules.mjs`)
+ * — never a re-listed copy.
+ */
+export const ARTIFACT_WRITING_HOST_PORTS = ["objects"] as const;
 
 /**
  * The shadcn item-name grammar for the `<component>` token: strict lowercase

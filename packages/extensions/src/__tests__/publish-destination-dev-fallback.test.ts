@@ -111,6 +111,7 @@ describe("resolvePublishDestination — dev-only local Verdaccio fallback (cinat
     else process.env.CINATRA_RUNTIME_MODE = PRIOR_MODE;
   });
 
+  // red-first-expect: expected "vi.fn()" to be called with arguments: [ { write: true } ]
   it("returns the local-Verdaccio config for 'private' with no configured destination (dev mode)", async () => {
     setupMocks();
     const { resolvePublishDestination } = await import(
@@ -124,6 +125,9 @@ describe("resolvePublishDestination — dev-only local Verdaccio fallback (cinat
     // No override — the fallback config's own scope is preserved verbatim
     // (exactly what the MCP handlers' catch-based fallback produced).
     expect(config.packageScope).toBe(CONFIG_SCOPE);
+    // cinatra#6177 — the loader gives a stored credential to a write only.
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    expect(loadVerdaccioConfigForServer).toHaveBeenCalledWith({ write: true });
   });
 
   it("propagates the dev-mode vendorScopeOverride onto the fallback config", async () => {

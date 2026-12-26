@@ -136,6 +136,23 @@ vi.mock("lucide-react", () => {
     PanelLeftIcon: make("panel-left"),
     SearchIcon: make("search"),
     XIcon: make("x"),
+    // The icons of the status pill (src/components/ui/status-pill.tsx), which
+    // the stepper panel loads.
+    Archive: make("archive"),
+    CalendarDays: make("calendar-days"),
+    CircleAlert: make("circle-alert"),
+    Play: make("play"),
+    // The icons of the other stock component files and of the panel that
+    // refuses a run, which this list did not hold.
+    CalendarIcon: make("calendar"),
+    ChevronLeftIcon: make("chevron-left"),
+    CircleCheckIcon: make("circle-check"),
+    InfoIcon: make("info"),
+    Lock: make("lock"),
+    MinusIcon: make("minus"),
+    OctagonXIcon: make("octagon-x"),
+    Search: make("search"),
+    TriangleAlertIcon: make("triangle-alert"),
   };
 });
 
@@ -282,8 +299,10 @@ describe("GroupedSetupFormRenderer — defaultValues drift fix", () => {
   // This path depends on the grouped "Save & start run" submit button.
   it("resets form state when the upstream `value` prop changes after mount (form.reset → form state reflects new value)", async () => {
     const onChange = vi.fn(async () => undefined);
-    // Boolean field avoids SchemaFieldRenderer's local useState cache (Checkbox
-    // is fully controlled by Controller → field.value).
+    // A boolean field: the grouped form passes `hideSubmit`, and on that road
+    // the box reads `Boolean(value)` (Controller → field.value) and writes
+    // through at once. The staged answer SchemaFieldRenderer keeps for a box
+    // that draws its own Continue (cinatra#4310) is not read on this road.
     const schema = {
       type: "object",
       properties: {

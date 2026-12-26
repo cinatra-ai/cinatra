@@ -6,9 +6,11 @@ import "server-only";
 // WHAT IS PERSISTED. One record per reviewed declaration, keyed by the exact
 // tuple `(owner package, resolved version, primitive name, declaration digest)`.
 // The record set is the durable output of the trusted marketplace/host review —
-// never an install-local self-assertion, and never anything an extension writes.
-// The only writers are this module's review/revocation entry points and the
-// core migration below.
+// never anything an extension writes. The only writers are this module's
+// review/revocation entry points and the core migration below. The install
+// pipeline calls one of them (cinatra#5365): once a trusted version has been
+// installed and activated, `replaceDelegatedChatAdmissionsForVersion` records
+// the chat class each of its tools declared, so no core table names them.
 //
 // WHY A METADATA ROW AND NOT A NEW TABLE. The record set is small, read whole
 // on every snapshot, written rarely, and needs an atomic read-modify-write —
@@ -46,6 +48,7 @@ import {
   HOST_PRIMITIVE_RELEASE_VERSION,
   coreDelegatedChatAdmissionRecords,
 } from "@cinatra-ai/mcp-server/capability-plan";
+import { clampDelegatedChatClassToMarkings } from "@cinatra-ai/mcp-server/delegated-chat-tool-policy";
 import {
   getActivationGeneration,
   bumpAdmissionPolicyGeneration,
@@ -305,6 +308,62 @@ export async function admitDelegatedChatDeclaration(
     record,
   ]);
   if (ok) bumpAdmissionPolicyGeneration("admit", declaration.ownerPackage);
+  return ok;
+}
+
+/**
+ * Record the chat declarations of ONE installed package version (cinatra#5365).
+ *
+ * Called by the install pipeline after a trusted version activated, with the
+ * declarations its own `register(ctx)` produced. In one write: each declaration
+ * is admitted at exactly its declared class (as `admitDelegatedChatDeclaration`
+ * does), and a record of the same package AT THE SAME VERSION whose tool no
+ * longer declares a chat class is revoked, so a reinstall replaces the set. A
+ * record of another version is left as it stands: it matches only the version it
+ * names, and an uninstall revokes every version (`revokeDelegatedChatAdmissionsForPackage`).
+ *
+ * The admitted class is never looser than the tool's markings: a declaration of
+ * a tool not marked read-only (`readOnlyMarked: false`) that declares `read` or
+ * `discovery` is admitted as `dispatch` (`clampDelegatedChatClassToMarkings`),
+ * the class the registry keeps for it and the boundary decides it under.
+ */
+export async function replaceDelegatedChatAdmissionsForVersion(
+  ownerPackage: string,
+  resolvedVersion: string,
+  declarations: ReadonlyArray<
+    DelegatedChatDeclaration & { declaredClass: "read" | "discovery" | "dispatch"; readOnlyMarked: boolean }
+  >,
+): Promise<boolean> {
+  const fresh: DelegatedChatAdmissionRecord[] = declarations
+    .filter((d) => d.ownerPackage === ownerPackage && d.resolvedVersion === resolvedVersion)
+    .map((d) => {
+      const moment = nextAdmissionReviewMoment();
+      const admittedClass =
+        clampDelegatedChatClassToMarkings(d.declaredClass, { annotations: { readOnlyHint: d.readOnlyMarked === true } }) as
+          "read" | "discovery" | "dispatch";
+      return {
+        ownerPackage,
+        resolvedVersion,
+        primitiveName: d.primitiveName.toLowerCase(),
+        declarationDigest: computeDeclarationDigest({
+          ownerPackage, resolvedVersion, primitiveName: d.primitiveName, declaredClass: admittedClass,
+        }),
+        admittedClass,
+        revoked: false,
+        reviewedAt: moment.at,
+        reviewedMint: moment.mint,
+      };
+    });
+  const freshKeys = new Set(fresh.map((r) => admissionKey(r)));
+  const ok = await mutate((records) => [
+    ...records
+      .filter((r) => !freshKeys.has(admissionKey(r)))
+      .map((r) => (r.ownerPackage === ownerPackage && r.resolvedVersion === resolvedVersion && !r.revoked
+        ? { ...r, revoked: true }
+        : r)),
+    ...fresh,
+  ]);
+  if (ok) bumpAdmissionPolicyGeneration("admit", ownerPackage);
   return ok;
 }
 

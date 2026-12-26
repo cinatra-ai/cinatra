@@ -32,8 +32,13 @@ const decideHandler = vi.fn(
   async (_req: unknown) =>
     ({ structuredContent: { agentTemplateId: "tpl-1" } }) as {
       error?: string;
+      code?: string;
+      request?: unknown;
       structuredContent?: { agentTemplateId?: string | null };
     },
+);
+const retryHandler = vi.fn(
+  async (_req: unknown) => ({}) as { error?: string; code?: string; request?: unknown },
 );
 
 const redirect = vi.fn((url: string) => {
@@ -59,7 +64,7 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@cinatra-ai/agents/mcp-handlers", () => ({
   createAgentBuilderPrimitiveHandlers: () => ({
     agent_creation_request_decide: (req: unknown) => decideHandler(req as never),
-    agent_creation_request_retry_publish: vi.fn(),
+    agent_creation_request_retry_publish: (req: unknown) => retryHandler(req as never),
   }),
 }));
 
@@ -84,7 +89,11 @@ vi.mock("@cinatra-ai/agents/install-target-authz", () => ({
   assertCanInstallAtTarget: vi.fn(async () => {}),
 }));
 
-import { approveAgentCreationRequest, rejectAgentCreationRequest } from "../actions";
+import {
+  approveAgentCreationRequest,
+  rejectAgentCreationRequest,
+  retryPublishAgentCreationRequest,
+} from "../actions";
 import { APPROVAL_DECISION_TOASTS } from "../approval-decision-flash";
 
 const ADMIN_SESSION = {
@@ -273,6 +282,83 @@ describe("the primitive's own refusals get their own actionable codes", () => {
     await expect(approveAgentCreationRequest(approveForm(SCOPED))).rejects.toMatchObject({
       __redirectTo: "/configuration/agents/approvals/req-1?error=scope-not-applied",
     });
+  });
+});
+
+// cinatra#6177 — the approval was recorded and the publish failed: the page used
+// to say "The decision could not be recorded" for all of these.
+describe("a publish that fails after the approval says so, with its reason", () => {
+  const RECORDED = { id: "req-1", status: "approved" };
+  const landedOn = async (run: Promise<void>) => {
+    const url = await run.then(
+      () => "",
+      (e: { __redirectTo?: string }) => e.__redirectTo ?? "",
+    );
+    const code = new URL(url, "http://page.test").searchParams.get("error");
+    const toast = APPROVAL_DECISION_TOASTS.find((t) => t.param === "error" && t.value === code);
+    return `${code}: ${toast?.message}`;
+  };
+  const CASES: Array<[string, RegExp]> = [
+    [
+      // The answer the live run for #5568 got.
+      'agent_source_publish: {\n  "error": "authorization required to publish package @acme/a-agent"\n}',
+      /^publish-refused: The approval is recorded.*refused this instance's credential/,
+    ],
+    ["agent_source_publish: fetch failed", /^publish-unreachable: The approval is recorded.*did not answer/],
+    ["agent_source_compile: Flow has no start node", /^publish-files: The approval is recorded.*files could not be prepared.*use Retry publish.*propose it again/],
+    ["agent_source_publish: Package version not found", /^publish-failed: The approval is recorded.*server log/],
+    ["package-name collision: '@acme/a-agent' already exists", /^name-collision: .*held at approved/],
+    ["package-name collision check failed, so the publish was not attempted: x", /^publish-failed: The approval is recorded/],
+  ];
+
+  // red-first-expect: expected 'decision-failed: The decision could n…' to match
+  it("after an approve", async () => {
+    for (const [error, expected] of CASES) {
+      decideHandler.mockResolvedValue({ error, request: RECORDED });
+      expect(await landedOn(approveAgentCreationRequest(approveForm(SCOPED)))).toMatch(expected);
+    }
+  });
+
+  // red-first-expect: expected 'publish-failed: The proposal could no…' to match
+  it("after a retry", async () => {
+    for (const [error, expected] of CASES) {
+      retryHandler.mockResolvedValue({ error, request: RECORDED });
+      expect(await landedOn(retryPublishAgentCreationRequest(approveForm()))).toMatch(expected);
+    }
+  });
+
+  // red-first-expect: expected 'decision-failed: The decision could n…' to match
+  it("a missing credential reads 'nothing was approved' before, 'recorded' on a retry", async () => {
+    const missing = { error: "no credential", code: "publish_credential_missing" };
+    decideHandler.mockResolvedValue(missing);
+    expect(await landedOn(approveAgentCreationRequest(approveForm(SCOPED)))).toMatch(
+      /^publish-credential-missing: Nothing was approved: this instance has no credential.*set CINATRA_AGENT_REGISTRY_TOKEN, and also CINATRA_AGENT_REGISTRY_URL if no address is set.*Then approve again/,
+    );
+    retryHandler.mockResolvedValue({ ...missing, request: RECORDED });
+    expect(await landedOn(retryPublishAgentCreationRequest(approveForm()))).toMatch(
+      /^publish-no-credential: The approval is recorded.*no credential.*URL if no address is set.*Then use Retry publish/,
+    );
+  });
+
+  it("an instance without a name, and a setting that does not allow a publish, read the same way", async () => {
+    for (const [code, before, after] of [
+      [
+        "publish_instance_unnamed",
+        /^publish-instance-unnamed: Nothing was approved: this instance has no name and namespace/,
+        /^publish-no-instance-name: The approval is recorded.*no name and namespace/,
+      ],
+      [
+        "publish_settings_unusable",
+        /^publish-settings-unusable: Nothing was approved: a setting of this instance/,
+        /^publish-settings: The approval is recorded.*a setting of this instance/,
+      ],
+    ] as const) {
+      const blocked = { error: "the reason", code };
+      decideHandler.mockResolvedValue(blocked);
+      expect(await landedOn(approveAgentCreationRequest(approveForm(SCOPED)))).toMatch(before);
+      retryHandler.mockResolvedValue({ ...blocked, request: RECORDED });
+      expect(await landedOn(retryPublishAgentCreationRequest(approveForm()))).toMatch(after);
+    }
   });
 });
 

@@ -14,10 +14,8 @@
  * These two helpers are the single place that bound is expressed, so all three
  * panel families inherit it instead of each call site repeating it. They live in
  * their OWN module rather than beside `cn`: src/lib/utils.ts is the design
- * registry's `utils` item, copied byte-for-byte into every extension that
- * vendors a design primitive, and app-shell geometry has no business travelling
- * there. Pinned by
- * scripts/extensions/__tests__/vendor-extension-primitives.test.mjs.
+ * registry's `utils` item, which a consumer of the design registry copies, and
+ * app-shell geometry has no business travelling there.
  * -------------------------------------------------------------------------- */
 
 /** The app-shell header band: `h-16` === 4rem === 64px. */

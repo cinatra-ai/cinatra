@@ -79,6 +79,11 @@
  *      reported 32px only because it was pinned there and overflowed.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { openInPack } from "./pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE_PATH = "/design-fixtures/run-step-rail";
 
@@ -392,9 +397,9 @@ for (const theme of ["cinatra", "dark"] as const) {
     await page.goto(FIXTURE_PATH, { waitUntil: "domcontentloaded" });
     // The existing next-themes persistence road; no CSS or fixture injection.
     await page.evaluate((value) => localStorage.setItem("theme", value), theme);
-    await page.reload({ waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "load" });
     await page.evaluate(() => document.fonts.ready);
-    await expect(page.locator("html"), "§I palette reading").toHaveClass(new RegExp(`\\b${theme}\\b`));
+    await expect(page.locator("html"), "§I palette reading").toHaveAttribute("data-mode", theme === "dark" ? "dark" : "light");
 
     for (const selector of [PLAIN_RAIL, '[data-testid="run-surface-rail-width-host"]']) {
       const column = page.locator(selector).locator("[data-run-step-rail]");

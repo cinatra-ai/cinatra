@@ -81,6 +81,7 @@ const ORG = "org-1796-review-gate";
 const RUN_OWNER = "user-owner-1796";
 
 let gateStore: typeof import("../artifact-review-gate-store");
+let openReviewRead: typeof import("../artifact-open-review-read");
 let store: typeof import("../store");
 let dbMod: typeof import("../db");
 let client: Client;
@@ -89,6 +90,23 @@ type Target = { artifactId: string; representationRevisionId: string };
 
 function freshGateIds(): { runId: string; reviewTaskId: string } {
   return { runId: `run-${randomUUID()}`, reviewTaskId: `wayflow-${randomUUID()}` };
+}
+
+// The rail's task-key tie order among gates raised at one instant (cinatra#3035):
+// the id before `#`, then the member number (an id without `#` is member 1, so
+// `#10` follows `#9`), then the whole id; ids compare by code units.
+function railTieOrder(a: string, b: string): number {
+  const units = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  const split = (id: string) => {
+    const cut = id.indexOf("#");
+    if (cut === -1) return { base: id, member: 1 };
+    const member = Number(id.slice(cut + 1));
+    return { base: id.slice(0, cut), member: Number.isInteger(member) && member > 0 ? member : Number.MAX_SAFE_INTEGER };
+  };
+  const x = split(a), y = split(b);
+  if (x.base !== y.base) return units(x.base, y.base);
+  if (x.member !== y.member) return x.member - y.member;
+  return units(a, b);
 }
 
 /** A decision-core port harness over the REAL store commit + gate state. The
@@ -224,6 +242,7 @@ beforeAll(async () => {
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
 
   gateStore = await import("../artifact-review-gate-store");
+  openReviewRead = await import("../artifact-open-review-read");
   store = await import("../store");
   dbMod = await import("../db");
   client = new Client({ connectionString: DB_URL });
@@ -304,6 +323,86 @@ afterAll(async () => {
     expect(pinned.status).toBe("pending");
     const state = await gateStore.readReviewGateState(runId, reviewTaskId);
     expect(state.status).toBe("pending");
+  });
+
+  it("OPEN READ: an artifact reads as under review only while a gate of its organization is open on it", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const artifactId = `art-${randomUUID()}`;
+    const read = (orgId: string, id: string) => openReviewRead.isArtifactUnderOpenReview({ orgId, artifactId: id });
+    expect(await read(ORG, artifactId)).toBe(false);
+    await gateStore.emitArtifactReviewGate({
+      runId,
+      orgId: ORG,
+      reviewTaskId,
+      targets: [{ artifactId, representationRevisionId: "rev-1" }],
+    });
+    expect(await read(ORG, artifactId)).toBe(true);
+    expect(await read("org-another", artifactId)).toBe(false);
+    expect(await read(ORG, `art-${randomUUID()}`)).toBe(false);
+    // An id that is a prefix of the pinned id is another artifact.
+    expect(await read(ORG, artifactId.slice(0, -1))).toBe(false);
+    await client.query(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
+          SET status = 'resolved', disposition = 'approve', fingerprint = 'f', resolved_at = now()
+        WHERE run_id = $1 AND review_task_id = $2`,
+      [runId, reviewTaskId],
+    );
+    expect(await read(ORG, artifactId)).toBe(false);
+  });
+
+  it("REVISION READ: one revision reads open, then settled with a person's approval time, and only for its own pair and organization (cinatra#3092)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const artifactId = `art-${randomUUID()}`;
+    const read = (orgId: string, id: string, revision: string) =>
+      openReviewRead.readArtifactRevisionReview({ orgId, artifactId: id, representationRevisionId: revision });
+    expect(await read(ORG, artifactId, "rev-1")).toEqual({ status: "none" });
+    await gateStore.emitArtifactReviewGate({
+      runId,
+      orgId: ORG,
+      reviewTaskId,
+      targets: [{ artifactId, representationRevisionId: "rev-1" }],
+    });
+    expect(await read(ORG, artifactId, "rev-1")).toEqual({ status: "open" });
+    expect(await read(ORG, artifactId, "rev-2")).toEqual({ status: "none" });
+    expect(await read("org-another", artifactId, "rev-1")).toEqual({ status: "none" });
+    const fingerprint = "a".repeat(64);
+    await client.query(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
+          SET status = 'resolved', disposition = 'approve', fingerprint = $3, resolved_by = 'user-1',
+              resolved_at = '2026-11-25T09:20:00.000Z'
+        WHERE run_id = $1 AND review_task_id = $2`,
+      [runId, reviewTaskId, fingerprint],
+    );
+    expect(await read(ORG, artifactId, "rev-1")).toEqual({
+      status: "settled",
+      disposition: "approve",
+      decidedAt: "2026-11-25T09:20:00.000Z",
+    });
+    // A non-human carrier's decision: a decision fingerprint and no person as
+    // decider of record (null, or a system principal). Settled, no person's time.
+    for (const resolvedBy of [null, "system:a2a"]) {
+      await client.query(
+        `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET resolved_by = $3
+          WHERE run_id = $1 AND review_task_id = $2`,
+        [runId, reviewTaskId, resolvedBy],
+      );
+      expect(await read(ORG, artifactId, "rev-1")).toEqual({
+        status: "settled",
+        disposition: "approve",
+        decidedAt: null,
+      });
+    }
+    // A system settlement (an expiry fingerprint) is settled, with no person's time.
+    await client.query(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates" SET fingerprint = 'expiry:g', resolved_by = 'user-1'
+        WHERE run_id = $1 AND review_task_id = $2`,
+      [runId, reviewTaskId],
+    );
+    expect(await read(ORG, artifactId, "rev-1")).toEqual({
+      status: "settled",
+      disposition: "approve",
+      decidedAt: null,
+    });
   });
 
   it("PIN: refuses a new combined gate without storing a partial singleton", async () => {
@@ -547,16 +646,19 @@ afterAll(async () => {
     expect((await gateStore.readReviewGate(runId, reviewTaskId))?.status).toBe("resolved");
   });
 
-  // cinatra#2931 (epic #2926 W4) — the FORM RUNG's provenance is a real,
-  // committable value. The card now includes the host's own renderer for a
-  // declared text form, and records a target it rendered that way as
-  // `first-party` rather than as a floor. `renderer_kind` carries a CHECK: until
-  // W4 widened it, this exact commit raised on the audit INSERT and — because
-  // the audit write happens after the CAS inside ONE transaction — rolled the
-  // whole decision back, so a markdown draft the reviewer had read in full could
-  // not be approved, rejected or commented on. This asserts the row COMMITS and
-  // reads back as first-party, against the real bootstrap DDL.
-  it("APPROVE: a form-rendered target commits its FIRST-PARTY provenance (never a floor)", async () => {
+  // cinatra#2931 (epic #2926 W4) — a HISTORICAL provenance stays committable.
+  // W4 gave the card the host's own renderer for a declared text form and
+  // recorded a target drawn that way as `first-party` rather than as a floor.
+  // That rung retired with the core content arms (cinatra#3319): nothing writes
+  // this kind now, and the live mapper (`provenanceFromResolvedMount`) cannot
+  // return it. The kind stays in the audit table's vocabulary because rows
+  // written before the retirement carry it. `renderer_kind` carries a CHECK, and
+  // the audit write follows the CAS inside ONE transaction, so a refused kind
+  // would roll the whole decision back. This asserts such a row still COMMITS and
+  // reads back as first-party, against the real bootstrap DDL. It proves the
+  // table's vocabulary, NOT what a markdown draft is recorded as today: that is
+  // the next test.
+  it("APPROVE: a historical form-rendered row's FIRST-PARTY provenance still commits (never a floor)", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const aForm = `art-${randomUUID()}`;
     const targets: Target[] = [{ artifactId: aForm, representationRevisionId: "rev-md" }];
@@ -564,8 +666,8 @@ afterAll(async () => {
 
     const ports = makeDecidePorts({
       provenance: {
-        // Exactly what `provenanceFromResolvedMount` returns for a form mount:
-        // no package name (the host rendered it) and no digest.
+        // A historical row's shape: no package name (the host rendered it) and
+        // no digest. The live mapper no longer returns this kind.
         [aForm]: { kind: "first-party", packageName: null, digest: null },
       },
     });
@@ -585,6 +687,47 @@ afterAll(async () => {
     expect(audit[0].rendererPackage).toBeNull();
     expect(audit[0].rendererDigest).toBeNull();
     expect(audit[0].representationRevisionId).toBe("rev-md");
+  });
+
+  // cinatra#2926 (plan section 6 row 25) — what a markdown draft is recorded as
+  // TODAY. A markdown draft resolves to the markdown extension's own display, so
+  // the provenance the live mapper (`provenanceFromResolvedMount`) returns for it
+  // is `build-map`, naming the package, with no digest: rendered, never a floor.
+  // This commits exactly that shape against the real bootstrap DDL and reads the
+  // audit row back. That the mapper really returns it for a resolved markdown
+  // draft is pinned without a database by
+  // src/app/artifacts/[id]/__tests__/review-gate-ports-provenance.test.ts (the
+  // mapper) and review-markdown-draft-recorded-as-rendered-2926.test.ts (a real
+  // resolution through the decision core).
+  it("APPROVE: a markdown draft drawn by its extension commits BUILD-MAP provenance naming the package (recorded as rendered, never a floor)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const aDraft = `art-${randomUUID()}`;
+    const targets: Target[] = [{ artifactId: aDraft, representationRevisionId: "rev-md-draft" }];
+    const emit = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+
+    const ports = makeDecidePorts({
+      provenance: {
+        [aDraft]: { kind: "build-map", packageName: "@cinatra-ai/markdown-artifact", digest: null },
+      },
+    });
+    const res = await submitReviewDecisionCore(
+      mkDecision({ runId, reviewTaskId, disposition: "approve", targets }),
+      ports,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    // The gate resolved: the audit row committed with it, no rollback.
+    expect((await gateStore.readReviewGate(runId, reviewTaskId))?.status).toBe("resolved");
+
+    const audit = await gateStore.readGateAuditRows(emit.gateId);
+    expect(audit).toHaveLength(1);
+    expect(audit[0].rendererKind).toBe("build-map");
+    expect(audit[0].rendererPackage).toBe("@cinatra-ai/markdown-artifact");
+    expect(audit[0].rendererDigest).toBeNull();
+    expect(audit[0].representationRevisionId).toBe("rev-md-draft");
+    // Rendered, never a fallback: the floor gate counts floor rows, and there is none.
+    expect(audit.filter((r) => r.rendererKind === "floor")).toHaveLength(0);
   });
 
   it("ROLLBACK: a mid-transaction persistence failure rolls back the CAS too (zero partial commit)", async () => {
@@ -984,6 +1127,22 @@ afterAll(async () => {
     });
   });
 
+  it("cinatra#4893: reads the revisions each review showed and the run that raised it", async () => {
+    const first = freshGateIds();
+    const second = freshGateIds();
+    const a = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" };
+    const b = { ...a, representationRevisionId: "rev-2" };
+    await gateStore.emitArtifactReviewGate({ ...first, orgId: ORG, targets: [a], runGeneration: 1 });
+    await gateStore.emitArtifactReviewGate({ ...second, orgId: ORG, targets: [b], runGeneration: 2 });
+    for (const [runId, target] of [[first.runId, a], [second.runId, b]] as const) {
+      expect(await gateStore.listReviewLineageForRun(runId)).toMatchObject([{ orgId: ORG, pinnedTargets: [target] }]);
+    }
+    expect(await gateStore.listReviewsOfRevisionsInOrg({ orgId: ORG, targets: [a, b] })).toMatchObject([
+      { ...a, reviews: [{ runId: first.runId }] },
+      { ...b, reviews: [{ runId: second.runId }] },
+    ]);
+  });
+
   it("SLOT: detail and rail advance in raise order through three actual decisions", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const tasks = [reviewTaskId, `${reviewTaskId}-second`, `${reviewTaskId}-third`];
@@ -1025,7 +1184,7 @@ afterAll(async () => {
       `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
           SET created_at = timestamptz '2026-10-01 00:00:00+00' WHERE run_id = $1`, [runId],
     );
-    expect((await gateStore.readRunReviewSlot(runId)).reviewTaskId).toBe([...tasks].sort((a, b) => a.localeCompare(b))[0]);
+    expect((await gateStore.readRunReviewSlot(runId)).reviewTaskId).toBe([...tasks].sort(railTieOrder)[0]);
   });
 
   it("SLOT: another run's gate is never this run's answer", async () => {

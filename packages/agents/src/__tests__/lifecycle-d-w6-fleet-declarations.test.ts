@@ -28,12 +28,19 @@
  * text kind and a gate claim true to its flow, so this file follows that
  * declaration below instead of pinning the gap.
  *
- * email-delivery-agent's pin is no longer held: its advanced head declares the
- * send screen under `@cinatra-ai/email-delivery-agent:send-confirmation` and
- * carries the consumer edge on the body kind, and the host's generated
- * field-renderer map resolves that id to the send-confirmation renderer, so
- * the surface the host serves is proven rather than assumed and this file
- * follows that declaration below instead of pinning the gap.
+ * The drafting and delivery agents' pins moved to their mains (cinatra#5291):
+ * the drafting agent files its bodies mid-run on the review card and the
+ * delivery send waits on the publish card, so neither names a step screen of
+ * its own any more. The delivery agent keeps its consumer edge on the body
+ * kind. This file follows those declarations below.
+ *
+ * The outreach and test-delivery agents' pins moved to their mains as well
+ * (cinatra#3828): the outreach agent now runs its recipient, drafting and send
+ * steps as its own generic steps, so only the context selector remains a
+ * declared pause, and it carries the typed body id on its manifest; the
+ * test-delivery agent reads the reviewed emails instead of asking for a
+ * campaign, and carries the consumer edge on the email artifacts, so it is a
+ * declaring agent now. This file follows those declarations below.
  *
  * company-discovery-agent's pin is no longer held: its corrected head names
  * the two fields a person supplies in `required`, which is how the host makes
@@ -52,11 +59,6 @@ import { describe, it, expect } from "vitest";
 
 const extensionsRoot = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
 
-/** The host's OWN generated field-renderer map, regenerated with the pins. */
-const FIELD_RENDERER_MAP = path.resolve(
-  __dirname,
-  "../../../../src/lib/generated/field-renderer-components.ts",
-);
 
 /** The fifteen agents of the wave, by their directory slug. */
 const IN_SCOPE = [
@@ -251,49 +253,46 @@ const JSON_ARTIFACT = "@cinatra-ai/json-artifact";
 // ---------------------------------------------------------------------------
 
 describe("acceptance 2 — the drafting and follow-up agents' typed ids and pauses", () => {
-  it("the drafting agent carries the typed body id on entry, mirror and binding", () => {
+  // The drafting agent files each body mid-run and has it reviewed on the
+  // application's review card (email-drafting-agent#61), so its end node binds
+  // no artifact and its one pause names no screen of its own.
+  it("the drafting agent carries the typed body id on entry and mirror; it binds none at its end", () => {
     const a = agent("email-drafting-agent");
     expect(a.produces).toEqual([
       { extension: EMAIL_ARTIFACTS, objectTypeId: EMAIL_BODY_TYPE },
     ]);
     expect(a.producesMirror).toEqual(a.produces);
-    const bound = a.bindings.filter((b) => b.extension === EMAIL_ARTIFACTS);
-    expect(bound).toHaveLength(1);
-    expect(bound[0].objectTypeId).toBe(EMAIL_BODY_TYPE);
+    expect(a.bindings).toEqual([]);
     expect(a.artifactEdges.map((e) => e.packageName)).toContain(EMAIL_ARTIFACTS);
   });
 
-  it("the drafting agent declares the one pause its flow has", () => {
+  it("the drafting agent's one pause names no screen of its own", () => {
     const a = agent("email-drafting-agent");
-    expect(a.declaredPauses).toEqual(["@cinatra-ai/email-drafting-agent:email-drafts-review"]);
+    expect(a.declaredPauses).toEqual([]);
     expect(a.approvalNodes).toBe(1);
   });
 
-  it("the follow-up agent carries the typed body id on entry, mirror and binding", () => {
+  it("the follow-up agent carries the typed body id on entry and mirror; it binds none at its end", () => {
     const a = agent("email-follow-up-agent");
     expect(a.produces).toEqual([
       { extension: EMAIL_ARTIFACTS, objectTypeId: EMAIL_BODY_TYPE },
     ]);
     expect(a.producesMirror).toEqual(a.produces);
-    const bound = a.bindings.filter((b) => b.extension === EMAIL_ARTIFACTS);
-    expect(bound).toHaveLength(1);
-    expect(bound[0].objectTypeId).toBe(EMAIL_BODY_TYPE);
+    expect(a.bindings).toEqual([]);
     expect(a.artifactEdges.map((e) => e.packageName)).toContain(EMAIL_ARTIFACTS);
   });
 
-  it("the follow-up agent declares no pause, and its flow has none", () => {
+  it("the follow-up agent's one pause names no screen of its own", () => {
     const a = agent("email-follow-up-agent");
     expect(a.declaredPauses).toEqual([]);
-    expect(a.approvalNodes).toBe(0);
+    expect(a.approvalNodes).toBe(1);
+    expect(a.gateClaim).toBe(true);
   });
 });
 
 describe("acceptance 2 — the delivery agent's consumer edge on the body kind", () => {
   // The consumer edge is written and merged in cinatra-ai/email-delivery-agent,
-  // and this host now carries that head: the edge is PRESENT below. The same
-  // head names one screen in `hitlScreens` instead of two, and the host's own
-  // generated field-renderer map still resolves the send screen under that id,
-  // so the file follows the declaration rather than holding the pin.
+  // and this host now carries that head: the edge is PRESENT below.
   it("the delivery agent's consumer edge on the body kind is present at this pin", () => {
     const a = agent("email-delivery-agent");
     expect(a.artifactEdges).toEqual([
@@ -308,53 +307,34 @@ describe("acceptance 2 — the delivery agent's consumer edge on the body kind",
     expect(a.producesMirror).toEqual([]);
   });
 
-  it("the delivery agent declares the send confirmation screen", () => {
+  // The send waits on the publish card, not on a screen of its own
+  // (email-delivery-agent#52, #60): the flow names no screen. Its one pause is
+  // the choice of the sending address, asked only when the calling agent hands
+  // in no sender and drawn from the choice it declares (cinatra#6461).
+  it("the delivery agent declares no send screen, and its one pause is the sender choice", () => {
     const a = agent("email-delivery-agent");
-    expect(a.declaredPauses).toEqual([
-      "@cinatra-ai/email-delivery-agent:send-confirmation",
-    ]);
+    expect(a.declaredPauses).toEqual([]);
     expect(a.approvalNodes).toBe(1);
-  });
-
-  // The surface the host serves, read from the host's OWN regenerated map:
-  // the declared id resolves to a renderer, so nothing is advertised that the
-  // host cannot draw.
-  it("the regenerated field-renderer map resolves the send screen under the declared id", () => {
-    const generated = fs.readFileSync(FIELD_RENDERER_MAP, "utf8");
-    const declared = agent("email-delivery-agent").declaredPauses[0];
-    expect(declared).toBe("@cinatra-ai/email-delivery-agent:send-confirmation");
-    const row = generated
-      .split("\n")
-      .find((line) => line.includes(`"${declared}":`));
-    expect(row).toBeDefined();
-    expect(row).toContain("@cinatra-ai/email-artifacts/src/renderers/send-confirmation");
   });
 });
 
-describe("acceptance 2 — the outreach parent's typed produces and five declared pauses", () => {
-  it("the outreach parent declares the five pauses its flow has, in run order", () => {
+describe("acceptance 2 — the outreach parent's typed produces and its one declared pause", () => {
+  // The recipient, drafting and send steps are the parent's own generic steps
+  // at this pin, so the context selector is the only screen it declares.
+  it("the outreach parent declares the context selector as its one pause", () => {
     const a = agent("email-outreach-agent");
-    expect(a.declaredPauses).toEqual([
-      "@cinatra-ai/email-outreach-agent:list-picker",
-      "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review",
-      "@cinatra-ai/context-selection-agent:context-selector",
-      "@cinatra-ai/email-drafting-agent:email-drafts-review",
-      "@cinatra-ai/email-delivery-agent:send-confirmation",
-    ]);
-    expect(a.declaredPauses).toHaveLength(5);
+    expect(a.declaredPauses).toEqual(["@cinatra-ai/context-selection-agent:context-selector"]);
   });
 
-  // The absence, pinned WITH its reason. The composite's bodies are written
-  // mid-run by its embedded drafting step; no materialization road resolves a
-  // typed entry on the parent today (a subflow end node cannot bind, the
-  // inlined copy carries no binding of its own, and there is no materialize
-  // node), so under the now-blocking gate the entry would refuse this package
-  // at its own republish. The entry travels with the ledgered mid-run write.
-  it("the outreach parent's typed produces is ABSENT, and that absence is the wave's own deferral", () => {
+  // The parent files its bodies mid-run, so its manifest names the typed body
+  // id while its end node binds no artifact and its service description
+  // carries no mirror of the entry.
+  it("the outreach parent carries the typed body id on its manifest; it binds none at its end", () => {
     const a = agent("email-outreach-agent");
-    expect(a.produces).toEqual([]);
+    expect(a.produces).toEqual([{ extension: EMAIL_ARTIFACTS, objectTypeId: EMAIL_BODY_TYPE }]);
     expect(a.producesMirror).toEqual([]);
     expect(a.bindings).toEqual([]);
+    expect(a.artifactEdges.map((e) => e.packageName)).toContain(EMAIL_ARTIFACTS);
   });
 });
 
@@ -474,9 +454,11 @@ describe("acceptance 2 — inputs: no required-and-hidden, and the visible picks
     expect(a.hiddenInputs).not.toContain("campaignId");
   });
 
-  it("the test-delivery agent shows the campaign as a visible pick", () => {
+  // The test-delivery agent reads the reviewed emails of its run instead of
+  // asking a person for a campaign, so it requires no start input at all.
+  it("the test-delivery agent asks for no campaign and lists no input as required AND hidden", () => {
     const a = agent("email-test-delivery-agent");
-    expect(a.requiredInputs).toContain("campaignId");
+    expect(a.requiredInputs).toEqual([]);
     expect(a.hiddenInputs).not.toContain("campaignId");
   });
 
@@ -511,23 +493,22 @@ describe("acceptance 2 — the curator's two declared pauses", () => {
   });
 });
 
-describe("acceptance 2 — nothing declared by the six data agents and the lint agent", () => {
+describe("acceptance 2 — nothing declared by the five data agents and the lint agent", () => {
   const DECLARE_NOTHING: Slug[] = [
     "apollo-prospecting-agent",
     "company-discovery-agent",
     "contact-discovery-agent",
     "email-recipient-selection-agent",
-    "email-test-delivery-agent",
     "list-curator-agent",
     "lint-policy-agent",
   ];
 
-  it("the seven declare no artifact kind at all", () => {
+  it("the six declare no artifact kind at all", () => {
     const declaring = DECLARE_NOTHING.map((slug) => agent(slug)).filter(
       (a) => a.produces.length > 0 || a.artifactEdges.length > 0 || a.bindings.length > 0,
     );
     expect(declaring.map((a) => a.packageName)).toEqual([]);
-    expect(DECLARE_NOTHING).toHaveLength(7);
+    expect(DECLARE_NOTHING).toHaveLength(6);
   });
 });
 
@@ -548,7 +529,9 @@ describe("acceptance 2 — a manifest never claims a gate its flow lacks", () =>
 });
 
 // ---------------------------------------------------------------------------
-// Acceptance item 5 — eight agents carry a declaration and seven declare nothing.
+// Acceptance item 5 — the wave's eight agents carry a declaration, and so does
+// the test-delivery agent at its pin (its consumer edge on the email
+// artifacts); the six others declare nothing.
 // ---------------------------------------------------------------------------
 
 describe("acceptance 5 — the declaring count at this pin", () => {
@@ -557,12 +540,13 @@ describe("acceptance 5 — the declaring count at this pin", () => {
   const carriesADeclaration = (a: PinnedAgent): boolean =>
     a.produces.length > 0 || a.artifactEdges.length > 0;
 
-  /** The eight the wave's row names. */
+  /** The eight the wave's row names, and the test-delivery agent. */
   const THE_EIGHT: Slug[] = [
     "email-delivery-agent",
     "email-drafting-agent",
     "email-follow-up-agent",
     "email-outreach-agent",
+    "email-test-delivery-agent",
     "media-feed-lister-agent",
     "media-transcript-agent",
     "web-research-agent",
@@ -572,16 +556,16 @@ describe("acceptance 5 — the declaring count at this pin", () => {
   /** No pin keeps one of the eight short of the row at this pin. */
   const HELD: Slug[] = [];
 
-  it("all eight carry a declaration at this pin", () => {
+  it("all nine carry a declaration at this pin", () => {
     const declaring = IN_SCOPE.map((slug) => agent(slug))
       .filter(carriesADeclaration)
       .map((a) => a.slug)
       .sort();
     expect(declaring).toEqual(THE_EIGHT.filter((s) => !HELD.includes(s)).sort());
-    expect(declaring).toHaveLength(8);
+    expect(declaring).toHaveLength(9);
   });
 
-  it("none of the eight is short of its declaration", () => {
+  it("none of the nine is short of its declaration", () => {
     const declaring = new Set(
       IN_SCOPE.map((slug) => agent(slug))
         .filter(carriesADeclaration)
@@ -590,11 +574,11 @@ describe("acceptance 5 — the declaring count at this pin", () => {
     expect(THE_EIGHT.filter((slug) => !declaring.has(slug))).toEqual(HELD);
   });
 
-  it("the remaining seven of the fifteen declare nothing", () => {
+  it("the remaining six of the fifteen declare nothing", () => {
     const silent = IN_SCOPE.map((slug) => agent(slug))
       .filter((a) => !carriesADeclaration(a))
       .map((a) => a.slug);
-    expect(silent).toHaveLength(7);
+    expect(silent).toHaveLength(6);
     expect(silent).not.toContain("media-feed-lister-agent");
     expect(silent).not.toContain("email-delivery-agent");
   });

@@ -18,6 +18,10 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { Spinner } from "@/components/ui/spinner";
 import * as buttonPrimitives from "@/components/ui/button";
 
+// The spinner and the button are the stock shadcn files (cinatra#5902). The
+// retro stroke colour is a rule of the retro stylesheet on the spinner slot.
+import { retroAdditive } from "./retro-stylesheet-rules";
+
 afterEach(cleanup);
 
 function renderSpinner(className?: string) {
@@ -29,7 +33,10 @@ describe('clause: "indigo arc"', () => {
   it("strokes the arc in the primary indigo", () => {
     // The computed colour is re-read on the boot in both palettes
     // ("spinner arc", primitive-wave-leg1.spec.ts).
-    expect(renderSpinner().getAttribute("class")).toContain("text-primary");
+    expect(renderSpinner().getAttribute("data-slot")).toBe("spinner");
+    expect(retroAdditive("spinner")).toBe("color: var(--primary);");
+    // The rule sits below every utility, so the stock file holds no colour class.
+    expect(renderSpinner().getAttribute("class")).not.toMatch(/\btext-/);
   });
 
   it("lets a caller on a coloured ground recolour it, since indigo on indigo is invisible", () => {
@@ -71,18 +78,15 @@ describe('clause: "only for short (<500ms) inline waits"', () => {
 });
 
 
-describe("shared Spinner public callers keep the same primitive", () => {
-  it("preserves the legacy import as the canonical shared function", () => {
-    expect(buttonPrimitives.Spinner).toBeTypeOf("function");
-    expect(Spinner).toBe(buttonPrimitives.Spinner);
+describe("the spinner has one home", () => {
+  it("lives in the spinner file only: the stock button file exports no spinner", () => {
+    expect(Spinner).toBeTypeOf("function");
+    expect(Object.keys(buttonPrimitives).sort()).toEqual(["Button", "buttonVariants"]);
   });
 
-  it.each(["light", "dark"])("keeps default markup and SVG overrides through both exports (%s)", (palette) => {
+  it.each(["light", "dark"])("keeps the SVG overrides of a caller (%s)", (palette) => {
     document.documentElement.classList.add(palette === "dark" ? "dark" : "cinatra");
-    expect(buttonPrimitives.Spinner).toBeTypeOf("function");
-    const legacy = render(<Spinner className="size-[22px] text-indigo-ink" strokeWidth={2.4} aria-hidden="true" />);
-    const canonical = render(<buttonPrimitives.Spinner className="size-[22px] text-indigo-ink" strokeWidth={2.4} aria-hidden="true" />);
-    expect(canonical.container.innerHTML).toBe(legacy.container.innerHTML);
+    const canonical = render(<Spinner className="size-[22px] text-indigo-ink" strokeWidth={2.4} aria-hidden="true" />);
     const arc = canonical.container.querySelector("svg")!;
     expect(arc.getAttribute("stroke-width")).toBe("2.4");
     expect(arc.getAttribute("aria-hidden")).toBe("true");
@@ -92,7 +96,6 @@ describe("shared Spinner public callers keep the same primitive", () => {
   });
 
   it("preserves SVG refs and caller events, and composes in the actual Button", () => {
-    expect(buttonPrimitives.Spinner).toBeTypeOf("function");
     const press = vi.fn();
     const ref = React.createRef<SVGSVGElement>();
     const { container, getByRole } = render(

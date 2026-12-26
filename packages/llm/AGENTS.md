@@ -77,17 +77,22 @@ await runResolvedSkillAwareDeterministicLlmTask({
 
 `buildSkillTools` and `readSkillContent` in `src/tools/skills.ts` are **internal helpers** — they are not exported from the package public API. Consumers must not import or call them directly. Pass `skillIds` to the orchestration wrapper functions instead.
 
-The orchestration wrapper auto-selects the delivery method per provider through
-the `SkillDeliveryAdapter` seam (`selectSkillDeliveryAdapter`):
-- **OpenAI**: native shell delivery (`OpenAiShellSkillDelivery`) — skills exposed
-  via the shell tool's virtual `/skills/<slug>` paths. (The #1707
-  provider-translation rewrite moves this onto the execution plane.)
-- **Anthropic**: `container.skills` ONLY (`AnthropicContainerSkillDelivery`).
+The orchestration wrapper selects the delivery method by the transport the
+provider's connector declares (`skillDeliveryTransport` in its
+`cinatra.llmProvider` block, cinatra#5112) through the `SkillDeliveryAdapter`
+seam (`selectSkillDeliveryAdapter`):
+- **`hosted_shell`**: provider-neutral shell delivery (`HostedShellSkillDelivery`)
+  — skills exposed via the shell tool's virtual `/skills/<slug>` paths; the
+  connector's request adapter turns the tool into its wire form.
+- **`provider_container`**: `container.skills` ONLY (`AnthropicContainerSkillDelivery`,
+  the one in-core container implementation until cinatra#5117).
   Skill delivery via function tools / `shell` / `read_skill` is a forbidden
   standing invariant — the adapter fails closed
   (`assertNoFunctionToolSkillDelivery` → `AnthropicFunctionToolSkillError`).
-- **Gemini**: skill content inlined into the system prompt
-  (`GeminiInlineSkillDelivery`; avoids the extra function-call round-trip)
+- **`system_prompt_inline`**, and any provider that declares no transport:
+  skill content inlined into the system prompt by core itself
+  (`deliverInjectedSkillsInline`, before any adapter is chosen); an inline
+  provider takes no `SkillDeliveryAdapter`, and the switch refuses one
 
 ## Anthropic MCP mode
 

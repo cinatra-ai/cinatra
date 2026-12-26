@@ -42,10 +42,12 @@ import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { floorComparisonBase, readBaseFloor } from "./lib/floor-base-guard.mjs";
 
 const REPO_ROOT = process.cwd();
 const WORKSPACE_FILE = join(REPO_ROOT, "pnpm-workspace.yaml");
-const BASELINE_FILE = join(REPO_ROOT, "scripts/audit/workspace-dep-cycles.baseline.json");
+const BASELINE_REL = "scripts/audit/workspace-dep-cycles.baseline.json";
+const BASELINE_FILE = join(REPO_ROOT, BASELINE_REL);
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".next", "coverage", ".turbo", ".git"]);
 
@@ -310,16 +312,18 @@ function main() {
       console.error(`[workspace-dep-cycles] FAIL — WORKSPACE_DEP_CYCLES_BASE="${baseRef}" did not resolve (shallow checkout / misconfig?). Failing closed — ensure the base ref is fetched (fetch-depth: 0).`);
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/workspace-dep-cycles.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    // The merge base when the base moved and the change left the floor file as it was.
+    const ref = floorComparisonBase(REPO_ROOT, baseRef, BASELINE_REL);
+    const base = readBaseFloor(REPO_ROOT, ref, BASELINE_REL, { arrayAt: "cycles" });
+    if (base.problem !== undefined) {
+      console.error(`[workspace-dep-cycles] FAIL — ${base.problem}. Failing closed.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText), baseline);
+    // absent: the base has no floor file, the introducing change, no constraint.
+    if (base.value !== undefined) {
+      const grew = baselineGrowth(base.value, baseline);
       if (grew.length) {
-        console.error(`[workspace-dep-cycles] FAIL — committed baseline GREW vs ${baseRef} (regenerate-to-pass bypass):`);
+        console.error(`[workspace-dep-cycles] FAIL — committed baseline GREW vs ${ref} (regenerate-to-pass bypass):`);
         grew.forEach((e) => console.error("  + " + e));
         process.exit(1);
       }

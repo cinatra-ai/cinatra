@@ -5,8 +5,8 @@
  * Proves each delivery adapter reports which skills it EXPOSED, tagged with the
  * delivery mode + invocation-attributability, and that the OpenAI shell tool
  * attributes a skill READ to its catalog id (the only attributable per-skill
- * invocation signal). Non-attributable modes (Gemini inline, Anthropic
- * container) report exposure with invocationAttributable=false.
+ * invocation signal). The non-attributable container mode reports exposure
+ * with invocationAttributable=false. An inline provider takes no adapter.
  *
  * Mock harness mirrors skill-delivery.test.ts so the OpenAI delegate exercises
  * the real buildSkillTools path.
@@ -43,6 +43,11 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
   // llm-providers S4.x (cinatra#1964): selectSkillDeliveryAdapter resolves
   // through this seam first; absent -> in-core fallback (unchanged routing).
   getLlmSkillDeliveryAdapterSurface: vi.fn(() => null),
+  // The transport each connector declares (cinatra#5112): the shell provider
+  // declares hosted_shell; the others declare nothing (container entry / inline).
+  declaredSkillDeliveryTransport: vi.fn((providerId: string) =>
+    providerId === "openai" ? { kind: "declared", transport: "hosted_shell" } : { kind: "none" },
+  ),
   getLlmProviderSurface: vi.fn((providerId: string) =>
     providerId === "openai" ? openaiShellSurface : null,
   ),
@@ -77,7 +82,7 @@ afterEach(() => {
 });
 
 describe("OpenAiShellSkillDelivery — exposure", () => {
-  it("exposes each MOUNTED skill as openai_shell + attributable", async () => {
+  it("exposes each MOUNTED skill as hosted_shell + attributable", async () => {
     installedGetMock.mockResolvedValue({
       id: "@x/y:z",
       name: "z",
@@ -89,7 +94,7 @@ describe("OpenAiShellSkillDelivery — exposure", () => {
       skillIds: ["@x/y:z"],
     });
     expect(result.exposure).toEqual([
-      { skillId: "@x/y:z", deliveryMode: "openai_shell", invocationAttributable: true },
+      { skillId: "@x/y:z", deliveryMode: "hosted_shell", invocationAttributable: true },
     ]);
   });
 
@@ -113,29 +118,18 @@ describe("OpenAiShellSkillDelivery — exposure", () => {
   });
 });
 
-describe("GeminiInlineSkillDelivery — exposure", () => {
-  it("exposes only content-bearing skills as gemini_inline + non-attributable", async () => {
-    installedGetMock.mockImplementation((id: string) =>
-      Promise.resolve(
-        id === "@a:1"
-          ? { id, name: "1", slug: "1", description: "", body: "BODY-ONE" }
-          : { id, name: "2", slug: "2", description: "", body: "" },
-      ),
+describe("an inline provider — no adapter exposure", () => {
+  // Its exposure is reported by core's inline expansion (deliverInjectedSkillsInline),
+  // never by an adapter: the switch refuses one (cinatra#5112).
+  it("refuses gemini instead of answering an adapter", () => {
+    expect(() => selectSkillDeliveryAdapter("gemini")).toThrow(
+      /receives skills inline: core expands them/,
     );
-    const result = await selectSkillDeliveryAdapter("gemini").deliver({
-      skillIds: ["@a:1", "@b:2"],
-    });
-    // Only @a:1 had a body — @b:2 (empty) is neither inlined nor exposed.
-    expect(result.exposure).toEqual([
-      { skillId: "@a:1", deliveryMode: "gemini_inline", invocationAttributable: false },
-    ]);
-    // Byte-identical system context preserved.
-    expect(result.systemContext).toBe("\n\nSkill instructions:\nBODY-ONE");
   });
 });
 
 describe("AnthropicContainerSkillDelivery — exposure", () => {
-  it("exposes the SELECTED skills as anthropic_container + non-attributable", async () => {
+  it("exposes the SELECTED skills as provider_container + non-attributable", async () => {
     installedGetMock.mockImplementation((id: string) =>
       Promise.resolve({ id, name: id, slug: id, description: `desc ${id}` }),
     );
@@ -150,8 +144,8 @@ describe("AnthropicContainerSkillDelivery — exposure", () => {
       skillIds: ["@a:one", "@b:two"],
     });
     expect(result.exposure).toEqual([
-      { skillId: "@a:one", deliveryMode: "anthropic_container", invocationAttributable: false },
-      { skillId: "@b:two", deliveryMode: "anthropic_container", invocationAttributable: false },
+      { skillId: "@a:one", deliveryMode: "provider_container", invocationAttributable: false },
+      { skillId: "@b:two", deliveryMode: "provider_container", invocationAttributable: false },
     ]);
   });
 

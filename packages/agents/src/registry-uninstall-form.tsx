@@ -2,6 +2,7 @@
 
 import { useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
 import { toast } from "@/lib/cinatra-toast";
 import { uninstallConfirmMessage } from "./uninstall-confirm-message";
 // cinatra#1061: the removal returned-refusal contract, shared with the connector
@@ -99,13 +100,9 @@ export function RegistryUninstallForm({
         Uninstall
       </Button>
       {error ? (
-        <p
-          data-slot="uninstall-error"
-          role="alert"
-          className="max-w-xs text-right text-xs text-destructive"
-        >
+        <FieldError data-testid="uninstall-error" className="max-w-xs text-right">
           {error}
-        </p>
+        </FieldError>
       ) : null}
     </div>
   );

@@ -1,8 +1,8 @@
 // cinatra#1456 — the ONE canonical derivation of the standardized email thread
 // correlation key. Leaf module (no imports) so the WRITER
-// (register-email-providers.ts, sent-email + received-reply) and the READER
-// (email-correlation-queries.ts, the query seam) share a single source of truth
-// and can never drift.
+// (register-email-providers.ts, sent-email + received-reply) and any READER
+// share a single source of truth and can never drift. (The query seam that
+// read it, email-correlation-queries.ts, was removed in cinatra#4523.)
 //
 // The thread identity is the pair (connectorId, providerThreadId), rendered as
 // "<connectorId>:<providerThreadId>". It is a DERIVED correlation key, never an

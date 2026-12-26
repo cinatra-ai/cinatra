@@ -30,10 +30,17 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-const CSS = readFileSync(
-  path.resolve(__dirname, "..", "..", "..", "..", "src", "app", "globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), the retro stylesheet, then the host's
+ *  own rules. */
+const CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "packages/design/src/retro.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "..", "..", "..", "..", rel), "utf8"))
+  .join("\n");
 
 /** The declaration block of a top-level rule, by its exact selector. */
 function block(selector: string): string {
@@ -92,18 +99,20 @@ describe("the tab strip's indigo is a token that is indigo in both themes", () =
   it("--info is the SAME indigo in light and is still a saturated colour in dark", () => {
     expect(token(LIGHT, "info")).toBe("#364e81");
     // Dark restates it rather than aliasing it away.
-    expect(token(DARK, "info")).not.toBe(token(DARK, "accent"));
+    expect(token(DARK, "info")).not.toBe(token(DARK, "primary"));
   });
 
   /**
    * THE MEASUREMENT THAT NAMED THE DEFECT, kept as a test so the reasoning
    * cannot quietly stop being true. `--primary` is NOT usable as an indigo: the
-   * dark theme aliases it to the pale slate `--accent`, which is exactly what
-   * the dark tab strip measured.
+   * dark theme states it as a pale slate, which is exactly what the dark tab
+   * strip measured. `--accent` is the hover ground, so `--primary` does not
+   * read it.
    */
-  it("--primary is NOT indigo in the dark theme — it is the pale accent", () => {
+  it("--primary is NOT indigo in the dark theme: it is a pale slate of its own", () => {
     expect(token(LIGHT, "primary")).toBe("#364e81");
-    expect(token(DARK, "primary")).toBe(token(DARK, "accent"));
+    expect(token(DARK, "primary")).toBe("oklch(0.929 0.013 255.508)");
+    expect(token(DARK, "primary")).not.toBe(token(DARK, "accent"));
     expect(token(DARK, "primary")).not.toBe(token(DARK, "info"));
   });
 });
@@ -113,8 +122,14 @@ describe("the control ground the Code view's editor has to answer", () => {
     // If this rule is ever moved into a cascade layer, or stops being scoped to
     // the theme class, the display's own override can be re-read rather than
     // left as a rule nobody remembers the reason for.
-    expect(CSS).toMatch(/\.cinatra textarea:not\(\[data-slot="input-group-control"\]\)/);
-    const at = CSS.indexOf('.cinatra textarea:not([data-slot="input-group-control"])');
+    // Since cinatra#4728 the light-mode scope is written with `:is()` and
+    // `:where()`, at the specificity the `.cinatra` prefix had. Since
+    // cinatra#5927 the scope also names the retro pack: the default pack
+    // shows the ground of the stock shadcn field. Since cinatra#5875 the rule
+    // is a HOST rule of the retro stylesheet, still outside every layer.
+    const LIGHT_SCOPE = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
+    expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
+    const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const before = CSS.slice(0, at);
     const opened = (before.match(/@layer [a-z, ]+\{/g) ?? []).length;
     const closed = (before.match(/\n\}/g) ?? []).length;

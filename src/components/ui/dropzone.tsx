@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-empty-object-type */
 import { cn } from "@/lib/utils";
 import {
   createContext,
@@ -15,6 +16,7 @@ import {
   useDropzone as rootUseDropzone,
 } from "react-dropzone";
 import { Button } from "@/components/ui/button";
+
 type ButtonProps = React.ComponentProps<typeof Button>;
 
 type DropzoneResult<TUploadRes, TUploadError> =
@@ -456,8 +458,8 @@ const DropZoneArea = forwardRef<HTMLDivElement, DropZoneAreaProps>(
         {...props}
         aria-label="dropzone"
         className={cn(
-          "flex items-center justify-center rounded-[7px] border border-input bg-surface-strong px-4 py-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-          context.isDragActive && "animate-pulse bg-primary/5",
+          "flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+          context.isDragActive && "animate-pulse bg-black/5",
           context.isInvalid && "border-destructive",
           className,
         )}
@@ -748,7 +750,7 @@ const DropzoneTrigger = forwardRef<HTMLLabelElement, DropzoneTriggerProps>(
         ref={ref}
         {...props}
         className={cn(
-          "cursor-pointer rounded-sm bg-transparent px-4 py-2 font-medium ring-offset-background transition-colors focus-within:outline-none hover:bg-transparent has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring has-[input:focus-visible]:ring-offset-2",
+          "cursor-pointer rounded-sm bg-secondary px-4 py-2 font-medium ring-offset-background transition-colors focus-within:outline-none hover:bg-secondary/80 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring has-[input:focus-visible]:ring-offset-2",
           className,
         )}
       >
@@ -760,16 +762,6 @@ const DropzoneTrigger = forwardRef<HTMLLabelElement, DropzoneTriggerProps>(
             },
             className: "sr-only",
             tabIndex: undefined,
-            // react-dropzone 18.0.2 started emitting a generic
-            // `aria-label="file upload"` on the hidden input so that a bare,
-            // unlabelled input still has an accessible name (upstream #1458 /
-            // #1430). Here the input is ALWAYS rendered inside this component's
-            // own <label>, so that generic name would win over — and discard —
-            // the caller's descriptive trigger copy. Clearing it hands naming
-            // back to the wrapping <label>, which is what this surface had
-            // before the hop. `getInputProps` spreads these overrides last, so
-            // `undefined` removes the attribute rather than adding an empty one.
-            "aria-label": undefined,
           })}
           aria-describedby={
             context.isInvalid

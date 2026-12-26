@@ -10,7 +10,7 @@
  */
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -191,14 +191,15 @@ describe("Run at is the app's own control, not the browser's", () => {
     expect(container.querySelector("input[type='time']")).toBeNull();
   });
 
-  it("opens the app's own calendar from an Input-styled button", () => {
+  it("opens the app's own calendar from the stock outline button", () => {
     renderForm();
     fireEvent.click(screen.getByText("Schedule for later"));
     const trigger = screen.getByLabelText("Run at");
     expect(trigger.tagName.toLowerCase()).toBe("button");
     expect(trigger.getAttribute("data-slot")).toBe("date-picker-trigger");
-    expect(trigger.className).toContain("border-input");
-    expect(trigger.className).toContain("bg-surface-strong");
+    // The date picker is a composite of registry components: its trigger is
+    // the registry button in the outline variant, and a theme draws it.
+    expect(trigger.getAttribute("data-variant")).toBe("outline");
   });
 });
 
@@ -246,22 +247,26 @@ describe("the weekday toggles sit on the reserved surface when unselected", () =
 //     chosen in it does to the field the step stores
 // ---------------------------------------------------------------------------
 describe("the calendar the Run at trigger opens", () => {
-  it("draws a month grid with mono weekday heads, and fills Run at from a day", async () => {
+  it("draws a month grid with seven weekday heads, and fills Run at from a day", async () => {
     renderForm();
     fireEvent.click(screen.getByText("Schedule for later"));
     fireEvent.click(screen.getByLabelText("Run at"));
 
-    const heads = await screen.findAllByText(
-      (_, el) => el?.getAttribute("data-slot") === "calendar-weekday",
-    );
+    // The registry calendar: seven weekday heads, the week starts on Monday.
+    const calendar = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-slot="calendar"]');
+      if (found === null) throw new Error("the Run at trigger opened no calendar");
+      return found;
+    });
+    const heads = calendar.querySelectorAll("thead th");
     expect(heads.length).toBe(7);
-    expect(heads[0].className).toContain("font-mono");
+    expect(heads[0].getAttribute("aria-label")).toBe("Monday");
 
-    const days = document.querySelectorAll("[data-slot='calendar-day']");
+    const days = calendar.querySelectorAll<HTMLButtonElement>("td[data-day]:not([data-outside]) button");
     expect(days.length).toBeGreaterThanOrEqual(28);
 
-    const day = days[10] as HTMLButtonElement;
-    const key = day.getAttribute("data-day") ?? "";
+    const day = days[10];
+    const key = day.closest("td")?.getAttribute("data-day") ?? "";
     expect(key).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     fireEvent.click(day);
 

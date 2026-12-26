@@ -138,6 +138,44 @@ describe("classifyAgentDecideError", () => {
   });
 });
 
+// cinatra#6177 — a `request` in the failure means the approval is recorded.
+describe("decideAgentCreationRequest — a failed publish is not an undecided request", () => {
+  it("names the recorded approval and keeps the publish's own reason", async () => {
+    decideHandler.mockReset();
+    decideHandler.mockResolvedValue({
+      error: "agent_source_publish: authorization required to publish package @acme/a-agent",
+      request: { id: "abc", status: "approved" },
+    } as never);
+    const r = await decideAgentCreationRequest(
+      { rowId: "abc", action: "approve", expectedVersion: "h1", accessTarget: { level: "organization", id: "org-1" } },
+      admin,
+    );
+    expect(r).toMatchObject({ ok: false, kind: "refused", code: "publish_refused" });
+    expect((r as { message: string }).message).toMatch(
+      /^The approval is recorded, but the agent is not published\. .*authorization required/,
+    );
+  });
+});
+
+// cinatra#6302 — the review report refuses the approval before it is recorded;
+// the primitive's message, which names the blockers, reaches the reviewer.
+describe("decideAgentCreationRequest — the review report refuses the approval", () => {
+  it.each([
+    ["review_blocked", "This proposal cannot be approved: the fixed rule check of its review found 1 blocker: OAS-X: bad."],
+    ["review_report_missing", "This proposal cannot be approved: its review did not run, so there is no review report."],
+  ])("refuses with %s and keeps the primitive's message", async (code, error) => {
+    decideHandler.mockReset();
+    extMock.setExtensionInstallAccess.mockClear();
+    decideHandler.mockResolvedValue({ error, code } as never);
+    const r = await decideAgentCreationRequest(
+      { rowId: "abc", action: "approve", expectedVersion: "h1", accessTarget: ORG_SCOPE },
+      admin,
+    );
+    expect(r).toEqual({ ok: false, kind: "refused", code, message: error });
+    expect(extMock.setExtensionInstallAccess).not.toHaveBeenCalled();
+  });
+});
+
 describe("decideAgentCreationRequest — pre-flight guards refuse without calling the primitive", () => {
   beforeEach(() => {
     decideHandler.mockReset();

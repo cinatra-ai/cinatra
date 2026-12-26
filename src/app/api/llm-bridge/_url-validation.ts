@@ -231,25 +231,19 @@ export function validateExternalUrl(rawUrl: string): URL {
   return parsed;
 }
 
-// The single YouTube hostname allowlist for the bridge (the unused
-// _llm-dispatch.ts mirror was removed by the dead-code sweep).
-// Includes `youtube-nocookie.com` (privacy-enhanced embed domain) — both
-// the `www.` and bare forms are routinely emitted by YouTube and remain
-// legitimate.
-export const YOUTUBE_HOST_ALLOWLIST = new Set([
-  "youtube.com",
-  "www.youtube.com",
-  "youtu.be",
-  "m.youtube.com",
-  "music.youtube.com",
-  "youtube-nocookie.com",
-  "www.youtube-nocookie.com",
-]);
-
-export function isYouTubeUrlStrict(rawUrl: string): boolean {
+// Is the URL's host name one of `hosts`? An EXACT comparison (cinatra#5113):
+// the hosts are the ones a provider's adapter states it reads itself, so core
+// holds no list of its own. The URL parser lowercases the host name and turns an
+// internationalised name into its ASCII form; a sub-domain, a suffix, a path or
+// a trailing dot that is not listed does not match. An unparseable URL matches
+// nothing. Lowercasing is intended (host names are case-insensitive); the
+// stated hosts are all lowercase ASCII host names (`readMediaInputStatement`),
+// so a host name of any other form cannot match. This decides only whether a URL is handed to the provider unread;
+// `validateExternalUrl` above still runs first for every media URL.
+export function isUrlHostListed(rawUrl: string, hosts: ReadonlySet<string>): boolean {
   try {
     const u = new URL(rawUrl);
-    return YOUTUBE_HOST_ALLOWLIST.has(u.hostname.toLowerCase());
+    return hosts.has(u.hostname.toLowerCase());
   } catch {
     return false;
   }

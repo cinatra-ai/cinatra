@@ -140,12 +140,16 @@ export type WordPressInstanceAdminClient = {
     providerConfigKey: string;
     connectionId: string;
   }): Promise<unknown>;
+  /** `orgId`/`runBy`: the dev owner's binding the host's dev member passes
+   * (cinatra#4720, as for Drupal in cinatra#4387). */
   persistLocalDevWordPressInstanceUnvalidated(input: {
     id?: string;
     siteUrl: string;
     username: string;
     applicationPassword: string;
     name?: string;
+    orgId?: string;
+    runBy?: string;
   }): Promise<WordPressInstanceRow>;
   setWordPressInstanceBlogConnector(instanceId: string, connectorId: string): void;
   saveWordPressLoggingSettings(enabled: boolean): Promise<void>;
@@ -478,8 +482,8 @@ export function requireDrupalInstanceAdmin(): DrupalInstanceAdminClient {
   );
 }
 
-/** The connector-owned LinkedIn connection client, or null (setup-status /
- * telemetry degrade visibly). */
+/** The connector-owned LinkedIn connection client, or null (telemetry
+ * degrades visibly). */
 export function resolveLinkedInConnectionClient(): LinkedInConnectionClient | null {
   return resolveOwnedClient(
     LINKEDIN_CONNECTION_CAPABILITY,
@@ -517,8 +521,8 @@ export function requireGitHubConnectionClient(): GitHubConnectionClient {
   );
 }
 
-/** The connector-owned YouTube connection client, or null (setup-status
- * degrades to not_connected). */
+/** The connector-owned YouTube connection client, or null (the caller
+ * degrades to no token). */
 export function resolveYouTubeConnectionClient(): YouTubeConnectionClient | null {
   return resolveOwnedClient(
     YOUTUBE_CONNECTION_CAPABILITY,

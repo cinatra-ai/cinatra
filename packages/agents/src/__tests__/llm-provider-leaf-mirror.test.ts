@@ -9,7 +9,8 @@
 // layering). `@cinatra-ai/agents` is the ONE package that may import BOTH, so
 // this is where the two are proven byte-for-byte equivalent: same ABI version,
 // same closed vocabularies, IDENTICAL accept/reject verdict on a battery of
-// inputs, and the build-known connector catalog parses cleanly under the leaf.
+// inputs, and the declarations the provider connectors ship (the generated map)
+// parse cleanly under the leaf.
 // A change to either side that breaks the mirror turns this red — the leaf and
 // the host model can never silently drift.
 import { describe, it, expect } from "vitest";
@@ -19,16 +20,18 @@ import {
   LLM_CAPABILITIES as HOST_CAPS,
   NATIVE_MCP_STATUSES as HOST_STATUSES,
   MCP_APPROVAL_MODES as HOST_APPROVALS,
+  LLM_SKILL_DELIVERY_TRANSPORTS as HOST_TRANSPORTS,
   LlmProviderDeclarationSchema as HostSchema,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   declarationSatisfiesCapability as hostSatisfies,
 } from "../llm-provider-policy";
+import { generatedLlmProviderDeclarationEntries } from "./helpers/activated-llm-provider-declarations";
 import {
   LLM_PROVIDER_ABI_VERSION as LEAF_ABI,
   LLM_PROVIDERS as LEAF_PROVIDERS,
   LLM_CAPABILITIES as LEAF_CAPS,
   NATIVE_MCP_STATUSES as LEAF_STATUSES,
   MCP_APPROVAL_MODES as LEAF_APPROVALS,
+  LLM_SKILL_DELIVERY_TRANSPORTS as LEAF_TRANSPORTS,
   LlmProviderDeclarationSchema as LeafSchema,
   parseLlmProvider,
   declarationSatisfiesCapability as leafSatisfies,
@@ -44,14 +47,41 @@ describe("cinatra.llmProvider leaf ↔ host model — vocabulary parity", () => 
     expect([...LEAF_STATUSES]).toEqual([...HOST_STATUSES]);
     expect([...LEAF_APPROVALS]).toEqual([...HOST_APPROVALS]);
   });
+  // Before the lists exist this test fails on the missing list:
+  // red-first-expect: LLM_SKILL_DELIVERY_TRANSPORTS is not iterable
+  it("the skill delivery transport names are identical (cinatra#5112)", () => {
+    expect([...LEAF_TRANSPORTS]).toEqual([...HOST_TRANSPORTS]);
+  });
+});
+
+// A current-version block with made-up model ids and an optional skill delivery
+// transport (cinatra#5112); `transport` undefined leaves the key out.
+const withTransport = (transport: unknown): Record<string, unknown> => ({
+  abiVersion: 2,
+  provider: HOST_PROVIDERS[0],
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: "made-up-model", allowed: ["made-up-model"] },
+  defaultCapable: true,
+  wizardEligible: false,
+  ...(transport === undefined ? {} : { skillDeliveryTransport: transport }),
 });
 
 // A battery spanning valid catalogs + every rejection axis (bad abiVersion,
 // unknown provider/status/approval, non-boolean caps, missing key, empty
 // arrays, default∉allowed, extraneous keys at each strict level, garbage). The
 // two schemas MUST agree on EVERY one — the mirror's core guarantee.
+// cinatra#5115: core keeps no hand-written copy; the connectors' declarations
+// come from the generated map.
+const CONNECTOR_DECLARATIONS = (await generatedLlmProviderDeclarationEntries()).map((e) => e.declaration);
+
 const BATTERY: unknown[] = [
-  ...Object.values(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS),
+  ...CONNECTOR_DECLARATIONS,
+  withTransport(undefined),
+  withTransport("hosted_shell"),
+  withTransport("system_prompt_inline"),
+  withTransport("provider_container"),
+  withTransport("made_up_transport"),
+  withTransport(7),
   { abiVersion: 1, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native", transports: ["http"], approval: "approval_required" } }, models: { default: "a", allowed: ["a", "b"] } },
   { abiVersion: 2, provider: "openai", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
   { abiVersion: 1, provider: "mistral", capabilities: { function_tools: true, media_input: false, native_mcp: { status: "native" } }, models: { default: "a", allowed: ["a"] } },
@@ -80,16 +110,23 @@ describe("cinatra.llmProvider leaf ↔ host model — accept/reject parity", () 
   });
 
   it("the LeafSchema and HostSchema are usable interchangeably (both accept every build-known declaration)", () => {
-    for (const d of Object.values(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS)) {
+    for (const d of CONNECTOR_DECLARATIONS) {
       expect(LeafSchema.safeParse(d).success).toBe(true);
       expect(HostSchema.safeParse(d).success).toBe(true);
     }
   });
 });
 
+describe("cinatra.llmProvider leaf ↔ host model — no host copy of the declarations", () => {
+  it("the host model keeps no hand-written copy of the connectors' declarations (cinatra#5115)", async () => {
+    const host = (await import("../llm-provider-policy")) as Record<string, unknown>;
+    expect(Object.keys(host)).not.toContain("BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS");
+  });
+});
+
 describe("cinatra.llmProvider leaf ↔ host model — capability-resolution parity", () => {
   it("declarationSatisfiesCapability agrees for every build-known provider × capability", () => {
-    for (const d of Object.values(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS)) {
+    for (const d of CONNECTOR_DECLARATIONS) {
       const parsed = parseLlmProvider(d);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) continue;

@@ -146,6 +146,21 @@ export interface RunWaitNotifier {
     runId: string;
     parkId: string;
   }): boolean | Promise<boolean>;
+  /**
+   * cinatra#5961 — a repair a request for changes started was escalated because
+   * its run ended with nothing for it: the requested change was not made. Tell
+   * the reviewed run's initiator. The WRITE CONTRACT: the notification row is
+   * written behind `buildRepairEndedNoticeFence`, in ONE statement that also
+   * moves the repair's `ended_notice` from 'owed' to 'sent', so the notice is
+   * written at most once and a failed or lost write leaves it owed for the next
+   * sweep. OPTIONAL like the other non-transition seams: a host that wires none
+   * leaves every notice owed.
+   */
+  onRepairEndedWithoutWork?(input: {
+    /** The run the reviewed gate stands on: its initiator is told. */
+    runId: string;
+    repairId: string;
+  }): void | Promise<void>;
 }
 
 // Module singleton behind a global symbol slot (same idiom as
@@ -393,6 +408,70 @@ export function buildHoldNotificationFence(input: {
       `UPDATE ${table} SET hold_notification = '${HOLD_NOTIFICATION_LIVE}' ` +
       `WHERE ${match} AND EXISTS (SELECT 1 FROM ${insertedCte})`,
   };
+}
+
+/**
+ * cinatra#5961 — the repair table a repair-ended notice is fenced against, and
+ * the `ended_notice` values it moves between. Pure strings (TRUE LEAF).
+ */
+export const REPAIR_TABLE = "lifecycle_repair" as const;
+export const REPAIR_ENDED_NOTICE_OWED = "owed" as const;
+export const REPAIR_ENDED_NOTICE_SENT = "sent" as const;
+export const REPAIR_ENDED_NOTICE_NONE = "none" as const;
+
+/** The fence SQL of a repair-ended notice, in the shape the host's fenced writer
+ *  takes: shared placeholder values, a guard SELECT and the one `after` mark. */
+export interface RepairEndedNoticeFenceSql {
+  values: unknown[];
+  guard: string;
+  mark: string;
+}
+
+/**
+ * cinatra#5961 — the TRANSACTIONAL FENCE of a repair-ended notice. The guard
+ * selects the repair only while it is escalated and still owes its notice, and
+ * holds its row (`FOR UPDATE`) for the insert it gates; the mark moves it to
+ * 'sent' in the SAME statement, only when the insert returned a row (the
+ * `after` contract of the notifications writer). So:
+ *   - a process that dies before the statement, or a statement that fails,
+ *     leaves the notice owed, and the next sweep writes it;
+ *   - two sweeps that race write it once: the second waits on the row lock, then
+ *     finds it no longer owed and inserts nothing.
+ */
+export function buildRepairEndedNoticeFence(input: {
+  schema: string;
+  repairId: string;
+  /** `NOTIFICATION_WRITE_CTE`, passed in (TRUE LEAF; see buildHoldNotificationFence). */
+  insertedCte: string;
+}): RepairEndedNoticeFenceSql {
+  const table = `"${input.schema.replaceAll('"', '""')}"."${REPAIR_TABLE}"`;
+  const insertedCte = `"${input.insertedCte.replaceAll('"', '""')}"`;
+  const match = `id = $1 AND status = 'escalated' AND ended_notice = '${REPAIR_ENDED_NOTICE_OWED}'`;
+  return {
+    values: [input.repairId],
+    guard: `SELECT id FROM ${table} WHERE ${match} LIMIT 1 FOR UPDATE`,
+    mark:
+      `UPDATE ${table} SET ended_notice = '${REPAIR_ENDED_NOTICE_SENT}' ` +
+      `WHERE ${match} AND EXISTS (SELECT 1 FROM ${insertedCte})`,
+  };
+}
+
+/**
+ * cinatra#5961 — drive the wired notifier to write one owed repair-ended notice.
+ * Best-effort: a failure leaves the notice owed (the fence above), and a later
+ * sweep tries again.
+ */
+export async function dispatchRepairEndedWithoutWork(input: { runId: string; repairId: string }): Promise<void> {
+  const notifier = notifierHolder().notifier;
+  if (!notifier?.onRepairEndedWithoutWork) return;
+  try {
+    await notifier.onRepairEndedWithoutWork(input);
+  } catch (err) {
+    console.warn(
+      "[run-wait-notifier] repair-ended notice failed; it stays owed:",
+      err instanceof Error ? err.message : err,
+    );
+  }
 }
 
 /**

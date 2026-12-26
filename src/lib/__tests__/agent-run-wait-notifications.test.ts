@@ -54,6 +54,10 @@ const deleteHoldNotificationForUserAsync = vi.fn(
     holdParkId: string;
   }): Promise<boolean> => true,
 );
+// cinatra#6437 — the hold clear of a run that is gone: by key and park id alone.
+const deleteHoldNotificationByParkAsync = vi.fn(
+  async (_args: { dedupeKey: string; holdParkId: string }): Promise<boolean> => true,
+);
 const resolveAgentRunHref = vi.fn(async (_jobData: unknown) => "/agents/acme/sales/R1");
 // The canonical "which gate is this run paused on" derivation. The notifier
 // reads it purely to pick INPUT-vs-APPROVAL copy; null (its default here) is
@@ -78,6 +82,7 @@ vi.mock("@cinatra-ai/notifications/server", () => ({
   createNotificationForRecipient,
   deleteNotificationsByDedupeKeyForUserAsync,
   deleteHoldNotificationForUserAsync,
+  deleteHoldNotificationByParkAsync,
   resolveAgentRunHref,
   // cinatra#2838 — the real value, not a stand-in: the host hands it to the park
   // package so the `mark` can gate itself on the insert's RETURNING, and a test
@@ -104,6 +109,8 @@ beforeEach(() => {
   deleteNotificationsByDedupeKeyForUserAsync.mockReset();
   deleteHoldNotificationForUserAsync.mockReset();
   deleteHoldNotificationForUserAsync.mockResolvedValue(true);
+  deleteHoldNotificationByParkAsync.mockReset();
+  deleteHoldNotificationByParkAsync.mockResolvedValue(true);
   resolveAgentRunHref.mockReset();
   resolveAgentRunHref.mockResolvedValue("/agents/acme/sales/R1");
   findChatConversationPathForAgentRun.mockReset();
@@ -835,14 +842,21 @@ describe("runWaitNotifier.onClearRecommendationHold — the ack", () => {
     expect(acked).toBe(true);
   });
 
-  it("an unreadable run retires the obligation rather than spinning on it forever", async () => {
-    // The enter writes only for a resolvable initiator, so a park marked `live`
-    // always had one. An unreadable run here is a purged run: the row is no longer
-    // addressable, and retrying every sweep would never make it so.
+  it("a run that is gone: the row is deleted by its key and park id, and acked only once that delete committed (cinatra#6437)", async () => {
+    // The sweeper ends the wait of a deleted run; the row its enter wrote may
+    // still stand, and no initiator is left to address it by.
     readAgentRunById.mockResolvedValue(null);
     await expect(
       runWaitNotifier.onClearRecommendationHold!({ runId: "R1", parkId: "park-7" }),
     ).resolves.toBe(true);
+    expect(deleteHoldNotificationByParkAsync).toHaveBeenCalledWith({
+      dedupeKey: "run-awaiting-human:R1",
+      holdParkId: "park-7",
+    });
     expect(deleteHoldNotificationForUserAsync).not.toHaveBeenCalled();
+    deleteHoldNotificationByParkAsync.mockRejectedValue(new Error("notifications down"));
+    await expect(
+      runWaitNotifier.onClearRecommendationHold!({ runId: "R1", parkId: "park-7" }),
+    ).resolves.toBe(false);
   });
 });

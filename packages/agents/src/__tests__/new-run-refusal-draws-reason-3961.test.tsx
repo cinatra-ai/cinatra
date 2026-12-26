@@ -168,7 +168,8 @@ describe("a refused /new run explains the refusal (cinatra#3961)", () => {
     expect(screen.queryByRole("link", { name: "View requirements" })).toBeNull();
     expect(screen.getByRole("link", { name: "Back to Agents" }).getAttribute("href")).toBe("/agents");
     expect(panel.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    expect(panel.className).toContain("border-destructive/[0.34]");
+    expect(panel.getAttribute("data-slot")).toBe("alert");
+    expect(panel.className).toContain("text-destructive");
     expect(panel.className).toContain("max-w-[560px]");
   });
 

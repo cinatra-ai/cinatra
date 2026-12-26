@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 // @vitest-environment jsdom
 //
 // DropdownMenu — the graded checklist for the components drawing's
@@ -30,6 +32,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { retroAdditive } from "./retro-stylesheet-rules";
+
+const HOST_CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+const RETRO_CSS = readFileSync(path.join(process.cwd(), "packages/design/src/retro.css"), "utf8");
 
 afterEach(cleanup);
 
@@ -62,8 +68,9 @@ describe('clause: "Open popover sits on --surface-strong"', () => {
 describe('clause: "with the same hairline border"', () => {
   it("strokes the panel with the shared hairline, the stroke every sibling panel draws", () => {
     const { content } = renderMenu();
-    expect(content.className).toContain("border");
-    expect(content.className).toContain("border-line");
+    // The dropdown menu is the stock shadcn file (cinatra#5902): the stock
+    // panel has a ring and no border. The retro stylesheet adds the hairline.
+    expect(retroAdditive("dropdown-menu-content")).toBe("border: 1px solid var(--line);");
   });
 });
 
@@ -72,7 +79,12 @@ describe('clause: "slightly higher shadow"', () => {
     const { content } = renderMenu();
     // `shadow-md` stands over the resting control's `shadow-xs`. The two
     // computed box-shadows are compared on the boot.
-    expect(content.className).toContain("shadow-md");
+    // The stock panel states `shadow-lg`; the retro stylesheet gives that
+    // class the one-step shadow of the drawing.
+    expect(content.className).toContain("shadow-lg");
+    expect(RETRO_CSS).toContain(
+      ':where([data-theme="retro"] [data-slot="dropdown-menu-content"]).shadow-lg {\n    --tw-shadow: var(--shadow-md);',
+    );
     expect(content.className).not.toContain("shadow-xs");
   });
 });
@@ -119,7 +131,12 @@ describe("panel behaviour the section's chrome clauses depend on", () => {
     const { content } = renderMenu();
     // A panel that opened under the header band would put every chrome reading
     // above out of reach of a proof round.
-    expect(content.className).toContain("z-[160]");
+    // The stock panel states the stock layer. The host stylesheet gives the
+    // panel its layer above the app chrome, in each pack.
+    expect(content.className).toContain("z-50");
+    expect(HOST_CSS).toMatch(
+      /\n\[data-slot="dropdown-menu-content"\]:not\(\[class\*="z-\["\]\) \{\s*z-index: 160;\s*\}/,
+    );
   });
 
   it("names the item rows so a status or destructive row is readable as one", () => {

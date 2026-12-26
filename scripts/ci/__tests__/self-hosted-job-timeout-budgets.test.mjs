@@ -56,9 +56,14 @@ const SELF_HOSTED_BUDGETS = {
     "package-unit-suites": 28,
     "hosted-mcp-wire-gate": 26,
     "devperf-invariants": 27,
-    "perpetual-core": 55,
+    "perpetual-core-gates": 35, // 20 + 10 (the steps beside the root suite shards: 4.7 at worst, doubled, cinatra#3477) + 5
+    "perpetual-core-root-suite-1": 43, // 20 + 18 (60% of the 30 root suite: half the files, room for an uneven split, cinatra#3477) + 5
+    "perpetual-core-root-suite-2": 43, // as shard 1
     "perpetual-extension-suites": 27,
-    "presence-degraded-build": 34,
+    "presence-degraded-root-suite-1": 45, // 20 + 18 (60% of the 30 root suite, cinatra#5058, as perpetual-core: half the files, room for an uneven split) + 2 listed files + 5
+    "presence-degraded-root-suite-2": 45, // as shard 1
+    "presence-degraded-agents-suite": 61, // 20 + 34 agents suite (17 doubled) + 2 listed files + 5
+    "presence-degraded-packages-suite": 35, // 20 + 8 package suites (7.1 at worst, cinatra#5310, own job since cinatra#3477) + 2 listed files + 5
   },
   // Sized 2026-09-27, after a loaded pool ended runs of these jobs at their
   // old budgets (15, 10 and 10 minutes), many of them still in their setup
@@ -75,9 +80,11 @@ const SELF_HOSTED_BUDGETS = {
 // into SELF_HOSTED_BUDGETS. A job on those classes that is in neither list
 // fails the contract by name.
 const STILL_UNSIZED = {
+  // Its 25 minutes fit the hosted runner it runs on today (the longest healthy
+  // run took 16.6). Size it as 20 + 9 + 5 before CI_RUNNER_HEAVY names a
+  // self-hosted class (cinatra#6011).
+  "build-image.yml": ["presence-degraded-build"],
   "crm-migration-gate.yml": ["gate"],
-  "design-baselines-refresh.yml": ["refresh"],
-  "design-visual-verify.yml": ["pixel-diff"],
   "dev-lock-auto-bump.yml": ["auto-bump"],
   "extension-head-canary.yml": ["head-canary"],
   "extension-readme-gate.yml": ["tests"],
@@ -161,6 +168,12 @@ describe("every workflow: which jobs run on the self-hosted classes", () => {
 
   it("never lists a job as both sized and still unsized", () => {
     expect(UNSIZED.filter((key) => SIZED.has(key))).toEqual([]);
+  });
+
+  it("holds the required-only build at the 25 minutes that fit its hosted runner", () => {
+    const key = jobKey("build-image.yml", "presence-degraded-build");
+    expect(UNSIZED).toContain(key);
+    expect(JOBS.get(key)?.timeout).toBe(25);
   });
 });
 

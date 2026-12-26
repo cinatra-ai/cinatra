@@ -3,20 +3,26 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  BLOCKER_AUTHORIZED_SOURCES,
   mergeReviewLanes,
   restampLaneSource,
   type ReviewFinding,
   type ReviewLaneSource,
 } from "@cinatra-ai/agents";
+import { GENERATED_NEW_AGENT_REVIEWERS } from "@/lib/generated/agent-bindings";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 
 /**
  * `/api/review/merge` is the merge step for the
  * `@cinatra/agent-creation-finalizer` Flow's `merge_review` ApiNode. Takes
- * four JSON-stringified `ReviewFinding[]` inputs (one per review helper),
- * parses + re-stamps source identity per lane (so helper-reported source
- * can't be spoofed), and aggregates via the shared `mergeReviewLanes`
- * helper.
+ * the lint findings and, per declared reviewer lane, the findings of that
+ * lane (JSON-stringified `ReviewFinding[]`), parses + re-stamps source
+ * identity per lane (so helper-reported source can't be spoofed), and
+ * aggregates via the shared `mergeReviewLanes` helper.
+ *
+ * The advisory lanes are the ones reviewer agents declare in their manifests
+ * (`cinatra.newAgentReview`), read from the generated list; the route names
+ * no reviewer.
  *
  * Chat-authoring code paths SHOULD call the `agent_creation_review` MCP
  * primitive (`@cinatra-ai/agents`/agent-creation-review.ts) instead, which
@@ -31,13 +37,19 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
  *
  * Body shape:
  *   {
- *     lintFindings:      string,  // JSON of ReviewFinding[]
- *     securityFindings:  string,  // JSON of ReviewFinding[]
- *     codeFindings:      string,  // JSON of ReviewFinding[]
- *     plannerFindings:   string,  // JSON of ReviewFinding[]
+ *     lintFindings?:     string,  // JSON of ReviewFinding[]
+ *     advisoryFindings?: [{ lane: string, findings?: string }],
+ *                                 // lane = the id a reviewer agent declares
+ *                                 // in `cinatra.newAgentReview`; findings =
+ *                                 // JSON of ReviewFinding[]
  *     agent_id?:         string,  // ignored
  *     agent_run_id?:     string,  // ignored
  *   }
+ *
+ * The lanes are merged in the order the reviewer agents declare them, not the
+ * order of the body. A declared lane the body leaves out counts as no
+ * findings. A lane no agent declares, a lane named twice and a
+ * `<name>Findings` field other than the two above get a 400.
  *
  * Response shape:
  *   {
@@ -54,9 +66,14 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 const BodySchema = z
   .object({
     lintFindings: z.string().optional(),
-    securityFindings: z.string().optional(),
-    codeFindings: z.string().optional(),
-    plannerFindings: z.string().optional(),
+    advisoryFindings: z
+      .array(
+        z.object({
+          lane: z.string().min(1),
+          findings: z.string().optional(),
+        }),
+      )
+      .optional(),
   })
   .passthrough();
 
@@ -70,7 +87,7 @@ const BodySchema = z
  * SECURITY: re-stamps every finding's `source` to the lane-authoritative
  * value before returning. A helper agent cannot spoof its source — the
  * merge endpoint owns the source identity per-lane. This prevents a
- * security-reviewer lane from emitting `{ severity: "blocker", source:
+ * reviewer lane from emitting `{ severity: "blocker", source:
  * "agent-lint-policy" }` and surviving the `normalizeReviewFindings`
  * downgrade check (which trusts `source` to decide blocker authority).
  */
@@ -118,6 +135,10 @@ function parseFindings(
   }
 }
 
+function badRequest(error: string): Response {
+  return NextResponse.json({ ok: false, error }, { status: 400 });
+}
+
 export async function POST(req: Request): Promise<Response> {
   if (!isAuthorizedBridgeRequest(req)) {
     return NextResponse.json(
@@ -131,30 +152,59 @@ export async function POST(req: Request): Promise<Response> {
     const raw = (await req.json()) as unknown;
     const parsed = BodySchema.safeParse(raw);
     if (!parsed.success) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `invalid request body: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-        },
-        { status: 400 },
+      return badRequest(
+        `invalid request body: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
       );
     }
     body = parsed.data;
   } catch (err) {
-    const message = err instanceof Error ? err.message : "malformed JSON body";
-    return NextResponse.json({ ok: false, error: message }, { status: 400 });
+    return badRequest(err instanceof Error ? err.message : "malformed JSON body");
   }
 
-  const lintFindings = parseFindings(body.lintFindings, "agent-lint-policy");
-  const securityFindings = parseFindings(body.securityFindings, "agent-security-reviewer");
-  const codeFindings = parseFindings(body.codeFindings, "agent-code-reviewer");
-  const plannerFindings = parseFindings(body.plannerFindings, "agent-planner");
+  // A `<name>Findings` field other than the two above would otherwise be
+  // dropped without a word, and its findings with it.
+  const stray = Object.keys(body).find(
+    (key) => key.endsWith("Findings") && key !== "lintFindings" && key !== "advisoryFindings",
+  );
+  if (stray) {
+    return badRequest(
+      `invalid request body: "${stray}" is not a request field; send the advisory lanes in advisoryFindings as [{ lane, findings }]`,
+    );
+  }
+
+  // The declared reviewer lanes, in the order the generator emitted them. A
+  // declared lane can never take a blocker-authorized source identity: its
+  // findings would then survive the advisory blocker downgrade.
+  const declared = GENERATED_NEW_AGENT_REVIEWERS;
+  const reserved = declared.find((r) =>
+    BLOCKER_AUTHORIZED_SOURCES.has(`agent-${r.lane}`),
+  );
+  if (reserved) {
+    return badRequest(
+      `invalid review setup: ${reserved.packageName} declares the new-agent review lane "${reserved.lane}", whose source identity is reserved for the deterministic policy lane`,
+    );
+  }
+
+  const findingsByLane = new Map<string, string | undefined>();
+  for (const entry of body.advisoryFindings ?? []) {
+    if (!declared.some((r) => r.lane === entry.lane)) {
+      return badRequest(
+        `invalid request body: advisoryFindings names the lane "${entry.lane}", which no agent declares; declared lanes: ${declared.map((r) => r.lane).join(", ") || "(none)"}`,
+      );
+    }
+    if (findingsByLane.has(entry.lane)) {
+      return badRequest(
+        `invalid request body: advisoryFindings names the lane "${entry.lane}" more than once`,
+      );
+    }
+    findingsByLane.set(entry.lane, entry.findings);
+  }
 
   const merged = mergeReviewLanes({
-    lintFindings,
-    securityFindings,
-    codeFindings,
-    plannerFindings,
+    lintFindings: parseFindings(body.lintFindings, "agent-lint-policy"),
+    advisoryFindings: declared.map((r) =>
+      parseFindings(findingsByLane.get(r.lane), `agent-${r.lane}`),
+    ),
   });
 
   return NextResponse.json({

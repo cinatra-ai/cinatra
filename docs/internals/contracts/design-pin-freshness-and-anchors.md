@@ -145,17 +145,18 @@ authenticated reader at the contract's own pinned revision — and says so.
   proves the array was not edited afterwards; it can never prove it was true
   when it was written, and this is the script that decides that.
 
-- **Four card controls that no governed drawing draws under the recorded
-  value are not anchors of the contract.** The anchor contract leaves them out
-  of the capture requirements it records (`AGENT_OWNED_CAPTURE_CONTROLS` in
-  `scripts/audit/lib/anchor-contract.mjs`, a closed list per kind), each for its
-  own reason. The skills card's per-skill Confirm, Adjust and Skip: the drawing
-  retired them. The schedule card's own Confirm,
-  `[data-action="confirm-schedule-proposal"]`: the governed drawing draws that
-  floor under another value, `confirm-schedule -> scheduled`, and the product's
-  value is tracked in cinatra#3678. The capture recorder still grades the
-  pictures of each control's own kind against it; only the contract's digest
-  and this check stop asking a drawing to draw them (cinatra#3677).
+- **Card controls that no governed drawing draws are not anchors of the
+  contract.** The anchor contract leaves them out of the capture requirements
+  it records (`AGENT_OWNED_CAPTURE_CONTROLS` in
+  `scripts/audit/lib/anchor-contract.mjs`, a closed list per kind). Today the
+  list holds the skills card's per-skill Confirm, Adjust and Skip: the drawing
+  retired them. The capture recorder still grades the pictures of each
+  control's own kind against it; only the contract's digest and this check stop
+  asking a drawing to draw them (cinatra#3677). cinatra#3677 also left out the
+  schedule card's own Confirm, because the product emitted another value than
+  the governed drawing draws. Since cinatra#4390 the product emits the drawn
+  value, `confirm-schedule -> scheduled`, so the contract records that control
+  again and it resolves in the governed drawing.
 
 With those controls out, every recorded owner anchor and capture requirement
 resolves in a governed drawing or is a passive capture marker, and
@@ -208,8 +209,8 @@ reason printed (cinatra#3670).
 ## `adopt-design-pin` — the adoption the three make safe
 
 [`scripts/audit/adopt-design-pin.mjs`](../../../scripts/audit/adopt-design-pin.mjs)
-moves the pin in the manifest and its mirror, records what the re-examination
-found, and re-derives the digest — in one transaction, with a rollback:
+moves the pin in the manifest and its mirror, records the unresolved anchors
+and re-derives the digest — in one transaction, with a rollback:
 
 ```
 node scripts/audit/adopt-design-pin.mjs --pin "design@<40-hex> specs/<drawing>.html" [--write]
@@ -237,9 +238,10 @@ node scripts/audit/adopt-design-pin.mjs --pin "design@<40-hex> specs/<drawing>.h
   mirror behind, the exact disagreement this script refuses to adopt on top of.
   A rollback that itself fails is reported in those words rather than reported
   as a clean tree;
-- the **re-ratification note is not written by the script**. That prose is a
-  claim a person makes about what they re-examined, and the script has
-  re-examined nothing. It prints where the note goes.
+- **a pin move needs no re-ratification note.** The script and a green
+  `design-anchor-resolution` run, with the drawings at the new pin in reach, are
+  the whole adoption. The `RE-RATIFIED` entries already in the anchor contract's
+  `note` and `noteContinued` stay as history, and no gate asks for a new one.
 
 While `anchorsUnresolvedAtPin` is absent, the digest is taken over the original
 three inputs and stands exactly where it stood. That is what let these checks

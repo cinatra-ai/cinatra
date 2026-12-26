@@ -67,6 +67,11 @@ const ALLOWED_FILES = [
   // fixtures to pin recordExtensionAccessDeclaration's re-validation; never a
   // real write — same pattern as the primitive tests above.
   "packages/extensions/src/__tests__/record-access-declaration.test.ts",
+  // Declared-connection-fields writer test (cinatra#5317) — the same fixture
+  // class: it mocks the canonical-store writers in vi.mock fixtures to pin
+  // recordExtensionConnectorConnectionDeclaration's re-validation and the change
+  // signal that follows each write. Never a real write.
+  "packages/extensions/src/__tests__/record-connector-connection-declaration.test.ts",
   // Teardown-cleanup test — mocks the canonical-store writers (incl.
   // _internalUpdateInstalledExtensionStatus) + builds fixture rows with a
   // `status` field; references the direct-writer symbols, like the test above.
@@ -83,6 +88,13 @@ const ALLOWED_FILES = [
   // back. Never a real write.
   "packages/extensions/src/__tests__/dispatcher-install-row-anchor.test.ts",
   "src/lib/__tests__/extension-dispatch-public-path.test.ts",
+  // Made-up extension border proof (cinatra#5057) — the same fixture class:
+  // it holds the installed-extension rows in memory behind the canonical
+  // store's read and write functions (vi.mock), so the real install pipeline
+  // and the real lifecycle primitive run above an in-memory table. Every status
+  // change goes through `transitionExtensionLifecycle`; the stub stores what
+  // the primitive passes. Never a real write.
+  "src/lib/__tests__/made-up-extension-border-proof.test.ts",
   // Static-bundle anchor lifecycle tests — mock the canonical-store writers
   // (incl. _internalUpdateInstalledExtensionStatus) in vi.mock fixtures to
   // exercise the uninstall TOMBSTONE path through the public primitive. They
@@ -94,6 +106,11 @@ const ALLOWED_FILES = [
   // mid-supersession and the compensation observed. The supersession itself
   // goes through `transitionExtensionLifecycle`; this file never writes.
   "packages/extensions/src/__tests__/workspace-supersession.test.ts",
+  // Undo of an upload install (cinatra#5596) — the same fixture class: it holds
+  // the rows in memory behind the canonical store's functions (vi.mock), so the
+  // real dispatcher, authorization and lifecycle primitive run above them. The
+  // undo under test goes through the primitive; this file never really writes.
+  "packages/agents/src/__tests__/supplied-install-undo.test.ts",
 ];
 
 function findFilesWithPattern(pattern: RegExp): string[] {
@@ -184,6 +201,15 @@ describe("canonical lifecycle status reachability guard", () => {
         // would refuse to recreate under CURRENT semantics, then prove the
         // demotion migration preserves it. Confined to its own per-test schema.
         "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts",
+        // Source-kind migration test (cinatra#5070): its FIXTURE seeds rows of
+        // the retired `github` source kind with raw INSERTs on purpose — the
+        // canonical primitive refuses that kind now — and then runs the real
+        // migration statements (raw UPDATE by design). Confined to its own
+        // per-test schema.
+        "src/lib/__tests__/integration/extension-source-git-kind-core0146.integration.test.ts",
+        // The same migration's shape test reads the statement text only; it
+        // runs no SQL.
+        "src/lib/__tests__/migration-extension-source-git-core0146.test.ts",
         // Org-anchor backfill migration test (cinatra#1125): its FIXTURE seeds
         // pre-migration org-less rows with raw INSERTs to reproduce the legacy
         // DB state the canonical primitive would refuse to recreate under
@@ -254,6 +280,18 @@ describe("canonical lifecycle status reachability guard", () => {
         // INSERTs are fixture seeding only; the writers touch assistant_audience
         // and assistant_pause, never installed_extension).
         "src/lib/__tests__/integration/assistant-audience-pause.integration.test.ts",
+        // Image tool integration test (cinatra#5559): its FIXTURE seeds the
+        // install rows of an uploaded agent into the test's own schema, so the
+        // real tool reads them. Nothing outside the test writes through it.
+        "src/lib/artifacts/__tests__/lifecycle-c-w8-image-tool.integration.test.ts",
+        // Content-writers-moved integration test (cinatra#4529): its FIXTURE seeds
+        // the install row of a made-up uploaded agent with a raw INSERT into the
+        // test own per-test schema, next to the package it stored through the
+        // product package store, so the real run dispatch reads it - the same
+        // fixture class as the image tool test above. Confined to its own
+        // per-test schema (dropped in afterAll); the code under test never writes
+        // installed_extension.
+        "src/lib/artifacts/__tests__/connector-content-writers-moved-4529.integration.test.ts",
       ]);
       const offenders = hits.filter((f) => !allowed.has(f));
       expect(

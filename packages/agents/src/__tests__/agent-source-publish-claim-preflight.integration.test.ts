@@ -134,6 +134,24 @@ const { mockInstallAgentFromPackage } = vi.hoisted(() => ({
 vi.mock("../install-from-package", () => ({
   installAgentFromPackage: mockInstallAgentFromPackage,
 }));
+// cinatra#6316: a private publish installs through the shared install road,
+// whose agent handler reaches the same claim (installAgentFromPackage, with
+// the row owner the road plans). Its store legs are removed here like the
+// install primitive's; the claim it reaches stays the real one.
+vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
+vi.mock("@/lib/extension-install-batch", () => ({
+  installExtensionWithDependencies: async (input: {
+    packageName: string;
+    version: string;
+    rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null };
+  }) =>
+    mockInstallAgentFromPackage({
+      packageName: input.packageName,
+      packageVersion: input.version,
+      ...(input.rowOwnership?.organizationId ? { orgId: input.rowOwnership.organizationId } : {}),
+      ...(input.rowOwnership?.ownerId ? { ownerId: input.rowOwnership.ownerId } : {}),
+    }),
+}));
 
 // `../verdaccio/client` is deliberately NOT mocked — the real publisher is the
 // point of this file.
@@ -200,8 +218,10 @@ vi.mock("../agent-runtime-mount", () => ({
   resolveDevExtensionSourceRoot: vi.fn(() => sourceRoot.path),
 }));
 vi.mock("../zip-helpers", () => ({ createZipBuffer: vi.fn() }));
+// cinatra#4264: publish refuses a failed compile, so the stub resolves to a
+// successful compile that derives nothing (metadata.cinatra fallbacks apply).
 vi.mock("../oas-compiler", () => ({
-  compileOasAgentJson: vi.fn((p: unknown) => p),
+  compileOasAgentJson: vi.fn(async () => ({ ok: true, value: {} })),
   injectCinatraLlmIntoApiNodes: vi.fn(),
 }));
 vi.mock("@/lib/background-jobs", () => ({

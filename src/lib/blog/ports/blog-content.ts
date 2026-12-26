@@ -99,12 +99,6 @@ export type BlogPublishingPort = {
     contentArtifactId: string;
     contentRepresentationRevisionId: string;
   }): Promise<void>;
-  publishLinkedInDraft(input: {
-    projectId: string;
-    postId: string;
-    linkedinDraftId: string;
-    linkedinAccountId: string;
-  }): Promise<BlogPostLinkedInDraftState>;
   stopLinkedInDraftPublish(projectId: string): Promise<BlogPostLinkedInDraftState>;
 };
 

@@ -17,7 +17,7 @@ export function PrimitiveRow({ name, spec, conformance, children }: PrimitiveRow
       <div className="flex flex-col gap-1">
         <h3 className="text-sm font-semibold text-foreground">{name}</h3>
         {spec && (
-          <p className="font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground">
+          <p className="font-mono text-xs uppercase tracking-kicker text-muted-foreground">
             {spec}
           </p>
         )}

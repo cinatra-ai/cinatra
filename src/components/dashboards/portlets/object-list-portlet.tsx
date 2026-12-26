@@ -60,7 +60,7 @@ export function ObjectListPortlet({ config, inputs, boundInputs, onOutput }: Por
             setSelected(it.id);
             onOutput({ selectedId: it.id });
           }}
-          className={cn("h-auto justify-start px-3 py-2 text-left text-sm font-normal", selected === it.id && "bg-surface-muted text-foreground")}
+          className={cn("h-auto justify-start px-[0.75rem] py-2 text-left text-sm font-normal", selected === it.id && "bg-surface-muted text-foreground")}
         >
           {it.label}
         </Button>

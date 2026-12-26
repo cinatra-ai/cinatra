@@ -55,7 +55,11 @@ import {
 } from "../lib/capture-record-contract.mjs";
 // The recorder's re-export, so the suite proves the two tiers share ONE string
 // rather than two copies that happen to match today.
-import { CAPTURE_OUTPUT_ROOT as recorderCaptureOutputRoot } from "../../audit/lib/chat-hitl-capture-recorder.mjs";
+import {
+  CAPTURE_OUTPUT_ROOT as recorderCaptureOutputRoot,
+  captureRequirementsFor as recorderRequirementsFor,
+  validateCaptureRecord as validateGradedRecord,
+} from "../../audit/lib/chat-hitl-capture-recorder.mjs";
 
 /** The tree the committed index's screenshots are resolved against. */
 const REPO_ROOT = join(dirname(CAPTURE_INDEX_PATH), "..", "..");
@@ -211,6 +215,205 @@ describe("requiredAssertionsFor", () => {
     // …and the other two the §V redraw put on every chip (cinatra#2841).
     expect(forbidden.map((f) => f.selector)).toContain('[data-skill-action="adjust"]');
     expect(forbidden.map((f) => f.selector)).toContain('[data-skill-action="skip"]');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE RECOMMENDATION CARD'S DECISION CONTROLS ARE PER HOST (cinatra#3062)
+// ---------------------------------------------------------------------------
+//
+// The ratified drawing gives this card ONE decision act on the three checklist
+// hosts — "The reader sets the boxes and presses Continue beneath the list …
+// and the whole row is answered at once" — and "a pill carries nothing to press
+// — no Confirm, no Adjust, no Skip."
+//
+// ALL FOUR DECLARED HOSTS, not three (cinatra#3062, convergence round). This
+// block was written with the review page's gate region left on the per-chip
+// trio, on the belief that it still drew it. It does not:
+// `SKILLS_CHECKLIST_HOSTS` in packages/agents/src/run-recommendation-chip-row.tsx
+// names run_card, page_gate_region, chat_thread and site_widget, and the gate
+// region's own suite states that the last exception is gone. The contract was
+// therefore refusing an honest picture of the shipped gate region and admitting
+// a picture of a regression on it.
+//
+// The debt this closes, in one line: the shipped recorder refused every honest
+// capture of the branch's own card, because it demanded three controls the card
+// no longer draws on the host it was drawing them for.
+describe("recommendation_hold decision controls, per host", () => {
+  const skillsCheckHosts = ["run_card", "page_gate_region", "chat_thread", "site_widget"];
+  const RETIRED = [
+    '[data-skill-action="confirm"]',
+    '[data-skill-action="adjust"]',
+    '[data-skill-action="skip"]',
+  ];
+
+  it.each(skillsCheckHosts)("makes a pending capture on %s owe the Continue", (host) => {
+    const { required } = requiredAssertionsFor({
+      host,
+      kind: "recommendation_hold",
+      state: "pending",
+    });
+    const rooted = required.filter((r) => r.scope === "root").map((r) => r.selector);
+    expect(rooted).toContain("[data-skills-step-continue]");
+    // …and NOT the trio the card retired on this host.
+    for (const sel of RETIRED) expect(rooted).not.toContain(sel);
+  });
+
+  it.each(skillsCheckHosts)("forbids the retired trio on %s, pending and decided", (host) => {
+    for (const state of ["pending", "decided"]) {
+      const { forbidden } = requiredAssertionsFor({
+        host,
+        kind: "recommendation_hold",
+        state,
+      });
+      const banned = forbidden.map((f) => f.selector);
+      for (const sel of RETIRED) expect(banned).toContain(sel);
+    }
+  });
+
+  it("does NOT forbid the Continue on a decided capture of a checklist host", () => {
+    // §V draws a Continue on a SETTLED reading whose run has not started —
+    // "Continue does not close the row… Continue still beneath them" — and that
+    // reading declares itself `decided`. Banning the control there would refuse
+    // a truthful picture of a reading the drawing prescribes.
+    const { forbidden } = requiredAssertionsFor({
+      host: "chat_thread",
+      kind: "recommendation_hold",
+      state: "decided",
+    });
+    expect(forbidden.map((f) => f.selector)).not.toContain("[data-skills-step-continue]");
+  });
+
+  it("leaves NO declared host on the per-chip trio", () => {
+    // Every host the card declares draws §V's checklist, so the kind's
+    // host-blind default is reachable by no capture at all.
+    for (const host of skillsCheckHosts) {
+      expect(CARD_KINDS.recommendation_hold.decisionControlsByHost[host]).toEqual([
+        "[data-skills-step-continue]",
+      ]);
+    }
+  });
+
+  it("does not derive requirements from an inherited property", () => {
+    // A record declaring `constructor`, `__proto__` or `toString` as its host
+    // used to read a function off the prototype chain and throw a TypeError out
+    // of the whole index validation instead of returning the finding that names
+    // the bad record.
+    for (const host of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+      expect(() =>
+        requiredAssertionsFor({ host, kind: "recommendation_hold", state: "pending" }),
+      ).not.toThrow();
+    }
+  });
+
+  it("holds a pre-redraw cell to ALL THREE of the controls its name claims", () => {
+    // The frozen list's own note says such a cell "OWES the retired trio —
+    // REQUIRED, not merely admitted". It was pushed as an any-of group, so a
+    // record showing Confirm alone passed here while the strict audit tier
+    // refused it — one record, two different gradings.
+    const cell = "A1__recommendation-card__chat_thread__pending__light";
+    const { required } = requiredAssertionsFor({
+      host: "chat_thread",
+      kind: "recommendation_hold",
+      state: "pending",
+      cell,
+    });
+    for (const sel of RETIRED) {
+      const req = required.find((r) => r.selector === sel && r.scope === "root");
+      expect(req).toBeDefined();
+      expect(req.any).toBeUndefined();
+    }
+  });
+
+  it("keeps the pre-redraw list frozen against a stray push", () => {
+    expect(Object.isFrozen(CARD_KINDS.recommendation_hold.preChecklistPendingCells)).toBe(true);
+  });
+
+  it("admits an honest capture of the shipped card, and refuses one that shows the retired trio", () => {
+    // The dry run of the shipped recorder against the branch's own card is
+    // exactly this record, and the contract refused it.
+    const honest = {
+      cell: "F1__recommendation-card__chat_thread__pending__light",
+      recorder: RECORDER_ID,
+      declaredHost: "chat_thread",
+      declaredKind: "recommendation_hold",
+      declaredState: "pending",
+      finalUrl: "http://localhost:3000/chat/1f0c",
+      screenshot: IMAGE_A,
+      sha256: hashA,
+      assertions: [
+        { selector: "[data-conversation-list]", scope: "frame", count: 1 },
+        { selector: '[data-lifecycle-card-host="chat_thread"]', scope: "frame", count: 1 },
+        { selector: '[data-lifecycle-card="recommendation_hold"]', scope: "frame", count: 1 },
+        { selector: "[data-skills-step-continue]", scope: "root", count: 1 },
+        ...RETIRED.map((selector) => ({ selector, scope: "root", count: 0 })),
+      ],
+    };
+    expect(validateCaptureRecord(honest, { repoRoot })).toEqual([]);
+
+    // A record of the SAME cell showing the retired controls is refused: the
+    // card does not draw them on this host any more, so a picture that shows
+    // them is a picture of a regression.
+    const regressed = {
+      ...honest,
+      assertions: honest.assertions.map((a) =>
+        RETIRED.includes(a.selector) ? { ...a, count: 3 } : a,
+      ),
+    };
+    expect(codes(validateCaptureRecord(regressed, { repoRoot }))).toContain(
+      "record/decided-still-offers-decision",
+    );
+  });
+
+  it("holds the pictures ON FILE to the reading they were taken of, and only those", () => {
+    // THE 26 RECORDS THIS CANNOT RE-MEASURE. Every pending picture of this card
+    // on the three checklist hosts was shot before §V's checklist reached that
+    // host, against the per-chip trio, and no one can re-measure them without
+    // re-taking the photographs. They are named — a CLOSED list, frozen — and
+    // held to the vocabulary they were actually taken against.
+    //
+    // The naming is not an escape hatch, and this arm is what makes it so: a
+    // named cell OWES the retired trio — required, not merely admitted — so a
+    // re-shoot under an old name is refused, because the shipped card draws none
+    // of the three. It must take the cell off the list, or take a new name.
+    const named = CARD_KINDS.recommendation_hold.preChecklistPendingCells;
+    expect(Array.isArray(named)).toBe(true);
+    expect(named).toHaveLength(26);
+    expect(named).toContain("A1__recommendation-card__chat_thread__pending__light");
+
+    const cell = "A1__recommendation-card__chat_thread__pending__light";
+    const { required } = requiredAssertionsFor({
+      host: "chat_thread",
+      kind: "recommendation_hold",
+      state: "pending",
+      cell,
+    });
+    const rooted = required.filter((r) => r.scope === "root").map((r) => r.selector);
+    for (const sel of RETIRED) expect(rooted).toContain(sel);
+    expect(rooted).not.toContain("[data-skills-step-continue]");
+
+    // …and a picture of the SHIPPED card, taken under that name, is refused —
+    // it shows none of the three the name claims.
+    const reshotUnderAnOldName = {
+      cell,
+      recorder: RECORDER_ID,
+      declaredHost: "chat_thread",
+      declaredKind: "recommendation_hold",
+      declaredState: "pending",
+      finalUrl: "http://localhost:3000/chat/1f0c",
+      screenshot: IMAGE_A,
+      sha256: hashA,
+      assertions: [
+        { selector: "[data-conversation-list]", scope: "frame", count: 1 },
+        { selector: '[data-lifecycle-card-host="chat_thread"]', scope: "frame", count: 1 },
+        { selector: '[data-lifecycle-card="recommendation_hold"]', scope: "frame", count: 1 },
+        { selector: "[data-skills-step-continue]", scope: "root", count: 1 },
+        ...RETIRED.map((selector) => ({ selector, scope: "root", count: 0 })),
+      ],
+    };
+    expect(codes(validateCaptureRecord(reshotUnderAnOldName, { repoRoot }))).toContain(
+      "record/anchor-count-zero",
+    );
   });
 });
 
@@ -439,6 +642,29 @@ describe("bindEvidenceCells", () => {
   });
 });
 
+// The capture index's sentence that says what it holds, and the next one, word
+// for word, up to the first words of the sentence after them (cinatra#4392).
+const INDEX_HOLDS =
+  "WHAT IS ACTUALLY IN IT, read off the records below rather than remembered: records on all four hosts. " +
+  "No sentence here keeps their total; the census ratchet of the record-contract suite counts them. " +
+  "Each group is ONE run of the recorder";
+function indexProse() {
+  return JSON.parse(readFileSync(CAPTURE_INDEX_PATH, "utf8")).$comment.join(" ");
+}
+function indexProseProblems(prose) {
+  if (prose.split("WHAT IS ACTUALLY IN IT").length !== 2) return ["the index's prose does not say once what it holds"];
+  if (prose.split(INDEX_HOLDS).length !== 2) return ["the sentence that says what the index holds is not its text"];
+  return [];
+}
+const onceIn = (re, to) => (text) =>
+  (text.match(new RegExp(re.source, "g")) ?? []).length === 1 ? text.replace(re, to) : null;
+const INDEX_PROSE_MUTANTS = [
+  ["the old total put back", onceIn(/remembered: records on all/, "remembered: SEVENTY-NINE records on all")],
+  ["a total with a word between number and records",
+    onceIn(/remembered: records on all/, "remembered: 79 indexed records on all")],
+  ["a total in the next sentence", onceIn(/on all four hosts\. /, "on all four hosts. The index holds 79 records. ")],
+];
+
 describe("the advisory state — one kind's vocabulary, not every kind's", () => {
   // §VII's audit card resolves `advisory` and nothing else that DRAWS:
   // "TWO STATES DRAW, AND ONLY TWO … `advisory` — the reading — or `absent`,
@@ -510,6 +736,11 @@ describe("the advisory state — one kind's vocabulary, not every kind's", () =>
     ]) {
       expect(captureStatesFor(kind)).toEqual(CANONICAL_CAPTURE_STATES);
     }
+  });
+
+  it("reads the publish card's cells as its kind, which resolves the two states (cinatra#4150)", () => {
+    expect(parseCellName("P1__publish-card__chat_thread__pending")?.kind).toBe("publish_decision");
+    expect(KIND_CAPTURE_STATES.publish_decision).toEqual(CANONICAL_CAPTURE_STATES);
   });
 
   it("names EVERY card kind, so a new one cannot inherit a vocabulary silently", () => {
@@ -666,13 +897,42 @@ describe("the advisory state — one kind's vocabulary, not every kind's", () =>
       // measurements and the code facts.
       "recommendation_hold | site_widget | decided": 6,
       "recommendation_hold | site_widget | pending": 7,
-      "trigger_schedule_proposal | chat_thread | decided": 4,
-      "trigger_schedule_proposal | chat_thread | pending": 4,
-      "trigger_schedule_proposal | run_card | decided": 2,
+      // MOVED 2026-10-27 by cinatra#4390 (-10): the schedule card's one
+      // decision control now carries the drawn
+      // `[data-action="confirm-schedule -> scheduled"]`. The ten S9d-rework
+      // records counted the earlier value and never looked for the drawn one,
+      // so they are withdrawn from the index rather than edited by hand:
+      //
+      //   trigger_schedule_proposal | chat_thread | decided   4 -> 0
+      //   trigger_schedule_proposal | chat_thread | pending   4 -> 0
+      //   trigger_schedule_proposal | run_card | decided      2 -> 0
+      //
+      // The re-shoot that brings these three buckets back is the open item of
+      // cinatra#4390; the acceptance manifest's schedule row is `partial` until
+      // it lands.
       "verification_summary | page_gate_region | advisory": 1,
       "verification_summary | run_card | advisory": 1,
     });
-    expect(index.records.length).toBe(111);
+    expect(index.records.length).toBe(101);
+  });
+
+  it("the index's own prose keeps no record total: the census above is the one count", () => {
+    // The paragraph that says what the index holds said "SEVENTY-NINE records"
+    // while the array held 101: a hand-kept total that no capture batch moved.
+    // The count lives in the ratchet above, so the prose names none. Counts of
+    // one group of records elsewhere in the prose are not totals and stay.
+    // A pattern for "a number before records" misses a total in other words or
+    // in the next sentence, so the two sentences are pinned WHOLE, with the
+    // first words of the sentence after them: nothing can be added between.
+    expect(indexProseProblems(indexProse())).toEqual([]);
+  });
+
+  it.each(INDEX_PROSE_MUTANTS)("the index's prose refuses %s", (name, mutate) => {
+    const prose = indexProse();
+    const mutated = mutate(prose);
+    expect(mutated, `${name}: the anchor is not in the prose exactly once; re-aim the mutant`).not.toBeNull();
+    expect(mutated).not.toBe(prose);
+    expect(indexProseProblems(mutated), name).not.toEqual([]);
   });
 });
 
@@ -1642,5 +1902,101 @@ describe("a capture's image format is looked up, not guessed", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+// THE PUBLISH CARD'S PENDING READING OWES BOTH OF ITS CONTROLS (cinatra#4150).
+//
+// A pending publish card draws Decline AND Approve, disabled where the reader may
+// not decide, so a picture that shows only one of them is a picture of a card
+// that lost a control. The two were first pushed as one any-of group, which let
+// a record with only Approve (or only Decline) pass the canonical validator and
+// the default graded tier alike. Each control is now its own requirement.
+describe("the publish card owes both controls when pending (cinatra#4150)", () => {
+  const KIND = "publish_decision";
+  const DECLINE = '[data-action="decline-publish -> declined"]';
+  const APPROVE = '[data-action="approve-publish -> released"]';
+  const SHOT = "test-results/capture-fixture/publish.png";
+  const SHOT_HASH = createHash("sha256").update("publish-fixture").digest("hex");
+  const URL_FOR = {
+    chat_thread: "http://localhost:3000/chat?thread=t-1",
+    // The run's review is read on the run detail (cinatra#3693), so the page host a publish card is photographed on
+    // is `run_card`, not the retired review address's gate region.
+    run_card: "http://localhost:3000/agents/cinatra-ai/blog-draft-writer-agent/ec745b28-1b56-4ef4-b724-62e6fd1ddd23",
+  };
+  // A record WITHOUT an `instance`: the default graded tier, where the any-of
+  // group was honoured. Every anchor the claim owes is observed honestly, minus
+  // the one `drop` names.
+  const publishRecord = (host, state, drop = null) => ({
+    cell: `P1__publish-card__${host}__${state}`,
+    declaredHost: host,
+    declaredKind: KIND,
+    declaredState: state,
+    finalUrl: URL_FOR[host],
+    build: "development",
+    screenshot: SHOT,
+    sha256: SHOT_HASH,
+    capturedAt: "2026-11-14T09:00:00.000Z",
+    recordedBy: RECORDER_ID,
+    assertions: recorderRequirementsFor(host, KIND, state)
+      .filter((r) => r.selector !== drop)
+      .map((r) => ({
+        ...r,
+        count: r.expect === "absent" ? 0 : 1,
+        visible: r.expect === "absent" ? 0 : 1,
+      })),
+  });
+  const canonical = (record) =>
+    validateCaptureRecord(record, {
+      virtualFilesystem: true,
+      fileExists: () => true,
+      hashFile: () => SHOT_HASH,
+    });
+  const graded = (record) =>
+    validateGradedRecord(record, { hashOf: () => SHOT_HASH, virtualFilesystem: true });
+
+  it("names each control as its own requirement, never an any-of group", () => {
+    const { required } = requiredAssertionsFor({ host: "chat_thread", kind: KIND, state: "pending" });
+    for (const sel of [DECLINE, APPROVE]) {
+      const req = required.find((r) => r.selector === sel && r.scope === "root");
+      expect(req, sel).toBeDefined();
+      expect(req.any, sel).toBeUndefined();
+    }
+  });
+
+  for (const host of Object.keys(URL_FOR)) {
+    it(`admits a pending ${host} record that shows both controls, drawn enabled or disabled`, () => {
+      expect(canonical(publishRecord(host, "pending"))).toEqual([]);
+      expect(graded(publishRecord(host, "pending"))).toEqual([]);
+    });
+
+    it(`admits a settled ${host} record: both controls gone, the state marker kept`, () => {
+      expect(canonical(publishRecord(host, "decided"))).toEqual([]);
+      expect(graded(publishRecord(host, "decided"))).toEqual([]);
+    });
+
+    it(`REFUSES a pending ${host} record that shows Approve only`, () => {
+      const record = publishRecord(host, "pending", DECLINE);
+      expect(codes(canonical(record))).toContain("record/anchor-never-observed");
+      expect(graded(record).join("\n")).toMatch(/decline-publish/);
+    });
+
+    it(`REFUSES a pending ${host} record that shows Decline only`, () => {
+      const record = publishRecord(host, "pending", APPROVE);
+      expect(codes(canonical(record))).toContain("record/anchor-never-observed");
+      expect(graded(record).join("\n")).toMatch(/approve-publish/);
+    });
+  }
+
+  it("REFUSES a gate-region record, with the reason: the review address redirects before that region is composed", () => {
+    const record = {
+      ...publishRecord("chat_thread", "pending"),
+      cell: "P1__publish-card__page_gate_region__pending",
+      declaredHost: "page_gate_region",
+      finalUrl: "http://localhost:3000/agents/cinatra-ai/blog-draft-writer-agent/run-1/review/task-1",
+    };
+    const errors = canonical(record);
+    expect(codes(errors)).toContain("record/host-composition-only");
+    expect(errors.map((e) => e.detail).join("\n")).toMatch(/reviewAddressRedirect/);
   });
 });

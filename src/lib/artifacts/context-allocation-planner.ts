@@ -67,6 +67,14 @@ export type PlannerCandidate = ContextCandidate & { layer?: ContextAllocationLay
 export type PlannerSlotInput = {
   slot: AgentContextSlot;
   candidates: PlannerCandidate[];
+  /**
+   * The ASSIGNED layer's own order (cinatra#6458): artifact id -> rank, 0
+   * first. The gate derives it from the assignments (narrower scope first,
+   * then the stored position). An assigned candidate with a rank sorts by it
+   * ahead of the shared comparator, so `maxItems` keeps the assignments a
+   * person put first. Absent, the assigned layer sorts by the comparator.
+   */
+  assignedOrder?: ReadonlyMap<string, number>;
 };
 
 /** What one slot was allocated. */
@@ -139,15 +147,22 @@ export function planContextAllocation(
   const claimed = new Set<string>();
   const slots: ContextSlotAllocation[] = [];
 
-  for (const { slot, candidates } of inputs) {
-    // (1) assigned above ambient, each layer in the SHARED narrow-to-broad
-    // order. The order is applied here rather than merely inherited from the
+  for (const { slot, candidates, assignedOrder } of inputs) {
+    // (1) assigned above ambient. The assigned layer follows its own
+    // precedence (`assignedOrder`) first; each layer then falls back to the
+    // SHARED narrow-to-broad order. The order is applied here rather than merely inherited from the
     // caller, and `compareContextRefs` is TOTAL, so an override slot's single
     // ref is a function of the data and never of the order two rows happened
     // to arrive in. It is the same comparator the resolver sorts with, so
     // enforcing it changes nothing about a resolver-fed list.
     const merged = [
-      ...candidates.filter((c) => isAssigned(c)).sort(compareContextRefs),
+      ...candidates
+        .filter((c) => isAssigned(c))
+        .sort((a, b) => {
+          const ra = assignedOrder?.get(a.artifactId) ?? Number.MAX_SAFE_INTEGER;
+          const rb = assignedOrder?.get(b.artifactId) ?? Number.MAX_SAFE_INTEGER;
+          return ra !== rb ? ra - rb : compareContextRefs(a, b);
+        }),
       ...candidates.filter((c) => !isAssigned(c)).sort(compareContextRefs),
     ];
     // (2) override collapses to the FIRST of that merged chain.

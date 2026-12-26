@@ -21,6 +21,11 @@ const BADGE_UI_SRC = readFileSync(
   "utf8",
 );
 
+const STATUS_BADGE_SRC = readFileSync(
+  join(__dirname, "..", "..", "..", "..", "src", "components", "status-badge.tsx"),
+  "utf8",
+);
+
 describe("ConnectorBadge shared component", () => {
   it("is a client component", () => {
     expect(SRC.startsWith('"use client"')).toBe(true);
@@ -83,7 +88,9 @@ describe("ConnectorBadge shared component", () => {
 
   describe("cinatra#1014 — the badge is SOLID via a className override, not a shared-primitive edit", () => {
     it("overrides the connected badge to a filled bg-success + white text-success-foreground chip", () => {
-      const openTag = SRC.match(/<Badge\s+variant="success"[\s\S]*?>/);
+      // The success tone is a tone of the application: `StatusBadge` holds it
+      // (cinatra#5902 made ui/badge.tsx the stock shadcn file).
+      const openTag = SRC.match(/<StatusBadge\s+variant="success"[\s\S]*?>/);
       expect(openTag).not.toBeNull();
       expect(openTag![0]).toMatch(/className="[^"]*\bbg-success\b[^"]*"/);
       expect(openTag![0]).toMatch(/className="[^"]*\btext-success-foreground\b[^"]*"/);
@@ -98,21 +105,21 @@ describe("ConnectorBadge shared component", () => {
       expect(openTag![0]).toMatch(/className="[^"]*\bdark:bg-destructive\b[^"]*"/);
     });
 
-    it("does NOT modify the shared ui/badge.tsx primitive (vendored verbatim into 5 extension repos)", () => {
-      // scripts/extensions/vendor-extension-primitives.mjs copies this file
-      // byte-for-byte (modulo import rewriting) into drupal-assistant-connector,
-      // tailscale-connector, wordpress-mcp-connector, drupal-mcp-connector, and
-      // wordpress-assistant-connector. Editing it here would drift every one of
-      // those pinned vendored copies — so #1014 achieves the solid look via a
-      // `className` override at the connector-badge.tsx call site instead.
-      expect(BADGE_UI_SRC).toContain(
+    it("adds no solid variant to the badge files: the solid look is a class of this call site", () => {
+      // ui/badge.tsx is the stock shadcn file (cinatra#5902). The soft success
+      // tone is a tone of the application and lives in status-badge.tsx. #1014
+      // makes the solid look with a `className` at the connector-badge.tsx
+      // call site, so no badge file has a solid variant.
+      expect(STATUS_BADGE_SRC).toContain(
         "bg-success/10 text-success focus-visible:ring-success/20 dark:bg-success/20 dark:focus-visible:ring-success/40 [a]:hover:bg-success/20",
       );
       expect(BADGE_UI_SRC).toContain(
         "bg-destructive/10 text-destructive focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20",
       );
-      expect(BADGE_UI_SRC).not.toContain("success-solid");
-      expect(BADGE_UI_SRC).not.toContain("destructive-solid");
+      for (const source of [BADGE_UI_SRC, STATUS_BADGE_SRC]) {
+        expect(source).not.toContain("success-solid");
+        expect(source).not.toContain("destructive-solid");
+      }
     });
   });
 });

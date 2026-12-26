@@ -111,6 +111,7 @@ const PASSIVE_CAPTURE_SELECTORS = [
   '[data-lifecycle-card="agent_hitl_screen"]',
   '[data-lifecycle-card="artifact_review_gate"]',
   '[data-lifecycle-card="recommendation_hold"]',
+  '[data-lifecycle-card="publish_decision"]',
 ];
 
 describe("serialized capture assertions retain selector and observation provenance", () => {
@@ -155,14 +156,14 @@ describe("serialized capture assertions retain selector and observation provenan
     expect(report.unresolved.map((a) => a.selector)).toEqual([selector]);
   });
 
-  // cinatra#3677: the live contract records none of the four controls that
-  // kept this check red on main (the per-skill Confirm, Adjust and Skip, which
-  // the drawing retired, and the schedule card's Confirm, whose floor the
-  // drawing draws under another value) — in
-  // either polarity, as an owner anchor, a drawing claim or a passive marker —
-  // and the record of what is unresolved is empty.
+  // cinatra#3677: the live contract records none of the per-skill Confirm,
+  // Adjust and Skip, which the drawing retired and which kept this check red
+  // on main — in either polarity, as an owner anchor, a drawing claim or a
+  // passive marker — and the record of what is unresolved is empty. The
+  // schedule card's Confirm, which cinatra#3677 also left out, carries the
+  // drawn value since cinatra#4390 and is recorded again.
   it("records none of an agent card's own controls as a drawing claim of the live contract", () => {
-    const agentOwned = [...retired, '[data-action="confirm-schedule-proposal"]'];
+    const agentOwned = [...retired];
     const captureAnchors = captureAnchorExpectations();
     const before = JSON.stringify(captureAnchors);
     const inputs = anchorDigestInputs({ specCommit: manifest().specCommit, domExpectations: contract().domExpectations, captureAnchors });
@@ -170,6 +171,9 @@ describe("serialized capture assertions retain selector and observation provenan
     const anchors = collectRecordedAnchors({ anchorContract: contract(), captureAnchors });
     const report = checked(anchors);
     expect(anchors.filter((a) => agentOwned.includes(a.selector))).toEqual([]);
+    // cinatra#4390: the schedule card's drawn Confirm is a drawing claim of the
+    // live contract again, collected whole and sent through the drawing check.
+    expect(anchors.filter((a) => a.selector === '[data-action="confirm-schedule -> scheduled"]').length).toBeGreaterThan(0);
     expect(report.results.filter((a) => agentOwned.includes(a.selector))).toEqual([]);
     expect(report.unresolved.filter((a) => agentOwned.includes(a.selector))).toEqual([]);
     expect(report.captureHooks.filter((a) => agentOwned.includes(a.selector))).toEqual([]);
@@ -182,7 +186,7 @@ describe("serialized capture assertions retain selector and observation provenan
   it("still sends the same controls through the drawing check when something records them", () => {
     // The contract leaves them out; the checker does not excuse them. A record
     // that carries one is a drawing claim, red on main while no drawing draws it.
-    const agentOwned = [...retired, '[data-action="confirm-schedule-proposal"]'];
+    const agentOwned = [...retired];
     const report = checked(agentOwned.map((s) => anchor(s, "recommendation_hold", "capture")));
     expect(report.unresolved.map((a) => a.selector)).toEqual(agentOwned);
     expect(report.captureHooks).toHaveLength(0);
@@ -254,7 +258,7 @@ describe("serialized capture assertions retain selector and observation provenan
 describe("passive capture markers are accounted for separately from drawn parts", () => {
   const emptyDrawing = [{ path: "specs/one.html", text: "<!doctype html><main>empty</main>" }];
 
-  it("classifies all eleven live markers without changing their capture requirements", () => {
+  it("classifies all twelve live markers without changing their capture requirements", () => {
     const captureAnchors = captureAnchorExpectations();
     const before = JSON.stringify(captureAnchors);
     const anchors = collectRecordedAnchors({ anchorContract: contract(), captureAnchors });
@@ -263,7 +267,7 @@ describe("passive capture markers are accounted for separately from drawn parts"
     expect([...new Set(report.captureHooks.map((a) => a.selector))].sort()).toEqual(
       [...PASSIVE_CAPTURE_SELECTORS].sort(),
     );
-    expect(report.results.filter((a) => a.origin === "ownerAnchors")).toHaveLength(5);
+    expect(report.results.filter((a) => a.origin === "ownerAnchors")).toHaveLength(6);
     expect(report.unresolved.some((a) => a.selector === '[data-conformance-id="agent-hitl-screen-card"]')).toBe(true);
     expect(JSON.stringify(captureAnchors)).toBe(before);
   });
@@ -288,7 +292,7 @@ describe("passive capture markers are accounted for separately from drawn parts"
       '[data-lifecycle-card="unknown_card"]',
       '[data-embed-assistant][data-phase="starting"]',
       '[data-conformance-id="hitl-screen-fields"]',
-      '[data-action="confirm-schedule-proposal"]',
+      '[data-action="confirm-schedule -> scheduled"]',
       '[data-skill-action="confirm"]',
       '[data-skill-action="adjust"]',
       '[data-skill-action="skip"]',
@@ -591,7 +595,7 @@ describe("the report", () => {
     expect(formatReport(report)).toContain("recommendation_hold");
   });
 
-  // The count is FIVE, not eight, and the drawing at the pin is why. `recommendation_hold`
+  // The count is SIX, not nine, and the drawing at the pin is why. `recommendation_hold`
   // recorded four owner anchors — the chip row's conformance id and one per per-chip
   // action — until specs/app-lifecycle-cards.html §V redrew the row as checkbox pills:
   // "There is no heading plate above the row, and a pill carries nothing to press — no
@@ -599,12 +603,12 @@ describe("the report", () => {
   // the list … and the whole row is answered at once, every box together." The three
   // per-chip anchors are absent from the drawing at the pin, so the contract narrows this
   // kind to the one anchor its owner draws on EVERY host, which is the shape every other
-  // kind in the table already has: five kinds, one owner anchor each.
-  it("reports TODAY'S recorded owner anchors as unresolved against a drawing that draws none of them, all five named", () => {
+  // kind in the table already has: six kinds, one owner anchor each.
+  it("reports TODAY'S recorded owner anchors as unresolved against a drawing that draws none of them, all six named", () => {
     const anchors = collectRecordedAnchors({ anchorContract: contract() }).filter(
       (a) => a.origin === "ownerAnchors",
     );
-    expect(anchors).toHaveLength(5);
+    expect(anchors).toHaveLength(6);
     const report = checkAnchorResolution({
       pin: pin(),
       anchors,
@@ -613,7 +617,7 @@ describe("the report", () => {
       ],
       others: [],
     });
-    expect(report.unresolved).toHaveLength(5);
+    expect(report.unresolved).toHaveLength(6);
     const text = formatReport(report);
     for (const a of anchors) expect(text, a.selector).toContain(a.selector);
     for (const kind of [
@@ -622,6 +626,7 @@ describe("the report", () => {
       "trigger_schedule_proposal",
       "verification_summary",
       "agent_hitl_screen",
+      "publish_decision",
     ]) {
       expect(text, kind).toContain(kind);
     }
@@ -636,8 +641,15 @@ describe("the report", () => {
     expect(capture.length).toBeGreaterThan(0);
     for (const a of capture) {
       expect(a.selector).not.toContain("composition-only");
-      expect(a.selector).not.toContain(" ");
+      // No field boundary inside a selector: a space OUTSIDE a quoted attribute
+      // literal would be the scope / expect / within / tier tail left behind.
+      // A space INSIDE a quoted literal belongs to the selector, as
+      // captureAssertionOf documents — the drawn schedule Confirm,
+      // `confirm-schedule -> scheduled` (cinatra#4390), carries two.
+      expect(a.selector.replace(/"[^"]*"|'[^']*'/g, '""')).not.toContain(" ");
     }
+    // ...and that selector is collected whole, quoted spaces and all.
+    expect(capture.map((a) => a.selector)).toContain('[data-action="confirm-schedule -> scheduled"]');
   });
 
   it("DECIDES every selector the live recorded set carries today, refusing none", () => {

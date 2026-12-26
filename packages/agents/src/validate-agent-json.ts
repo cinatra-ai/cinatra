@@ -1,5 +1,5 @@
 /**
- * Standalone OAS Agent.json validator — no server imports, safe to use in tests.
+ * Standalone OAS definition (cinatra/oas.json) validator — no server imports, safe to use in tests.
  *
  * The compact OAS Flow format (agentspec_version 26.1.0) is authoritative;
  * legacy fields such as
@@ -19,10 +19,20 @@
  */
 import { z } from "zod";
 
-import { ALLOWED_MODEL_IDS, OasCinatraLlmSchema } from "./llm-provider-policy";
+import {
+  OasCinatraLlmSchema,
+  allowedModelIdsFor,
+  declarationSatisfiesCapability,
+  findActivatedLlmProviderDeclaration,
+} from "./llm-provider-policy";
 import type { LlmProvider } from "./llm-provider-policy";
 import { validateOasFlowStructural } from "./oas-compiler";
-import { scanOasForRuntimeInvariantFindings } from "./validate-oas-runtime-invariants";
+import {
+  checkOptionalSteps,
+  scanOasForRuntimeInvariantFindings,
+  scanOasForArtifactParityFindings,
+  type OptionalStepToolReadings,
+} from "./validate-oas-runtime-invariants";
 
 const LEGACY_FIELDS = ["componentType"] as const;
 const LEGACY_CINATRA_FIELDS = [
@@ -50,10 +60,9 @@ export type ReviewFindingSeverity = "blocker" | "warning" | "suggestion";
 
 export type ReviewFindingSource =
   | "deterministic"
-  | "agent-planner"
-  | "agent-security-reviewer"
-  | "agent-code-reviewer"
-  | "agent-lint-policy";
+  | "agent-lint-policy"
+  // A declared reviewer lane, stamped `agent-<lane>` by the host.
+  | `agent-${string}`;
 
 /**
  * The set of `ReviewFindingSource` values authorized to emit
@@ -425,7 +434,7 @@ export function scanOasForUntrustedUrls(parsed: Record<string, unknown>): Review
 // llm-bridge wiring scan
 // ---------------------------------------------------------------------------
 
-function isLlmBridgeUrl(url: unknown): boolean {
+export function isLlmBridgeUrl(url: unknown): boolean {
   if (typeof url !== "string") return false;
   if (url === "{{CINATRA_BASE_URL}}/api/llm-bridge") return true;
   if (url === "/api/llm-bridge") return true;
@@ -474,9 +483,14 @@ export function scanOasForLlmBridgeWiring(parsed: Record<string, unknown>): Revi
 //   OAS-LLM-001  structural failure inside metadata.cinatra.llm (Zod-detected:
 //                unknown provider, unknown capability, .strict() rejection,
 //                type mismatch)
-//   OAS-LLM-002  preferredModel not in ALLOWED_MODEL_IDS[preferredProvider]
+//   OAS-LLM-002  preferredModel not in the preferred provider's activated
+//                `models.allowed` (skipped when that provider has no activated
+//                declaration: its connector is not active)
 //   OAS-LLM-003  preferredModel set without preferredProvider
-//   OAS-LLM-004  capabilityRequired:"media_input" without preferredProvider:"gemini"
+//   (media input) capabilityRequired:"media_input" without a preferredProvider, or
+//                with one whose activated declaration does not declare
+//                media_input (no finding when that provider has no activated
+//                declaration)
 //
 // Zod-level violations are normalized to OAS-LLM-001 via normalizeLlmZodIssue
 // so callers never see raw Zod issue shapes.
@@ -547,10 +561,14 @@ export function scanOasForLlmMetadata(parsed: Record<string, unknown>): ReviewFi
     });
   }
 
-  // OAS-LLM-002 — preferredModel not in ALLOWED_MODEL_IDS[preferredProvider].
+  // OAS-LLM-002 — preferredModel not in the preferred provider's activated
+  // `models.allowed` (cinatra#5115). A provider with NO activated declaration
+  // (its connector is not active in this process) is not checked here: the
+  // agent is accepted at validation and dispatch refuses it while the provider
+  // stays unavailable.
   if (preferredModel && preferredProvider) {
-    const allowed = ALLOWED_MODEL_IDS[preferredProvider];
-    if (!allowed.includes(preferredModel)) {
+    const allowed = allowedModelIdsFor(preferredProvider);
+    if (allowed && !allowed.includes(preferredModel)) {
       findings.push({
         code: "OAS-LLM-002",
         severity: "blocker",
@@ -561,12 +579,23 @@ export function scanOasForLlmMetadata(parsed: Record<string, unknown>): ReviewFi
     }
   }
 
-  // OAS-LLM-004 — capabilityRequired:"media_input" only valid with preferredProvider:"gemini".
-  if (capabilityRequired === "media_input" && preferredProvider !== "gemini") {
+  // The media input finding: capabilityRequired:"media_input" requires a preferredProvider
+  // whose activated declaration declares media_input (cinatra#5115). A named
+  // provider with NO activated declaration (its connector is not active) gets
+  // no finding, as OAS-LLM-002 skips it. No named provider → finding.
+  const mediaProviderDeclaration = preferredProvider
+    ? findActivatedLlmProviderDeclaration(preferredProvider)
+    : undefined;
+  if (
+    capabilityRequired === "media_input" &&
+    (!preferredProvider ||
+      (mediaProviderDeclaration !== undefined &&
+        !declarationSatisfiesCapability(mediaProviderDeclaration, "media_input")))
+  ) {
     findings.push({
       code: "OAS-LLM-004",
       severity: "blocker",
-      message: `metadata.cinatra.llm.capabilityRequired "media_input" requires preferredProvider "gemini" (got ${JSON.stringify(preferredProvider)})`,
+      message: `metadata.cinatra.llm.capabilityRequired "media_input" requires a preferredProvider whose LLM connector declares media_input (got ${JSON.stringify(preferredProvider)})`,
       location: "metadata.cinatra.llm.capabilityRequired",
       source: "deterministic",
     });
@@ -739,15 +768,26 @@ function formatFindingAsError(f: ReviewFinding): string {
   return `${f.code} at ${loc}: ${f.message}`;
 }
 
-export function validateOasAgentJson(parsed: Record<string, unknown>): string[] {
+/**
+ * `toolReadings`: what the optional-step rules read about tools (cinatra#6415);
+ * callers pass `await readOptionalStepToolReadingsFor(parsed)`. Without it, a
+ * step declared optional that holds any call is refused.
+ */
+export function validateOasAgentJson(
+  parsed: Record<string, unknown>,
+  options: { toolReadings?: OptionalStepToolReadings } = {},
+): string[] {
   const errors: string[] = [];
   errors.push(...validateOasFlowStructural(parsed));
+  // cinatra#6415: the compile's refusals of an optional-step declaration.
+  const optionalSteps = checkOptionalSteps(parsed, options.toolReadings);
+  if (!optionalSteps.ok) errors.push(optionalSteps.error);
 
   // Legacy field rejection.
   for (const f of LEGACY_FIELDS) {
     if (f in parsed) {
       errors.push(
-        `legacy field ${f} must not appear in OAS agent.json`,
+        `legacy field ${f} must not appear in cinatra/oas.json`,
       );
     }
   }
@@ -758,7 +798,7 @@ export function validateOasAgentJson(parsed: Record<string, unknown>): string[] 
     for (const f of LEGACY_CINATRA_FIELDS) {
       if (f in cinatra) {
         errors.push(
-          `legacy field metadata.cinatra.${f} must not appear in OAS agent.json (derived at compile time or moved to Agent.system_prompt)`,
+          `legacy field metadata.cinatra.${f} must not appear in cinatra/oas.json (derived at compile time or moved to Agent.system_prompt)`,
         );
       }
     }
@@ -898,4 +938,107 @@ export function validateOasAgentJson(parsed: Record<string, unknown>): string[] 
   }
 
   return errors;
+}
+
+// ---------------------------------------------------------------------------
+// The fixed rule check (cinatra#6323): ONE function for the host's lint scan
+// tool (`/api/oas-lint/scan-all`, the tool the lint policy agent's scan step
+// calls) and for the agent creation review, which runs that step in-process.
+// ---------------------------------------------------------------------------
+
+/** The rule families the fixed rule check runs, in the order it runs them. */
+export const LINT_POLICY_RULES_RUN = [
+  "literal_secrets_in_oas",
+  "untrusted_external_url",
+  "agent_id_missing_on_llm_bridge",
+  "llm_metadata_drift",
+  "start_node_inputs_without_required",
+  // OAS-RUNTIME-001 … (blockers): the mount invariants the publish gate checks.
+  "oas_runtime_invariants",
+  "package_version_drift",
+  "required_license_missing",
+  // cinatra#924 — advisory artifact-parity family (OAS-RUNTIME-009..012).
+  // WARNING-only; never hard-gates a publish (the scanner emits no blockers).
+  "artifact_produces_materialization",
+] as const;
+
+/** The `cinatra` block of a sibling package.json, or null. */
+function packageCinatraBlock(
+  packageJson: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const cinatra = packageJson?.cinatra;
+  return cinatra && typeof cinatra === "object" ? (cinatra as Record<string, unknown>) : null;
+}
+
+/**
+ * Tolerant read of `cinatra.produces` extension ids from a sibling package.json
+ * (mirrors `readAgentProducesFromPackageManifest`). Absent/malformed ⇒ null (the
+ * produces-coverage check is then skipped; the other parity checks still run).
+ */
+function readProducesExtensions(packageJson: Record<string, unknown> | null): string[] | null {
+  const produces = packageCinatraBlock(packageJson)?.produces;
+  if (!Array.isArray(produces)) return null;
+  return produces
+    .map((r) =>
+      r && typeof r === "object" &&
+      typeof (r as { extension?: unknown }).extension === "string"
+        ? (r as { extension: string }).extension
+        : null,
+    )
+    .filter((e): e is string => typeof e === "string" && e.length > 0);
+}
+
+/**
+ * The OWNER of each declared object type id, read from the sibling package.json's
+ * own `cinatra.produces` entries (cinatra#3597): each entry pairs the providing
+ * `extension` with the `objectTypeId` it provides, so a type whose id namespace
+ * is not its package name is measured against the package that really owns it.
+ * A type the manifest does not pair stays unknown, and the scan then reads the
+ * id as it always has.
+ */
+function readDeclaredTypeOwners(packageJson: Record<string, unknown> | null): Map<string, string> {
+  const owners = new Map<string, string>();
+  const produces = packageCinatraBlock(packageJson)?.produces;
+  if (!Array.isArray(produces)) return owners;
+  for (const entry of produces) {
+    if (!entry || typeof entry !== "object") continue;
+    const extension = (entry as { extension?: unknown }).extension;
+    const objectTypeId = (entry as { objectTypeId?: unknown }).objectTypeId;
+    if (typeof extension !== "string" || extension.length === 0) continue;
+    if (typeof objectTypeId !== "string" || objectTypeId.length === 0) continue;
+    owners.set(objectTypeId, extension);
+  }
+  return owners;
+}
+
+/**
+ * Run the fixed rule check over an OAS Flow body and its optional sibling
+ * package.json: the policy scanners, the runtime invariants (blockers), the
+ * package scanners when a package.json is given, and the advisory
+ * artifact-parity scanner (warnings only). Pure; the caller stamps the source.
+ */
+export function runLintPolicyScan(
+  oas: Record<string, unknown>,
+  packageJson: Record<string, unknown> | null,
+): ReviewFinding[] {
+  const findings: ReviewFinding[] = [
+    ...scanOasForLiteralSecrets(oas),
+    ...scanOasForUntrustedUrls(oas),
+    ...scanOasForLlmBridgeWiring(oas),
+    ...scanOasForLlmMetadata(oas),
+    ...scanOasForStartNodeInputsWithoutRequired(oas),
+    ...scanOasForRuntimeInvariantFindings(oas),
+  ];
+  if (packageJson) {
+    findings.push(...scanOasForPackageVersionSync(oas, packageJson));
+    findings.push(...scanAgentForRequiredLicense(packageJson));
+  }
+  const declaredTypeOwners = readDeclaredTypeOwners(packageJson);
+  findings.push(
+    ...scanOasForArtifactParityFindings(oas, {
+      produces: readProducesExtensions(packageJson),
+      resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
+    }),
+  );
+  return findings;
 }

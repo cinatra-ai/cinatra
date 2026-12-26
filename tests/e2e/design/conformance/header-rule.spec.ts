@@ -20,6 +20,12 @@ import { test, expect, type Page } from "@playwright/test";
 import { contrastAgainst, parseCssColor } from "../../../../src/lib/color-contrast";
 
 import { classifyEtchedRule, SPEC_NAVY, type RuleComputed } from "./etched-rule";
+import { waitForHydration } from "../../config/hydration";
+import { openInPack } from "../pack-state";
+
+// Graded in the retro pack before the suite switched to the default pack; it
+// keeps that pack until it has a reading in the default pack (cinatra#5614).
+openInPack(test, "retro");
 
 const FIXTURE = "/design-fixtures/header-rule";
 
@@ -43,13 +49,11 @@ async function visitInTheme(page: Page, theme: "light" | "dark"): Promise<void> 
   await page.evaluate((t) => {
     window.localStorage.setItem("theme", t === "dark" ? "dark" : "cinatra");
   }, theme);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload({ waitUntil: "load" });
+  await waitForHydration(page, { selectors: ['[data-testid="fixture-page-header"]'] });
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
-  const root = await page.evaluate(() => document.documentElement.className);
-  expect(
-    root.split(/\s+/),
-    `the root carries "${root}" rather than the ${theme} palette's own class`,
-  ).toContain(theme === "dark" ? "dark" : "cinatra");
+  const root = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
+  expect(root, `the root carries data-mode="${root}" rather than the ${theme} mode`).toBe(theme === "dark" ? "dark" : "light");
 }
 
 /** Pull the computed-style subset the predicate needs from a live element. */
@@ -303,7 +307,7 @@ test.describe("tab-row rule start — the rule begins immediately right of the l
     }) => {
       await page.goto(FIXTURE);
       await page.evaluate((t) => {
-        document.documentElement.classList.toggle("dark", t === "dark");
+        document.documentElement.setAttribute("data-mode", t === "dark" ? "dark" : "light");
       }, theme);
 
       const row = page.getByTestId("fixture-tabs-row");

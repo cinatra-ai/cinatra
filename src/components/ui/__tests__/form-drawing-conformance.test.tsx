@@ -20,6 +20,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { useForm } from "react-hook-form";
 
+import { retroRemap } from "./retro-stylesheet-rules";
+
 import {
   Form,
   FormControl,
@@ -61,6 +63,9 @@ function Harness({ error }: { error?: string }) {
   );
 }
 
+// The retro helper line and the retro error line: one rule gives both.
+const RETRO_HELPER_LINE = "font-size: 11px; line-height: var(--tw-leading, var(--leading-normal));";
+
 function renderForm(error?: string) {
   let container!: HTMLElement;
   act(() => {
@@ -85,7 +90,10 @@ describe('clause: "Helper · 11px · muted"', () => {
   it("sets the helper line at the 11px step in the muted ink", () => {
     const { description } = renderForm();
     expect(description).not.toBeNull();
-    expect(description!.className).toContain("text-[11px]");
+    // `form.tsx` is the registry file (cinatra#5902): the element holds the
+    // stock class, and the retro stylesheet gives the 11px step.
+    expect(description!.className.split(/\s+/)).toContain("text-sm");
+    expect(retroRemap("form-description", "text-sm")).toBe(RETRO_HELPER_LINE);
     expect(description!.className).toContain("text-muted-foreground");
   });
 });
@@ -105,7 +113,8 @@ describe('clause: "error swaps helper red" / "Errors swap helper text colour to 
     const { message } = renderForm("The hold window closed at 15:30.");
     expect(message).not.toBeNull();
     expect(message!.className).toContain("text-destructive");
-    expect(message!.className).toContain("text-[11px]");
+    expect(message!.className.split(/\s+/)).toContain("text-sm");
+    expect(retroRemap("form-message", "text-sm")).toBe(RETRO_HELPER_LINE);
     expect(message!.textContent).toContain("The hold window closed at 15:30.");
   });
 

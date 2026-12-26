@@ -1,26 +1,11 @@
 import "server-only";
 import type { ActorContext } from "@/lib/authz/actor-context";
-// Canonical `object.*` row authorization (cinatra#1428 RBAC matrix): the
-// artifact surface enforces the SAME object authorization the objects
-// surface routes through `enforceResourceAccess` — this sync core IS that
-// decision (single implementation, no drift) — plus its own surface gating.
-import {
-  decideResourceAccessForActorContext,
-  type ResourceForAccessCheck,
-} from "@/lib/authz/enforce-resource-access";
-import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import {
   listObjectsByFilter,
   getObjectById,
   type ObjectRecord,
 } from "@/lib/objects-store";
 import type { ArtifactObjectData } from "@cinatra-ai/artifacts";
-import { SEMANTIC_ARTIFACT_OBJECT_TYPE } from "@cinatra-ai/artifacts";
-import {
-  objectTypeRegistry,
-  isDispositionGovernedType,
-  resolveTypeProjectionDisposition,
-} from "@cinatra-ai/objects/registry";
 import {
   createSemanticArtifact,
   ObjectsTypeNotRegisteredError,
@@ -29,8 +14,12 @@ import {
 } from "./artifact-creation";
 import { resolveUploadArtifactType, normalizeMime } from "./upload-artifact-type-map";
 import { tombstoneArtifact as retentionTombstone } from "./artifact-retention";
-import { registerAllObjectTypes } from "@/lib/register-all-object-types";
 import { listArtifactIdsForExtension } from "./semantic-assertion-store";
+import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
+import {
+  PUBLISHED_FIELD_VALUE_MAX_CHARS,
+  publishedFieldDeclarationProblem,
+} from "@cinatra-ai/objects/claims";
 // Effective-identity service (epic #1785): the ONE resolution point for
 // artifact identity — now TYPE-DRIVEN (the type's installed namespace-defining
 // extension, else no primary). The enrichment below resolves THROUGH it and
@@ -57,27 +46,15 @@ import {
   type PresentationIdentity,
 } from "@/lib/objects/presentation-identity";
 
-// The artifact object-types registry is populated only by
-// registerAllObjectTypes() through the artifact extension registration
-// bridge. The UI/MCP read paths don't transitively trigger it, so list/get
-// would see an empty registry in a fresh process. Idempotent (registry is
-// replace-by-id); guarded so it runs at most once per process.
-//
-// list/get filter on the generic SEMANTIC_ARTIFACT_OBJECT_TYPE (legacy rows,
-// until the #1785 A6 purge) PLUS every registered isArtifact pack type read
-// from the in-process registry — the A3 writer now stamps a row's EXACT
-// declared pack type (`pdf-artifact:document`, …) into `objects.type` instead
-// of the retired generic base, so a read filter pinned to the generic literal
-// alone would strand every pack-typed row (invisible in the library, 404 in
-// get/detail). Reading `objectTypeRegistry.listArtifacts()` keeps the surface
-// pluggable: a newly-installed artifact pack appears with zero per-type
-// branches here.
-let _artifactRegistryReady = false;
-function ensureArtifactRegistry(): void {
-  if (_artifactRegistryReady) return;
-  registerAllObjectTypes();
-  _artifactRegistryReady = true;
-}
+// The artifact type set, the canonical `object.*` row gate and the authorised
+// row read live in `./artifact-read`, a module that reaches no artifact
+// creation code (cinatra#4893); this service calls them unchanged.
+import {
+  actorPassesObjectAuthz,
+  artifactObjectTypeIds,
+  ensureArtifactRegistry,
+  readArtifactRowForActor,
+} from "./artifact-read";
 
 // Canonical artifact service. This is the one write path: the upload route,
 // the MCP CRUD layer, and the Artifacts library UI all call this service,
@@ -136,7 +113,25 @@ export type ArtifactSummary = {
   // `connectorRefSourceUrl` (http/https only). Null for every artifact
   // without a connector-ref pointer — i.e. all blob/dashboard artifacts.
   sourceUrl: string | null;
+  // AFTER these keys, a summary carries the PUBLISHED FIELDS its row's type
+  // declares (cinatra#6401, `declaredPublishedFieldsOf`): the record a publish
+  // run wrote back onto the row, for example where it was published. Which
+  // fields those are is the type's declaration, never core's, so they are not
+  // members of this type; a row whose type declares none carries none.
 };
+
+/** An absolute http/https URL as its canonical parsed `URL.href`, else null. */
+function safeHttpHref(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  return parsed.href;
+}
 
 /**
  * Typed connector-ref accessor: extract the safe external "open in source
@@ -151,59 +146,56 @@ export function connectorRefSourceUrl(data: unknown): string | null {
   if (typeof data !== "object" || data === null) return null;
   const ref = (data as { connectorRef?: unknown }).connectorRef;
   if (typeof ref !== "object" || ref === null) return null;
-  const raw = (ref as { url?: unknown }).url;
-  if (typeof raw !== "string" || raw.length === 0) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  return parsed.href;
+  return safeHttpHref((ref as { url?: unknown }).url);
 }
 
-// The admissible artifact object-type id set. Three sources, unioned:
-//   1. the generic base (legacy rows, retired by the A6 purge);
-//   2. every registered `isArtifact` pack type (the descriptor path — a
-//      `kind:"artifact"` extension's first-class type);
-//   3. every DISPOSITION-GOVERNED type whose type-driven projection resolves to
-//      `artifact-safe` — a claim-backed HOST type (e.g. `@cinatra-ai/email:body`)
-//      that ships an artifact-safe disposition WITHOUT an `isArtifact` descriptor
-//      (cinatra#1867). Under the #1854/#1785 claim-based model a type can be
-//      artifact-safe by DISPOSITION without being an artifact by DESCRIPTOR; the
-//      library keyed only on the descriptor, so a fully-materialized
-//      `email:body` row was library-invisible ("No artifacts yet"). This admits
-//      it through the SAME #1785 A1 seam (`isDispositionGovernedType` +
-//      `resolveTypeProjectionDisposition`) the projector / rebuild / recall use,
-//      so the library agrees with those four surfaces on exactly which types are
-//      artifact-safe/faceted. THIS disposition lane admits nothing more: a
-//      `none`-projection sensitive type (e.g. `email:recipient`) and a
-//      `raw`-projection data type are both excluded (only `"artifact-safe"`
-//      passes), and an ungoverned data object (no declared disposition) never
-//      enters. (Source 2 is independent: an `isArtifact` descriptor type stays
-//      admitted regardless of any disposition it also declares.) Admissibility
-//      is a TYPE filter only: every row it lets through still passes the
-//      unchanged per-row SQL ownership filter AND the canonical `object.read`
-//      kernel decision below, so the surface denies exactly what the objects
-//      surface denies.
-//
-// Warms the registry first (idempotent) so the set is complete in a fresh
-// process, and reads it at CALL time (never a frozen module-load snapshot) so a
-// hot-installed pack/claim is admitted immediately.
-function artifactObjectTypeIds(): Set<string> {
-  ensureArtifactRegistry();
-  const ids = new Set<string>([SEMANTIC_ARTIFACT_OBJECT_TYPE]);
-  for (const def of objectTypeRegistry.listArtifacts()) ids.add(def.type);
-  for (const def of objectTypeRegistry.list()) {
-    if (
-      isDispositionGovernedType(def.type) &&
-      resolveTypeProjectionDisposition(def.type) === "artifact-safe"
-    ) {
-      ids.add(def.type);
+/**
+ * The published fields of one row (cinatra#6401): the fields its object type
+ * DECLARES (`publishedFields` on the registered type, read from the
+ * `x-cinatra-published` keyword of the pack's own claim), in declared order.
+ * Core names no field: a type that declares none gets none. `objects.data` is
+ * org-supplied JSONB, so each declared field is returned only when the row
+ * holds it as an own key with a non-empty string of at most
+ * PUBLISHED_FIELD_VALUE_MAX_CHARS characters; an `address` field only as an
+ * absolute http/https URL without a user name or password, returned as its
+ * canonical parsed href (the `connectorRefSourceUrl` check). Every declared
+ * name and kind is checked again (`publishedFieldDeclarationProblem`): a key
+ * core writes, a property of `Object.prototype`, a name that is no flat key or
+ * an unknown kind is never read. A field is never returned under a key in
+ * `reserved` (the keys the summary itself answers), so a declaration cannot
+ * replace what the read reports about the row. Nothing else of the row's data
+ * is read.
+ */
+export function declaredPublishedFieldsOf(
+  objectType: string,
+  data: unknown,
+  reserved: ReadonlySet<string>,
+): Record<string, string> {
+  const declared = objectTypeRegistry.resolve(objectType)?.publishedFields ?? [];
+  if (declared.length === 0 || typeof data !== "object" || data === null) return {};
+  const d = data as Record<string, unknown>;
+  const out: Record<string, string> = {};
+  for (const { field, kind } of declared) {
+    // The same bound the manifest parse holds, again here: a type registered by
+    // code that skipped the parse gets no wider read.
+    if (publishedFieldDeclarationProblem(field, kind) !== null) continue;
+    if (reserved.has(field) || !Object.hasOwn(d, field)) continue;
+    const raw = d[field];
+    if (typeof raw !== "string" || raw.length === 0) continue;
+    if (raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
+    if (kind === "address") {
+      const href = safeHttpHref(raw);
+      if (href === null || href.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) continue;
+      // An address that carries a user name or password is left out: the
+      // reader would get a credential.
+      const parsed = new URL(href);
+      if (parsed.username !== "" || parsed.password !== "") continue;
+      out[field] = href;
+    } else {
+      out[field] = raw;
     }
   }
-  return ids;
+  return out;
 }
 
 /**
@@ -215,52 +207,6 @@ function artifactObjectTypeIds(): Set<string> {
  */
 export function registeredArtifactTypeIds(): string[] {
   return [...artifactObjectTypeIds()].sort();
-}
-
-// ---------------------------------------------------------------------------
-// Canonical object authorization (cinatra#1428 RBAC matrix).
-//
-// A faceted (artifact-eligible) row is governed by canonical `object.*`
-// authorization: the artifact surface layers the SAME kernel decision the
-// objects surface enforces (`enforceResourceAccess` → shared sync core) on
-// top of the SQL ownership filter it already splices. Cross-surface
-// invariant: neither surface returns a row the other would deny.
-// ---------------------------------------------------------------------------
-
-/** Lift an objects row into the generic authz envelope (objects have no
- *  co-owner table, so coOwnerUserIds is omitted — mirrors the objects MCP
- *  surface's `buildObjectResourceCheck`). */
-function artifactRowResourceCheck(rec: ObjectRecord): ResourceForAccessCheck {
-  return {
-    resourceType: "object",
-    resourceId: rec.id,
-    organizationId: rec.orgId ?? null,
-    ownerLevel: normalizeOwnerLevel(rec.ownerLevel),
-    ownerId: rec.ownerId,
-    // Artifact rows may still carry composite visibility strings (the
-    // pre-#1428-vocabulary values); the kernel `can()` does not consult
-    // visibility, so pass null rather than coerce.
-    visibility: null,
-    projectId: rec.projectId,
-  };
-}
-
-/** Sync canonical `object.*` gate for an artifact row. `true` = allowed.
- *  No actor (internal server-side callers) keeps today's trusted-path
- *  semantics — the SQL ownership filter is also skipped for those. */
-function actorPassesObjectAuthz(
-  rec: ObjectRecord,
-  actor: ActorContext | undefined,
-  op: "object.read" | "object.update" | "object.delete",
-): boolean {
-  if (!actor) return true;
-  return (
-    decideResourceAccessForActorContext(
-      artifactRowResourceCheck(rec),
-      actor,
-      op,
-    ) === null
-  );
 }
 
 /** The summary `primaryExtension` string for a resolved identity: the type's
@@ -294,7 +240,7 @@ function toSummary(
   // orgless callers), presentation identity IS the effective identity and there
   // are no suggestion chips — the same output as a row with no assertions.
   const effective = semanticIdentity?.identity ?? NO_PRIMARY_IDENTITY_FALLBACK;
-  return {
+  const summary: ArtifactSummary = {
     artifactId: rec.id,
     latestRepresentationRevisionId: d.latestRepresentationRevisionId ?? null,
     objectType: rec.type,
@@ -320,7 +266,18 @@ function toSummary(
     presentationIdentity: presentation?.identity ?? effective,
     presentationSuggestions: presentation?.suggestions ?? [],
     sourceUrl: connectorRefSourceUrl(rec.data),
+    // NO PRODUCER PROMPT HERE (cinatra#3080). This summary is what
+    // `artifacts_list` / `artifacts_get` hand every caller, a type-admitted
+    // extension included; the prompt a row records it was made from is producer
+    // input and stays off it. The review screen reads the prompt from the
+    // authorized frozen revision ledger (`readReviewGateRecordedPrompt`).
   };
+  // The published fields the row's TYPE declares (cinatra#6401), after every
+  // key above and never in place of one of them.
+  return Object.assign(
+    summary,
+    declaredPublishedFieldsOf(rec.type, rec.data, new Set(Object.keys(summary))),
+  );
 }
 
 /** Canonical creation entry: the single semantic write path. The upload
@@ -750,20 +707,10 @@ export function getArtifact(input: {
   // artifact; the pin is not a backdoor around the ownership filter.
   allowDeleted?: boolean;
 }): ArtifactSummary | null {
-  const rec = getObjectById(
-    input.artifactId,
-    { orgId: input.orgId },
-    input.actor,
-    { allowDeleted: input.allowDeleted },
-  );
+  // The row read, the artifact type check and the canonical `object.read`
+  // decision, in that order (`readArtifactRowForActor`, `./artifact-read`).
+  const rec = readArtifactRowForActor(input);
   if (!rec) return null;
-  ensureArtifactRegistry();
-  if (!artifactObjectTypeIds().has(rec.type)) return null;
-  // Canonical object authorization (cinatra#1428): the kernel `object.read`
-  // decision gates this surface exactly like the objects surface — including
-  // the `allowDeleted` pin-override branch, which is a tombstone-visibility
-  // carve-out, never an authorization backdoor.
-  if (!actorPassesObjectAuthz(rec, input.actor, "object.read")) return null;
   // Enrich through the effective-identity service (cinatra#1426): assertions
   // × claims × bindings × install status, never objects.type alone.
   const enrichment =

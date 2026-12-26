@@ -94,6 +94,8 @@ export function agentMountProjectionPhases(): BootPhase[] {
               present += 1;
               continue;
             }
+            // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+            // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
             const payloads: Awaited<ReturnType<typeof resolveFinalizedStorePayload>>[] = [];
             for (const row of pkgRows) {
               payloads.push(

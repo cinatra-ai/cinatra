@@ -7,7 +7,8 @@
 // skills for it under the Anthropic pin):
 //   - the reviewer lanes (`REVIEWER_LANE_PACKAGES` — the canonical lane
 //     definition in agent-creation-review.ts), and
-//   - the author lane (`AUTHOR_AGENT_PACKAGE_NAME` — run-author-agent.ts).
+//   - the author lane (the package bound to the `agent-author` role, read
+//     when this is called — agent-roles.ts).
 //
 // The lint-policy agent is NOT a lane (it is the deterministic, skill-free
 // scanner), so it is excluded by construction — including it would cause a
@@ -16,7 +17,7 @@
 // the literals live with (and only with) their owning lane definitions.
 
 import { REVIEWER_LANE_PACKAGES } from "./agent-creation-review";
-import { AUTHOR_AGENT_PACKAGE_NAME } from "./run-author-agent";
+import { requireAgentRole } from "./agent-roles";
 
 /**
  * The packages whose explicit-dispatch from chat must run the creation
@@ -24,5 +25,5 @@ import { AUTHOR_AGENT_PACKAGE_NAME } from "./run-author-agent";
  * the cost is negligible and callers may freeze/copy as they wish).
  */
 export function getAgentCreationFlowPackages(): ReadonlySet<string> {
-  return new Set<string>([...REVIEWER_LANE_PACKAGES, AUTHOR_AGENT_PACKAGE_NAME]);
+  return new Set<string>([...REVIEWER_LANE_PACKAGES, requireAgentRole("agent-author")]);
 }

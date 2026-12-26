@@ -1,13 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { Avatar as AvatarPrimitive } from "radix-ui"
-
 import { cn } from "@/lib/utils"
-import {
-  ACCENT_PALETTE,
-  type ExtensionAccent,
-} from "@/lib/extension-accent"
+import { Avatar as AvatarPrimitive } from "radix-ui"
 
 function Avatar({
   className,
@@ -21,7 +16,7 @@ function Avatar({
       data-slot="avatar"
       data-size={size}
       className={cn(
-        "group/avatar relative flex size-9 shrink-0 rounded-[8px] select-none after:absolute after:inset-0 after:rounded-[inherit] after:border after:border-border after:mix-blend-darken data-[size=lg]:size-10 data-[size=sm]:size-6 dark:after:mix-blend-lighten",
+        "group/avatar relative flex size-8 shrink-0 rounded-full select-none after:absolute after:inset-0 after:rounded-full after:border after:border-border after:mix-blend-darken data-[size=lg]:size-10 data-[size=sm]:size-6 dark:after:mix-blend-lighten",
         className
       )}
       {...props}
@@ -37,7 +32,7 @@ function AvatarImage({
     <AvatarPrimitive.Image
       data-slot="avatar-image"
       className={cn(
-        "aspect-square size-full rounded-[inherit] object-cover",
+        "aspect-square size-full rounded-full object-cover",
         className
       )}
       {...props}
@@ -45,39 +40,17 @@ function AvatarImage({
   )
 }
 
-// Avatar fallback: random accent ground with italic 800 initial.
-// Archivo italic 800 is supplied by the `font-display` lane. The random
-// accent ground is per-user-persisted, with call sites passing
-// `user.accent_color` when rendering the user-menu Avatar.
-// When `accent` is set, the fallback paints the spec ACCENT_PALETTE
-// background and uses the matching foreground colour. When unset, it
-// falls back to the muted ground so users who have not picked a color
-// still see a readable initial.
 function AvatarFallback({
   className,
-  accent,
-  style,
   ...props
-}: React.ComponentProps<typeof AvatarPrimitive.Fallback> & {
-  accent?: ExtensionAccent | null
-}) {
-  const accentStyle = accent
-    ? {
-        background: ACCENT_PALETTE[accent].bg,
-        color: ACCENT_PALETTE[accent].fg,
-      }
-    : undefined
+}: React.ComponentProps<typeof AvatarPrimitive.Fallback>) {
   return (
     <AvatarPrimitive.Fallback
       data-slot="avatar-fallback"
-      data-accent={accent ?? undefined}
       className={cn(
-        "flex size-full items-center justify-center rounded-[inherit] text-sm font-display italic font-extrabold group-data-[size=sm]/avatar:text-xs",
-        // Only apply the muted fallback when no accent is provided.
-        !accent && "bg-muted text-muted-foreground",
+        "flex size-full items-center justify-center rounded-full bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
         className
       )}
-      style={{ ...accentStyle, ...style }}
       {...props}
     />
   )
@@ -120,7 +93,7 @@ function AvatarGroupCount({
     <div
       data-slot="avatar-group-count"
       className={cn(
-        "relative flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-4 group-has-data-[size=lg]/avatar-group:[&>svg]:size-5 group-has-data-[size=sm]/avatar-group:[&>svg]:size-3",
+        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-4 group-has-data-[size=lg]/avatar-group:[&>svg]:size-5 group-has-data-[size=sm]/avatar-group:[&>svg]:size-3",
         className
       )}
       {...props}

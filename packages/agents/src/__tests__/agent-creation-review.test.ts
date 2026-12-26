@@ -95,6 +95,14 @@ import {
   handleAgentCreationReview,
   __testOnly,
 } from "../agent-creation-review";
+import { declaredNewAgentReviewers } from "../agent-roles";
+
+// The reviewers are the agents that declare `cinatra.newAgentReview`
+// (cinatra#5378), in the generated lane order.
+const DECLARED_LANE_SOURCES = declaredNewAgentReviewers().map((r) => `agent-${r.lane}`);
+const ONE_STEP_LANE_SOURCES = declaredNewAgentReviewers()
+  .filter((r) => !r.skipOneStepFlow)
+  .map((r) => `agent-${r.lane}`);
 
 // Fixture invariants: every EndNode output MUST have an upstream DFE source
 // (otherwise OAS-RUNTIME-005 trips as a blocker). The reviewer-gate pattern
@@ -257,22 +265,15 @@ describe("agent_creation_review — LLM advisor dispatch", () => {
       input: { oasJson: JSON.stringify(NON_TRIVIAL_OAS_WITH_HITL_GATE) },
     });
     expect(result.ok).toBe(true);
-    expect(result.ranAdvisoryAgents).toEqual([
-      "agent-security-reviewer",
-      "agent-code-reviewer",
-      "agent-planner",
-    ]);
+    expect(result.ranAdvisoryAgents).toEqual(DECLARED_LANE_SOURCES);
     expect(mockLlmTask).toHaveBeenCalledTimes(3);
   });
 
-  it("skips agent-planner for a trivial OAS", async () => {
+  it("skips a reviewer that declares skipOneStepFlow for a trivial OAS", async () => {
     const result = await handleAgentCreationReview({
       input: { oasJson: JSON.stringify(TRIVIAL_OAS) },
     });
-    expect(result.ranAdvisoryAgents).toEqual([
-      "agent-security-reviewer",
-      "agent-code-reviewer",
-    ]);
+    expect(result.ranAdvisoryAgents).toEqual(ONE_STEP_LANE_SOURCES);
     expect(mockLlmTask).toHaveBeenCalledTimes(2);
   });
 

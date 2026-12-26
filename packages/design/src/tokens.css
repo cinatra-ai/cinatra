@@ -3,10 +3,51 @@
  * Source of truth: https://docs.cinatra.ai/references/design/design-system.html.
  * Operational rulebook: https://docs.cinatra.ai/references/design/.
  *
- * Three layers:
- *   :root          — paper-cream defaults (matches `.cinatra` baseline)
- *   .cinatra       — explicit themed activation (managed by next-themes)
- *   .dark          — dark-mode overrides
+ * THE ONE TOKEN SOURCE (cinatra#4726). The application imports this file from
+ * `src/app/globals.css` and declares no token of its own; every token the
+ * product reads is declared here, once. `scripts/design/check-token-source.mjs`
+ * fails on a second declaration of the same property in the same scope in
+ * another file, and `scripts/design/baselines/token-names.json` pins the names:
+ * a name is never removed or renamed, because this package is lent to
+ * extension bundles at run time.
+ *
+ * TWO PACKS, ONE TOKEN CONTRACT (cinatra#4728). The root carries two
+ * attributes: `data-theme` (the pack) and `data-mode` (light or dark). A pack
+ * declares the same token names in both modes; a component reads tokens only
+ * and never tests a pack name.
+ *
+ *   :root           the radius scale and the type scale only, one declaration
+ *                   for every pack (decided 2026-11-17); no colour (cinatra#5613).
+ *   retro           the earlier look: the etched lines, the kicker, the soft
+ *                   panel, the ink button and the flat alternate-row band.
+ *                   Light: `:root[data-theme="retro"]` outside dark mode.
+ *                   Dark:  `:root[data-theme="retro"][data-mode="dark"]`.
+ *   neutral         the default pack. It also paints a root with no pack or
+ *                   with a pack this file does not know, so an unknown value
+ *                   never leaves the page unstyled.
+ *                   Light: `:root[data-theme="neutral"]` outside dark mode.
+ *                   Dark:  `:root[data-theme="neutral"][data-mode="dark"]`.
+ *
+ * The light and the dark selector of one pack never match the same element,
+ * and the two packs never do either, so the source order never chooses the
+ * palette. Each block also matches a nested frame that carries its own
+ * `data-mode` (the review island, cinatra#2931): the frame paints the pack of
+ * the document in the frame's mode.
+ *
+ * The retro blocks keep the class names `.cinatra` and `.dark` in their
+ * selector lists. The application no longer sets them on the root; they are
+ * the scope names the token pin, the snapshot, the source gate and the
+ * brand-colour generator read the retro blocks by, and the review island's
+ * frame still carries them.
+ *
+ * GENERATED NEUTRAL BLOCKS (cinatra#5876). The declarations of the two
+ * neutral blocks are written by `scripts/design/generate-pack-tokens.mjs`
+ * between its BEGIN and END markers. It reads the design system's built
+ * values of the pack `shadcn-neutral` (a copy in
+ * `scripts/design/design-tokens/`) and the application's form of each name
+ * (`scripts/design/pack-map.json`). Edit the map or the copy, never the
+ * region. Its `--check` fails when a region is stale or when a value of any
+ * pack block differs from the design system.
  *
  * Consumer usage:
  *   @import "@cinatra-ai/design/tokens.css";
@@ -16,48 +57,19 @@
  */
 
 :root {
-  /* Brand palette */
-  --cinatra-red: #a6384f;
-  --background: #f1f1ed;
-  --foreground: #15213a;
-  --surface: #f7f7f3;
-  --surface-strong: #ffffff;
-  --surface-muted: #e8e8e3;
-  /* Toolbar ground (design-system.html §Toolbar) — spec chrome #dcddd5.
-     §Nested toolbar: child levels lighten ~6L toward the page, stopping
-     short of the paper. Spec values are enforced by
-     scripts/audit/toolbar-tokens.mjs in the host repo. */
-  --toolbar: #dcddd5;
-  --toolbar-l2: #e3e4dc;
-  --toolbar-l3: #e9eae2;
-  --muted: #5a6477;
-  /* Accent is canonical desaturated indigo. */
-  --accent: #364e81;
-  --accent-soft: #e6ede7;
-  /* Hairlines are navy at low alpha, never grey. */
-  --line: rgba(21, 33, 58, 0.14);
-  --line-strong: #15213a;
-  /* Fabric stripe tokens for the seersucker zebra treatment. */
-  --stripe-mid: #b8c4d4;
-  --stripe-light: #e3e8ee;
-  --cinatra-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.07);
-  --cinatra-shadow-strong: 0 4px 8px rgba(0, 0, 0, 0.08);
-
-  /* Sidebar tokens (shadcn compatibility) */
-  --sidebar: #eceeea;
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--accent);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--surface-muted);
-  --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: var(--line);
-  --sidebar-ring: var(--accent);
+  /* THE CORE CARRIES NO PALETTE (cinatra#5613). This block declares the names
+     every pack shares and no pack re-colours: the radius scale and the type
+     scale. Every colour name, the shadows included, is declared in each of the
+     four pack blocks below, once per pack and mode, so no pack value hides
+     here as a "default". A root with no pack or an unknown pack resolves to
+     the neutral pack through its `:not([data-theme="retro"])` selectors. */
 
   /* App radius scale */
   --r-card: 1rem;
   --r-panel: 0.875rem;
   --r-control: 0.625rem;
   --r-chip: 0.5rem;
+  --radius: 0.625rem;
 
   /* Type scale — theme-invariant (no .cinatra/.dark overrides; :root only).
      Page-title display ramp (design spec, Page header brief): the h1 scale
@@ -73,6 +85,12 @@
   --listing-title-size: 18px;
   --listing-title-line-height: 1.12;
   --listing-title-tracking: -0.012em;
+  /* Extension detail-modal hero title (design spec §V: Archivo italic 800
+     23px ink) consumed via the `text-modal-title` utility. */
+  --modal-title-size: 23px;
+  /* §V reviews rating-summary average numeral (Archivo italic 800 40px ink,
+     line-height 1) consumed via the `text-rating-average` utility. */
+  --rating-average-size: 40px;
   /* Mono kicker / uppercase-label letter-spacing lanes. */
   --kicker-tracking: 0.18em;
   --kicker-tracking-wide: 0.2em;
@@ -87,188 +105,250 @@
   --badge-text-xs: 10px;
   --badge-text-2xs: 9.5px;
   --badge-tracking: 0.14em;
-
-  /* shadcn/ui compatibility — mapped from cinatra design tokens */
-  --card: var(--surface);
-  --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
-  --popover-foreground: var(--foreground);
-  --primary: var(--accent);
-  --primary-foreground: #ffffff;
-  --secondary: var(--surface-muted);
-  --secondary-foreground: var(--foreground);
-  --muted-foreground: var(--muted);
-  --destructive: var(--cinatra-red);
-  --destructive-foreground: #ffffff;
-  /* Status palette — sea-green, mustard, indigo */
-  --success: #3f6e6b;
-  --success-foreground: #ffffff;
-  --warning: #c79545;
-  --warning-foreground: #15213a;
-  --info: #364e81;
-  --info-foreground: #ffffff;
-  /* Dedicated brand mustard for page-title display and wordmark on light
-     surfaces. Shares the hex value of --warning but stays separate so status
-     semantics are not hijacked by brand chrome. */
-  --brand-mustard: #c79545;
-  --border: var(--line);
-  /* Input chrome carries the strong navy line, not the low-alpha hairline.
-     Cascades through every shadcn primitive that uses `border-input`. */
-  /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
-     held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. Kept identical to the host token layer in
-     `src/app/globals.css`, which this package mirrors. */
-  --line-control: var(--line-strong);
-  --input: var(--line-control);
-  /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
-     control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
-     BOUNDARY must not restyle those fills, so the fill keeps its own token,
-     pinned to the value `--input` carried before the boundary was raised.
-     Consumed via `bg-input-fill` through the theme layer. */
-  --input-fill: var(--line-strong);
-  --ring: var(--accent);
-  --radius: 0.625rem;
-
-  /* Accent-foreground + chart tokens.
-     Chart palette uses indigo / sea-green / mustard / burgundy / red. */
-  --accent-foreground: var(--foreground);
-  --chart-1: #364e81;
-  --chart-2: #3f6e6b;
-  --chart-3: #c79545;
-  --chart-4: #7a2e3a;
-  --chart-5: #a6384f;
 }
 
 /* =====================================================================
-   .cinatra — explicit themed activation
+   retro, light mode (the earlier `.cinatra` palette)
    ===================================================================== */
+:root[data-theme="retro"]:not([data-mode="dark"]),
+[data-theme="retro"] [data-mode="light"],
 .cinatra {
   --cinatra-red: #a6384f;
   --background: #f1f1ed;
   --foreground: #15213a;
-  --surface: #f7f7f3;
-  --surface-strong: #ffffff;
-  --surface-muted: #e8e8e3;
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
+  /* Toolbar ground (design-system.html §Toolbar): spec chrome #dcddd5, darker
+     than --surface-muted on purpose: embedded controls are borderless, so the
+     ground itself must read as the container. §Nested toolbar: child levels
+     lighten ~6L toward the page, stopping short of the paper. Spec values are
+     enforced by scripts/audit/toolbar-tokens.mjs. */
   --toolbar: #dcddd5;
   --toolbar-l2: #e3e4dc;
   --toolbar-l3: #e9eae2;
-  --muted: #5a6477;
-  --accent: #364e81;
-  --accent-soft: #e6ede7;
+  --muted-foreground: #5a6477;
+  --accent: #e6ede7;
+  --accent-soft: var(--accent);
   /* Burgundy logo color — exclusive to themed mode. */
   --logo-color: #7a2e3a;
-  --line: rgba(21, 33, 58, 0.14);
+  --line: var(--border);
   --line-strong: #15213a;
   --stripe-mid: #b8c4d4;
   --stripe-light: #e3e8ee;
   --cinatra-shadow-soft: 0 1px 0 rgba(21, 23, 28, 0.04), 0 1px 2px rgba(21, 23, 28, 0.05);
   --cinatra-shadow-strong: 0 2px 0 rgba(21, 23, 28, 0.04), 0 10px 24px -8px rgba(21, 23, 28, 0.12);
+  --control-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --selection: rgba(15, 23, 42, 0.14);
 
-  --card: var(--surface);
+  --card: #f7f7f3;
   --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
+  --popover: #ffffff;
   --popover-foreground: var(--foreground);
   --primary: #364e81;
   --primary-foreground: #ffffff;
-  --secondary: var(--surface-muted);
+  --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
-  --muted-foreground: var(--muted);
+  --muted: #e8e8e3;
   --destructive: var(--cinatra-red);
   --destructive-foreground: #ffffff;
   --success: #3f6e6b;
   --success-foreground: #ffffff;
-  --warning: #c79545;
+  --warning: #9c7434;
   --warning-foreground: #15213a;
   --info: #364e81;
   --info-foreground: #ffffff;
-  --brand-mustard: #c79545;
-  --border: var(--line);
+  /* Dedicated brand mustard for page-title display and wordmark on light
+     surfaces. Shares the hex value of --warning but stays separate so status
+     semantics are not hijacked by brand chrome (`text-brand-mustard`). */
+  --brand-mustard: #9c7434;
+  /* The drawing's MUSTARD INK (`--mustard-ink`, specs/app-artifact-review.html):
+     the darkened mustard the drawing writes text and glyphs in when they sit
+     on a warm mustard tint (the review gate's header glyph, the
+     awaiting-your-decision pill, the `· pinned` marker). It is an INK, not a
+     ground: `--warning` / `--brand-mustard` is the tint it is read on, and at
+     that tint's own value text would not clear the contrast floor. Consumed as
+     `text-mustard-ink` through the @theme inline binding in theme.css. */
+  --mustard-ink: #7a5a1f;
+  /* The pack's status text and soft grounds (cinatra#5874): the faint ink,
+     the link ink, the red text and the three soft status grounds. No
+     component reads them yet; the contrast floors measure their pairs. The
+     retro pack writes the soft grounds as its sunk ground. */
+  --faint: #5a6477;
+  --accent-text: #364e81;
+  --destructive-text: var(--cinatra-red);
+  --destructive-soft: var(--surface-muted);
+  --success-soft: var(--surface-muted);
+  --warning-soft: var(--surface-muted);
+  --border: rgba(21, 33, 58, 0.14);
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. Kept identical to the host token layer in
-     `src/app/globals.css`, which this package mirrors. */
-  --line-control: var(--line-strong);
-  --input: var(--line-control);
+     control sits on. */
+  --input: var(--line-strong);
+  --line-control: var(--input);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
      control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
      BOUNDARY must not restyle those fills, so the fill keeps its own token,
      pinned to the value `--input` carried before the boundary was raised.
      Consumed via `bg-input-fill` through the theme layer. */
   --input-fill: var(--line-strong);
-  --ring: var(--accent);
+  --ring: var(--primary);
   --radius: 0.5rem;
 
   --sidebar: #eceeea;
   --sidebar-foreground: var(--foreground);
-  --sidebar-border: var(--line);
-  --sidebar-muted: var(--muted);
+  --sidebar-border: var(--border);
+  --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: rgba(54, 78, 129, 0.06);
   --sidebar-accent-foreground: var(--foreground);
-  --sidebar-primary: var(--accent);
+  --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-ring: var(--accent);
+  --sidebar-ring: var(--primary);
 
   --chart-1: #364e81;
   --chart-2: #3f6e6b;
-  --chart-3: #c79545;
+  --chart-3: #9c7434;
   --chart-4: #7a2e3a;
   --chart-5: #a6384f;
+
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). The retro pack carries these at one
+     value in both modes, by their own rules: the drawing's indigo marks a
+     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
+     white, as the scheduling step draws a pressed half; the storefront rating
+     stars mirror the public commerce chrome, not the status palette; the
+     attention digit is always white on the brand red that never flips
+     (cinatra#2460); the brand navy, the retro light ink, washes an extension
+     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
+     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
+     logo sits on a white tile in both palettes (app-connectors §I), so a
+     logo drawn in a fixed black stays visible on a dark page.
+     They are declared in each pack block, never in `:root`, so the core holds
+     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
+     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
+     hold the two retro blocks to one value. */
+  --indigo-ink: #364e81;
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  --attention-foreground: #ffffff;
+  --indigo-ink-foreground: #ffffff;
+  --brand-navy: #15213a;
+  --logo-tile: #ffffff;
+  --accent-foreground: var(--foreground);
+  /* The seven extension accents (cinatra#5613). An extension card and a
+     user avatar draw with one of them. Each accent has three roles: the
+     ground, the ink on that ground, and the mark (the accent as an ink on
+     a plain surface: the emblem on its white tile). The retro pack keeps
+     the seven categorical colours of the design source in both modes; the
+     ink is the paper colour, and clay takes white to clear 4.5 to 1. */
+  --extension-accent-red: #a6384f;
+  --extension-accent-red-foreground: #f1f1ed;
+  --extension-accent-red-mark: var(--extension-accent-red);
+  --extension-accent-burgundy: #7a2e3a;
+  --extension-accent-burgundy-foreground: #f1f1ed;
+  --extension-accent-burgundy-mark: var(--extension-accent-burgundy);
+  --extension-accent-green: #3f6e6b;
+  --extension-accent-green-foreground: #f1f1ed;
+  --extension-accent-green-mark: var(--extension-accent-green);
+  --extension-accent-rust: #b0613a;
+  --extension-accent-rust-foreground: #f1f1ed;
+  --extension-accent-rust-mark: var(--extension-accent-rust);
+  --extension-accent-olive: #6c6a3a;
+  --extension-accent-olive-foreground: #f1f1ed;
+  --extension-accent-olive-mark: var(--extension-accent-olive);
+  --extension-accent-plum: #574a68;
+  --extension-accent-plum-foreground: #f1f1ed;
+  --extension-accent-plum-mark: var(--extension-accent-plum);
+  --extension-accent-clay: #a2666d;
+  --extension-accent-clay-foreground: #ffffff;
+  --extension-accent-clay-mark: var(--extension-accent-clay);
 }
 
 /* =====================================================================
-   .dark — dark-mode overrides
+   retro, dark mode (the earlier `.dark` palette)
    ===================================================================== */
+:root[data-theme="retro"][data-mode="dark"],
+[data-theme="retro"] [data-mode="dark"],
 .dark {
   --cinatra-red: #a6384f;
   --background: oklch(0.129 0.042 264.695);
   --foreground: oklch(0.984 0.003 247.858);
-  --surface: oklch(0.165 0.04 259);
-  --surface-strong: oklch(0.21 0.04 259);
-  --surface-muted: oklch(0.279 0.041 260.031);
-  /* Dark nested-toolbar levels step toward the darker page background
-     (the light-mode "lighten toward the page" rule, inverted). */
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
+  /* The dark toolbar levels take the one ground of the design system's retro
+     pack: each level is `--surface-muted`. */
   --toolbar: var(--surface-muted);
-  --toolbar-l2: color-mix(in oklab, var(--toolbar) 72%, var(--background));
-  --toolbar-l3: color-mix(in oklab, var(--toolbar) 45%, var(--background));
-  --muted: oklch(0.704 0.04 256.788);
-  --accent: oklch(0.929 0.013 255.508);
-  --accent-soft: oklch(0.279 0.041 260.031);
-  --line: oklch(1 0 0 / 10%);
+  --toolbar-l2: var(--surface-muted);
+  --toolbar-l3: var(--surface-muted);
+  --muted-foreground: oklch(0.704 0.04 256.788);
+  --accent: oklch(0.279 0.041 260.031);
+  --accent-soft: var(--accent);
+  --line: var(--border);
   /* Section rule: the dark palette's own text colour (app.html, Section rule). */
   --line-strong: var(--foreground);
-  /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
-     held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. Kept identical to the host token layer in
-     `src/app/globals.css`, which this package mirrors. */
-  --line-control: oklch(1 0 0 / 40%);
-  --input: var(--line-control);
+  /* Control chrome (cinatra#3107). The light palette's full navy IS invisible
+     against dark surfaces, so the dark control boundary stays in the same
+     white-over-ground vocabulary as --line — but STRENGTHENED, because --line
+     is the section-divider hairline and a divider's job is to be barely there
+     while a control's boundary has to be findable. --line itself is unchanged.
+     Composited over each ground a control sits on, measured: 3.72:1 on
+     --background, 3.78:1 on --card (= --surface), 3.79:1 on --surface-strong
+     (the control's own fill). The former `--input: var(--line)` read
+     1.23 / 1.27 / 1.32 to 1 — no boundary at all. Pinned by
+     src/app/__tests__/control-border-contrast.test.ts. */
+  --input: oklch(1 0 0 / 40%);
+  --line-control: var(--input);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
      control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
      BOUNDARY must not restyle those fills, so the fill keeps its own token,
      pinned to the value `--input` carried before the boundary was raised.
      Consumed via `bg-input-fill` through the theme layer. */
   --input-fill: var(--line);
-  /* Fabric stripe for the seersucker zebra treatment (cinatra#3552). The zebra
-     is ONE utility on the shared primitive — `[&_tr:nth-child(even)]:bg-stripe-light/50`
-     in `src/components/ui/table.tsx` — so the band it paints is whatever this
-     token says in the palette that is on, composited over the table frame's own
-     `bg-background`. Declared for the light palette only, it inherited the light
-     literal #e3e8ee from `:root` here and washed a pale slab at 50 percent over
-     the near-black page: relative luminance 0.1843, a mid grey 4.50:1 ABOVE the
-     ground it is meant to whisper against, carrying the muted cells at 1.71:1.
-     The dark band is this palette's own surface step instead — composited,
-     relative luminance 0.0090 against the un-banded ground's 0.0021, so the
-     zebra still reads as a zebra while the muted ink returns to 6.77:1 and the
-     body ink to 17.00:1. `--stripe-mid` is drawn by no utility in the product
-     and is deliberately not declared here. Pinned by
+  /* Fabric stripe, dark palette. The stripe tokens fill empty media frames and
+     placeholders only, never table rows (specs/app.html, Accents; the table's
+     alternate-row band is the flat `bg-surface` of `TableBody` in
+     `src/components/ui/table.tsx`, cinatra#4286). Declared here so the dark
+     palette never inherits the light literal #e3e8ee from `:root`
+     (cinatra#3552), whose pale wash over the near-black page carried muted
+     ink at 1.71:1. `--stripe-mid` is drawn by no utility in the product and is
+     deliberately not declared here. Pinned by
      src/components/ui/__tests__/table-zebra-band-dark-3552.test.tsx. */
   --stripe-light: var(--surface-muted);
   --cinatra-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.4);
   --cinatra-shadow-strong: 0 4px 8px rgba(0, 0, 0, 0.5);
+  --control-highlight: none;
+  --selection: rgba(255, 255, 255, 0.18);
 
+  /* THE ALIAS LAYER IS RE-DECLARED HERE, so this palette resolves wherever the
+     class lands (cinatra#2931).
+     `:root` above declares an ALIAS layer over the raw tokens — `--border` is
+     `var(--line)`, `--card` is `var(--surface)`, and so on. A custom property is
+     substituted where it is DECLARED and then inherits its COMPUTED value, so an
+     alias declared on the document root resolves against the ROOT's raw tokens
+     once and hands the answer down. On this class that is invisible: it sits on
+     the same element `:root` matches, so the aliases already see the values
+     above. One element down it is not — a wrapper carrying this class inside a
+     document whose root resolved the light palette keeps every alias it does not
+     re-declare at its LIGHT value while the raw token beneath it goes dark, and
+     a hairline drawn in light ink over a dark ground is no hairline at all.
+     `.cinatra` re-declares the same aliases for exactly this reason. Each line
+     below is textually the `:root` declaration it completes, so on the document
+     root every computed value is unchanged. */
+  --card: oklch(0.165 0.04 259);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.21 0.04 259);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.929 0.013 255.508);
+  --secondary: var(--muted);
+  --muted: oklch(0.279 0.041 260.031);
+  --border: oklch(1 0 0 / 10%);
+  --ring: var(--primary);
+
+  /* Sidebar dark mode — must override :root values which are light (#eceeea) */
   --sidebar: oklch(0.16 0.04 264);
   --sidebar-foreground: oklch(0.984 0.003 247.858);
   --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-muted: var(--muted-foreground);
   --sidebar-accent: oklch(0.22 0.04 260);
   --sidebar-accent-foreground: oklch(0.984 0.003 247.858);
   --sidebar-primary: oklch(0.929 0.013 255.508);
@@ -279,22 +359,407 @@
   --r-panel: 0.875rem;
   --r-control: 0.625rem;
   --r-chip: 0.5rem;
-  --radius: 0.625rem;
+  --radius: 0.5rem;
   --primary-foreground: oklch(0.208 0.042 265.755);
   --secondary-foreground: var(--foreground);
   --accent-foreground: var(--foreground);
   --destructive: var(--cinatra-red);
   --destructive-foreground: oklch(0.984 0.003 247.858);
+  /* The three status inks are the retro navy, the ink the light palette already
+     uses on the warning fill (cinatra#5190). The near-white ink measured 2.4:1
+     to 2.9:1 on these fills; the navy measures 5.35:1 (success), 6.31:1
+     (warning) and 5.24:1 (info), over the 4.5:1 text floor. The fills stay. */
   --success: oklch(0.65 0.20 145);
-  --success-foreground: oklch(0.984 0.003 247.858);
+  --success-foreground: #15213a;
   /* hue 75 (vs 55 in light): warmer amber reads better on dark surfaces */
   --warning: oklch(0.72 0.16 75);
-  --warning-foreground: oklch(0.984 0.003 247.858);
+  --warning-foreground: #15213a;
   --info: oklch(0.66 0.15 240);
-  --info-foreground: oklch(0.984 0.003 247.858);
+  --info-foreground: #15213a;
+  /* The mustard INK, inverted for a dark ground (#3141 item 3/4). The light
+     palette reads a darkened mustard on a pale tint; on a dark surface the same
+     tint is dark, so the ink is the LIGHT end of the one hue rather than the
+     light palette's value composited onto a ground it cannot clear. Same hue
+     family as the dark `--warning` above, held above it so a glyph reads
+     against the tint the glyph sits on. */
+  --mustard-ink: oklch(0.84 0.11 78);
+  /* The pack's status text and soft grounds (cinatra#5874): the faint ink,
+     the link ink, the red text and the three soft status grounds. No
+     component reads them yet; the contrast floors measure their pairs. The
+     retro pack writes the soft grounds as its sunk ground. */
+  --faint: oklch(0.704 0.04 256.788);
+  --accent-text: oklch(0.929 0.013 255.508);
+  --destructive-text: var(--cinatra-red);
+  --destructive-soft: var(--surface-muted);
+  --success-soft: var(--surface-muted);
+  --warning-soft: var(--surface-muted);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). The retro pack carries these at one
+     value in both modes, by their own rules: the drawing's indigo marks a
+     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
+     white, as the scheduling step draws a pressed half; the storefront rating
+     stars mirror the public commerce chrome, not the status palette; the
+     attention digit is always white on the brand red that never flips
+     (cinatra#2460); the brand navy, the retro light ink, washes an extension
+     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
+     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
+     logo sits on a white tile in both palettes (app-connectors §I), so a
+     logo drawn in a fixed black stays visible on a dark page.
+     They are declared in each pack block, never in `:root`, so the core holds
+     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
+     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
+     hold the two retro blocks to one value. */
+  --indigo-ink: #364e81;
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  --attention-foreground: #ffffff;
+  --indigo-ink-foreground: #ffffff;
+  --brand-navy: #15213a;
+  --logo-tile: #ffffff;
+  /* Brand chrome, the same in both modes (cinatra#5160 owns the gold). */
+  --brand-mustard: #9c7434;
+  /* The mid stripe is drawn by no utility in the product (see --stripe-light
+     above); it carries the light literal so the name resolves in a nested
+     dark frame too. */
+  --stripe-mid: #b8c4d4;
+  /* The burgundy logo colour, the same value as in light mode. */
+  --logo-color: #7a2e3a;
+  /* The seven extension accents: the same values as in light mode. */
+  --extension-accent-red: #a6384f;
+  --extension-accent-red-foreground: #f1f1ed;
+  --extension-accent-red-mark: var(--extension-accent-red);
+  --extension-accent-burgundy: #7a2e3a;
+  --extension-accent-burgundy-foreground: #f1f1ed;
+  --extension-accent-burgundy-mark: var(--extension-accent-burgundy);
+  --extension-accent-green: #3f6e6b;
+  --extension-accent-green-foreground: #f1f1ed;
+  --extension-accent-green-mark: var(--extension-accent-green);
+  --extension-accent-rust: #b0613a;
+  --extension-accent-rust-foreground: #f1f1ed;
+  --extension-accent-rust-mark: var(--extension-accent-rust);
+  --extension-accent-olive: #6c6a3a;
+  --extension-accent-olive-foreground: #f1f1ed;
+  --extension-accent-olive-mark: var(--extension-accent-olive);
+  --extension-accent-plum: #574a68;
+  --extension-accent-plum-foreground: #f1f1ed;
+  --extension-accent-plum-mark: var(--extension-accent-plum);
+  --extension-accent-clay: #a2666d;
+  --extension-accent-clay-foreground: #ffffff;
+  --extension-accent-clay-mark: var(--extension-accent-clay);
+}
+
+/* =====================================================================
+   neutral, light mode: the default pack
+   Generated from the design system's pack values and
+   scripts/design/pack-map.json. The second selector paints a
+   root with no pack or an unknown one; the third a nested light frame.
+   Every colour, radius and shadow name is declared, so no retro default
+   leaks through. The values are the shadcn neutral theme plus ONE action
+   colour: Steel on `--primary` and `--ring` (decision 10 of the design
+   program). No other name holds a Cinatra brand colour (cinatra#5902).
+   ===================================================================== */
+:root[data-theme="neutral"]:not([data-mode="dark"]),
+:root:not([data-theme="retro"]):not([data-mode="dark"]),
+:root:not([data-theme="retro"]) [data-mode="light"] {
+  /* BEGIN GENERATED (shadcn-neutral, light) by scripts/design/generate-pack-tokens.mjs: do not edit by hand. */
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-soft: var(--accent);
+  --line: var(--border);
+  --line-strong: oklch(0.708 0 0);
+  --line-control: var(--input);
+  --primary: #44657f;
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: #44657f;
+  --info: var(--primary);
+  --info-foreground: oklch(0.985 0 0);
+  --success: oklch(0.627 0.194 149.214);
+  --destructive: oklch(0.577 0.245 27.325);
+  --warning: oklch(0.666 0.179 58.318);
+  --warning-foreground: oklch(1 0 0);
+  --mustard-ink: oklch(0.555 0.163 48.998);
+  --faint: var(--muted-foreground);
+  --accent-text: var(--primary);
+  --destructive-text: oklch(0.577 0.245 27.325);
+  --destructive-soft: oklch(0.971 0.013 17.38);
+  --success-soft: oklch(0.982 0.018 155.826);
+  --warning-soft: oklch(0.987 0.022 95.277);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-ring: #44657f;
+  --cinatra-shadow-soft: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --radius: 0.625rem;
+  --r-card: 0.875rem;
+  --r-panel: 0.625rem;
+  --r-control: 0.5rem;
+  --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.97 0 0);
+  --accent-foreground: var(--foreground);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --input-fill: oklch(0.922 0 0);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-muted: var(--muted-foreground);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: var(--foreground);
+  --toolbar: var(--surface-muted);
+  --toolbar-l2: oklch(0.922 0 0);
+  --toolbar-l3: oklch(0.97 0 0);
+  --stripe-light: var(--surface-muted);
+  --stripe-mid: oklch(0.708 0 0);
+  --success-foreground: oklch(1 0 0);
+  --destructive-foreground: oklch(1 0 0);
+  --cinatra-shadow-strong: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --control-highlight: none;
+  --selection: oklch(0 0 0 / 14%);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --logo-color: oklch(0.145 0 0);
+  --cinatra-red: var(--destructive);
+  --brand-mustard: var(--foreground);
+
+  /* THE NAMES THE RETRO PACK HOLDS AT A BRAND VALUE (cinatra#5613). The
+     default pack holds no Cinatra brand colour (cinatra#5902): each of these
+     names takes a shadcn value or reads a standard name. The chosen row
+     (`--indigo-ink`) and its ink read the action colour; the rating stars are
+     the foreground ink and a neutral stop; the attention digit reads the
+     raised ground, so it is white on the light destructive fill and dark on
+     the dark one; `--brand-navy` is the dark ink on the white logo tile in
+     BOTH modes, and `--logo-tile` stays white in both modes, so a connector
+     logo drawn in a fixed black stays visible on a dark page.
+     `src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the
+     rule. */
+  --indigo-ink: var(--primary);
+  --rating-star: var(--foreground);
+  --rating-star-muted: oklch(0.87 0 0);
+  --attention-foreground: var(--surface-strong);
+  --indigo-ink-foreground: var(--primary-foreground);
+  --brand-navy: oklch(0.145 0 0);
+  --logo-tile: oklch(1 0 0);
+  /* The seven extension accents (cinatra#5613). The default pack holds one
+     action colour and no categorical colour, so all seven read one grey set:
+     the ground is `muted` and the ink on it is `muted-foreground`, the pair
+     of the stock avatar fallback (owner decision of 2026-12-18). The mark
+     on the white tile is `muted-foreground` too. A theme that wants seven
+     colours declares them, as the retro pack does. */
+  --extension-accent-red: var(--muted);
+  --extension-accent-red-foreground: var(--muted-foreground);
+  --extension-accent-red-mark: var(--muted-foreground);
+  --extension-accent-burgundy: var(--muted);
+  --extension-accent-burgundy-foreground: var(--muted-foreground);
+  --extension-accent-burgundy-mark: var(--muted-foreground);
+  --extension-accent-green: var(--muted);
+  --extension-accent-green-foreground: var(--muted-foreground);
+  --extension-accent-green-mark: var(--muted-foreground);
+  --extension-accent-rust: var(--muted);
+  --extension-accent-rust-foreground: var(--muted-foreground);
+  --extension-accent-rust-mark: var(--muted-foreground);
+  --extension-accent-olive: var(--muted);
+  --extension-accent-olive-foreground: var(--muted-foreground);
+  --extension-accent-olive-mark: var(--muted-foreground);
+  --extension-accent-plum: var(--muted);
+  --extension-accent-plum-foreground: var(--muted-foreground);
+  --extension-accent-plum-mark: var(--muted-foreground);
+  --extension-accent-clay: var(--muted);
+  --extension-accent-clay-foreground: var(--muted-foreground);
+  --extension-accent-clay-mark: var(--muted-foreground);
+  /* END GENERATED (shadcn-neutral, light) */
+}
+
+/* =====================================================================
+   neutral, dark mode
+   ===================================================================== */
+:root[data-theme="neutral"][data-mode="dark"],
+:root:not([data-theme="retro"])[data-mode="dark"],
+:root:not([data-theme="retro"]) [data-mode="dark"] {
+  /* BEGIN GENERATED (shadcn-neutral, dark) by scripts/design/generate-pack-tokens.mjs: do not edit by hand. */
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --surface: var(--card);
+  --surface-strong: var(--popover);
+  --surface-muted: var(--muted);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-soft: var(--accent);
+  --line: var(--border);
+  --line-strong: oklch(0.371 0 0);
+  --line-control: var(--input);
+  --primary: #8fb0cc;
+  --primary-foreground: #0b1620;
+  --ring: #8fb0cc;
+  --info: var(--primary);
+  --info-foreground: #0b1620;
+  --success: oklch(0.792 0.209 151.711);
+  --destructive: oklch(0.704 0.191 22.216);
+  --warning: oklch(0.666 0.179 58.318);
+  --warning-foreground: oklch(1 0 0);
+  --mustard-ink: oklch(0.879 0.169 91.605);
+  --faint: var(--muted-foreground);
+  --accent-text: var(--primary);
+  --destructive-text: oklch(0.704 0.191 22.216);
+  --destructive-soft: oklch(0.258 0.092 26.042);
+  --success-soft: oklch(0.266 0.065 152.934);
+  --warning-soft: oklch(0.279 0.077 45.635);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: #0b1620;
+  --sidebar-ring: #8fb0cc;
+  --cinatra-shadow-soft: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --radius: 0.625rem;
+  --r-card: 0.875rem;
+  --r-panel: 0.625rem;
+  --r-control: 0.5rem;
+  --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
+  --card: oklch(0.205 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.269 0 0);
+  --accent-foreground: var(--foreground);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --input-fill: oklch(1 0 0 / 15%);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-muted: var(--muted-foreground);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: var(--foreground);
+  --toolbar: var(--surface-muted);
+  --toolbar-l2: oklch(0.371 0 0);
+  --toolbar-l3: oklch(0.269 0 0);
+  --stripe-light: var(--surface-muted);
+  --stripe-mid: oklch(0.371 0 0);
+  --success-foreground: var(--background);
+  --destructive-foreground: oklch(1 0 0);
+  --cinatra-shadow-strong: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --control-highlight: none;
+  --selection: oklch(1 0 0 / 18%);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --logo-color: oklch(0.985 0 0);
+  --cinatra-red: var(--destructive);
+  --brand-mustard: var(--foreground);
+
+  /* THE NAMES THE RETRO PACK HOLDS AT A BRAND VALUE (cinatra#5613). The
+     default pack holds no Cinatra brand colour (cinatra#5902): each of these
+     names takes a shadcn value or reads a standard name. The chosen row
+     (`--indigo-ink`) and its ink read the action colour; the rating stars are
+     the foreground ink and a neutral stop; the attention digit reads the
+     raised ground, so it is white on the light destructive fill and dark on
+     the dark one; `--brand-navy` is the dark ink on the white logo tile in
+     BOTH modes, and `--logo-tile` stays white in both modes, so a connector
+     logo drawn in a fixed black stays visible on a dark page.
+     `src/lib/theme/__tests__/default-pack-no-brand-colour.test.ts` holds the
+     rule. */
+  --indigo-ink: var(--primary);
+  --rating-star: var(--foreground);
+  --rating-star-muted: oklch(0.371 0 0);
+  --attention-foreground: var(--surface-strong);
+  --indigo-ink-foreground: var(--primary-foreground);
+  --brand-navy: oklch(0.145 0 0);
+  --logo-tile: oklch(1 0 0);
+  /* The seven extension accents: the grey set, as in light mode. */
+  --extension-accent-red: var(--muted);
+  --extension-accent-red-foreground: var(--muted-foreground);
+  --extension-accent-red-mark: var(--muted-foreground);
+  --extension-accent-burgundy: var(--muted);
+  --extension-accent-burgundy-foreground: var(--muted-foreground);
+  --extension-accent-burgundy-mark: var(--muted-foreground);
+  --extension-accent-green: var(--muted);
+  --extension-accent-green-foreground: var(--muted-foreground);
+  --extension-accent-green-mark: var(--muted-foreground);
+  --extension-accent-rust: var(--muted);
+  --extension-accent-rust-foreground: var(--muted-foreground);
+  --extension-accent-rust-mark: var(--muted-foreground);
+  --extension-accent-olive: var(--muted);
+  --extension-accent-olive-foreground: var(--muted-foreground);
+  --extension-accent-olive-mark: var(--muted-foreground);
+  --extension-accent-plum: var(--muted);
+  --extension-accent-plum-foreground: var(--muted-foreground);
+  --extension-accent-plum-mark: var(--muted-foreground);
+  --extension-accent-clay: var(--muted);
+  --extension-accent-clay-foreground: var(--muted-foreground);
+  --extension-accent-clay-mark: var(--muted-foreground);
+  /* END GENERATED (shadcn-neutral, dark) */
+}
+
+/* =====================================================================
+   STRUCTURE KEYS (cinatra#5875): the three keywords of the design system
+   that say how a pack draws its structure, per pack and mode.
+
+     --divider-style   etched | hairline   the section divider
+     --table-band      banded | flat       the even rows of a table body
+     --kicker-display  block | none        the section kicker
+
+   A rule reads a keyword through a style query
+   (`@container style(--table-band: banded)`), never through the pack name.
+   The values are the design system's (`scripts/design/design-tokens/`);
+   `generate-pack-tokens.mjs --check` compares them. The kicker shows in
+   both packs (owner decision of 2026-12-23).
+
+   These blocks are not the palette blocks above: their selector lists name
+   neither `.cinatra` nor `.dark` nor the first selector of a neutral block,
+   so the operator layer, the token pin and the snapshot do not read them.
+   An operator does not set structure. The font roles of the design system
+   (`font-heading`, `font-text`, `font-mono`) are the faces that `fonts.css`
+   sets per pack (`--font-pack-display`, `--font-pack-sans`,
+   `--font-pack-mono`); the same check compares their families.
+   ===================================================================== */
+
+/* retro, light */
+:root[data-theme="retro"]:not([data-mode="dark"]),
+[data-theme="retro"] [data-mode="light"] {
+  --divider-style: etched;
+  --table-band: banded;
+  --kicker-display: block;
+}
+
+/* retro, dark */
+:root[data-theme="retro"][data-mode="dark"],
+[data-theme="retro"] [data-mode="dark"] {
+  --divider-style: etched;
+  --table-band: banded;
+  --kicker-display: block;
+}
+
+/* neutral, light: the default pack, also for a root with no pack */
+:root:not([data-theme="retro"]):not([data-mode="dark"]),
+:root:not([data-theme="retro"]) [data-mode="light"] {
+  --divider-style: hairline;
+  --table-band: flat;
+  --kicker-display: block;
+}
+
+/* neutral, dark */
+:root:not([data-theme="retro"])[data-mode="dark"],
+:root:not([data-theme="retro"]) [data-mode="dark"] {
+  --divider-style: hairline;
+  --table-band: flat;
+  --kicker-display: block;
 }

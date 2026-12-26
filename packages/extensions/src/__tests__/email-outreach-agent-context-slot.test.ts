@@ -103,10 +103,13 @@ describe("email-outreach-agent additive-conversion invariant", () => {
     // tip, not the source of the additions. The guard therefore still
     // holds: the legacy references may grow when the pack adds them,
     // never shrink while the strip-when-live path is unimplemented.
+    // The count grew again, from 23 to 30, with the pin at 9a44f70c
+    // (cinatra#3828), where the outreach agent writes its recipient,
+    // drafting and send steps as its own generic steps.
     // When that path is implemented, update this to expect(0) and
     // remove the comment block.
     const raw = readFileSync(OAS_PATH, "utf-8");
     const count = (raw.match(/offeringCompanyWebsite/g) ?? []).length;
-    expect(count).toBe(23);
+    expect(count).toBe(30);
   });
 });
