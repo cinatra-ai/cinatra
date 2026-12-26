@@ -181,7 +181,7 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
       release.resolve();
     }
     await holder;
-    await expect(pending).resolves.toEqual({ error: "Access denied." });
+    expect(await pending).toEqual({ error: "Access denied." });
     expect(actorContextFromMcpRequest).toHaveBeenLastCalledWith(expect.anything(), "org-2");
     expect(can).toHaveBeenLastCalledWith(
       expect.anything(), "registry.uninstall", expect.objectContaining({ organizationId: "org-2" }),
