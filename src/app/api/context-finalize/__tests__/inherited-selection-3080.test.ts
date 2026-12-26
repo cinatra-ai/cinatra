@@ -279,6 +279,13 @@ describe("/api/context-finalize — a repair's inherited selection", () => {
       request({ selectionMode: "autonomous", refs: [otherRef, answeredRef] }),
     );
     expect(asRecorded.status).toBe(200);
+    // Each ref of the answer carries its own item's text, in that order (cinatra#7126).
+    const answered = (await asRecorded.json()) as {
+      contextSlotBindings: Array<{ refs: Array<{ artifactId: string; text?: string }> }>;
+    };
+    expect(answered.contextSlotBindings[0]!.refs.map((r) => [r.artifactId, r.text])).toEqual(
+      [otherRef, answeredRef].map((r) => [r.artifactId, `The text of ${r.artifactId}.`]),
+    );
     const written = finalizeContextSelectionPinsAtomic.mock.calls[0]![0] as Array<{
       selection: { artifactId: string };
     }>;

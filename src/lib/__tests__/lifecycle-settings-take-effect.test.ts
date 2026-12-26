@@ -87,7 +87,7 @@
  *       shows the person the planned refs; the choices a person can make there
  *       go through the real finalize route (src/app/api/context-finalize), and
  *       the answer the route hands the run's flow must carry exactly that
- *       choice, in that order and each with its text. The choices are every count
+ *       choice, in that order and each with its own text. The choices are every count
  *       the slot allows,
  *       from its minimum (an empty choice, clearing, when the minimum is zero)
  *       up to its maximum: at count one, each planned ref alone; at each larger
@@ -866,8 +866,8 @@ async function selectionFindings(
         );
         const answer = (await finalized.json()) as { contextSlotBindings?: Array<{ slotId: string; refs: Array<Ref & { text?: string }> }>; error?: string };
         const bound = answer.contextSlotBindings?.find((b) => b.slotId === slot.slotId)?.refs ?? [];
-        // The run gets the choice with each item's text (cinatra#7126).
-        if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",") || bound.some((r) => !r.text)) {
+        // The run gets the choice with each item's own text, in the order of the pick (cinatra#7126).
+        if (finalized.status !== 200 || bound.map(refKey).join(",") !== choice.map(refKey).join(",") || bound.some((r) => r.text !== `Notes for ${r.artifactId}.`)) {
           findings.push(
             `${name}: slot ${slot.slotId} (${kind}): a person's choice of ${choice.length === 0 ? "nothing" : choice.map((r) => r.artifactId).join(", ")} does not reach the run (${finalized.status} ${answer.error ?? bound.map((r) => r.artifactId).join(", ")})`,
           );

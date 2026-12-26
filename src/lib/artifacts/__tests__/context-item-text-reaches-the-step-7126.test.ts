@@ -202,7 +202,10 @@ describe("the text of a picked item is in the slot's answer", () => {
     const { status, body } = await submit(await show());
     expect(status).toBe(200);
     const [{ refs }] = body.contextSlotBindings as [{ refs: Row[] }];
-    expect(refs.map((r) => r.text), "each planned item's text is in the answer").toEqual(["Say it plainly.", "Say it loudly."]);
+    expect(refs.map((r) => [r.artifactId, r.text]), "each planned item's text is in the answer").toEqual([
+      ["a", "Say it plainly."],
+      ["b", "Say it loudly."],
+    ]);
   });
 
   // red-first-expect: finalize preserves a character split between chunks
