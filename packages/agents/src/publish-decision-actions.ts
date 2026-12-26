@@ -329,22 +329,24 @@ export async function holdRunAtPublishGate(args: {
   // of this attempt still parked (a gate redelivered after its row parked, before this rule): no parked row outlives
   // the attempt the move ends.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
-  const declaredRows = await readDispatchedPublishRows(run.id, nodeId).then(async (snapshot) => {
-    if (snapshot !== null) return snapshot;
-    const map = (await readAgentTemplateById(run.templateId))?.publishRows;
-    return map == null ? null : declaredPublishRowsFor(map, nodeId);
-  }).catch(() => null);
+  let declaredRows: ReturnType<typeof declaredPublishRowsFor> | null;
   let reviewed: boolean;
   try {
-    // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open (the rows of
-    // its dispatched plan, else the template's, and the values this stop surfaced, as the decision will record them).
+    const decision = await readDecisionForRunNode(run.id, nodeId);
+    const filed = decision?.gateTaskId === task.id ? decision : null;
+    declaredRows = filed ? filed.declaredRows : await readDispatchedPublishRows(run.id, nodeId).then(async (snapshot) => {
+      if (snapshot !== null) return snapshot;
+      const map = (await readAgentTemplateById(run.templateId))?.publishRows;
+      return map == null ? null : declaredPublishRowsFor(map, nodeId);
+    }).catch(() => null);
+    // cinatra#5649: on redelivery, check earlier reviews against the items on the filed card.
     reviewed = await reviewFenceHolds({
       runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
       items: {
         releaser: CARD_NOT_ANSWERED,
         card: async () => ({
           declared: declaredRows ?? [],
-          surfacedValues: surfacedValuesOf(task),
+          surfacedValues: filed ? filed.surfacedValues : surfacedValuesOf(task),
         }),
       },
     });
