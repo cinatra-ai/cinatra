@@ -268,6 +268,14 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
   return Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId);
 }
 
+function describeThrown(value: unknown): string {
+  try {
+    return String(value instanceof Error ? value.message : value);
+  } catch {
+    return "unknown error";
+  }
+}
+
 /**
  * The HOST-side connection state + count for a single connector, resolved
  * through the SAME readiness-probe pipeline that feeds the `/connectors` card
@@ -287,7 +295,12 @@ export async function resolveConnectorBadgeState(
 ): Promise<ConnectorReadiness> {
   try {
     if (!hasConnectorReadinessProbe(packageId)) return { connected: false, unknown: true };
-    return await getConnectorReadinessProbe(packageId)(ctx);
+    const { connected, unknown, connectedLabel } = await getConnectorReadinessProbe(packageId)(ctx);
+    return {
+      connected,
+      ...(unknown && { unknown }),
+      ...(connectedLabel !== undefined && { connectedLabel }),
+    };
   } catch (err) {
     // Same rule as the canonical-store read above: the user-provided
     // packageId is a positional argument, never part of the format string.
@@ -295,7 +308,7 @@ export async function resolveConnectorBadgeState(
       "[connectors-registry] setup-page readiness probe failed for \"%s\" " +
         "(rendering the badge as not connected):",
       packageId,
-      err instanceof Error ? err.message : err,
+      describeThrown(err),
     );
     return { connected: false, unknown: true };
   }

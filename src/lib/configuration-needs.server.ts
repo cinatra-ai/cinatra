@@ -21,14 +21,12 @@ import "server-only";
 // deliberate and is the ratified decision's core rationale: a facade's probe
 // already reflects the real chained end-state (a saved connection cannot exist
 // unless its required base is satisfied), while the probe-less base connectors
-// (*-oauth / social-media / …) default to not-connected — folding or descending
+// (*-oauth / social-media / …) have unknown readiness. Folding or descending
 // into them would leave every facade perpetually not-ready. Each base's readiness
 // is surfaced as its OWN row on the /connectors grid, never folded here.
 //
-// FAIL-SOFT: `resolveConnectorBadgeState` already degrades a throwing/absent
-// probe to not-connected rather than 500-ing, so an unconfigured connector is
-// surfaced as a Configure affordance instead of crashing the screen — the same
-// posture as the setup-page badge.
+// A failed or absent probe leaves readiness unknown. The badge still offers
+// setup, but only a confirmed missing connection can refuse a start.
 
 import {
   getConnectorSetupHref,
@@ -109,7 +107,9 @@ function probeOnce(
 ): Promise<ConnectorReadiness> {
   const inFlight = cache.get(packageId);
   if (inFlight) return inFlight;
-  const started = resolveConnectorBadgeState(packageId, ctx);
+  const started = resolveConnectorBadgeState(packageId, ctx).catch(
+    (): ConnectorReadiness => ({ connected: false, unknown: true }),
+  );
   cache.set(packageId, started);
   return started;
 }
@@ -122,8 +122,8 @@ function probeOnce(
  * are probed, each row carries the same fields, and the declared dependency
  * order is preserved — but a page rendering N agents that share M connectors
  * now performs `|distinct connectors|` probes in parallel instead of `N × M`
- * probes one after another. `resolveConnectorBadgeState` already degrades a
- * throwing probe to not-connected, so no probe can reject this batch.
+ * probes one after another. `probeOnce` caches a rejection as unknown for
+ * that connector alone.
  */
 async function resolveConfigurationNeedsBatch(
   targets: readonly AgentConfigurationTarget[],

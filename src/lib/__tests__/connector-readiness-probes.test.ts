@@ -75,6 +75,8 @@ import "@/lib/connector-readiness.server";
 import {
   getConnectorRegistryEntryBySlug,
   listConnectorRegistryEntries,
+  registerConnectorReadinessProbe,
+  resolveConnectorBadgeState,
 } from "@/lib/connectors-registry.server";
 import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 import { resolveWordPressWidgetAuth } from "@/lib/widget-auth-provider";
@@ -185,6 +187,14 @@ describe("built-in connector readiness probes", () => {
     expect((await check("linkedin-connector"))?.unconfiguredConnectors).toHaveLength(1);
   });
 
+  it("a check whose answer cannot be read is unknown -6981", async () => {
+    const id = "@test/unreadable-answer-connector";
+    registerConnectorReadinessProbe(id, async () => ({
+      get connected(): boolean { throw new Error("cannot read the answer"); },
+    }));
+    await expect(resolveConnectorBadgeState(id, CTX)).resolves.toEqual({ connected: false, unknown: true });
+  });
+
   // red-first-pin: built-in connector readiness probes start check: 'not connected' -6981
   // red-first-pin: built-in connector readiness probes start check: 'an empty list' -6981
   // Every answer or failure of a check, and what the start makes of it.
@@ -194,11 +204,19 @@ describe("built-in connector readiness probes", () => {
     { answer: "an empty list", needs: ["wordpress-mcp-connector"], instances: [], refused: ["wordpress-mcp-connector"] },
     { answer: "unknown, its source is not there", needs: ["openai-connector"], refused: [] },
     { answer: "no check for the connector", needs: ["github-connector"], refused: [] },
-    { answer: "an error", needs: ["wordpress-mcp-connector"], fails: new Error("store is down"), refused: [] },
-    { answer: "a thrown value without a text", needs: ["wordpress-mcp-connector"], fails: Object.create(null) as object, refused: [] },
-    { answer: "an error, the dependency names another scope", needs: ["@another-scope/wordpress-mcp-connector"], fails: new Error("store is down"), refused: [] },
+    { answer: "an error", needs: ["wordpress-mcp-connector"], fails: () => new Error("store is down"), refused: [] },
+    {
+      answer: "an error with an unreadable message",
+      needs: ["wordpress-mcp-connector"],
+      fails: () => Object.defineProperty(new Error(), "message", {
+        get() { throw new Error("cannot read the message"); },
+      }),
+      refused: [],
+    },
+    { answer: "a thrown value without a text", needs: ["wordpress-mcp-connector"], fails: () => Object.create(null) as object, refused: [] },
+    { answer: "an error, the dependency names another scope", needs: ["@another-scope/wordpress-mcp-connector"], fails: () => new Error("store is down"), refused: [] },
   ])("start check: $answer -6981", async ({ needs, refused, ...source }) => {
-    if ("fails" in source) failWordPress(source.fails);
+    if ("fails" in source && source.fails) failWordPress(source.fails());
     if ("instances" in source) {
       vi.mocked(resolveWordPressInstanceAdmin).mockReturnValueOnce({
         getAPISettings: () => ({ instances: [] }),

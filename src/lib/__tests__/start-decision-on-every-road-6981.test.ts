@@ -4,7 +4,7 @@
  * release job of a schedule, "Run right after setup", and the start from the chat.
  *
  * Real: the three roads up to their answer, the start check, and the reading of each connection.
- * Doubles: the stores, the queue, and the three made-up connectors.
+ * Doubles: the stores, the queue, and the four made-up connectors.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,13 +16,12 @@ const { AGENT, state, row } = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
-// Three connectors beside the real catalog.
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
   return {
     ...real,
     getConnectorDescriptorBySlug: (slug: string) =>
-      /^(missing|unreadable|present)-connector$/.test(slug)
+      /^(missing|unreadable|present|silent)-connector$/.test(slug)
         ? { packageId: `@example/${slug}`, slug, displayName: slug }
         : real.getConnectorDescriptorBySlug(slug),
   };
@@ -116,6 +115,12 @@ registerConnectorReadinessProbe("@example/unreadable-connector", async () => {
   throw new Error("the store is down");
 });
 
+registerConnectorReadinessProbe("@example/silent-connector", async () => {
+  throw Object.defineProperty(new Error(), "message", {
+    get() { throw new Error("cannot read the message"); },
+  });
+});
+
 /** Each road, and what it says when it refuses. */
 const ROADS: Record<string, () => Promise<string>> = {
   "the release job": async () => {
@@ -147,6 +152,7 @@ const PAIRS = [
   { pair: "missing beside unreadable is refused", needs: ["missing", "unreadable"], starts: false },
   { pair: "missing beside present is refused", needs: ["missing", "present"], starts: false },
   { pair: "unreadable beside present starts", needs: ["unreadable", "present"], starts: true },
+  { pair: "missing beside an error with an unreadable message is refused", needs: ["missing", "silent"], starts: false },
 ];
 
 beforeEach(() => {
@@ -165,7 +171,7 @@ describe.each(Object.keys(ROADS))("%s", (road) => {
     const said = await ROADS[road]!();
     expect(state.started).toEqual(starts ? [RUN] : []);
     if (starts) expect(said).toBe("");
-    else expect(said).toContain("missing-connector");
-    expect(said).not.toContain("unreadable-connector");
+    const named = new Set(said.match(/\b[\w-]+-connector\b/g) ?? []);
+    expect([...named]).toEqual(starts ? [] : ["missing-connector"]);
   });
 });
