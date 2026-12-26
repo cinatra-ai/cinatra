@@ -1145,6 +1145,41 @@ export function assertArtifactRendererPackaging({
   }
 }
 
+function assertConnectWindowExport(packageName, exportsMap) {
+  if (!isObj(exportsMap)) return;
+  const subpath = "./connect-window";
+  let key = subpath;
+  let match;
+  if (!Object.hasOwn(exportsMap, key)) {
+    const patterns = Object.keys(exportsMap)
+      .filter((pattern) => pattern.startsWith("./") && pattern.includes("*"))
+      .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
+    for (const pattern of patterns) {
+      const [prefix, suffix, extra] = pattern.split("*");
+      if (extra !== undefined || pattern.length > subpath.length) continue;
+      if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
+      key = pattern;
+      match = subpath.slice(prefix.length, subpath.length - suffix.length);
+      break;
+    }
+    if (!match) return;
+  }
+
+  function check(entry) {
+    if (isObj(entry) || Array.isArray(entry)) {
+      const targets = Object.values(entry);
+      if (targets.length) return targets.forEach(check);
+    }
+    const target = match && typeof entry === "string" ? entry.replaceAll("*", match) : entry;
+    if (target !== "./src/connect-window.ts") {
+      throw new Error(
+        `[extension-manifest] ${packageName} exports["${key}"] declares ${JSON.stringify(entry)}, expected ./src/connect-window.ts.`,
+      );
+    }
+  }
+  check(exportsMap[key]);
+}
+
 export function resolveConnectWindow(records, repoRoot = REPO_ROOT) {
   const windows = records.filter(
     (r) => r.kind === "connector" && existsSync(join(repoRoot, r.sourceDir, "src/connect-window.ts")),
@@ -1154,6 +1189,8 @@ export function resolveConnectWindow(records, repoRoot = REPO_ROOT) {
   }
   if (!windows.length) return null;
   const { packageName, sourceDir } = windows[0];
+  const pkg = JSON.parse(readFileSync(join(repoRoot, sourceDir, "package.json"), "utf8"));
+  assertConnectWindowExport(packageName, pkg.exports);
   // The generated import goes through the alias, which follows the package's exports.
   const expected = `./${sourceDir.split(sep).join("/")}/src/connect-window.ts`;
   const target = resolveExtensionImportTarget(repoRoot, sourceDir, "connect-window");

@@ -61,16 +61,38 @@ describe("connect window", () => {
     expect(emitClient(entry)).toContain("} | null = null;");
   });
 
-  it("refuses a package export that names another file", () => {
+  const source = "./src/connect-window.ts";
+  function resolveWithExports(exportsMap) {
     const manifest = path.join(root, first.sourceDir, "package.json");
-    writeFileSync(manifest, JSON.stringify({ exports: { "./connect-window": "./src/other-window.ts" } }));
+    writeFileSync(manifest, JSON.stringify({ exports: exportsMap }));
     try {
-      expect(() => resolveConnectWindow([first], root)).toThrow(/other-window\.ts.*names another file/);
-      writeFileSync(manifest, JSON.stringify({ exports: { "./connect-window": "./src/connect-window.ts" } }));
-      expect(resolveConnectWindow([first], root)).toEqual({ packageName: first.packageName });
+      return resolveConnectWindow([first], root);
     } finally {
       writeFileSync(manifest, "{}");
     }
+  }
+
+  it.each([
+    ["no export", undefined],
+    ["a string", { "./connect-window": source }],
+    ["conditions", { "./connect-window": { import: source, default: source } }],
+    ["a more specific pattern", { "./*": "./dist/*.js", "./connect-*": "./src/connect-*.ts" }],
+    ["an exact match", { "./*": "./dist/*.js", "./connect-window": source }],
+  ])("accepts %s", (_, exportsMap) => {
+    expect(resolveWithExports(exportsMap)).toEqual({ packageName: first.packageName });
+  });
+
+  it.each([
+    ["another file", { "./connect-window": "./src/other-window.ts" }, "./src/other-window.ts"],
+    ["a missing file", { "./connect-window": "./dist/other-window.js" }, "./dist/other-window.js"],
+    [
+      "a wrong condition",
+      { "./connect-window": { import: source, default: [source, { browser: "./wrong.js" }] } },
+      "./wrong.js",
+    ],
+    ["a wrong pattern", { "./*": "./dist/*.js" }, "./dist/*.js"],
+  ])("refuses %s", (_, exportsMap, target) => {
+    expect(() => resolveWithExports(exportsMap)).toThrow(`"${target}", expected ${source}`);
   });
 
   it("names both connectors when two supply the window", () => {
