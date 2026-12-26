@@ -148,7 +148,7 @@ async function publish(
   packageName: string,
   version: string,
   over: { register?: string; brokenFlow?: boolean; declareKind?: Kind; dependencies?: unknown[] } = {},
-): Promise<void> {
+): Promise<string> {
   const root = await mkdtemp(path.join(work, "pack-"));
   const dir = path.join(root, "package");
   const slug = packageName.split("/")[1]!;
@@ -238,6 +238,7 @@ async function publish(
   const versions = published.get(packageName) ?? new Map<string, Version>();
   versions.set(version, { tarball: await readFile(out), manifest });
   published.set(packageName, versions);
+  return dir;
 }
 
 // --- what is stored ----------------------------------------------------------
@@ -607,6 +608,34 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       versionConstraint: { kind: "semver-range", range },
     });
 
+    it("previews the same workspace update as the batch when only the actor's organization has the dependency", async () => {
+      const { computeExtensionUpdatePlanPreview } = await import("@/lib/extension-update-plan-preview");
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const root = nameOf("artifact");
+      const dep = nameOf("artifact");
+      await publish("artifact", root, "1.0.0");
+      await install("artifact", root, ORG_A, WORKSPACE);
+      await publish("artifact", dep, "1.0.0");
+      await install("artifact", dep, ORG_A);
+      const [original] = await rowsOf(dep);
+      await publish("artifact", root, "2.0.0", { dependencies: [requires(dep, "^1.0.0")] });
+
+      const actor = adminOf(ORG_A);
+      // Supply the old input too so the regression exercises the same organization on either API.
+      const input = { packageName: root, targetVersion: "2.0.0", actor, orgId: ORG_A };
+      const preview = await computeExtensionUpdatePlanPreview(input);
+      const result = await installExtensionWithDependencies({
+        packageName: root, version: "2.0.0", actor, rootAction: "update",
+      });
+      expect(preview.members.map((m) => [m.packageName, m.action]).sort()).toEqual([
+        ...result.installed.map((m) => [m.packageName, "install"]),
+        ...result.updated.map((m) => [m.packageName, "update"]),
+      ].sort());
+      expect((await rowsOf(dep)).map(anchorOf)).toEqual([
+        { ...WORKSPACE, id: expect.any(String) }, anchorOf(original!),
+      ]);
+    });
+
     it.each(["workspace", "organization", "workspace rollback", "workspace, organization named"])(
       "installs a new artifact dependency at the updated row's anchor (%s)",
       async (scenario) => {
@@ -793,6 +822,23 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(await rowsOf(root)).toMatchObject([{ source: { version: "2.0.0" } }]);
       expect(await rowsOf(dependencies[0]!)).toMatchObject([{ source: { version: "1.1.0" } }]);
     });
+  });
+
+  it.each(KINDS)("%s: plain install requests a newer version over a finalized row", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A);
+    await publish(kind, pkg, "2.0.0");
+
+    // Only the connector reactivates. Skill and agent require matching finalized bytes.
+    const attempt = registry.install(kind, ref(pkg, "2.0.0"), adminOf(ORG_A));
+    if (kind === "skill") await expect(attempt).rejects.toThrow("this install requested 2.0.0");
+    else if (kind === "agent") await expect(attempt).rejects.toThrow("found version 1.0.0");
+    else await attempt;
+
+    const expected = kind === "connector" ? "2.0.0" : "1.0.0";
+    expect(await rowsOf(pkg)).toMatchObject([{ source: { version: expected } }]);
+    expect(await servedVersion(kind, pkg, ORG_A)).toBe(expected);
   });
 
   it.each(KINDS)(
@@ -1187,6 +1233,33 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
       return (await readInstalledExtensionById(id))!.dependencies.map((d) => d.packageName);
     }
+    it("replacing an uploaded agent changes only that installation's dependency edges", async () => {
+      const { computeSuppliedContentDigestForStoreDir, writeSuppliedSnapshot } = await import("@/lib/extension-package-store");
+      const { SUPPLIED_PACKAGE_ORIGIN } = await import("@/lib/extension-install-pipeline");
+      const pkg = nameOf("agent");
+      async function upload(version: string, dependency: string, replaceInstalledRowId?: string) {
+        const dir = await publish("agent", pkg, version, { dependencies: [needs(dependency, "optional")] });
+        const contentDigest = await computeSuppliedContentDigestForStoreDir(dir);
+        const snapshot = await writeSuppliedSnapshot(contentDigest, published.get(pkg)!.get(version)!.tarball);
+        await registry.install("agent", {
+          registryUrl: SUPPLIED_PACKAGE_ORIGIN, packageName: pkg, version,
+          provenance: { type: "local", path: snapshot, contentDigest },
+        }, adminOf(ORG_A), { rowOwnership: orgA, replaceInstalledRowId });
+      }
+
+      await upload("1.0.0", "@x7108/needed-by-one");
+      const [installed] = await rowsOf(pkg);
+      expect(await edgesOfRow(installed!.id)).toEqual(["@x7108/needed-by-one"]);
+      const bundled = await bundledRow("agent", pkg, [needs("@x7108/needed-by-the-image", "optional")]);
+      const before = (await rowsOf(pkg)).find((r) => r.id === bundled);
+
+      await upload("2.0.0", "@x7108/needed-by-two", installed!.id);
+
+      expect(await edgesOfRow(installed!.id)).toEqual(["@x7108/needed-by-two"]);
+      expect((await rowsOf(pkg)).find((r) => r.id === bundled)).toEqual(before);
+      expect(await edgesOfRow(bundled)).toEqual(["@x7108/needed-by-the-image"]);
+    });
+
     async function twoRows(kind: Kind) {
       const pkg = nameOf(kind);
       await publish(kind, pkg, "1.0.0", { dependencies: [needs("@x7108/needed-by-one", "optional")] });

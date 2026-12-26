@@ -190,7 +190,14 @@ async function restoreRegisteredSkills(
  * PluginDependencyCycleError from installAgentPackageWithDependencies
  * propagates without any rollback — no template was created.
  */
-async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: "draft" | "published" | "active", rowOwnership?: InstallRowOwnership | null, update?: ExtensionUpdateOptions): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
+async function installAndRegisterSkills(
+  ref: PackageRef,
+  actor: Actor,
+  status?: "draft" | "published" | "active",
+  rowOwnership?: InstallRowOwnership | null,
+  update?: ExtensionUpdateOptions,
+  replaceInstalledRowId?: string,
+): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
   // cinatra#793: the store-payload anchor scope — the SAME org the dispatcher
   // ensured the canonical row at (null = platform scope).
   //
@@ -269,8 +276,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   // and for the same reason: the dispatcher's pipeline materialized and
   // FINALIZED this package's store payload before this handler ran, so the
   // installer consumes those bytes and needs no registry at all. A supplied
-  // package that declares dependencies is out of scope for this road by
-  // construction — its closure is whatever it shipped with.
+  // package records its declared edges without a registry dependency walk.
   const suppliedProvenance = isSuppliedPackageProvenance(ref.provenance) ? ref.provenance : null;
   const suppliedBytes = suppliedProvenance !== null;
 
@@ -321,7 +327,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
   // still put the previous version back, so a failure leaves that agent.
   const registeredBefore = await readAgentTemplateByPackageName(ref.packageName);
   const skillsBefore = registeredBefore ? await readRegisteredSkills(ref.packageName) : [];
-  // An existing template keeps its owner and claims its name in its original organization.
+  // Only an update preserves the existing template owner and claims in its original organization.
   const owner = update && registeredBefore
     ? { claimantOrgId: anchorOrgId ?? registeredBefore.orgId ?? undefined }
     : {
@@ -349,7 +355,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
             // finalized store payload (no registry-extract fallback).
             anchorOrgId,
             ...owner,
-            installedRowId: update?.installedRowId,
+            installedRowId: update?.installedRowId ?? replaceInstalledRowId,
             requireStorePayload: true,
             ...(suppliedProvenance ? { suppliedClaimContext: {
               rootAnchor: resolveInstallRowAnchor(actor.orgId ?? null, rowOwnership ?? null),
@@ -469,9 +475,9 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
  *   extensionRegistry.register(createAgentExtensionHandler());
  *
  * Install / update:
- *   1. Calls installAgentPackageWithDependencies — handles Verdaccio extraction,
- *      OAS compilation, DB sync, and recursive dep installs via @cinatra-ai/registries.
- *   2. Re-extracts the ROOT package to scan tempDir/skills/ for SKILL.md files.
+ *   1. Installs the root alone for supplied packages and saga members, or
+ *      installs its dependency tree for direct registry calls.
+ *   2. Scans the finalized root payload for bundled SKILL.md files.
  *   3. Calls upsertSkill for each skill found via parseFrontmatter.
  *   4. On skill-registration failure: compensating deleteAgentTemplate(rootTemplateId)
  *      for a first install; over an installed agent, the previous version is put back.
@@ -489,7 +495,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
     async install(
       ref: PackageRef,
       actor: Actor,
-      options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership },
+      options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership; replaceInstalledRowId?: string },
     ) {
       // Pass status:"active" so freshly installed extensions
       // appear in /agents (which filters by status IN ('active','published')).
@@ -498,7 +504,10 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       //
       // cinatra#3204 criterion 16: the PLANNED row anchor rides through, so the
       // agent template lands at the scope the operator chose.
-      const result = await installAndRegisterSkills(ref, actor, "active", options?.rowOwnership ?? null);
+      // Replacement scopes the edge write only. Keep install ownership and claims.
+      const result = await installAndRegisterSkills(
+        ref, actor, "active", options?.rowOwnership ?? null, undefined, options?.replaceInstalledRowId,
+      );
       // Queue an inline re-evaluation against this
       // newly-installed agent. Idempotent jobId via BullMQ pending-dedup
       // keeps repeated installs from duplicating work. Failures MUST NOT abort the install.
