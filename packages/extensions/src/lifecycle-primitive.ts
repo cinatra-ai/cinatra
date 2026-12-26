@@ -465,11 +465,6 @@ export class WorkspaceSupersessionError extends Error {
   }
 }
 
-/** The rows a workspace install of their package archives. */
-export function rowsSupersededByWorkspaceInstall(rows: readonly InstalledExtension[]): InstalledExtension[] {
-  return rows.filter((r) => (r.organizationId ?? null) !== null && r.status === "active");
-}
-
 /**
  * Archive, in place, every live organization-anchored row of `packageName` —
  * the supersession a finalized workspace install performs.
@@ -490,7 +485,9 @@ export async function supersedeOrganizationRowsForWorkspaceInstall(
   // has ALREADY finalized, so a locked row is left exactly as it is; the
   // effective-row rule still makes the workspace row the one in force, and the
   // lock stays the administrator's explicit decision to unwind by hand.
-  const targets = rowsSupersededByWorkspaceInstall(rows);
+  const targets = rows.filter(
+    (r) => (r.organizationId ?? null) !== null && r.status === "active",
+  );
   if (targets.length === 0) return [];
 
   const archived: string[] = [];

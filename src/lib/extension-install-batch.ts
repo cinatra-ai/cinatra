@@ -522,8 +522,8 @@ export type InstallBatchSagaDeps = {
   preflightMember?: typeof import("@cinatra-ai/extensions").preflightHostInstall;
   /** Whether an install of the package at this place would activate an archived row. */
   reactivatesArchivedInstall?: (packageName: string, rowOwnership: RowOwnership) => Promise<boolean>;
-  /** Whether a workspace install of the package would archive an organization's own one. */
-  archivesOrganizationInstall?: (packageName: string) => Promise<boolean>;
+  /** Whether an organization has its own active or locked installation of the package. */
+  hasOrganizationInstall?: (packageName: string) => Promise<boolean>;
   resolveUpdateAnchor?: (packageName: string, actor: Actor) => Promise<RowOwnership>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
   /** Ledger ops (default: the real batch store). */
@@ -1120,10 +1120,12 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const rows = await readInstalledExtensionsByPackageName(packageName);
       return rows.some((row) => row.status === "archived" && matchesInstallAnchor(row, anchor));
     },
-    archivesOrganizationInstall: async (packageName) => {
+    hasOrganizationInstall: async (packageName) => {
       const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
-      const { rowsSupersededByWorkspaceInstall } = await import("@cinatra-ai/extensions/lifecycle-primitive");
-      return rowsSupersededByWorkspaceInstall(await readInstalledExtensionsByPackageName(packageName)).length > 0;
+      // A workspace install archives the active ones and hides the locked ones.
+      return (await readInstalledExtensionsByPackageName(packageName)).some(
+        (row) => row.organizationId != null && row.status !== "archived",
+      );
     },
     resolveUpdateAnchor: async (packageName, actor) => {
       const { resolveUpdateTarget } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
@@ -1363,7 +1365,7 @@ export async function installExtensionWithDependencies(
       }
       if (
         m.rowOwnership.ownerLevel === "workspace" &&
-        (await deps.archivesOrganizationInstall?.(m.packageName))
+        (await deps.hasOrganizationInstall?.(m.packageName))
       ) {
         throw Object.assign(new Error(
           `The update needs ${m.packageName} for the whole workspace, but single organizations have their own ` +

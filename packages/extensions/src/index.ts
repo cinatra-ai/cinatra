@@ -31,7 +31,7 @@ import type { ExtensionDataTeardownContext } from "./data-teardown-hook";
 import type { InstalledExtension } from "./canonical-types";
 // cinatra#2696: the planned row anchor an install writes at (PURE module — the
 // dispatcher-side half of S1's target→ownership contract).
-import { isWorkspaceRowAnchor, resolveInstallRowAnchor } from "./canonical-types";
+import { currentVersionOfRow, isWorkspaceRowAnchor, resolveInstallRowAnchor } from "./canonical-types";
 import type { InstallRowOwnership } from "./canonical-types";
 // cinatra#2698 (S4): the operator's explicit row choice, threaded from the
 // lifecycle actions into every row-targeting op. TYPE-ONLY — the resolver module
@@ -73,7 +73,7 @@ export class ExpectedInstalledVersionMismatchError extends Error {
 
 export function assertExpectedInstalledVersion(row: InstalledExtension, expected?: string): void {
   if (expected === undefined) return;
-  const actual = row.version ?? (row.source as { version?: string } | null)?.version ?? null;
+  const actual = currentVersionOfRow(row);
   if (actual !== expected) {
     throw new ExpectedInstalledVersionMismatchError(row.packageName, expected, actual);
   }

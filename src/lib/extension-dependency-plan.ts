@@ -42,10 +42,10 @@ import type {
   ExtensionOwnerLevel,
   InstalledExtension,
 } from "@cinatra-ai/extensions/canonical-types";
+import { currentVersionOfRow } from "@cinatra-ai/extensions/canonical-types";
 import {
   assertUpdateDoesNotBreakDependents,
   DependencyClosureError,
-  installedVersionOfRow,
 } from "@cinatra-ai/extensions/dependency-closure";
 
 /** One exact-pinned closure member ({name, version}) — structurally identical
@@ -456,16 +456,6 @@ function defaultLiveRow(scopeRows: InstalledExtension[]): InstalledExtension | n
   return defaults.length === 1 ? defaults[0]! : null;
 }
 
-/** The row's REGISTRY version: the canonical `version` column (S1) when it is a
- *  real registry version, else the verdaccio source version, else null
- *  (presence-only dev/github/local rows — the `0.0.0` floor is presence-only). */
-function registryVersionOfRow(row: InstalledExtension): string | null {
-  if (typeof row.version === "string" && row.version.length > 0 && row.version !== "0.0.0") {
-    return row.version;
-  }
-  return installedVersionOfRow(row);
-}
-
 /** Item-7 cross-check: the target's exact pin must SATISFY the edge's constraint. */
 function assertPinSatisfiesConstraint(
   from: string,
@@ -617,7 +607,7 @@ export function classifyInstalledVersionConflict(args: {
     // version) is presence-only — it satisfies the edge (the planner never
     // auto-reinstalls over it).
     const satisfied = depRows.some((depRow) => {
-      const depVersion = registryVersionOfRow(depRow);
+      const depVersion = currentVersionOfRow(depRow);
       return depVersion === null
         ? true
         : edge.versionConstraint.kind === "semver-range"
@@ -868,7 +858,7 @@ export async function planDependencyInstall(
       const { rows } = resolveScopeRows(installedRows, packageName, await scopeChainFor(owner));
       const versions = rows
         .filter((r) => r.kind === kind)
-        .map(registryVersionOfRow)
+        .map(currentVersionOfRow)
         .filter((v): v is string => v !== null);
       const version = maxSatisfyingVersion(versions, range);
       if (version && (best === null || comparePluginVersions(best.version, version) === "update-available")) {
@@ -968,7 +958,7 @@ export async function planDependencyInstall(
         packageName,
         memberScopeChain,
       );
-      const atPin = scopeRows.find((r) => registryVersionOfRow(r) === pin);
+      const atPin = scopeRows.find((r) => currentVersionOfRow(r) === pin);
       const row = atPin ?? (scopeRows.length > 0 ? defaultLiveRow(scopeRows) : null);
       if (scopeRows.length > 0 && row === null) {
         throw new DependencyPlanError(
@@ -978,7 +968,7 @@ export async function planDependencyInstall(
             `fail closed.`,
         );
       }
-      const installedVersion = row ? registryVersionOfRow(row) : null;
+      const installedVersion = row ? currentVersionOfRow(row) : null;
       if (row && installedVersion && installedVersion !== pin) {
         // DEDUPE-UPWARD (#1039, Option B): classify the conflict and CARRY the
         // computed evidence. On the non-gatekept path a CLEAN upward-dedupe

@@ -480,6 +480,23 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     expect(after.find((row) => row.id === original!.id)).toMatchObject({ source: { version: "3.0.0" } });
   });
 
+  it.each(KINDS)("%s: the second update in a row expects the version the first one left", async (kind) => {
+    const pkg = nameOf(kind);
+    await publish(kind, pkg, "1.0.0");
+    await install(kind, pkg, ORG_A, WORKSPACE);
+    const apply = async (from: string, to: string) => {
+      await publish(kind, pkg, to);
+      return registry
+        .update(kind, ref(pkg, to), adminOf(ORG_A), { expectedInstalledVersion: from })
+        .then(() => null, (err) => err);
+    };
+    expect(await apply("1.0.0", "1.1.0")).toBeNull();
+    expect(await apply("1.0.0", "1.2.0")).toMatchObject({ code: "EXPECTED_VERSION_MISMATCH", actualVersion: "1.1.0" });
+    expect(await rowsOf(pkg)).toMatchObject([{ source: { version: "1.1.0" } }]);
+    expect(await apply("1.1.0", "1.2.0")).toBeNull();
+    expect(await rowsOf(pkg)).toMatchObject([{ source: { version: "1.2.0" } }]);
+  });
+
   describe("dependents bound to another installation", () => {
     const orgB = { ownerLevel: "organization", ownerId: ORG_B, organizationId: ORG_B } as const;
     const opts = { actor: { source: "test" }, reason: "dependency binding" };
@@ -691,6 +708,64 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         expect(await rowsOf(root)).toMatchObject([{ source: { version: "2.0.0" } }]);
       },
     );
+
+    it.each([
+      ["active", ORG_A, "refuse"],
+      ["active", ORG_B, "refuse"],
+      ["locked", ORG_A, "refuse"],
+      ["locked", ORG_B, "refuse"],
+      ["archived", ORG_A, "go on"],
+      ["archived", ORG_B, "go on"],
+    ] as const)("a workspace update whose new dependency is %s in %s: %s", async (status, owner, outcome) => {
+      const { transitionExtensionLifecycle } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const root = nameOf("artifact");
+      const dep = nameOf("artifact");
+      await publish("artifact", root, "1.0.0");
+      await install("artifact", root, ORG_A, WORKSPACE);
+      await publish("artifact", dep, "1.0.0");
+      await install("artifact", dep, owner);
+      const [own] = await rowsOf(dep);
+      if (status !== "active") {
+        await transitionExtensionLifecycle(own!.id, status === "locked" ? "lock" : "archive", {
+          actor: { source: "test" }, reason: "row state",
+        });
+      }
+      await publish("artifact", root, "2.0.0", { dependencies: [requires(dep, "^1.0.0")] });
+      const before = { root: await rowsOf(root), dep: await rowsOf(dep) };
+      const result = await installExtensionWithDependencies({
+        packageName: root, version: "2.0.0", rootAction: "update", actor: adminOf(ORG_A),
+      }).catch((e) => e);
+      const after = await rowsOf(dep);
+      expect(after.find((row) => row.id === own!.id)).toMatchObject({ status, organization_id: owner });
+      if (outcome === "refuse") {
+        expect(result).toMatchObject({ code: "UPDATE_ARCHIVES_ORGANIZATION_INSTALL" });
+        expect({ root: await rowsOf(root), dep: after }).toEqual(before);
+      } else {
+        expect(result.updated).toEqual([{ packageName: root, version: "2.0.0" }]);
+        expect(after.filter((row) => row.id !== own!.id)).toMatchObject([{ status: "active", owner_level: "workspace" }]);
+      }
+    });
+
+    it("refuses a dependency below the version an update brought", async () => {
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const dep = nameOf("artifact");
+      const root = nameOf("artifact");
+      await publish("artifact", dep, "1.0.0");
+      await install("artifact", dep, ORG_A, org);
+      await publish("artifact", dep, "2.1.0");
+      await publish("artifact", dep, "2.2.0");
+      await update("artifact", dep, "2.2.0", ORG_A);
+      await publish("artifact", root, "1.0.0", {
+        dependencies: [{ ...requires(dep, "*"), versionConstraint: { kind: "exact", version: "2.1.0" } }],
+      });
+      const result = await installExtensionWithDependencies({
+        packageName: root, version: "1.0.0", actor: adminOf(ORG_A),
+      }).catch((e) => e);
+      expect(result).toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
+      expect(await rowsOf(dep)).toMatchObject([{ source: { version: "2.2.0" } }]);
+      expect(await rowsOf(root)).toEqual([]);
+    });
 
     it.each(["organization", "workspace", "organization meanwhile", "workspace meanwhile"])(
       "refuses an update needing an archived dependency (%s)",
