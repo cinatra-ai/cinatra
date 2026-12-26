@@ -18,6 +18,8 @@ import {
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 export * from "../../../packages/extensions/check/src/conformance-rules.mjs";
+export * from "../../../packages/extensions/check/src/publication-rules.mjs";
+export * from "../../../packages/extensions/check/src/recorded-findings.mjs";
 
 // The workflows install the parser next to this check, not inside the package.
 setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
