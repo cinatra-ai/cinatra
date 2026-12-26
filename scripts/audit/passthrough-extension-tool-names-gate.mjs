@@ -16,11 +16,13 @@
 // declaration its identifier resolves to in its own lexical scope (the nearest enclosing
 // binding), so a same-named declaration in a sibling function is not read. Four positions:
 //   (1) admission set: each string member of a set or a list declared in the same file whose
-//       `.has(<tool name>)` the file calls (a member may be a same-file `const` of one string);
+//       `.has(<tool name>)` the file calls (a member may be a same-file `const` of one string),
+//       and the literal first argument of a statement `<name>.add("x")` or `<name>.set("x", ...)`
+//       on a set or map matched the same way;
 //   (2) input shaper table: each key of an object-literal table declared in the same file that
 //       the file looks up as `<table>[<tool name>]` (an identifier, a string, or a computed key
 //       of a string or a template without expressions), and each name assigned to it later as
-//       `<table>.<name> = ...` or `<table>["<name>"] = ...`;
+//       `<table>.<name>` or `<table>["<name>"]` with `=`, `??=`, `||=` or `&&=`;
 //   (3) tool comparison: each string compared (`===`, `!==`, `==`, `!=`) with the tool name, and
 //       each `case` string of a `switch` on it;
 //   (4) shape value: each string compared with, or a `case` string of a `switch` on, the field
@@ -50,6 +52,7 @@
 // a tool named after a domain word that no pinned package name carries (for example the plan
 // tool of the campaign test send); files outside the folder (the agents tool table in
 // packages/agents, which the border gate reads); deliberate disguise.
+// Copies, spreads, aliases, order of execution and nested containers are not followed.
 //
 // DATA (beside this script): passthrough-extension-tool-names-gate.recorded.json,
 //   `entries`: { file, position, name, count, issue }.
@@ -259,9 +262,24 @@ export function namesInFile(file, text) {
       }
     }
   }
-  if (tables.size) {
+  if (sets.size || tables.size) {
+    const assignments = new Set([
+      ts.SyntaxKind.EqualsToken,
+      ts.SyntaxKind.QuestionQuestionEqualsToken,
+      ts.SyntaxKind.BarBarEqualsToken,
+      ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+    ]);
     walk(sf, (n) => {
-      if (!ts.isBinaryExpression(n) || n.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return;
+      if (ts.isExpressionStatement(n) && ts.isCallExpression(n.expression)) {
+        const call = n.expression;
+        const method = call.expression;
+        if (ts.isCallChain(call) || !ts.isPropertyAccessExpression(method) || !ts.isIdentifier(method.expression)) return;
+        if (method.name.text !== "add" && method.name.text !== "set") return;
+        const s = stringOf(call.arguments[0]);
+        if (s !== null && resolve(method.expression).some((d) => sets.has(d))) add("admission set", s, call.arguments[0]);
+        return;
+      }
+      if (!ts.isBinaryExpression(n) || !assignments.has(n.operatorToken.kind)) return;
       const left = unwrap(n.left);
       if (!(ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left))) return;
       const target = unwrap(left.expression);
